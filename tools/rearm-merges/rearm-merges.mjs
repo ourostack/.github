@@ -162,6 +162,20 @@ export function mergeNow(pr, { dryRun = false, log = console.log } = {}) {
 
 // The bot's token has no `workflow` scope, so it cannot update a branch that changes a workflow file.
 export const NO_WORKFLOW_SCOPE = /without .?workflow.? scope/i;
+// Updating a branch that is already current (another updater got there between the read and the write) is refused this way.
+export const ALREADY_CURRENT = /no new commits on the base branch/i;
+
+// Brings a branch up to date; a branch that already is counts as done, not as a failure (ouro-ui#4276, 2026-11-28).
+function updateBranch(pr, log = console.log, name = label(pr)) {
+  try {
+    gql(UPDATE, { id: pr.id });
+    return true;
+  } catch (err) {
+    if (!ALREADY_CURRENT.test(String(err.stderr ?? err.message))) throw err;
+    log(`${name} is already up to date with its base`);
+    return false;
+  }
+}
 
 export function processPrs(prs, args, opts = {}) {
   let acted = 0;
@@ -176,8 +190,7 @@ export function processPrs(prs, args, opts = {}) {
         acted++;
         if (opts.dryRun) console.log(`would update the branch of ${label(pr)}`);
         else {
-          gql(UPDATE, { id: pr.id });
-          console.log(`updated the branch of ${label(pr)} so its checks run on the current main`);
+          if (updateBranch(pr)) console.log(`updated the branch of ${label(pr)} so its checks run on the current main`);
         }
         if (needsRearm(pr)) rearm(pr, opts);
       } else if (needsRearm(pr)) {
@@ -293,7 +306,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. Rebase or merge \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
       } else {
         // A stale base is not a conflict: bring it up to date and arm it again.
-        gql(UPDATE, { id: pr.id });
+        updateBranch(pr, log, name);
         const { headline, body } = messageFor({ ...pr, body: "" });
         gql(ENABLE, { id: pr.id, m: pr.autoMergeRequest?.mergeMethod ?? "SQUASH", h: headline, b: body });
         log(`updated ${name} from ${entry.base} and re-armed auto-merge`);

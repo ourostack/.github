@@ -175,6 +175,26 @@ test("an exhausted quota is told apart from a transient failure", () => {
   assert.match("You have exceeded a secondary rate limit", TRANSIENT);
 });
 
+test("a branch already up to date with its base is not a failure: the PR is still re-armed", () => {
+  for (const path of ["queue", "prs"]) {
+    const enabled = [];
+    setTransport((q) => {
+      if (/updatePullRequestBranch/.test(q)) throw Object.assign(new Error("x"), { stderr: "gh: There are no new commits on the base branch." });
+      if (/enablePullRequestAutoMerge/.test(q)) { enabled.push(q); return {}; }
+      if (/comments\(/.test(q)) return { node: { comments: { nodes: [] } } };
+      return { node: { state: "OPEN", autoMergeRequest: { commitHeadline: null } } };
+    });
+    try {
+      const r = path === "queue"
+        ? processQueue([entry({ state: "UNMERGEABLE" })], { now: T0, log: () => {} })
+        : processPrs([{ id: "P9", number: 9, title: "T", body: "", mergeStateStatus: "BEHIND", repository: { nameWithOwner: "o/r" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } }], new Set(), { log: () => {} });
+      assert.equal(r.failed, 0, path);
+    } finally {
+      setTransport(null);
+    }
+  }
+});
+
 test("a workflow-scope refusal comments once, is skipped not failed, and a genuine error still fails", () => {
   const refusal = "gh: Pull request refusing to allow a Personal Access Token to create or update workflow .github/workflows/ci.yml without workflow scope";
   for (const [msg, failed] of [[refusal, 0], ["boom", 1]]) {
