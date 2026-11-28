@@ -244,6 +244,18 @@ export async function runJobs(get, cache, repo, run, { attempt = run.run_attempt
   }
   return jobs;
 }
+// Every page of a run's jobs. One page is 100 jobs, and a consuming app's main runs have 200: one failed four test jobs,
+// all on page 2, so the first page alone read "no failed job", called the red infrastructure and re-ran it (2026-11-28).
+// Ten pages bound a runaway listing.
+export async function allJobs(get, cache, repo, run, opts = {}) {
+  const jobs = [];
+  for (let page = 1; page <= 10; page++) {
+    const got = await runJobs(get, cache, repo, run, { ...opts, page });
+    jobs.push(...got);
+    if (got.length < 100) break;
+  }
+  return jobs;
+}
 const RUN_JOBS_KEPT = 100;
 const NOTES_KEPT = 400;
 
@@ -258,12 +270,12 @@ export async function markPartial(repo, runs, get, order = null, cache = null, a
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
       if ((r.run_attempt ?? 1) > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) {
-        r.jobs = await runJobs(get, cache, repo, r, { attempt: r.run_attempt - 1 });
+        r.jobs = await allJobs(get, cache, repo, r, { attempt: r.run_attempt - 1 });
         r.partial = r.jobs.some((j) => j.conclusion === "failure");
         continue;
       }
       if (r.status !== "completed") {
-        r.jobs = (await runJobs(get, cache, repo, r)).map((j) => (asOf && j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
+        r.jobs = (await allJobs(get, cache, repo, r)).map((j) => (asOf && j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
         const failed = r.jobs.filter((j) => j.status === "completed" && j.conclusion === "failure");
         r.partial = failed.length > 0;
         r.pending = new Set(r.jobs.filter((j) => j.status !== "completed").map((j) => jobKey(j.name)));
@@ -271,7 +283,7 @@ export async function markPartial(repo, runs, get, order = null, cache = null, a
         continue;
       }
       if (r.conclusion !== "cancelled" || ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000) continue;
-      r.jobs = await runJobs(get, cache, repo, r);
+      r.jobs = await allJobs(get, cache, repo, r);
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
       r.recovered = !r.partial && r.jobs.some((j) => GATE_JOB.test(j.name) && j.conclusion === "success");
@@ -509,7 +521,7 @@ export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
-  const jobs = run.jobs ?? (await runJobs((p) => a.get(p), cache, repo, run));
+  const jobs = run.jobs ?? (await allJobs((p) => a.get(p), cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
   const soft = red.length && read && run.path ? softJobs(await read(run.path.split("@")[0])) : new Set();
   const failed = red.filter((j) => !softJob(j.name, soft));
@@ -1051,8 +1063,15 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
 }
 
 // First red on a push run: re-run its failed jobs once. Attempt 2 is never re-run again; a 403 is logged and the tick goes on.
-export async function rerunFailed(repo, run, { apply, a = api, log = console.log } = {}) {
+// Not once a newer push of the same workflow exists (`runs`, any status): that run gives main its verdict, and re-running an
+// older commit only spends runners (a consuming app's main run was re-run while a newer commit's ran: about 38 Mac jobs).
+export async function rerunFailed(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
   if ((run.run_attempt ?? 1) > 1 || run.status !== "completed" || run.event !== "push" || run.conclusion !== "failure") return false;
+  const newer = runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
+  if (newer) {
+    log(`  not re-running run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
+    return false;
+  }
   log(`  ${apply ? "" : "would "}re-run the failed jobs of run ${run.id} once (attempt 1)`);
   if (!apply) return true;
   try {
@@ -1804,7 +1823,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (!red.length) log(`${repo}: main is not red`);
     for (const v of red) {
       log(`${repo}: ${v.workflow} red at ${short(v.reds[0].head_sha)} (run ${v.reds[0].id})`);
-      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log });
+      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
     }
     return;
   }
@@ -1970,7 +1989,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
         // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
         // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
-        if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log });
+        if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
         continue;
       }
       const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
@@ -1978,7 +1997,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
       for (const x of r.results) log(describe(x));
       const pending = r.results.some((x) => !x.confirmed && !x.flake);
-      if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log });
+      if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
       if (pending && r.check.state === "none") await dispatchVerify(repo, r.newest, { apply, a, log });
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
