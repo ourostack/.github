@@ -210,6 +210,8 @@ export function processPrs(prs, args, opts = {}) {
         if (!opts.dryRun) comment(pr, "This PR is behind its base and changes a workflow file, which this bot's token may not update. Merge the base branch into it (your token has the `workflow` scope); auto-merge then continues once green.", opts.log ?? console.log);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed or already armed, so nothing to do`);
+      } else if (TRANSIENT.test(msg)) {
+        console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else {
         console.log(`failed on ${label(pr)}: ${msg}`);
         failed++;
@@ -318,6 +320,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${name} (behind ${entry.base} and changes a workflow file; the token lacks the workflow scope)`);
         comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. Merge \`${entry.base}\` into the branch (your token has the \`workflow\` scope); auto-merge re-queues it once green.`, log);
+      } else if (TRANSIENT.test(msg)) {
+        log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
       } else {
         log(`failed on ${name}: ${msg}`);
         failed++;
@@ -342,8 +346,7 @@ function main() {
     if (QUOTA_OUT.test(text)) return console.log("::warning::GitHub's API rate limit is exhausted; nothing was re-armed this tick, the next one tries again.");
     if (!TRANSIENT.test(text)) throw err;
     const id = /\b([0-9A-F]{4}:[0-9A-F:]{6,})\b/.exec(text)?.[1] ?? "unknown";
-    console.log(`::error title=infra::GitHub transient failure persisted after retries: ${text.trim().split("\n")[0].slice(0, 200)} (GitHub request id ${id})`);
-    process.exit(1);
+    console.log(`::warning title=infra::GitHub transient failure persisted after retries: ${text.trim().split("\n")[0].slice(0, 200)} (GitHub request id ${id}); the next tick tries again`);
   }
 }
 

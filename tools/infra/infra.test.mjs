@@ -10,10 +10,10 @@ test("isTransient recognises GitHub's transient failures only", () => {
   assert.ok(!isTransient(404, { message: "Not Found" }));
 });
 
-test("exitInfra prints the annotation red-main reads, with the request id", () => {
+test("exitInfra warns with the request id and exits green", () => {
   const lines = [];
   let code;
   exitInfra(new InfraError("boom", "E840:1:2"), { log: (l) => lines.push(l), exit: (c) => (code = c) });
-  assert.equal(lines[0], "::error title=infra::boom (GitHub request id E840:1:2)");
-  assert.equal(code, 1);
+  assert.equal(lines[0], "::warning title=infra::boom (GitHub request id E840:1:2); the next tick tries again");
+  assert.equal(code, 0);
 });
