@@ -173,6 +173,8 @@ test("an exhausted quota is told apart from a transient failure", () => {
   assert.match("gh: API rate limit exceeded for user ID 1. (HTTP 403)", QUOTA_OUT);
   assert.doesNotMatch("You have exceeded a secondary rate limit", QUOTA_OUT);
   assert.match("You have exceeded a secondary rate limit", TRANSIENT);
+  // gh printed a truncated GitHub response (run 46198412444, 2026-11-28): the same query on the next try answers.
+  assert.match("unexpected end of JSON input", TRANSIENT);
 });
 
 test("a branch already up to date with its base is not a failure: the PR is still re-armed", () => {

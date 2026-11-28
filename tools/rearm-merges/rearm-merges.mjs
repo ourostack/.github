@@ -62,7 +62,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}`;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
-export const TRANSIENT = /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[0234]\b|\b50[0234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN/i;
+export const TRANSIENT = /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[0234]\b|\b50[0234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN|unexpected end of JSON input/i;
 // The quota running out (not the secondary limit, which TRANSIENT retries) says nothing about any PR: the next tick tries again.
 export const QUOTA_OUT = /API rate limit exceeded|rate limit already exceeded/i;
 export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000];
