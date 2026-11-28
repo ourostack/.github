@@ -66,6 +66,8 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       if (p.includes("/git/matching-refs/")) return [];
       if (/\/actions\/(workflows\/[^/]+\/)?runs\?/.test(p)) return { workflow_runs: runs.filter((r) => !/created=/.test(p) || true) };
       const jobs = /\/runs\/(\d+)\/jobs/.exec(p);
+      // A function in jobsOf answers each page of the run's jobs (page 1 when the path names none).
+      if (jobs && typeof jobsOf[jobs[1]] === "function") return { jobs: jobsOf[jobs[1]](Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1)) };
       if (jobs && jobsOf[jobs[1]]) return { jobs: jobsOf[jobs[1]] };
       if (jobs) return { jobs: logs[jobs[1]] ? [{ id: Number(jobs[1]) * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }] : [] };
       if (p.includes("/annotations")) return [];
@@ -780,6 +782,36 @@ test("check: a red run on infrastructure only blames nothing and re-runs its fai
   const again = fakeGitHub([{ ...n, run_attempt: 2 }, g], {}, { jobsOf: { [n.id]: lost } });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.ok(!again.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "once: a second attempt is never re-run");
+});
+
+test("check: a red run's failed jobs past its first 100 are read: it is not called infrastructure, nor re-run as such", async () => {
+  // A consuming app's main run had 200 jobs, and its four failed test jobs were all on page 2 (2026-11-28).
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const passed = Array.from({ length: 100 }, (_, i) => ({ id: 9000 + i, name: `shard ${i} / Tests`, status: "completed", conclusion: "success", runner_id: 1, steps: [] }));
+  const failed = [{ id: n.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }];
+  const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [n.id]: (page) => (page === 1 ? passed : page === 2 ? failed : []) } });
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src() });
+  assert.ok(!lines.some((l) => /on infrastructure only/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /red at/.test(l) && /1 failure/.test(l)), lines.join("\n"));
+});
+
+test("check: a red on infrastructure only is not re-run once a newer push of its workflow exists, running or not", async () => {
+  // A consuming app's main run was re-run while a newer commit's ran: about 38 Mac jobs for nothing (2026-11-28).
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const newer = run({ status: "in_progress", conclusion: null, head_sha: sha("m") });
+  const lost = [{ id: n.id * 10, name: "test (windows-latest)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Every test job of this system passed", conclusion: "success" }] }];
+  const gh = fakeGitHub([newer, n, g], {}, { jobsOf: { [n.id]: lost, [newer.id]: [] } });
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.ok(!gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`not re-running run ${n.id}: run ${newer.id}`)), lines.join("\n"));
+  // rerunOnly too.
+  const only = fakeGitHub([newer, n, g], {}, { jobsOf: { [n.id]: lost, [newer.id]: [] } });
+  await check("o/r", { workflows: ["ci"] }, { a: only, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
+  assert.ok(!only.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")));
 });
 
 test("check: red by run number but green by commit order is not red, and nothing is written", async () => {
