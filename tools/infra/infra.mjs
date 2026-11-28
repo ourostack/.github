@@ -1,6 +1,6 @@
-// GitHub's own transient failures are infrastructure, not a red the code caused. A tool that still sees one
-// after a single retry exits with `::error title=infra::`, which red-main counts apart from code red and
-// auto-revert never reverts (tools/red-main/README.md).
+// GitHub's own transient failures are infrastructure, not a red the code caused. A scheduled tool that still sees
+// one after a single retry warns with `::warning title=infra::` and exits 0: its next tick does the same work, and a
+// red run would only email Ari about GitHub's outage.
 
 export const TRANSIENT_TEXT =
   /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[234]\b|\b50[234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b/i;
@@ -41,8 +41,8 @@ export async function callWithInfraRetry(call, { sleep = (ms) => new Promise((r)
   throw new InfraError(`GitHub transient failure (HTTP ${out.res?.status}) twice: ${detail}`, requestIdOf(out.res, out.payload));
 }
 
-// Print the annotation red-main reads and exit; use it in a tool's top-level catch.
+// Warn and exit green; use it in a tool's top-level catch.
 export function exitInfra(err, { log = console.log, exit = process.exit } = {}) {
-  log(`::error title=infra::${String(err.message).replace(/\r?\n/g, " ")} (GitHub request id ${err.requestId})`);
-  exit(1);
+  log(`::warning title=infra::${String(err.message).replace(/\r?\n/g, " ")} (GitHub request id ${err.requestId}); the next tick tries again`);
+  exit(0);
 }

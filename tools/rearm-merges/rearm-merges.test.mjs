@@ -195,6 +195,29 @@ test("a branch already up to date with its base is not a failure: the PR is stil
   }
 });
 
+test("a GitHub transient failure on one PR warns and is not counted as a failure: the next tick retries it", () => {
+  for (const path of ["queue", "prs"]) {
+    const lines = [];
+    setTransport((q) => {
+      if (/updatePullRequestBranch/.test(q)) throw Object.assign(new Error("x"), { stderr: "gh: Something went wrong while executing your query on 2026-11-25T16:20:05Z." });
+      if (/comments\(/.test(q)) return { node: { comments: { nodes: [] } } };
+      return { node: { state: "OPEN", autoMergeRequest: null } };
+    });
+    const log = console.log;
+    console.log = (l) => lines.push(l);
+    try {
+      const r = path === "queue"
+        ? processQueue([entry({ state: "UNMERGEABLE" })], { now: T0, log: (l) => lines.push(l) })
+        : processPrs([{ id: "P9", number: 9, title: "T", body: "", mergeStateStatus: "BEHIND", repository: { nameWithOwner: "o/r" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } }], new Set(), { log: (l) => lines.push(l) });
+      assert.equal(r.failed, 0, path);
+      assert.ok(lines.some((l) => l.startsWith("::warning title=infra::")), path);
+    } finally {
+      console.log = log;
+      setTransport(null);
+    }
+  }
+});
+
 test("a workflow-scope refusal comments once, is skipped not failed, and a genuine error still fails", () => {
   const refusal = "gh: Pull request refusing to allow a Personal Access Token to create or update workflow .github/workflows/ci.yml without workflow scope";
   for (const [msg, failed] of [[refusal, 0], ["boom", 1]]) {
