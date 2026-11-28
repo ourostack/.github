@@ -982,7 +982,14 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
 
 // Dispatches the red run's workflow on a throwaway branch at its commit: its own concurrency group, so nothing on main waits
 // on it or replaces it. Never re-runs the main run itself.
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log } = {}) {
+// Not once a newer push of the same workflow exists (newerPush): that run decides, as two red runs in a row confirm and a
+// green one clears it (a consuming app's main run was verified while a newer commit's ran, 2026-11-28).
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
+  const newer = newerPush(run, runs);
+  if (newer) {
+    log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
+    return false;
+  }
   const branch = verifyBranch(run.head_sha);
   const file = String(run.path ?? "").split("@")[0].split("/").pop();
   log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} (${short(run.head_sha)}) to tell a flake from a break`);
@@ -1063,11 +1070,16 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
 }
 
 // First red on a push run: re-run its failed jobs once. Attempt 2 is never re-run again; a 403 is logged and the tick goes on.
+// A newer push of `run`'s workflow at another commit (`runs`, any status), or undefined: once one exists it gives main its
+// verdict, so neither re-running nor verifying the older run tells main anything.
+export const newerPush = (run, runs = []) =>
+  runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
+
 // Not once a newer push of the same workflow exists (`runs`, any status): that run gives main its verdict, and re-running an
 // older commit only spends runners (a consuming app's main run was re-run while a newer commit's ran: about 38 Mac jobs).
 export async function rerunFailed(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
   if ((run.run_attempt ?? 1) > 1 || run.status !== "completed" || run.event !== "push" || run.conclusion !== "failure") return false;
-  const newer = runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
+  const newer = newerPush(run, runs);
   if (newer) {
     log(`  not re-running run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
     return false;
@@ -1998,7 +2010,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       for (const x of r.results) log(describe(x));
       const pending = r.results.some((x) => !x.confirmed && !x.flake);
       if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
-      if (pending && r.check.state === "none") await dispatchVerify(repo, r.newest, { apply, a, log });
+      if (pending && r.check.state === "none") await dispatchVerify(repo, r.newest, { apply, a, log, runs });
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
       const cs = culprits(r.results);

@@ -814,6 +814,19 @@ test("check: a red on infrastructure only is not re-run once a newer push of its
   assert.ok(!only.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")));
 });
 
+test("check: a red run is not verified on a branch once a newer push of its workflow exists, running or not", async () => {
+  // A consuming app's main run was verified at its commit while a newer commit's run, which decides, was already running
+  // (2026-11-28): a second full run of Mac jobs for nothing.
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const newer = run({ status: "in_progress", conclusion: null, head_sha: sha("m") });
+  const gh = fakeGitHub([newer, n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [newer.id]: [] } });
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.ok(!gh.calls.some((c) => c[0] === "post" && /dispatches|git\/refs/.test(c[1] ?? "")), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`not verifying run ${n.id}: run ${newer.id}`)), lines.join("\n"));
+});
+
 test("check: red by run number but green by commit order is not red, and nothing is written", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ conclusion: "success", head_sha: sha("n") });
