@@ -66,6 +66,8 @@
 //      one run with "repeatInput" set, only the failing files with "testInput"), passed every time at the parent and failed at
 //      it. A parent that failed it too is a race on main, and no cause found is no revert: either way an open revert of it is
 //      closed, naming the runs, and the flake issue gets a line. The same check runs again before its own open revert merges.
+//      A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each side,
+//      and is reverted when it proves the cause; otherwise it gets its issue.
 // Then it opens the revert with GitHub's revertPullRequest (one per culprit, so two breaks in one range are both reverted in
 // one cycle), tries auto-merge, and on every tick lands its own open revert PRs whose head checks are green (the repo's
 // .github/merge-checks.json `required` list when it has one; never with a failed check, unless main already fails it now
@@ -75,7 +77,7 @@
 // them, use GH_TOKEN (contents, pull-requests and actions write).
 
 import { execFile, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { createInterface } from "node:readline";
@@ -537,7 +539,9 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       if (!neverStarted(j) && j.conclusion === "failure") {
         try {
           parsed = await parseLog(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`));
-        } catch {
+        } catch (e) {
+          // A refusal for the quota says nothing of the job, and a completed job's parse is kept: it ends the tick instead.
+          if (isRateLimit(e)) throw e;
           parsed = { tests: [], errors: [], unreadableLog: true };
         }
       }
@@ -595,7 +599,8 @@ async function readNotes(a, repo, id, cache = null) {
     const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n") };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
-  } catch {
+  } catch (e) {
+    if (isRateLimit(e)) throw e;
     return { unreadable: true };
   }
 }
@@ -1489,9 +1494,15 @@ export const envFor = (method, path, env = process.env) =>
 // gh's own error, without the request trace GH_DEBUG adds before it ("* Request at", "> GET", "< HTTP/2.0 502"): kept from the
 // front, the trace hid the error and its HTTP status, so a 5xx was never tried again (Tandem, 2026-11-27: "could not check:
 // GET ...: * Request at ...").
-export const ghError = (stderr) => String(stderr ?? "").split("\n").filter((l) => l.trim() && !/^[*<>] /.test(l)).join("\n").trim().slice(-200);
+// GitHub's rate limit refusal runs past 200 characters, so a cut one still says so (2026-11-29: "08:04:20 UTC. For more on
+// scraping GitHub" was all that was left, and isRateLimit didn't see it).
+export const ghError = (stderr) => {
+  const all = String(stderr ?? "").split("\n").filter((l) => l.trim() && !/^[*<>] /.test(l)).join("\n").trim();
+  const kept = all.slice(-200);
+  return RATE_LIMIT.test(all) && !RATE_LIMIT.test(kept) ? `API rate limit exceeded: ${kept}` : kept;
+};
 // GitHub's own transient failures (5xx, a reset connection) are tried once more after a pause.
-async function http(method, path, body) {
+async function http5(method, path, body) {
   try {
     return await http1(method, path, body);
   } catch (e) {
@@ -1500,6 +1511,38 @@ async function http(method, path, body) {
     return http1(method, path, body);
   }
 }
+async function http(method, path, body) {
+  try {
+    return await http5(method, path, body);
+  } catch (e) {
+    if (!(await untilReset(e, quota(method, path)))) throw e;
+    return http5(method, path, body);
+  }
+}
+
+// A call GitHub refused for its rate limit waits for the quota's reset and is tried once more, when the reset comes before
+// `deadline` (the caller's AUTO_REVERT_DEADLINE, epoch ms: its job's time limit); otherwise its error keeps the reset
+// (e.reset, epoch ms), so main asks for a run after it. A consuming app, 2026-11-29: its write token's quota was spent for
+// 15 minutes while main stayed red.
+export async function untilReset(e, { reset, deadline, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  if (!isRateLimit(e)) return false;
+  const at = await reset().catch(() => null);
+  if (at === null) return false;
+  if (at + 1000 > deadline) {
+    e.reset = at;
+    return false;
+  }
+  await sleep(Math.max(0, at + 1000 - now()));
+  return true;
+}
+// When the quota that refused a call comes back: its reset, or a minute on for a secondary limit (some calls still left).
+const quota = (method, path) => ({
+  deadline: Number(process.env.AUTO_REVERT_DEADLINE) || 0,
+  reset: async () => {
+    const r = JSON.parse((await run("gh", ["api", "rate_limit"], { env: envFor(method, path) })).stdout).resources[path === "/graphql" ? "graphql" : "core"];
+    return r.remaining > 0 ? Date.now() + 60000 : r.reset * 1000;
+  },
+});
 async function http1(method, path, body) {
   const args = ["api", "-X", method, path.replace(/^\/graphql$/, "graphql"), ...(body ? ["--input", "-"] : [])];
   const child = run("gh", args, { maxBuffer: 64 * 1024 * 1024, env: envFor(method, path) });
@@ -1519,6 +1562,15 @@ async function http1(method, path, body) {
 }
 // A job's log, a line at a time: logs run to hundreds of megabytes, so they are streamed, never held.
 async function* lines(path) {
+  let n = 0;
+  try {
+    for await (const l of lines1(path)) yield (n++, l);
+  } catch (e) {
+    if (n || !(await untilReset(e, quota("GET", path)))) throw e;
+    yield* lines1(path);
+  }
+}
+async function* lines1(path) {
   const child = spawn("gh", ["api", path, "--allow-escape-sequences"], { env: envFor("GET", path), stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
   child.stderr.on("data", (d) => (err += d));
@@ -1914,7 +1966,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         continue;
       }
       const key = `${wfKey(redRun)}|${x.before}|${c.parent ?? ""}`;
-      if (!earlier.has(key)) earlier.set(key, await earlierReds(repo, redRun, x.before, { a, files: await s.files(redRun.head_sha), cache, src: s, until: now, bisect: bisects(redRun), keep: beforeTree(order, c.parent, x.before) }).catch(() => []));
+      if (!earlier.has(key)) earlier.set(key, await earlierReds(repo, redRun, x.before, { a, files: await s.files(redRun.head_sha), cache, src: s, until: now, bisect: bisects(redRun), keep: beforeTree(order, c.parent, x.before) }).catch(unlessLimited([])));
       seen.push(seenBefore(x.failure, earlier.get(key)));
     }
     if (seen.every(Boolean)) {
@@ -1935,8 +1987,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // A culprit with a failure a later main run passed (laterPass), one that passed when its workflow ran again at the red
   // commit, or one it is blamed for only as the range's one pull request (nothing it changed reaches it: reproducing at the
   // culprit says nothing of its cause), is decided by a cause check: { action: "revert" | "wait" | "race" | "inconclusive",
-  // reason }. Null for any other.
-  async function byCause(c, redRun) {
+  // reason }. Null for any other. `picked`: why a reproduced culprit picked from several pull requests (revertOnlyNamed) is
+  // one; it runs once at each side, as its failure already reproduced.
+  async function byCause(c, redRun, picked = null) {
     const what = (f) => (f.test ? `\`${f.test}\` (${f.file ?? f.job})` : `job \`${f.job}\``);
     const flaky = c.failures.find((x) => x.passedVerify || x.flake);
     // Only when it reaches none of them: a failure it does reach reverts it as before.
@@ -1951,6 +2004,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         break;
       }
     }
+    const n = why || !picked ? causeRuns : 1;
+    why ??= picked;
     if (!why) return null;
     if (!c.parent) return { action: "inconclusive", reason: `${why}; #${c.pr}'s parent commit is unknown, so no cause check ran` };
     const s = await getSrc();
@@ -1958,7 +2013,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const shas = [c.parent, c.sha];
     const sides = [];
     for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf }));
-    const expected = cfg.repeatInput ? 1 : causeRuns;
+    const expected = cfg.repeatInput ? 1 : n;
     const branches = (sha) => Array.from({ length: expected }, (_, i) => causeBranch(sha, c.pr, i + 1, stem(redRun)));
     // A side with no run listed: dispatched, its runs not listed yet (its branches are there), or not yet dispatched.
     const empty = [];
@@ -1972,7 +2027,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
       try {
-        await dispatchCause(repo, redRun, empty, c.pr, { n: causeRuns, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], apply, a, log });
+        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], apply, a, log });
         empty.flatMap(branches).forEach((b) => keep.add(b));
       } catch (e) {
         log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -1985,7 +2040,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       return { action: "wait", reason: `${why}; its cause check is running` };
     }
     const f = c.failures.find((x) => x.failure.key === v.key).failure;
-    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${causeRuns} repeats` : ""}`;
+    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
     if (v.verdict === "caused") return { action: "revert", reason: `${why}; ${found}, so #${c.pr} caused it` };
@@ -2024,6 +2079,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
       for (const c of cs.slice(0, 5)) {
         let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true });
+        // A reproduced pick from several (revertOnlyNamed) is judged as a revert is, and its cause check decides; only one
+        // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
+        // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
+        const picked = d.action === "issue" ? d.reason.replace(/, not named alone$/, "") : null;
+        if (picked) d = { action: "revert", reason: "reproduced" };
         let culpritNow = c;
         let ci = [];
         if (d.action === "revert") {
@@ -2031,7 +2091,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           for (const x of c.failures) {
             const before = x.base?.created_at ?? x.first.created_at;
             const key = `${wfKey(r.newest)}|${before}|${c.parent ?? ""}`;
-            if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before) }).catch(() => []));
+            if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before) }).catch(unlessLimited([])));
             earlierOf.set(x, earlier.get(key) ?? []);
             reasons.push(knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x), flakes: await flakesNow(r.newest.head_sha), flakeDoc: cfg.knownFlakes }));
             const seen = reasons.at(-1) && !x.touched && !x.cleared ? seenBefore(x.failure, earlierOf.get(x)) : null;
@@ -2050,7 +2110,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             culpritNow = { ...culpritNow, failures: culpritNow.failures.filter((x) => !x.ciOnly) };
           }
           if (d.action === "revert") d = reproducedNow(culpritNow) ?? d;
-          if (d.action === "revert") d = (await byCause(culpritNow, r.newest)) ?? d;
+          if (d.action === "revert") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
+          if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
         }
         log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "revert" ? (d.reason === "reproduced" ? "revert" : `revert: ${d.reason}`) : `${d.action === "wait" ? "revert pending" : d.action === "issue" ? "an issue, not a revert" : "not reverting"}: ${d.reason}`}`);
         if (d.action === "flake") {
@@ -2095,9 +2156,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
 }
 
 // GitHub's quota running out says nothing about main: a tick that hits it waits for the next one, with a warning, and never fails.
-export const isRateLimit = (e) => /rate limit exceeded|secondary rate limit/i.test(e?.message ?? "");
+const RATE_LIMIT = /rate limit exceeded|secondary rate limit/i;
+export const isRateLimit = (e) => RATE_LIMIT.test(e?.message ?? "");
+// A catch that stands in `fallback` for a failed read, but not for one the quota refused: that ends the tick (main).
+const unlessLimited = (fallback) => (e) => {
+  if (isRateLimit(e)) throw e;
+  return fallback;
+};
+const ghOutput = (k, v) => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
 
-export async function main(argv = process.argv.slice(2), now = Date.now(), base = api, { source = gitSource } = {}) {
+export async function main(argv = process.argv.slice(2), now = Date.now(), base = api, { source = gitSource, output = ghOutput } = {}) {
   const a = counted(base);
   const opt = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
   const apply = argv.includes("--apply");
@@ -2124,6 +2192,11 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       console.log(`${repo}: could not check: ${err.message}`);
       if (isRateLimit(err)) {
         console.log(`::warning::GitHub's API rate limit is exhausted; the remaining repositories wait for the next tick.`);
+        // The caller's workflow runs this again after the reset (rerun_at, epoch seconds), not at the next hourly tick.
+        if (err.reset) {
+          console.log(`auto-revert: the quota comes back at ${new Date(err.reset).toISOString()}; run again then`);
+          output("rerun_at", String(Math.ceil(err.reset / 1000)));
+        }
         break;
       }
       process.exitCode = 1;
