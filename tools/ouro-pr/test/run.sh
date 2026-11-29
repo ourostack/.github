@@ -122,6 +122,8 @@ stub "$(claim7 session-b)"
 expect 0 "release by the holder comments the release marker" ouro "$work/c1/clone" session-b release 7
 check "the release marker is posted" logged "<!-- ouro-claim-release: session-b -->"
 check "the release does not unassign" lacks "issue edit"
+expect 0 "unclaim is release: it needs no commits ahead and posts the release marker" ouro "$work/c1/clone" session-b unclaim 7
+check "unclaim posts the release marker" logged "<!-- ouro-claim-release: session-b -->"
 stub "$(claim7 session-a)"
 expect 0 "release by another session does nothing" ouro "$work/c1/clone" session-b release 7
 check "no comment is posted" lacks "issue comment"
