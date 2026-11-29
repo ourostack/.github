@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, codeNames, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, codeNames, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -1466,4 +1466,104 @@ test("earlier: the same test is the same file and case, or the same file where a
   const x = { failure: f };
   assert.match(knownBefore(x, { pr: 21, earlier: red({ key: "test/rows.test.ts :: test/rows.test.ts", test: "test/rows.test.ts", file: "test/rows.test.ts" }) }), /failed the same way on main before #21/);
   assert.equal(knownBefore(x, { pr: 21, earlier: red({ key: "test/rows.test.ts :: another case", test: "another case", file: "test/rows.test.ts" }) }), null, "another case in the same file is another test");
+});
+
+// A consuming app, 2026-11-29: three window tests failed on two main runs in a row. The merge that broke them, two imports
+// from them, was picked from the range's five pull requests, so revertOnlyNamed opened an issue and eight ticks reverted
+// nothing while main stayed red. A pick from several is settled by its cause check: one run of the
+// failing workflow at its parent and one at it, since the failure already reproduced.
+// Here: ci red at n (#11 picked from #11, #12 and #13, two references away), and again at the verify run there.
+const PICK_CFG = { workflows: ["ci"], minRedMinutes: 0, rerun: false, revertOnlyNamed: true };
+function pickCase(cause = []) {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n"), updated_at: at(20) });
+  const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
+  const fail = TAP("x works", "test/x.test.ts");
+  const logs = { [red.id]: fail, [verify.id]: fail };
+  const causeRuns = cause.map(([c, failed]) => {
+    const r = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-11-1-ci`, head_sha: sha(c), conclusion: failed ? "failure" : "success" });
+    if (failed) logs[r.id] = fail;
+    return r;
+  });
+  return fakeGitHub([red, g], logs, { dispatched: [verify, ...causeRuns] });
+}
+const pickTick = async (gh) => {
+  const lines = [];
+  await check("o/r", PICK_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  return lines;
+};
+
+test("picked: a reproduced culprit picked from several runs once at its parent and once at it, not an issue", async () => {
+  const gh = pickCase();
+  const lines = await pickTick(gh);
+  assert.ok(lines.some((l) => /culprit #11 "Breaks y \(#11\)": revert pending: #11 was picked from 3 pull requests in the range \(changed src\/y\.ts, 2 references from the failure\); a cause check runs it at #11's parent \(g{9}\) and at #11 \(b{9}\)$/.test(l)), lines.join("\n"));
+  assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), [`auto-revert/verify-${"g".repeat(12)}-cause-11-1-ci`, `auto-revert/verify-${"b".repeat(12)}-cause-11-1-ci`]);
+  assert.ok(!writes(gh).some((c) => c[0] === "gql" || c[1] === "/repos/o/r/issues"), "neither a revert nor an issue yet");
+});
+
+test("picked: passing at its parent and failing at it reverts the pick; failing at its parent too, or passing at both, opens the issue", async () => {
+  const caused = pickCase([["g", false], ["b", true]]);
+  let lines = await pickTick(caused);
+  assert.ok(lines.some((l) => /culprit #11 .*: revert: #11 was picked from 3 .*failed in 0 of 1 run at #11's parent \(g{9}\) and in 1 of 1 run at #11 \(b{9}\).*, so #11 caused it/.test(l)), lines.join("\n"));
+  assert.ok(writes(caused).some((c) => c[0] === "gql"), "reverted");
+  for (const cause of [[["g", true], ["b", true]], [["g", false], ["b", false]]]) {
+    const gh = pickCase(cause);
+    lines = await pickTick(gh);
+    assert.ok(lines.some((l) => /culprit #11 .*: an issue, not a revert: #11 was picked from 3 pull requests in the range .*at #11's parent/.test(l)), lines.join("\n"));
+    assert.ok(!writes(gh).some((c) => c[0] === "gql") && writes(gh).some((c) => c[1] === "/repos/o/r/issues"), "an issue, no revert");
+  }
+});
+
+// The message GitHub's primary rate limit refused a consuming app's write token with, 08:04 to 08:13Z on 2026-11-29.
+const LIMITED = "gh: API rate limit exceeded for user ID 1. If you reach out to GitHub Support for help, please include the request ID 0000:0000:0000000:0000000:00000000 and timestamp 2026-11-29 08:04:20 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service). (HTTP 403)";
+
+test("rate limit: gh's refusal still reads as one once cut to its last 200 characters", () => {
+  assert.ok(isRateLimit(new Error(`POST /repos/o/r/git/refs: ${ghError(`* Request at x\n${LIMITED}\n`)}`)));
+});
+
+test("rate limit: a refused call waits for the reset and is tried once more when the reset comes before the deadline; otherwise it keeps the reset", async () => {
+  const refused = () => new Error(`GET /repos/o/r/actions/runs: ${LIMITED}`);
+  const slept = [];
+  const opts = { reset: async () => NOW + 4 * 60000, now: () => NOW, sleep: async (ms) => slept.push(ms) };
+  assert.equal(await untilReset(refused(), { ...opts, deadline: NOW + 10 * 60000 }), true);
+  assert.deepEqual(slept, [4 * 60000 + 1000]);
+  const late = refused();
+  assert.equal(await untilReset(late, { ...opts, deadline: NOW + 2 * 60000 }), false);
+  assert.equal(late.reset, NOW + 4 * 60000);
+  assert.equal(await untilReset(new Error("GET x: gh: Not Found (HTTP 404)"), { ...opts, deadline: NOW + 10 * 60000 }), false);
+  assert.equal(slept.length, 1);
+});
+
+test("rate limit: a refused log or annotations read ends the tick and asks for a run after the reset, not a red judged infrastructure or a log kept as empty", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n") });
+  for (const what of ["lines", "annotations"]) {
+    const gh = fakeGitHub([red, g], { [red.id]: TAP("x works", "test/x.test.ts") });
+    const err = Object.assign(new Error(`GET /repos/o/r/actions/jobs/${red.id * 10}/logs: ${LIMITED}`), { reset: NOW + 33 * 60000 });
+    if (what === "lines") gh.lines = () => (async function* () { throw err; })();
+    else {
+      gh.lines = () => (async function* () {})();
+      const get = gh.get;
+      gh.get = async (p) => (p.includes("/annotations") ? Promise.reject(err) : get(p));
+    }
+    const cache = {};
+    await assert.rejects(runFailures("o/r", red, { a: gh, files: FILES, cache }), /rate limit/);
+    assert.equal(what === "lines" ? cache.jobs : cache.notes, undefined, `${what}: nothing kept`);
+    const lines = [];
+    const out = [];
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    const prev = process.exitCode;
+    CONFIG.repos["o/r"] = { workflows: ["ci"], minRedMinutes: 0, rerun: false };
+    try {
+      await main(["--self", "o/r"], NOW, gh, { source: async () => src(), output: (k, v) => out.push([k, v]) });
+      assert.equal(process.exitCode ?? 0, 0);
+    } finally {
+      console.log = orig;
+      process.exitCode = prev;
+      delete CONFIG.repos["o/r"];
+    }
+    assert.ok(!lines.some((l) => /infrastructure only|no culprit/.test(l)), lines.join("\n"));
+    assert.deepEqual(out, [["rerun_at", String((NOW + 33 * 60000) / 1000)]], `${what}: ${lines.join("\n")}`);
+  }
 });
