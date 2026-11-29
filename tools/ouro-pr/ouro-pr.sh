@@ -15,7 +15,7 @@
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
-#   gh ouro-pr release <issue> [--as name]                # says you have stopped; the assignee stays
+#   gh ouro-pr release <issue> [--as name]                # (also: unclaim) says you have stopped; the assignee stays
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
 # comments never count. Opening a PR for an open issue with a live claim by another
@@ -268,8 +268,9 @@ if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
 fi
-if [ "${1:-}" = claim ] || [ "${1:-}" = release ]; then
+if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; then
   claim_cmd=$1
+  [ "$claim_cmd" != unclaim ] || claim_cmd=release
   [ $# -ge 2 ] || { echo "ouro-pr: $claim_cmd needs an issue number" >&2; exit 2; }
   claim_issue=${2#\#}; shift 2
   case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue number, such as 12" >&2; exit 2 ;; esac
@@ -287,7 +288,7 @@ while [ $# -gt 0 ]; do
     --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release <issue> [--as name] | merge <pr-or-url>"; exit 0 ;;
+      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name] | merge <pr-or-url>"; exit 0 ;;
     *) extra+=("$1"); shift ;;
   esac
 done
