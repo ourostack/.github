@@ -39,7 +39,8 @@
 //      the most code names the failing assertion uses, else the newest. With
 //      nothing reachable from a job's failing step, its setup is followed the same way. With
 //      nothing reachable, the range's only PR is the suspect: not blamed when it changed only CI-only paths (ciOnlyCleared),
-//      else decided by a cause check (6); with several, the failure is reported unattributed.
+//      else decided by a cause check (6); with several, the failure is reported unattributed, and once it reproduces, a
+//      `bisectRuns` workflow runs once at commits inside the range (scan), so a later tick narrows it to one PR.
 //      When the failure is a test file's own, only a PR that changes that file's import graph (the file, what it imports, reads
 //      or scans) is blamed; one that changed only a file the failure text names is cleared, with a line saying so.
 //   4. Confirmation (flake guard): the first time a red push run (attempt 1) has a failure not yet confirmed, its failed jobs are
@@ -133,6 +134,13 @@ export function fixPrOpen(openPrs, pr, sha) {
   const short = (sha ?? "").slice(0, 7);
   const refs = new RegExp(`(^|[^0-9])#${n}([^0-9]|$)${short ? `|${short}` : ""}`);
   return openPrs.find((o) => o.head?.ref?.startsWith(`revert-${n}-`) || (/^revert\b|\b(fix|fixes|repair)\b/i.test(o.title ?? "") && refs.test(`${o.title}\n${o.body ?? ""}`)));
+}
+
+// An open fixes-main pull request whose title or body names one of `failures`' test files or jobs: a fix in flight, which a
+// revert or a scan would race (a consuming app's lane was fixing a Windows journey when auto-revert first could see it).
+export function fixForFailure(openPrs, failures) {
+  const names = failures.flatMap((f) => [f.file, f.job]).filter(Boolean);
+  return (openPrs ?? []).find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && names.some((n) => `${o.title}\n${o.body ?? ""}`.includes(n)));
 }
 
 // A commit on main after the red run that names #N (a fix forward or a revert of it): the culprit is already handled.
@@ -1011,6 +1019,37 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
   }
 }
 
+// --- Scan: where a failure nothing in its range reaches began --------------------------------------------------------
+// A reproduced failure that names nothing a merge in its range changed, among several pull requests, in a `bisectRuns`
+// workflow: that workflow runs once at commits inside the range, SCAN of them at most and spread evenly, on
+// `auto-revert/bisect-<sha>`. Read in commit order on later ticks, those runs narrow the range to the merge that broke it,
+// and its cause check judges that merge. A consuming app, 2026-11-29: a Windows journey broke in a range of six merges
+// whose push runs a shared concurrency group had cancelled; auto-revert said "no culprit" on every tick, and the break
+// showed only when two release candidates failed ci 90 minutes later.
+export const SCAN = 6;
+// The commits to run at, oldest first, from a range's commits inside it (newest first).
+export function scanAt(commits, n = SCAN) {
+  const old = [...commits].reverse();
+  if (old.length <= n) return old;
+  return [...new Set(Array.from({ length: n }, (_, i) => old[Math.floor(((i + 1) * old.length) / (n + 1))]))];
+}
+export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log }) {
+  const file = String(red.path ?? "").split("@")[0].split("/").pop();
+  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}, to find where it began`);
+  if (!apply) return;
+  for (const c of commits) {
+    const ref = `${BISECT}${c.sha.slice(0, 12)}`;
+    try {
+      await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha: c.sha }).catch((e) => {
+        if (!/Reference already exists|422/.test(e.message)) throw e;
+      });
+      await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref });
+    } catch (e) {
+      log(`  could not dispatch ${file} at ${short(c.sha)} (${e.message.slice(0, 120)}); the next tick tries again`);
+    }
+  }
+}
+
 // --- Cause check: the failing test at the culprit's parent and at the culprit, the same number of times ------------------
 // A failure that a later main run passed, or that passed when its workflow ran again at the red commit, may be a race main
 // already had rather than the culprit's (2026-11-28: a racy window test failed twice at a commit whose only pull request
@@ -1249,7 +1288,7 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   const also = (x) => (x.blame?.setup ? x.failure.setup ?? [] : x.blame?.message ? (x.blame.ties ?? [x.blame]).map((t) => t.file) : []);
   const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater }));
   if (settled.length && settled.every(Boolean)) return { action: "skip", reason: settled.join("; ") };
-  const open = fixPrOpen(openPrs, { number: c.pr }, c.sha);
+  const open = fixPrOpen(openPrs, { number: c.pr }, c.sha) ?? fixForFailure(openPrs, (c.failures ?? []).map((x) => x.failure).filter(Boolean));
   if (open) return { action: "skip", reason: `a fix or revert PR is already open (#${open.number})` };
   if (!c.confirmed && c.flake) return { action: "flake", reason: FLAKE_REASON };
   if (!c.confirmed) return { action: "wait", reason: "not yet reproduced: the verify run at the same commit decides" };
@@ -1984,6 +2023,26 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     return { why: d.reason, closed: true };
   }
 
+  // Scan (dispatchScan) each range a reproduced failure nothing in it reaches began in, but for commits its workflow already
+  // ran at there, and not while an open fixes-main pull request names the failure.
+  async function scan(r) {
+    if (asOf || !bisects(r.newest)) return;
+    const done = new Set();
+    for (const x of r.results) {
+      if (x.blame || !x.confirmed || !x.base || (x.prs ?? 0) < 2 || done.has(`${x.base.head_sha}|${x.first.head_sha}`)) continue;
+      done.add(`${x.base.head_sha}|${x.first.head_sha}`);
+      const fix = fixForFailure(openPrs, [x.failure]);
+      if (fix) {
+        log(`  not scanning: a fix is open (#${fix.number})`);
+        continue;
+      }
+      const ran = new Set(runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest)).map((y) => y.head_sha));
+      const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
+      const at = scanAt(inside).filter((c) => !ran.has(c.sha));
+      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log });
+    }
+  }
+
   // A culprit with a failure a later main run passed (laterPass), one that passed when its workflow ran again at the red
   // commit, or one it is blamed for only as the range's one pull request (nothing it changed reaches it: reproducing at the
   // culprit says nothing of its cause), is decided by a cause check: { action: "revert" | "wait" | "race" | "inconclusive",
@@ -2068,6 +2127,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (pending && r.check.state === "none") await dispatchVerify(repo, r.newest, { apply, a, log, runs });
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
+      await scan(r);
       const cs = culprits(r.results);
       if (!cs.length) {
         log(`  no culprit to revert; red-main wakes the owner`);
