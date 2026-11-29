@@ -1567,3 +1567,79 @@ test("rate limit: a refused log or annotations read ends the tick and asks for a
     assert.deepEqual(out, [["rerun_at", String((NOW + 33 * 60000) / 1000)]], `${what}: ${lines.join("\n")}`);
   }
 });
+
+// A consuming app, 2026-11-29: a Windows journey broke in a range of six merges whose push runs a shared concurrency group
+// had cancelled. Nothing a merge changed is in the failing test's reach, so auto-revert said "no culprit" on every tick, and
+// the break showed only when two release candidates failed ci 90 minutes later. Main here, oldest first: g (green ci), then
+// #1 (CI), #2 (docs), #3 (the break), #4 (engine), #5 (shell) and #6 (newest, red twice: its run and its verify run).
+const SCAN_MAIN = [
+  { c: "b", pr: 1, files: [".github/workflows/record.yml"] },
+  { c: "d", pr: 2, files: ["docs/mail.md"] },
+  { c: "k", pr: 3, files: ["src/app/meeting.tsx"] },
+  { c: "e", pr: 4, files: ["engine/main.rs"] },
+  { c: "s", pr: 5, files: ["src/app/shell.tsx"] },
+  { c: "n", pr: 6, files: ["src/app/sidecar.tsx"] },
+].map(({ c, pr, files }, i, all) => ({ sha: sha(c), parent: sha(i ? all[i - 1].c : "g"), subject: `Merge ${pr} (#${pr})`, pr, files }));
+const scanSrc = () => src({
+  files: async () => new Set(["test/chats.test.ts", "scripts/chats.ts", ...SCAN_MAIN.flatMap((c) => c.files)]),
+  read: async (_, p) => ({ "test/chats.test.ts": `import { chats } from "../scripts/chats.ts";\n`, "scripts/chats.ts": "export const chats = 1;\n" })[p] ?? null,
+  commits: async (base, head) => {
+    const order = [sha("g"), ...SCAN_MAIN.map((c) => c.sha)];
+    return SCAN_MAIN.slice(order.indexOf(base), order.indexOf(head)).reverse();
+  },
+  order: async () => new Map([sha("g"), ...SCAN_MAIN.map((c) => c.sha)].map((s, i) => [s, i])),
+});
+const SCAN_CFG = { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0, rerun: false, revertOnlyNamed: true };
+// bisect: [commit, failed] for each ci run already dispatched on auto-revert/bisect-<sha> inside the range.
+function scanCase({ bisect = [], open = [] } = {}) {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n"), updated_at: at(20) });
+  const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
+  const fail = TAP("chats open in the real window", "test/chats.test.ts");
+  const logs = { [red.id]: fail, [verify.id]: fail };
+  const runs = bisect.map(([c, failed]) => {
+    const r = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${c.repeat(12)}`, head_sha: sha(c), conclusion: failed ? "failure" : "success", created_at: at(15), updated_at: at(5) });
+    if (failed) logs[r.id] = fail;
+    return r;
+  });
+  return fakeGitHub([red, g], logs, { dispatched: [verify, ...runs], open });
+}
+const scanTick = async (gh) => {
+  const lines = [];
+  await check("o/r", SCAN_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
+  return lines;
+};
+
+test("scan: a reproduced failure nothing in its range of several reaches runs its workflow once at each commit inside the range", async () => {
+  const gh = scanCase();
+  const lines = await scanTick(gh);
+  assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9} .*unattributed: no pull request in the range touches what it reaches/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /dispatch ci\.yml once at each of 5 commits from #1 to #5, to find where it began/.test(l)), lines.join("\n"));
+  assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["b", "d", "k", "e", "s"].map((c) => `auto-revert/bisect-${c.repeat(12)}`));
+  assert.ok(!writes(gh).some((c) => c[0] === "gql" || c[1] === "/repos/o/r/issues"), "neither a revert nor an issue");
+  // Once they ran, the range is the one merge that broke it, and its cause check judges that; none is dispatched again.
+  const again = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]] });
+  const said = await scanTick(again);
+  assert.ok(said.some((l) => /culprit #3 .*revert pending: .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\)/.test(l)), said.join("\n"));
+  assert.ok(!writes(again).some((c) => /bisect-/.test(JSON.stringify(c))), "nothing dispatched again");
+});
+
+test("scan: an open fixes-main pull request that names the failing test or job holds the scan, so a fix in flight isn't raced", async () => {
+  for (const fix of [{ title: "Fix the chats journey", body: "test/chats.test.ts fails on main since #6" }, { title: "Chats open again in the real window", body: "Repairs `npm test (ubuntu-latest)` on main." }]) {
+    const gh = scanCase({ open: [{ number: 71, ...fix, head: { ref: "lane/chats" }, labels: [{ name: "fixes-main" }] }] });
+    const lines = await scanTick(gh);
+    assert.ok(lines.some((l) => /not scanning: a fix is open \(#71\)/.test(l)), lines.join("\n"));
+    assert.ok(!writes(gh).some((c) => /bisect-/.test(JSON.stringify(c))), "no scan");
+  }
+  // A culprit blamed for that failure isn't reverted over the fix either.
+  const c = { pr: 3, sha: sha("k"), confirmed: true, failures: [{ prs: 1, failure: { file: "test/chats.test.ts", job: "npm test (ubuntu-latest)" } }] };
+  const fixing = [{ number: 71, title: "Chats open again", body: "test/chats.test.ts", labels: [{ name: "fixes-main" }] }];
+  assert.equal(decide(c, { minutes: 0, minRedMinutes: 0, openPrs: fixing }).reason, "a fix or revert PR is already open (#71)");
+  assert.equal(decide(c, { minutes: 0, minRedMinutes: 0, openPrs: [{ ...fixing[0], labels: [] }] }).action, "revert");
+  // Not labelled fixes-main, or naming another test: the scan goes ahead.
+  for (const other of [{ title: "Fix the chats journey", body: "test/chats.test.ts", labels: [] }, { title: "Fix mail", body: "test/mail.test.ts", labels: [{ name: "fixes-main" }] }]) {
+    const gh = scanCase({ open: [{ number: 72, ...other, head: { ref: "lane/x" } }] });
+    await scanTick(gh);
+    assert.ok(writes(gh).some((c) => /bisect-/.test(JSON.stringify(c))), JSON.stringify(other));
+  }
+});
