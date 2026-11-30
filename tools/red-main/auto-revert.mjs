@@ -1033,15 +1033,19 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const going = mine.find((r) => r.status !== "completed");
   const keys = new Set();
   const ran = new Set();
+  // Verify runs of the whole workflow: ones that ran a job a run given some jobs never runs.
+  let full = 0;
   for (const vr of mine.filter((r) => r.status === "completed")) {
     const jobs = await allJobs((p) => a.get(p), cache, repo, vr);
-    for (const j of jobs) if (j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)) ran.add(sameJob(vi, jobKey(j.name)));
+    const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
+    for (const j of did) ran.add(sameJob(vi, j));
+    if (did.some((j) => vi.unrun?.test(j))) full++;
     if (vr.conclusion === "success") continue;
     const r = await runFailures(repo, { ...vr, jobs }, { a, files, cache, read: src ? (p) => src.read(vr.head_sha, p) : null });
     for (const f of r.failures ?? []) keys.add(sameKey(vi, f));
   }
   const covers = (f) => (f.jobs ?? [f.job]).some((j) => (vi.full || !vi.unrun?.test(j)) && ran.has(sameJob(vi, j)));
-  return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length };
+  return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length, full };
 }
 
 // Dispatches the red run's workflow on a throwaway branch at its commit: its own concurrency group, so nothing on main waits
@@ -2184,7 +2188,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const unverified = r.results.filter((x) => !x.confirmed && !x.flake && !x.outside);
       // A proof-job-only red (vi.full) gets the whole workflow, with no input.
       const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
-      const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && (r.check.count ?? 1) < VERIFY_RUNS;
+      // A proof-job-only red gets one full run past the cap: its key names its tree, so two red runs in a row never confirm it.
+      const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full);
+      const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
       if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs });
       if (again) keep.add(verifyBranch(r.newest.head_sha));
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
