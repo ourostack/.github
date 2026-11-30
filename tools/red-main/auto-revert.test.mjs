@@ -845,6 +845,17 @@ test("check: with verifyInput, a job a verify run never runs (the proof job) is 
     const lines = await tick(gh);
     assert.ok(!lines.some((l) => /\(flake\)|declined revert/.test(l)), lines.join("\n"));
     assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `a full verify run now\n${lines.join("\n")}`);
+    // Even past VERIFY_RUNS of some jobs: its tree-named key never repeats, so nothing else would ever judge it. Once a full
+    // run has been made, the cap holds.
+    const three = Array.from({ length: 3 }, (_, i) => run({ ...some, created_at: at(5 - i) }));
+    const capped = fakeGitHub([n, g], {}, { dispatched: three, jobsOf: { [n.id]: [proofOf(n)], ...Object.fromEntries(three.map((x) => [x.id, [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")]])) } });
+    const capLines = await tick(capped);
+    assert.deepEqual(dispatches(capped), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `one full run past the cap\n${capLines.join("\n")}`);
+    const full = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const partOf = (x) => [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")];
+    const withFull = fakeGitHub([n, g], {}, { dispatched: [full, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "failure", "Run python3 -I scripts/ci-retry.py proof")] } });
+    await tick(withFull);
+    assert.deepEqual(dispatches(withFull), [], "a full run was made: the cap holds");
   }
 });
 
