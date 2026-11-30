@@ -856,6 +856,11 @@ test("check: with verifyInput, a job a verify run never runs (the proof job) is 
     const withFull = fakeGitHub([n, g], {}, { dispatched: [full, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "failure", "Run python3 -I scripts/ci-retry.py proof")] } });
     await tick(withFull);
     assert.deepEqual(dispatches(withFull), [], "a full run was made: the cap holds");
+    // One past the cap at most: a full run that never got to the proof job (its changes job failed) gets no other.
+    const broken = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const noProof = fakeGitHub([n, g], {}, { dispatched: [broken, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [broken.id]: [job(broken.id * 10, "What this change touches", "failure", "Run python3 -I scripts/ci-changes.py"), skipped(broken.id * 10 + 2, "Full suite passed on tree abc")] } });
+    await tick(noProof);
+    assert.deepEqual(dispatches(noProof), [], "VERIFY_RUNS + 1 at one commit at most");
   }
 });
 
