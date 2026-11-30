@@ -714,6 +714,177 @@ test("check: one red run over the range dispatches its workflow on a verify bran
   assert.ok(lines.some((l) => /culprit #11 .*revert pending: not yet reproduced/.test(l)), lines.join("\n"));
 });
 
+test("check: a workflow with verifyInput verifies only its failed jobs; a failure counts as verified only where a verify run ran its job", async () => {
+  // gatefold, 2026-11-30: one shard failed and red-main's verify run re-ran the whole App suite (59 macOS jobs, 934 job-min)
+  // at the same commit while main's own retry of that shard waited 30 min for a Mac.
+  const VI = { input: "jobs", unrun: "^Full suite passed on tree ", same: "\\(([a-z0-9-]+)\\) / Tests$" };
+  const cfg = { minRedMinutes: 0, verifyInput: { app: VI } };
+  const APP = { name: "App", path: ".github/workflows/app.yml", workflow_id: 2 };
+  const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+  const job = (id, name, conclusion = "failure", step = "This shard's tests") => ({ id, name, status: "completed", conclusion, completed_at: at(40), runner_id: 1, steps: [{ name: step, conclusion }] });
+  const n = run({ ...APP, head_sha: sha("n") });
+  const shard = (name = "iPad place shard (ipad-place-late) / Tests") => job(n.id * 10, name);
+  const proof = job(n.id * 10 + 1, "Full suite passed on tree abc", "failure", "Run python3 -I scripts/ci-retry.py proof");
+  const dispatches = (gh) => gh.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])).map((c) => c[2]);
+  const gh = fakeGitHub([n, g], {}, { jobsOf: { [n.id]: [shard(), proof] } });
+  const first = [];
+  await check("o/r", cfg, { a: gh, now: NOW, apply: true, log: (l) => first.push(l), source: async () => src() });
+  assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}`, inputs: { jobs: "iPad place shard (ipad-place-late) / Tests" } }],
+    `only the failed shard; the proof job, which a verify run of some jobs never runs, isn't asked for\n${first.join("\n")}`);
+
+  // Scope: verifyInput is App's alone. Another workflow keeps today's full verify run, with no inputs it doesn't declare.
+  const ciGreen = run({ conclusion: "success", head_sha: sha("g") });
+  const ci = run({ head_sha: sha("n") });
+  const other = fakeGitHub([ci, ciGreen], { [ci.id]: TAP("x works", "test/x.test.ts") });
+  const ciLines = [];
+  await check("o/r", { ...cfg, workflows: ["ci"] }, { a: other, now: NOW, apply: true, log: (l) => ciLines.push(l), source: async () => src() });
+  assert.deepEqual(dispatches(other), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `ci isn't App: the whole workflow, as before\n${ciLines.join("\n")}`);
+
+  // A verify run that passed, created long after main's failures ended. Only a job it ran counts.
+  const verify = run({ ...APP, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
+  const judged = async (failed, ran) => {
+    const a = fakeGitHub([n, g], {}, { dispatched: [verify], jobsOf: { [n.id]: failed, [verify.id]: ran } });
+    return { a, r: await analyse("o/r", verdicts([n, g])[0], { a, src: src(), cfg }) };
+  };
+  const ok = (name) => job(verify.id * 10, name, "success");
+  const skipped = (name) => ({ ...job(verify.id * 10 + 2, name, "skipped"), steps: [] });
+  const none = await judged([shard()], [skipped("iPad place shard (ipad-place-late) / Tests")]);
+  assert.equal(none.r.results[0].flake, false, "the verify run skipped its job: not verified, however late the verify run began");
+  const ran = await judged([shard()], [ok("iPad place shard (ipad-place-late) / Tests")]);
+  assert.equal(ran.r.results[0].flake, true, "it ran the job and passed it: a flake");
+  const retried = await judged([shard("Retry (ipad-place-late) / Tests")], [ok("iPad place shard (ipad-place-late) / Tests")]);
+  assert.equal(retried.r.results[0].flake, true, "main failed the shard's retry; the verify run ran the shard under its first-try name");
+  const failedAgain = run({ ...verify, conclusion: "failure" });
+  const again = fakeGitHub([n, g], {}, { dispatched: [failedAgain], jobsOf: { [n.id]: [shard("Retry (ipad-place-late) / Tests")], [failedAgain.id]: [job(failedAgain.id * 10, "iPad place shard (ipad-place-late) / Tests")] } });
+  const reproduced = await analyse("o/r", verdicts([n, g])[0], { a: again, src: src(), cfg });
+  assert.equal(reproduced.results[0].confirmed, true, "it failed again there under the first-try name: reproduced");
+  const withProof = await judged([shard(), proof], [ok("iPad place shard (ipad-place-late) / Tests"), skipped("Full suite passed on tree abc")]);
+  assert.deepEqual(withProof.r.results.map((x) => [x.flake, x.passedVerify, Boolean(x.outside)]), [[true, true, false], [false, false, true]], "the proof job, which a verify run of some jobs never runs, is out of judgement");
+
+  // Nothing ran it: the next tick verifies it again, VERIFY_RUNS at most at one commit.
+  const lines = [];
+  const next = fakeGitHub([n, g], {}, { dispatched: [verify], jobsOf: { [n.id]: [shard(), proof], [verify.id]: [skipped("iPad place shard (ipad-place-late) / Tests")] } });
+  await check("o/r", cfg, { a: next, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.deepEqual(dispatches(next), [{ ref: `auto-revert/verify-${"n".repeat(12)}`, inputs: { jobs: "iPad place shard (ipad-place-late) / Tests" } }], lines.join("\n"));
+  const many = Array.from({ length: 3 }, (_, i) => run({ ...verify, created_at: at(5 - i) }));
+  const capped = fakeGitHub([n, g], {}, { dispatched: many, jobsOf: { [n.id]: [shard()], ...Object.fromEntries(many.map((m) => [m.id, []])) } });
+  await check("o/r", cfg, { a: capped, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.deepEqual(dispatches(capped), [], "three verify runs at this commit: no fourth; two red runs in a row confirm");
+});
+
+test("check: with verifyInput, a job a verify run never runs (the proof job) is out of judgement: not verified, not a flake, never dispatched for", async () => {
+  // Re-review of the gatefold opt-in, 2026-11-29: App's proof job fails on every red run. Counted as verified, it was called
+  // a flake that "passed when its workflow ran again", sent the culprit to a cause check of 10 full App runs and held its
+  // revert; and alone pending, it dispatched a verify run with no inputs, the full suite.
+  const VI = { input: "jobs", unrun: "^Full suite passed on tree ", same: "\\(([a-z0-9-]+)\\) / Tests$" };
+  const cfg = { minRedMinutes: 0, verifyInput: { app: VI } };
+  const APP = { name: "App", path: ".github/workflows/app.yml", workflow_id: 2 };
+  const SHARD = "iPad place shard (ipad-place-late) / Tests";
+  const job = (id, name, conclusion = "failure", step = "This shard's tests") => ({ id, name, status: "completed", conclusion, completed_at: at(40), runner_id: 1, steps: [{ name: step, conclusion }] });
+  const proofOf = (r, tree = "abc") => job(r.id * 10 + 1, `Full suite passed on tree ${tree}`, "failure", "Run python3 -I scripts/ci-retry.py proof");
+  const skipped = (id, name) => ({ ...job(id, name, "skipped"), steps: [] });
+  const dispatches = (gh) => gh.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])).map((c) => c[2]);
+  const tick = async (gh) => {
+    const lines = [];
+    await check("o/r", cfg, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return lines;
+  };
+
+  // The shard failed again in the verify run; the proof job was skipped there, as it always is.
+  for (const head of ["n", "m"]) {
+    const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+    const n = run({ ...APP, head_sha: sha(head) });
+    const verify = run({ ...APP, event: "workflow_dispatch", head_branch: `auto-revert/verify-${head.repeat(12)}`, head_sha: sha(head), conclusion: "failure", created_at: at(5) });
+    const jobsOf = { [n.id]: [job(n.id * 10, SHARD), proofOf(n)], [verify.id]: [job(verify.id * 10, SHARD), skipped(verify.id * 10 + 2, "Full suite passed on tree abc")] };
+    const r = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], {}, { dispatched: [verify], jobsOf }), src: src(), cfg });
+    assert.deepEqual(r.results.map((x) => [x.failure.job, x.confirmed, x.flake, x.passedVerify, Boolean(x.outside)]), [
+      [SHARD, true, false, false, false],
+      ["Full suite passed on tree abc", false, false, false, true],
+    ], head);
+    assert.ok(culprits(r.results).every((c) => c.failures.every((x) => !x.outside)), "a culprit is judged by its other failures alone");
+    const gh = fakeGitHub([n, g], {}, { dispatched: [verify], jobsOf });
+    const lines = await tick(gh);
+    assert.ok(!lines.some((l) => /Full suite passed on tree abc` passed when its workflow ran again/.test(l)), `${head}: the proof job never ran again\n${lines.join("\n")}`);
+    assert.ok(!lines.some((l) => /Full suite passed on tree abc.*\(flake\)/.test(l)), `${head}: not a flake\n${lines.join("\n")}`);
+  }
+
+  // Two red runs in a row on the shard confirm it; the proof job's name carries its tree, so it is new at each commit. Nothing
+  // is left to verify: no verify run, least of all the full suite.
+  {
+    const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+    const m = run({ ...APP, head_sha: sha("m") });
+    const n = run({ ...APP, head_sha: sha("n") });
+    const gh = fakeGitHub([n, m, g], {}, { jobsOf: { [n.id]: [job(n.id * 10, SHARD), proofOf(n, "t2")], [m.id]: [job(m.id * 10, SHARD), proofOf(m, "t1")] } });
+    const lines = await tick(gh);
+    assert.ok(!dispatches(gh).some((d) => d.ref === `auto-revert/verify-${"n".repeat(12)}`), `no verify run for the proof job alone\n${lines.join("\n")}`);
+  }
+
+  // A red run whose only failure is the proof job is judged as before: a full verify run, and its verdict.
+  {
+    const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+    const n = run({ ...APP, head_sha: sha("n") });
+    const gh = fakeGitHub([n, g], {}, { jobsOf: { [n.id]: [proofOf(n)] } });
+    const lines = await tick(gh);
+    assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `the full suite, as before\n${lines.join("\n")}`);
+    const full = run({ ...APP, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
+    const a = fakeGitHub([n, g], {}, { dispatched: [full], jobsOf: { [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "success")] } });
+    const r = await analyse("o/r", verdicts([n, g])[0], { a, src: src(), cfg });
+    assert.deepEqual(r.results.map((x) => [x.flake, Boolean(x.outside)]), [[true, false]], "the full verify run passed it: a flake, as before");
+  }
+
+  // At a commit whose verify run ran only a shard (attempt 1 failed it; the re-run's attempt 2 passed it and left the proof
+  // job red), that run says nothing of the proof job: not a flake, and a full verify run is dispatched.
+  {
+    const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+    const n = run({ ...APP, head_sha: sha("n") });
+    const some = run({ ...APP, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
+    const jobsOf = { [n.id]: [proofOf(n)], [some.id]: [job(some.id * 10, SHARD, "success"), skipped(some.id * 10 + 2, "Full suite passed on tree abc")] };
+    const r = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], {}, { dispatched: [some], jobsOf }), src: src(), cfg });
+    assert.deepEqual(r.results.map((x) => [x.confirmed, x.flake, x.passedVerify]), [[false, false, false]], "the verify run skipped the proof job: not verified");
+    const gh = fakeGitHub([n, g], {}, { dispatched: [some], jobsOf });
+    const lines = await tick(gh);
+    assert.ok(!lines.some((l) => /\(flake\)|declined revert/.test(l)), lines.join("\n"));
+    assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `a full verify run now\n${lines.join("\n")}`);
+    // Even past VERIFY_RUNS of some jobs: its tree-named key never repeats, so nothing else would ever judge it. Once a full
+    // run has been made, the cap holds.
+    const three = Array.from({ length: 3 }, (_, i) => run({ ...some, created_at: at(5 - i) }));
+    const capped = fakeGitHub([n, g], {}, { dispatched: three, jobsOf: { [n.id]: [proofOf(n)], ...Object.fromEntries(three.map((x) => [x.id, [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")]])) } });
+    const capLines = await tick(capped);
+    assert.deepEqual(dispatches(capped), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `one full run past the cap\n${capLines.join("\n")}`);
+    const full = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const partOf = (x) => [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")];
+    const withFull = fakeGitHub([n, g], {}, { dispatched: [full, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "failure", "Run python3 -I scripts/ci-retry.py proof")] } });
+    await tick(withFull);
+    assert.deepEqual(dispatches(withFull), [], "a full run was made: the cap holds");
+    // One past the cap at most: a full run that never got to the proof job (its changes job failed) gets no other.
+    const broken = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const noProof = fakeGitHub([n, g], {}, { dispatched: [broken, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [broken.id]: [job(broken.id * 10, "What this change touches", "failure", "Run python3 -I scripts/ci-changes.py"), skipped(broken.id * 10 + 2, "Full suite passed on tree abc")] } });
+    await tick(noProof);
+    assert.deepEqual(dispatches(noProof), [], "VERIFY_RUNS + 1 at one commit at most");
+  }
+});
+
+test("check: with verifyInput, a verify run still going doesn't hide one that finished: a shard it reproduced is confirmed now", async () => {
+  const VI = { input: "jobs", unrun: "^Full suite passed on tree ", same: "\\(([a-z0-9-]+)\\) / Tests$" };
+  const cfg = { minRedMinutes: 0, verifyInput: { app: VI } };
+  const APP = { name: "App", path: ".github/workflows/app.yml", workflow_id: 2 };
+  const job = (id, name, conclusion = "failure") => ({ id, name, status: "completed", conclusion, completed_at: at(40), runner_id: 1, steps: [{ name: "This shard's tests", conclusion }] });
+  const g = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+  const n = run({ ...APP, head_sha: sha("n") });
+  const branch = `auto-revert/verify-${"n".repeat(12)}`;
+  const done = run({ ...APP, event: "workflow_dispatch", head_branch: branch, head_sha: sha("n"), conclusion: "failure", created_at: at(20) });
+  const going = run({ ...APP, event: "workflow_dispatch", head_branch: branch, head_sha: sha("n"), status: "in_progress", conclusion: null, created_at: at(5) });
+  const A = "iPad place shard (ipad-place-late) / Tests";
+  const B = "Duo shard (duo-scroll) / Tests";
+  const jobsOf = { [n.id]: [job(n.id * 10, A), job(n.id * 10 + 1, B)], [done.id]: [job(done.id * 10, A)], [going.id]: [] };
+  const r = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], {}, { dispatched: [going, done], jobsOf }), src: src(), cfg });
+  assert.deepEqual(r.results.map((x) => [x.failure.job, x.confirmed, x.flake]), [[A, true, false], [B, false, false]], "A failed again in the finished run; B waits on the one going");
+  const gh = fakeGitHub([n, g], {}, { dispatched: [going, done], jobsOf });
+  const lines = [];
+  await check("o/r", cfg, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.deepEqual(gh.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])), [], `one is going: no other\n${lines.join("\n")}`);
+});
+
 test("check: a run still going whose test job already failed is judged for that job now: its verify run is dispatched at once", async () => {
   // ci's test shard failed early while an unrelated job that waits on a Mac pass ran 31 more minutes.
   const g = run({ conclusion: "success", head_sha: sha("g") });

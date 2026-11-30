@@ -48,7 +48,8 @@
 //      goes back to pending in main's shared concurrency group and may be replaced by the next push, losing its verdict (markPartial
 //      keeps the failed jobs of its previous attempt). So the workflow is also dispatched (workflow_dispatch,
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
-//      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. Only
+//      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
+//      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf). Only
 //      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
 //      the repository's flake issue ("flakeIssue" in auto-revert.json: one open issue, by title, a line added per flake). Verify branches are deleted once main has moved past them.
@@ -848,7 +849,7 @@ export function revertOf(subject) {
 
 // Each failure of the newest red run, traced back through the older completed runs to where it began, and attributed.
 // reds: the workflow's red runs, newest first; green: the run before them (or null).
-export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf = null }) {
+export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf = null, cfg = {} }) {
   const files = await src.files(v.reds[0].head_sha);
   const chain = [];
   for (const run of v.reds.slice(0, maxWalk)) {
@@ -863,7 +864,8 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
   const reds = chain.filter((c) => c.failures);
   if (!reds.length) return { infra: chain[0]?.infra ?? "no failure", newest: v.reds[0] };
   const newest = reds[0];
-  const check = await verification(repo, newest.run, { a, files, cache, src, asOf });
+  const vi = verifyScope(cfg, newest.run, heads(reds).map(({ f }) => f));
+  const check = await verification(repo, newest.run, { a, files, cache, src, asOf, cfg, vi });
   // The green run that bounds the range is read too: a job red there (one the workflow lets fail) was already failing
   // before the range, so the range did not start it.
   const failuresAt = async (run) => (await runFailures(repo, run, { a, files, cache, read: (p) => src.read(run.head_sha, p) })).failures ?? null;
@@ -916,10 +918,16 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
       runs += lo + 1;
       base = hi < among.length ? among[hi] : green.run;
     }
-    const again = check.state === "done" && check.keys.has(f.key);
-    const confirmed = runs >= 2 || again;
-    const flake = !confirmed && check.state === "done";
-    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: check.state === "done" && !again, verify: check.run ?? null };
+    // A failure only in jobs a verify run of some jobs never runs (verifyInput's `unrun`) is out of judgement: neither
+    // confirmed, verified nor a flake, and no culprit is judged by it (culprits); the failures beside it decide.
+    const unrun = Boolean(vi) && !vi.full && unrunOnly(vi, f);
+    // A verify run that never ran this failure's job (verifyInput) says nothing of it; one that finished counts while
+    // another at the commit is still going.
+    const again = !unrun && (check.reproduced ? check.reproduced(f) : check.state === "done" && check.keys.has(f.key));
+    const confirmed = !unrun && (runs >= 2 || again);
+    const verified = !unrun && (check.covers ? check.covers(f) : check.state === "done");
+    const flake = !confirmed && verified;
+    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, ...(unrun ? { outside: true } : {}) };
     if (!base) {
       results.push({ ...r, blame: null, why: "where it began is beyond the runs read" });
       continue;
@@ -958,7 +966,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const ciOnly = blame?.distance === Infinity && f.test ? ciOnlyCleared(commits.find((c) => c.pr === blame.pr), f, await jobRuns(read, first.run, f.job, firstFiles)) : null;
     results.push({ ...r, prs: commits.filter((c) => c.pr).length, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? (f.roots.length ? "no pull request in the range touches what it reaches" : "its failure names no file and its step runs none") });
   }
-  return { newest: newest.run, results, check };
+  return { newest: newest.run, results, check, vi };
 }
 
 // A run still going has no verdict on a job it hasn't finished (markPartial's `pending`): it neither fails nor passes a
@@ -979,12 +987,38 @@ export const verifyBranch = (sha) => `${VERIFY}${sha.slice(0, 12)}`;
 
 // The verification of a red main run: its workflow dispatched on `auto-revert/verify-<sha>` at the same commit. Returns
 // { state: "none" | "running" | "done", run, keys: the failure keys it reproduced }.
-export async function verification(repo, run, { a, files, cache = null, src = null, asOf = null }) {
+// A workflow named in its repository's `verifyInput` (`{ "<workflow file stem>": { input, unrun, same } }` in its row in
+// auto-revert.json) has each verify run run only the jobs given to it (dispatchVerify), so one verify run may not cover a
+// failure found later. A failure counts as verified only by a verify run that ran its job: `same`, a regex whose first group
+// names a job, makes jobs of one name count as one (a shard's retry, `Retry (s) / Tests`, and the shard's first try), and
+// `unrun`, a regex, names the jobs such a verify run never runs (a full-suite proof job): a failure only in those is out of
+// judgement, never confirmed, verified or a flake, and judges no culprit; a red run with no other failure gets a full verify
+// run, and only a verify run that ran its job judges it (verifyScope). Every verify run at the commit counts, VERIFY_RUNS at most, and one that finished counts
+// while another is still going.
+export const VERIFY_RUNS = 3;
+export function verifyOf(cfg, run) {
+  const v = cfg?.verifyInput?.[stem(run)];
+  if (!v?.input) return null;
+  return { input: v.input, unrun: v.unrun ? new RegExp(v.unrun) : null, same: v.same ? new RegExp(v.same) : null };
+}
+const unrunOnly = (vi, f) => (f.jobs ?? [f.job]).every((j) => vi.unrun?.test(j));
+// The verifyInput a red run is verified by, or null. When every failure being judged is in jobs such a verify run never
+// runs (a proof-job-only red), `full`: its verify run is the whole workflow, and of the verify runs at the commit only one
+// that ran the failure's job counts (one given some jobs skipped it).
+export function verifyScope(cfg, run, failures) {
+  const vi = verifyOf(cfg, run);
+  if (!vi) return null;
+  return failures.some((f) => !unrunOnly(vi, f)) ? vi : { ...vi, full: true };
+}
+const sameJob = (vi, name) => (vi.same?.exec(name)?.[1] ? `same:${vi.same.exec(name)[1]}` : name);
+const sameKey = (vi, f) => (f.test ? f.key : `job ${sameJob(vi, f.job)} :: ${f.step ?? ""}`);
+export async function verification(repo, run, { a, files, cache = null, src = null, asOf = null, cfg = {}, vi = verifyOf(cfg, run) }) {
   const list = (await a.get(`/repos/${repo}/actions/runs?head_sha=${run.head_sha}&event=workflow_dispatch&per_page=20`)).workflow_runs ?? [];
   const mine = list
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha) && !["cancelled", "skipped", "stale"].includes(r.conclusion))
     .sort((x, y) => ms(y.created_at) - ms(x.created_at));
+  if (vi) return subsetVerification(repo, mine, vi, { a, files, cache, src });
   const vr = mine[0];
   if (!vr) return { state: "none", keys: new Set() };
   if (vr.status !== "completed") return { state: "running", run: vr, keys: new Set() };
@@ -993,11 +1027,34 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   return { state: "done", run: vr, keys: new Set((r.failures ?? []).map((f) => f.key)) };
 }
 
+async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
+  if (!mine.length) return { state: "none", keys: new Set(), count: 0 };
+  // Running while any is going, and what each finished one ran and reproduced counts meanwhile.
+  const going = mine.find((r) => r.status !== "completed");
+  const keys = new Set();
+  const ran = new Set();
+  // Verify runs of the whole workflow: ones that ran a job a run given some jobs never runs.
+  let full = 0;
+  for (const vr of mine.filter((r) => r.status === "completed")) {
+    const jobs = await allJobs((p) => a.get(p), cache, repo, vr);
+    const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
+    for (const j of did) ran.add(sameJob(vi, j));
+    if (did.some((j) => vi.unrun?.test(j))) full++;
+    if (vr.conclusion === "success") continue;
+    const r = await runFailures(repo, { ...vr, jobs }, { a, files, cache, read: src ? (p) => src.read(vr.head_sha, p) : null });
+    for (const f of r.failures ?? []) keys.add(sameKey(vi, f));
+  }
+  const covers = (f) => (f.jobs ?? [f.job]).some((j) => (vi.full || !vi.unrun?.test(j)) && ran.has(sameJob(vi, j)));
+  return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length, full };
+}
+
 // Dispatches the red run's workflow on a throwaway branch at its commit: its own concurrency group, so nothing on main waits
 // on it or replaces it. Never re-runs the main run itself.
 // Not once a newer push of the same workflow exists (newerPush): that run decides, as two red runs in a row confirm and a
 // green one clears it (a consuming app's main run was verified while a newer commit's ran, 2026-11-28).
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
+// With `input` (the repository's `verifyInput`), only `jobs`, the failed jobs' names one per line, are given to the workflow
+// through that input, and the workflow runs those alone.
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [] } = {}) {
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
@@ -1005,13 +1062,14 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
   }
   const branch = verifyBranch(run.head_sha);
   const file = String(run.path ?? "").split("@")[0].split("/").pop();
-  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} (${short(run.head_sha)}) to tell a flake from a break`);
+  const only = input && jobs.length ? { inputs: { [input]: jobs.join("\n") } } : {};
+  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} (${short(run.head_sha)})${only.inputs ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""} to tell a flake from a break`);
   if (!apply) return true;
   try {
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
     });
-    await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: branch });
+    await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: branch, ...only });
     return true;
   } catch (e) {
     log(`  could not dispatch ${file} (${e.message.slice(0, 120)}); two red runs in a row confirm instead`);
@@ -1186,7 +1244,7 @@ export async function evidence(blame, f, { src, testSha }) {
 // Groups the attributed failures by culprit: [{ pr, sha, subject, failures, confirmed }].
 export function culprits(results) {
   const m = new Map();
-  for (const r of results.filter((x) => x.blame)) {
+  for (const r of results.filter((x) => x.blame && !x.outside)) {
     const c = m.get(r.blame.pr) ?? { pr: r.blame.pr, sha: r.blame.sha, parent: r.blame.parent, subject: r.blame.subject, failures: [], confirmed: false, first: r.first };
     c.failures.push(r);
     c.confirmed ||= r.confirmed;
@@ -1911,7 +1969,7 @@ function describe(r) {
   const what = f.test ? `${f.file ?? "?"} "${f.test}"` : `job "${f.job}"${f.step ? ` step "${f.step}"` : ""}`;
   const where = r.base ? `failing since ${short(r.first.head_sha)} (run ${r.first.id}), passing at ${short(r.base.head_sha)}` : `failing since ${short(r.first.head_sha)}`;
   const who = r.blame ? `#${r.blame.pr} (${r.blame.how}${r.prs ? `; ${r.prs} PRs in range` : ""})` : `unattributed: ${r.why}`;
-  return `  ${what}: ${where}, ${r.runs} run${r.runs > 1 ? "s" : ""}${r.confirmed ? "" : r.flake ? ", passed at the same commit (flake)" : ", unconfirmed"} -> ${who}`;
+  return `  ${what}: ${where}, ${r.runs} run${r.runs > 1 ? "s" : ""}${r.outside ? ", not judged: a verify run of the failed jobs never runs it" : r.confirmed ? "" : r.flake ? ", passed at the same commit (flake)" : ", unconfirmed"} -> ${who}`;
 }
 
 // One repo, one tick.
@@ -2109,7 +2167,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   async function judge() {
     for (const v of red) {
       const s = await getSrc();
-      const r = await analyse(repo, v, { a, src: s, cache, asOf });
+      const r = await analyse(repo, v, { a, src: s, cache, asOf, cfg });
       analyses.push(r);
       if (r.infra) {
         log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
@@ -2122,9 +2180,20 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const minutes = Math.round((now - since) / 60000);
       log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
       for (const x of r.results) log(describe(x));
-      const pending = r.results.some((x) => !x.confirmed && !x.flake);
+      const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
       if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
-      if (pending && r.check.state === "none") await dispatchVerify(repo, r.newest, { apply, a, log, runs });
+      // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
+      // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
+      const vi = r.vi;
+      const unverified = r.results.filter((x) => !x.confirmed && !x.flake && !x.outside);
+      // A proof-job-only red (vi.full) gets the whole workflow, with no input.
+      const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
+      // A proof-job-only red gets one full run past the cap: its key names its tree, so two red runs in a row never confirm it.
+      // One at most, so a full run that never reached the proof job (its changes job failed) gets no other.
+      const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full && (r.check.count ?? 1) < VERIFY_RUNS + 1);
+      const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
+      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs });
+      if (again) keep.add(verifyBranch(r.newest.head_sha));
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
       await scan(r);
