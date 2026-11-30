@@ -114,7 +114,7 @@ test("withRetry treats a GraphQL 'Something went wrong' and a secondary rate lim
   }
 });
 
-import { stuckReason, failedChecks, processQueue } from "./rearm-merges.mjs";
+import { stuckReason, failedChecks, processQueue, queueEntries } from "./rearm-merges.mjs";
 
 const failing = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
 const T0 = Date.parse("2026-11-19T15:00:00Z");
@@ -133,6 +133,40 @@ test("failedChecks counts only required checks (gatefold#491: a failed Shots kep
   assert.deepEqual(failedChecks(rollup("FAILURE", run("iPad (place)", "TIMED_OUT", true), run("iPad (place)", "FAILURE", true))), ["iPad (place)"]);
   assert.deepEqual(failedChecks(rollup("FAILURE", { __typename: "StatusContext", context: "ci/status", state: "ERROR", isRequired: true })), ["ci/status"]);
   assert.deepEqual(failedChecks(rollup("PENDING", run("iPad (place)", null, true))), []);
+});
+
+const timed = (name, conclusion, startedAt) => ({ ...run(name, conclusion, true), startedAt });
+
+test("failedChecks judges only the newest run of each required check (ourostack/.github#512)", () => {
+  const cancelled = timed("release note", "CANCELLED", "2026-11-28T01:53:03Z");
+  const passed = timed("release note", "SUCCESS", "2026-11-28T01:53:19Z");
+  assert.deepEqual(failedChecks(rollup("FAILURE", cancelled, passed)), []);
+  assert.deepEqual(failedChecks(rollup("FAILURE", passed, cancelled)), []);
+  const failedLater = timed("release note", "FAILURE", "2026-11-28T02:10:00Z");
+  assert.deepEqual(failedChecks(rollup("FAILURE", cancelled, passed, failedLater)), ["release note"]);
+  const pendingLater = timed("release note", null, "2026-11-28T02:10:00Z");
+  assert.deepEqual(failedChecks(rollup("FAILURE", timed("release note", "FAILURE", "2026-11-28T01:53:19Z"), pendingLater)), []);
+  const status = (state, createdAt) => ({ __typename: "StatusContext", context: "ci/status", state, createdAt, isRequired: true });
+  assert.deepEqual(failedChecks(rollup("FAILURE", status("ERROR", "2026-11-28T01:00:00Z"), status("SUCCESS", "2026-11-28T01:05:00Z"))), []);
+  assert.deepEqual(failedChecks(rollup("FAILURE", status("SUCCESS", "2026-11-28T01:00:00Z"), status("ERROR", "2026-11-28T01:05:00Z"))), ["ci/status"]);
+});
+
+test("queueEntries reads every page of a red head's contexts", () => {
+  const page = (nodes, next) => ({ node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { pageInfo: { hasNextPage: !!next, endCursor: next ?? null }, nodes } } } }] } } });
+  const pr = { id: "P1", number: 7, commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
+  const seen = [];
+  setTransport((q, v) => {
+    if (/organization/.test(q)) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: "o/r", defaultBranchRef: { name: "main" }, mergeQueue: { entries: { nodes: [{ id: "E1", pullRequest: pr }] } } }] } } };
+    seen.push(v.after ?? null);
+    return v.after ? page([timed("ci", "SUCCESS", "2026-11-28T02:00:00Z")]) : page([timed("ci", "CANCELLED", "2026-11-28T01:00:00Z")], "c1");
+  });
+  try {
+    const [e] = queueEntries();
+    assert.deepEqual(seen, [null, "c1"]);
+    assert.deepEqual(failedChecks(e.pullRequest), []);
+  } finally {
+    setTransport(null);
+  }
 });
 
 test("stuckReason keeps an entry whose only failed check is optional", () => {

@@ -234,14 +234,25 @@ const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org)
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 // A red rollup counts every check, optional ones too. For those PRs, ask which failed checks the base requires.
-const REQUIRED_QUERY = `query($id:ID!,$n:Int!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state
-  contexts(first:100){nodes{__typename ... on CheckRun{name conclusion isRequired(pullRequestNumber:$n)}
-    ... on StatusContext{context state isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
+// A head can carry more contexts than one page holds (a run cancelled by concurrency stays beside its replacement),
+// so read every page.
+const REQUIRED_QUERY = `query($id:ID!,$n:Int!,$after:String){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state
+  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt isRequired(pullRequestNumber:$n)}
+    ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
 
 function withRequiredContexts(pr) {
   if (!["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state)) return pr;
-  const commits = gql(REQUIRED_QUERY, { id: pr.id, n: pr.number }).node?.commits;
-  return commits ? { ...pr, commits } : pr;
+  const nodes = [];
+  let after = null;
+  let rollup;
+  for (;;) {
+    rollup = gql(REQUIRED_QUERY, { id: pr.id, n: pr.number, ...(after ? { after } : {}) }).node?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+    if (!rollup?.contexts) return pr;
+    nodes.push(...rollup.contexts.nodes);
+    if (!rollup.contexts.pageInfo?.hasNextPage) break;
+    after = rollup.contexts.pageInfo.endCursor;
+  }
+  return { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { state: rollup.state, contexts: { nodes } } } }] } };
 }
 
 export function queueEntries() {
@@ -267,8 +278,17 @@ export function failedChecks(pr) {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const contexts = rollup?.contexts?.nodes;
   if (!contexts) return ["FAILURE", "ERROR"].includes(rollup?.state) ? ["required checks"] : [];
-  const out = contexts.filter((c) => c.isRequired && FAILED.has(c.conclusion ?? c.state)).map((c) => c.name ?? c.context);
-  return [...new Set(out)];
+  // Only the newest run of each check counts, as it does for the merge: a run cancelled by concurrency stays on the
+  // head beside the replacement that passed, and counting it dequeued green PRs (ourostack/.github#512).
+  const newest = new Map();
+  for (const c of contexts) {
+    if (!c.isRequired) continue;
+    const name = c.name ?? c.context;
+    const at = Date.parse(c.startedAt ?? c.createdAt ?? "") || 0;
+    const seen = newest.get(name);
+    if (!seen || at >= seen.at) newest.set(name, { at, c });
+  }
+  return [...newest].filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state)).map(([name]) => name);
 }
 
 // Why an entry has to leave the queue, or null. Failed checks count after the entry has sat 10 minutes, so a rerun gets its chance.
