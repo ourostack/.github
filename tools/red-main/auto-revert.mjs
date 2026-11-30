@@ -2189,7 +2189,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // A proof-job-only red (vi.full) gets the whole workflow, with no input.
       const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
       // A proof-job-only red gets one full run past the cap: its key names its tree, so two red runs in a row never confirm it.
-      const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full);
+      // One at most, so a full run that never reached the proof job (its changes job failed) gets no other.
+      const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full && (r.check.count ?? 1) < VERIFY_RUNS + 1);
       const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
       if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs });
       if (again) keep.add(verifyBranch(r.newest.head_sha));
