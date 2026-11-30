@@ -920,7 +920,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     }
     // A failure only in jobs a verify run of some jobs never runs (verifyInput's `unrun`) is out of judgement: neither
     // confirmed, verified nor a flake, and no culprit is judged by it (culprits); the failures beside it decide.
-    const unrun = Boolean(vi) && unrunOnly(vi, f);
+    const unrun = Boolean(vi) && !vi.full && unrunOnly(vi, f);
     // A verify run that never ran this failure's job (verifyInput) says nothing of it; one that finished counts while
     // another at the commit is still going.
     const again = !unrun && (check.reproduced ? check.reproduced(f) : check.state === "done" && check.keys.has(f.key));
@@ -992,8 +992,8 @@ export const verifyBranch = (sha) => `${VERIFY}${sha.slice(0, 12)}`;
 // failure found later. A failure counts as verified only by a verify run that ran its job: `same`, a regex whose first group
 // names a job, makes jobs of one name count as one (a shard's retry, `Retry (s) / Tests`, and the shard's first try), and
 // `unrun`, a regex, names the jobs such a verify run never runs (a full-suite proof job): a failure only in those is out of
-// judgement, never confirmed, verified or a flake, and judges no culprit; a red run with no other failure is verified in
-// full, as before (verifyScope). Every verify run at the commit counts, VERIFY_RUNS at most, and one that finished counts
+// judgement, never confirmed, verified or a flake, and judges no culprit; a red run with no other failure gets a full verify
+// run, and only a verify run that ran its job judges it (verifyScope). Every verify run at the commit counts, VERIFY_RUNS at most, and one that finished counts
 // while another is still going.
 export const VERIFY_RUNS = 3;
 export function verifyOf(cfg, run) {
@@ -1002,11 +1002,13 @@ export function verifyOf(cfg, run) {
   return { input: v.input, unrun: v.unrun ? new RegExp(v.unrun) : null, same: v.same ? new RegExp(v.same) : null };
 }
 const unrunOnly = (vi, f) => (f.jobs ?? [f.job]).every((j) => vi.unrun?.test(j));
-// The verifyInput a red run is verified by, or null: none when every failure being judged is in jobs such a verify run never
-// runs (a proof-job-only red), which a full verify run judges as before.
+// The verifyInput a red run is verified by, or null. When every failure being judged is in jobs such a verify run never
+// runs (a proof-job-only red), `full`: its verify run is the whole workflow, and of the verify runs at the commit only one
+// that ran the failure's job counts (one given some jobs skipped it).
 export function verifyScope(cfg, run, failures) {
   const vi = verifyOf(cfg, run);
-  return vi && failures.some((f) => !unrunOnly(vi, f)) ? vi : null;
+  if (!vi) return null;
+  return failures.some((f) => !unrunOnly(vi, f)) ? vi : { ...vi, full: true };
 }
 const sameJob = (vi, name) => (vi.same?.exec(name)?.[1] ? `same:${vi.same.exec(name)[1]}` : name);
 const sameKey = (vi, f) => (f.test ? f.key : `job ${sameJob(vi, f.job)} :: ${f.step ?? ""}`);
@@ -1038,7 +1040,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
     const r = await runFailures(repo, { ...vr, jobs }, { a, files, cache, read: src ? (p) => src.read(vr.head_sha, p) : null });
     for (const f of r.failures ?? []) keys.add(sameKey(vi, f));
   }
-  const covers = (f) => (f.jobs ?? [f.job]).some((j) => !vi.unrun?.test(j) && ran.has(sameJob(vi, j)));
+  const covers = (f) => (f.jobs ?? [f.job]).some((j) => (vi.full || !vi.unrun?.test(j)) && ran.has(sameJob(vi, j)));
   return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length };
 }
 
@@ -2180,9 +2182,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
       const vi = r.vi;
       const unverified = r.results.filter((x) => !x.confirmed && !x.flake && !x.outside);
-      const jobs = vi ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
-      const again = vi && r.check.state === "done" && jobs.length && (r.check.count ?? 1) < VERIFY_RUNS;
-      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi?.input ?? null, jobs });
+      // A proof-job-only red (vi.full) gets the whole workflow, with no input.
+      const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
+      const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && (r.check.count ?? 1) < VERIFY_RUNS;
+      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs });
       if (again) keep.add(verifyBranch(r.newest.head_sha));
       if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));

@@ -843,7 +843,7 @@ test("check: with verifyInput, a job a verify run never runs (the proof job) is 
     assert.deepEqual(r.results.map((x) => [x.confirmed, x.flake, x.passedVerify]), [[false, false, false]], "the verify run skipped the proof job: not verified");
     const gh = fakeGitHub([n, g], {}, { dispatched: [some], jobsOf });
     const lines = await tick(gh);
-    assert.ok(!lines.some((l) => /flake/.test(l)), lines.join("\n"));
+    assert.ok(!lines.some((l) => /\(flake\)|declined revert/.test(l)), lines.join("\n"));
     assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `a full verify run now\n${lines.join("\n")}`);
   }
 });
