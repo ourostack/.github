@@ -154,6 +154,36 @@ test("readHistory: as of a past time, later runs are unseen and runs finishing l
   assert.equal(ignored({ path: ".github/workflows/first-run-gate.yml@refs/heads/main" }, ["first-run-gate"]), true);
 });
 
+test("readHistory: a workflow whose file is gone from the default branch is not read, since it can never run on main again", async () => {
+  // gatefold's real-unfold.yml moved into app.yml (#776); its last push run, red over a lost runner, stayed main's verdict
+  // for Real unfold and woke its owner every tick (run 46562478005, 2026-12-01).
+  const gone = (over = {}) => run({ workflow_id: 2, name: "Real unfold", path: ".github/workflows/real-unfold.yml", ...over });
+  const live = [{ path: ".github/workflows/ci.yml", type: "file" }, { path: ".github/workflows/README.md", type: "file" }];
+  const runs = [run({ conclusion: "success" }), gone(), gone({ conclusion: "failure" })];
+  const pages = [];
+  const get = async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs });
+  const got = await readHistory("o/r", get, { perPage: 3 });
+  assert.deepEqual(got.map((r) => r.name), ["ci"]);
+  assert.deepEqual(verdicts(got).map((v) => v.state), ["green"]);
+  assert.deepEqual(pages.map((p) => p.split("?")[0]), ["/repos/o/r/actions/runs", "/repos/o/r/contents/.github/workflows"], "read once, and no more pages hunting the gone workflow's green");
+
+  // A green main reads no file list.
+  pages.length = 0;
+  await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: [run({ conclusion: "success" })] }));
+  assert.equal(pages.length, 1);
+
+  // A file list that can't be read hides nothing; a quota refusal ends the tick.
+  const kept = await readHistory("o/r", async (p) => { if (p.includes("/contents/")) throw new Error("HTTP 502"); return { workflow_runs: runs }; }, { perPage: 50 });
+  assert.equal(kept.length, 3);
+  await assert.rejects(readHistory("o/r", async (p) => { if (p.includes("/contents/")) throw new Error("API rate limit exceeded"); return { workflow_runs: runs }; }), /rate limit/);
+
+  // Replaying the past, the file may still have been there: nothing is dropped and no file list is read.
+  pages.length = 0;
+  const past = await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: runs }), { asOf: at(0) });
+  assert.equal(past.length, 3);
+  assert.ok(pages.every((p) => !p.includes("/contents/")));
+});
+
 test("readHistory: a tagRuns workflow's main runs are its runs dispatched on a release tag, never a verify branch or a hand-run on a branch", async () => {
   const pages = [];
   const tagged = (tag, extra = {}) => run({ event: "workflow_dispatch", head_branch: tag, ...extra });
