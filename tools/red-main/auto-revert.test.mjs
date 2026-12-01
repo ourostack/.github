@@ -759,6 +759,47 @@ test("check: one red run over the range dispatches its workflow on a verify bran
   assert.ok(lines.some((l) => /culprit #11 .*revert pending: not yet reproduced/.test(l)), lines.join("\n"));
 });
 
+test("check: a workflow with verifySha is verified on main, with the red commit as its input: no branch is made, and its run is found by its title", async () => {
+  // gatefold, ourostack/.github#540: a verify branch at a red commit whose workflow files differ from main's is refused
+  // (HTTP 403: the token can't write workflow files), so its verify run never started.
+  const cfg = { workflows: ["ci"], minRedMinutes: 0, verifySha: { ci: "sha" } };
+  const g = run({ conclusion: "success", head_sha: sha("g"), head_branch: "main" });
+  const n = run({ head_sha: sha("n"), head_branch: "main" });
+  const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") });
+  const lines = [];
+  await check("o/r", cfg, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.deepEqual(gh.calls.filter((c) => c[0] === "post" || c[0] === "gql").map((c) => [c[1], c[2]]), [
+    [`/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`, {}],
+    ["/repos/o/r/actions/workflows/ci.yml/dispatches", { ref: "main", inputs: { sha: sha("n") } }],
+  ], `dispatched on main with the commit, and no verify branch\n${lines.join("\n")}`);
+
+  // With verifyInput too, the failed jobs and the commit both go in.
+  const VI = { input: "jobs", unrun: "^Full suite passed on tree ", same: "\\(([a-z0-9-]+)\\) / Tests$" };
+  const APP = { name: "App", path: ".github/workflows/app.yml", workflow_id: 2, head_branch: "main" };
+  const appGreen = run({ ...APP, conclusion: "success", head_sha: sha("g") });
+  const app = run({ ...APP, head_sha: sha("n") });
+  const shard = { id: app.id * 10, name: "iPad place shard (ipad-place-late) / Tests", status: "completed", conclusion: "failure", completed_at: at(40), runner_id: 1, steps: [{ name: "This shard's tests", conclusion: "failure" }] };
+  const both = fakeGitHub([app, appGreen], {}, { jobsOf: { [app.id]: [shard] } });
+  await check("o/r", { minRedMinutes: 0, verifyInput: { app: VI }, verifySha: { app: "sha" } }, { a: both, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.deepEqual(both.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])).map((c) => c[2]),
+    [{ ref: "main", inputs: { jobs: "iPad place shard (ipad-place-late) / Tests", sha: sha("n") } }]);
+  assert.ok(!both.calls.some((c) => c[0] === "post" && /git\/refs/.test(c[1])), "no verify branch");
+
+  // The verify run's own commit is main's head when it was dispatched, not the red commit: it is found by its title.
+  const onMain = (conclusion, title = `Verify ${sha("n")}`, over = {}) =>
+    run({ event: "workflow_dispatch", head_branch: "main", head_sha: sha("m"), display_title: title, name: title, conclusion, ...over });
+  const again = onMain("failure");
+  const reproduced = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts"), [again.id]: TAP("x works", "test/x.test.ts") }, { dispatched: [again] }), src: src(), cfg });
+  assert.equal(reproduced.results[0].confirmed, true, "it failed again in the verify run on main for this commit");
+  const passed = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { dispatched: [onMain("success")] }), src: src(), cfg });
+  assert.equal(passed.results[0].flake, true, "it passed there: a flake");
+  // Neither another commit's verify run, a hand-run on main, nor another workflow's verify run says anything of this one.
+  for (const other of [onMain("success", `Verify ${sha("u")}`), onMain("success", "ci"), onMain("success", `Verify ${sha("n")}`, { workflow_id: 9 })]) {
+    const r = await analyse("o/r", verdicts([n, g])[0], { a: fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { dispatched: [other] }), src: src(), cfg });
+    assert.equal(r.results[0].flake, false, `${other.display_title} (workflow ${other.workflow_id}) isn't this commit's verify run`);
+  }
+});
+
 test("check: a workflow with verifyInput verifies only its failed jobs; a failure counts as verified only where a verify run ran its job", async () => {
   // gatefold, 2026-11-30: one shard failed and red-main's verify run re-ran the whole App suite (59 macOS jobs, 934 job-min)
   // at the same commit while main's own retry of that shard waited 30 min for a Mac.
