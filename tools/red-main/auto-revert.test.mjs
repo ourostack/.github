@@ -411,10 +411,25 @@ test("cache: a completed run's jobs and a failed job's annotations are read once
   for (const r of [done, going]) await runFailures("o/r", r, { a: second, files: new Set(), cache });
   assert.equal(reads(first, /\/jobs\?/), 2);
   assert.equal(reads(first, /annotations/), 1, "only the finished job has annotations to read");
-  assert.equal(reads(second, /\/jobs\?/), 1, "the unfinished run's jobs are read again, the completed run's are not");
+  assert.equal(reads(second, /\/jobs\?/), 0, "neither run changed since: the unfinished run's jobs are read again only when its updated_at moves");
   assert.equal(reads(second, /annotations/), 0);
   assert.equal(cache.runJobs[`${done.id}/1/1`][0].html_url, undefined);
   assert.equal(await runJobs((p) => second.get(p), cache, "o/r", done).then((j) => j.length), 1);
+});
+
+test("cache: a run still going keeps its jobs list until the run's updated_at moves", async () => {
+  const going = run({ status: "in_progress", conclusion: null, head_sha: sha("n"), updated_at: "2026-11-29T00:00:00Z" });
+  const jobs = [{ id: going.id * 10, name: "build", status: "in_progress", conclusion: null, runner_id: 1, steps: [] }];
+  const cache = {};
+  const reads = () => { let n = 0; const a = fakeGitHub([going], {}, { jobsOf: { [going.id]: jobs } }); return { a, n: () => a.calls.filter(([k, p]) => k === "get" && /\/jobs\?/.test(p)).length }; };
+  const one = reads();
+  await runJobs((p) => one.a.get(p), cache, "o/r", going);
+  const two = reads();
+  assert.equal((await runJobs((p) => two.a.get(p), cache, "o/r", going)).length, 1);
+  assert.equal(two.n(), 0, "nothing new since the last tick: no read");
+  const three = reads();
+  await runJobs((p) => three.a.get(p), cache, "o/r", { ...going, updated_at: "2026-11-29T00:01:00Z" });
+  assert.equal(three.n(), 1, "the run changed: read again");
 });
 
 test("analyse: a PR already reverted while the failure stayed is not blamed again; the next closest is", async () => {
