@@ -235,6 +235,9 @@ export async function runJobs(get, cache, repo, run, { attempt = run.run_attempt
   const key = `${run.id}/${attempt}/${page}`;
   const kept = cache?.runJobs?.[key] ?? cache?.live?.get(key);
   if (kept) return kept;
+  // A run still going whose updated_at is the one its list was read at has no job newer: the list is read again only when the run changes.
+  const going = cache?.running?.[key];
+  if (going && run.updated_at && going.at === run.updated_at) return going.jobs;
   const path = attempt === (run.run_attempt ?? 1) ? `filter=latest&per_page=100&page=${page}` : `per_page=100&page=${page}`;
   const base = `/repos/${repo}/actions/runs/${run.id}/${attempt === (run.run_attempt ?? 1) ? "" : `attempts/${attempt}/`}jobs?`;
   let jobs;
@@ -249,6 +252,7 @@ export async function runJobs(get, cache, repo, run, { attempt = run.run_attempt
     if (jobs.length === 50) jobs = [...jobs, ...(await half(2 * page))];
   }
   cache?.live?.set(key, jobs);
+  if (cache && run.status !== "completed" && attempt === (run.run_attempt ?? 1) && run.updated_at) (cache.running ??= {})[key] = { at: run.updated_at, jobs: jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k)))) };
   // A run still going can list only finished jobs while later ones aren't created yet, so only a finished run's list is kept.
   if (cache && jobs.length && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
     (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
@@ -2338,6 +2342,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       for (const k of Object.keys(o ?? {}).sort((x, y) => Number(y.split("/")[0]) - Number(x.split("/")[0])).slice(n)) delete o[k];
     };
     newest(cache.runJobs, RUN_JOBS_KEPT);
+    newest(cache.running, 20);
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
     mkdirSync(dirname(cachePath), { recursive: true });
