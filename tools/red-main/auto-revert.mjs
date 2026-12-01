@@ -181,14 +181,25 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
   const lists = workflows?.length ? workflows.map((w) => ({ base: `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs`, tags: tagRuns.includes(stemOf(w)) })) : [{ base: `/repos/${repo}/actions/runs`, tags: false }];
-  const all = [];
+  let all = [];
+  // The workflow files on the default branch at HEAD, read once, only when some workflow has no green run yet (a green main
+  // costs no read): a workflow whose file is gone can never run on main again, so its last run can't describe main. gatefold's
+  // real-unfold.yml moved into app.yml (#776), and its last push run, red over a lost runner, stayed Real unfold's verdict
+  // (run 46562478005, 2026-12-01). Not when replaying the past, when the file may still have been there; a list that can't
+  // be read drops nothing.
+  let live;
+  const gone = (r) => live && /^\.github\/workflows\//.test(r.path ?? "") && !live.has(String(r.path).split("@")[0]);
   for (const { base, tags } of lists) {
     for (let page = 1; page <= maxPages; page++) {
       const body = await get(`${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}&page=${page}${created}`);
-      const got = (body.workflow_runs ?? []).filter((r) => !tags || RELEASE_TAG.test(String(r.head_branch ?? ""))).map((r) => replay(r, asOf)).filter((r) => r && !ignored(r, ignore));
+      const got = (body.workflow_runs ?? []).filter((r) => !tags || RELEASE_TAG.test(String(r.head_branch ?? ""))).map((r) => replay(r, asOf)).filter((r) => r && !ignored(r, ignore) && !gone(r));
       all.push(...got);
-      const byWf = groupBy(all, wfKey);
-      const done = byWf.size > 0 && [...byWf.values()].every((rs) => rs.some(isGreen));
+      const greenAll = () => [...groupBy(all, wfKey).values()].every((rs) => rs.some(isGreen));
+      if (live === undefined && !asOf && all.length && !greenAll()) {
+        live = await workflowFiles(repo, get);
+        all = all.filter((r) => !gone(r));
+      }
+      const done = all.length > 0 && greenAll();
       if (done || (body.workflow_runs ?? []).length < perPage) break;
     }
   }
@@ -197,6 +208,17 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     all.push(...(body.workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith(BISECT)).map((r) => replay(r, asOf)).filter(Boolean).map((r) => ({ ...r, bisect: true })));
   }
   return all;
+}
+// The paths of the workflow files on the default branch at HEAD, or null when they can't be read (a refusal for the quota
+// ends the tick instead).
+export async function workflowFiles(repo, get) {
+  try {
+    const items = await get(`/repos/${repo}/contents/.github/workflows`);
+    return Array.isArray(items) ? new Set(items.filter((x) => x.type === "file").map((x) => x.path)) : null;
+  } catch (e) {
+    if (isRateLimit(e)) throw e;
+    return null;
+  }
 }
 const wfKey = (r) => r.workflow_id ?? r.name;
 // Newest first: by the commits' first-parent order on main when `order` (sha -> position, larger is newer) knows both, else
