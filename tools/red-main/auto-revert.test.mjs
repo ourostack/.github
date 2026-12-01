@@ -195,6 +195,24 @@ test("readHistory: a tagRuns workflow's main runs are its runs dispatched on a r
   assert.deepEqual(verdicts(got.filter((r) => r.event === "workflow_dispatch")).map((v) => v.state), ["red"], "a red guard on the newest promoted release is red main");
 });
 
+test("readHistory: each workflow's list ends at its own green, however long another workflow has been red", async () => {
+  const pages = [];
+  const guard = (over = {}) => run({ workflow_id: 2, name: "mac guards", path: ".github/workflows/mac-guards.yml", event: "workflow_dispatch", head_branch: "v0.2.40", ...over });
+  const soak = (over = {}) => run({ workflow_id: 3, name: "soaks", path: ".github/workflows/soaks.yml", ...over });
+  const live = ["ci", "mac-guards", "soaks"].map((w) => ({ path: `.github/workflows/${w}.yml`, type: "file" }));
+  const get = async (p) => {
+    pages.push(p.split("?")[0]);
+    if (p.includes("/contents/")) return live;
+    if (p.includes("/mac-guards.yml/")) return { workflow_runs: [guard(), guard()] };
+    if (p.includes("/soaks.yml/")) return { workflow_runs: [soak({ conclusion: "success" }), soak()] };
+    return { workflow_runs: [run({ conclusion: "success" }), run()] };
+  };
+  const got = await readHistory("o/r", get, { workflows: ["ci", "mac-guards", "soaks"], tagRuns: ["mac-guards"], perPage: 2, maxPages: 3 });
+  const reads = (w) => pages.filter((p) => p.endsWith(`/${w}.yml/runs`)).length;
+  assert.deepEqual([reads("ci"), reads("mac-guards"), reads("soaks")], [1, 3, 1], "only the red guard pages back for a green");
+  assert.ok(got.some((r) => r.name === "soaks" && r.conclusion === "success"));
+});
+
 test("readHistory: a bisectRuns workflow's runs dispatched on a bisect branch are read beside its push runs, marked bisect", async () => {
   const pages = [];
   const dispatched = (branch, extra = {}) => run({ event: "workflow_dispatch", head_branch: branch, ...extra });
