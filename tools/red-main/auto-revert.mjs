@@ -38,7 +38,8 @@
 //      The squash-merged PR in the range whose files are closest is the culprit; a tie goes to the PR whose change touches
 //      the most code names the failing assertion uses, else the newest. With
 //      nothing reachable from a job's failing step, its setup is followed the same way. With
-//      nothing reachable, the range's only PR is the suspect: not blamed when it changed only CI-only paths (ciOnlyCleared),
+//      nothing reachable, the range's only PR is the suspect: not blamed when it changed only CI-only paths or the repository's
+//      outsideRelease paths (ciOnlyCleared),
 //      else decided by a cause check (6); with several, the failure is reported unattributed, and once it reproduces, a
 //      `bisectRuns` workflow runs once at commits inside the range (scan), so a later tick narrows it to one PR.
 //      When the failure is a test file's own, only a PR that changes that file's import graph (the file, what it imports, reads
@@ -989,7 +990,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     // The job's setup is neither: a failure main already had stays main's (knownBefore).
     const touched = blame?.distance === 0 && !blame.setup;
     const cleared = blame?.distance === Infinity ? loneCleared(commits.find((c) => c.pr === blame.pr), f) : null;
-    const ciOnly = blame?.distance === Infinity && f.test ? ciOnlyCleared(commits.find((c) => c.pr === blame.pr), f, await jobRuns(read, first.run, f.job, firstFiles)) : null;
+    const ciOnly = blame?.distance === Infinity && f.test ? ciOnlyCleared(commits.find((c) => c.pr === blame.pr), f, await jobRuns(read, first.run, f.job, firstFiles), cfg.outsideRelease ?? []) : null;
     results.push({ ...r, prs: commits.filter((c) => c.pr).length, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? (f.roots.length ? "no pull request in the range touches what it reaches" : "its failure names no file and its step runs none") });
   }
   return { newest: newest.run, results, check, vi };
@@ -1434,11 +1435,11 @@ export async function jobRuns(read, run, job, files) {
 // Why a test failure's culprit, blamed only as the range's one pull request (nothing it changed reaches the failure), is not
 // blamed at all, or null: it changed (renamed and removed paths too) only CI-only paths and test files other than the failing
 // one, none its job runs (`runs`, jobRuns), and added or removed no test file (that moves what each shard runs). Picked so, it was reverted for a racy window test on a change to two CI scripts (a consuming app,
-// 2026-11-28); one that changed other code is decided by a cause check instead (byCause).
-export function ciOnlyCleared(c, f, runs = new Set()) {
+// 2026-11-28); one that changed other code is decided by a cause check instead (byCause). A repository's `outsideRelease` patterns (auto-revert.json) name paths its release never contains (Tandem's website, 2026-12-01: a site-only stylesheet was reverted for a window test it can't reach); they count as paths the test doesn't load.
+export function ciOnlyCleared(c, f, runs = new Set(), outside = []) {
   const changed = [...new Set([...(c?.files ?? []), ...(c?.deleted ?? [])])];
   if (!f.test || !changed.length || [...(c.added ?? []), ...(c.deleted ?? [])].some((x) => TEST_FILE.test(x))) return null;
-  if (!changed.every((x) => x !== f.file && !runs.has(x) && (CI_ONLY.test(x) || DOC.test(x) || (TEST_FILE.test(x) && !NOT_A_TEST.test(x))))) return null;
+  if (!changed.every((x) => x !== f.file && !runs.has(x) && (CI_ONLY.test(x) || DOC.test(x) || outside.some((p) => new RegExp(p).test(x)) || (TEST_FILE.test(x) && !NOT_A_TEST.test(x))))) return null;
   return `#${c.pr} was blamed only as the range's one pull request, and it changed only paths the test doesn't load (${changed.slice(0, 4).join(", ")}${changed.length > 4 ? ", ..." : ""}): CI, scripts, documents and other tests`;
 }
 // A culprit's failure that ciOnlyCleared spared, for the flake issue: the test, and the commits it failed and passed at.

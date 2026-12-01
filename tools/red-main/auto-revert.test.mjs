@@ -1603,6 +1603,11 @@ test("lone: a burst red blamed only as the range's one pull request, which chang
   const f = { test: ROWS, file: "test/rows.test.ts" };
   assert.equal(ciOnlyCleared({ pr: 21, files: ["scripts/polyfill.ts"], deleted: ["src/polyfill.ts"], added: ["scripts/polyfill.ts"] }, f), null);
   assert.match(ciOnlyCleared({ pr: 21, files: ["scripts/main-reopen.ts", "docs/x.md"], deleted: [], added: [] }, f), /changed only paths the test doesn't load/);
+  // A repository's outsideRelease paths (a website's folder) are not loaded by a test either; a product file beside them is.
+  const site = { pr: 22, files: ["site/web/src/index.css"], deleted: [], added: [] };
+  assert.equal(ciOnlyCleared(site, f), null);
+  assert.match(ciOnlyCleared(site, f, new Set(), ["^site/"]), /changed only paths the test doesn't load/);
+  assert.equal(ciOnlyCleared({ ...site, files: [...site.files, "src/app/a.ts"] }, f, new Set(), ["^site/"]), null);
 });
 
 test("lone: a culprit nothing of which reaches the failure is reverted only when its parent passes every cause run and it fails one; a reachable one as before", async () => {
