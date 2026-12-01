@@ -50,7 +50,8 @@
 //      keeps the failed jobs of its previous attempt). So the workflow is also dispatched (workflow_dispatch,
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
 //      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
-//      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf). Only
+//      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf); "verifySha"
+//      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
 //      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
 //      the repository's flake issue ("flakeIssue" in auto-revert.json: one open issue, by title, a line added per flake). Verify branches are deleted once main has moved past them.
@@ -1023,6 +1024,14 @@ export const verifyBranch = (sha) => `${VERIFY}${sha.slice(0, 12)}`;
 // run, and only a verify run that ran its job judges it (verifyScope). Every verify run at the commit counts, VERIFY_RUNS at most, and one that finished counts
 // while another is still going.
 export const VERIFY_RUNS = 3;
+// A workflow named in its repository's `verifySha` (`{ "<workflow file stem>": "<input>" }` in its row in auto-revert.json)
+// is verified on the red run's branch (main), not on a verify branch: dispatched there with the red commit's sha in that
+// input, which the workflow checks out in every job and names its run for, `Verify <sha>` (its run-name). Its run's own
+// commit is main's head at the dispatch, so the run is found by that title. A verify branch at a red commit whose workflow
+// files differ from main's is refused when the token can't write workflow files (HTTP 403), and its verify run never
+// starts (gatefold, ourostack/.github#540).
+export const verifyTitle = (sha) => `Verify ${sha}`;
+export const verifyShaOf = (cfg, run) => cfg?.verifySha?.[stem(run)] ?? null;
 export function verifyOf(cfg, run) {
   const v = cfg?.verifyInput?.[stem(run)];
   if (!v?.input) return null;
@@ -1041,7 +1050,14 @@ const sameJob = (vi, name) => (vi.same?.exec(name)?.[1] ? `same:${vi.same.exec(n
 const sameKey = (vi, f) => (f.test ? f.key : `job ${sameJob(vi, f.job)} :: ${f.step ?? ""}`);
 export async function verification(repo, run, { a, files, cache = null, src = null, asOf = null, cfg = {}, vi = verifyOf(cfg, run) }) {
   const list = (await a.get(`/repos/${repo}/actions/runs?head_sha=${run.head_sha}&event=workflow_dispatch&per_page=20`)).workflow_runs ?? [];
-  const mine = list
+  // verifySha: the runs dispatched on main for this commit, read as runs at it (their own commit is main's head then). A
+  // verify branch's run, from before the workflow took the input, still counts.
+  const onMain = verifyShaOf(cfg, run) && run.workflow_id
+    ? ((await a.get(`/repos/${repo}/actions/workflows/${run.workflow_id}/runs?event=workflow_dispatch&branch=${run.head_branch ?? "main"}&per_page=100`)).workflow_runs ?? [])
+      .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
+      .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }))
+    : [];
+  const mine = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha) && !["cancelled", "skipped", "stale"].includes(r.conclusion))
     .sort((x, y) => ms(y.created_at) - ms(x.created_at));
@@ -1080,23 +1096,25 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
 // Not once a newer push of the same workflow exists (newerPush): that run decides, as two red runs in a row confirm and a
 // green one clears it (a consuming app's main run was verified while a newer commit's ran, 2026-11-28).
 // With `input` (the repository's `verifyInput`), only `jobs`, the failed jobs' names one per line, are given to the workflow
-// through that input, and the workflow runs those alone.
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [] } = {}) {
+// through that input, and the workflow runs those alone. With `sha` (its `verifySha`), the workflow is dispatched on the
+// red run's branch with the commit in that input, and no branch is made.
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], sha = null } = {}) {
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
     return false;
   }
-  const branch = verifyBranch(run.head_sha);
+  const branch = sha ? run.head_branch ?? "main" : verifyBranch(run.head_sha);
   const file = String(run.path ?? "").split("@")[0].split("/").pop();
   const only = input && jobs.length ? { inputs: { [input]: jobs.join("\n") } } : {};
-  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} (${short(run.head_sha)})${only.inputs ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""} to tell a flake from a break`);
+  const inputs = sha ? { inputs: { ...only.inputs, [sha]: run.head_sha } } : only;
+  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} ${sha ? `for ${short(run.head_sha)} (${sha})` : `(${short(run.head_sha)})`}${only.inputs ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""} to tell a flake from a break`);
   if (!apply) return true;
   try {
-    await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
+    if (!sha) await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
     });
-    await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: branch, ...only });
+    await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref: branch, ...inputs });
     return true;
   } catch (e) {
     log(`  could not dispatch ${file} (${e.message.slice(0, 120)}); two red runs in a row confirm instead`);
@@ -2219,9 +2237,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // One at most, so a full run that never reached the proof job (its changes job failed) gets no other.
       const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full && (r.check.count ?? 1) < VERIFY_RUNS + 1);
       const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
-      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs });
+      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, sha: verifyShaOf(cfg, r.newest) });
       if (again) keep.add(verifyBranch(r.newest.head_sha));
-      if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.head_branch}`);
+      if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
       if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
       await scan(r);
       const cs = culprits(r.results);
