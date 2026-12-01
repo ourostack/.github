@@ -191,17 +191,22 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   // be read drops nothing.
   let live;
   const gone = (r) => live && /^\.github\/workflows\//.test(r.path ?? "") && !live.has(String(r.path).split("@")[0]);
+  const greenAll = (runs) => [...groupBy(runs, wfKey).values()].every((rs) => rs.some(isGreen));
   for (const { base, tags } of lists) {
+    // This list's own runs: a workflow's list ends at its own newest green, whatever another workflow's list found. Judged
+    // over every list read so far, one red workflow sent each list after it to maxPages, 5 pages of 50 runs each for nothing.
+    let own = [];
     for (let page = 1; page <= maxPages; page++) {
       const body = await get(`${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}&page=${page}${created}`);
       const got = (body.workflow_runs ?? []).filter((r) => !tags || RELEASE_TAG.test(String(r.head_branch ?? ""))).map((r) => replay(r, asOf)).filter((r) => r && !ignored(r, ignore) && !gone(r));
       all.push(...got);
-      const greenAll = () => [...groupBy(all, wfKey).values()].every((rs) => rs.some(isGreen));
-      if (live === undefined && !asOf && all.length && !greenAll()) {
+      own.push(...got);
+      if (live === undefined && !asOf && all.length && !greenAll(all)) {
         live = await workflowFiles(repo, get);
         all = all.filter((r) => !gone(r));
+        own = own.filter((r) => !gone(r));
       }
-      const done = all.length > 0 && greenAll();
+      const done = own.length > 0 && greenAll(own);
       if (done || (body.workflow_runs ?? []).length < perPage) break;
     }
   }
