@@ -493,14 +493,48 @@ export function jobBlocks(yml) {
   return out;
 }
 
-// Whether a run's job name is a workflow job's id or `name:` (a matrix job's adds " (…)"; a name's `${{ … }}` is any text).
-const namesJob = (n, x) =>
-  Boolean(x) && (n === x || n.startsWith(`${x} (`) || (x.includes("${{") && new RegExp(`^${x.split(/\$\{\{.*?\}\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*?")}$`).test(n)));
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Whether a run's job name `n` is workflow job `b` (jobBlocks): its id or `name:` exactly; a matrix job's static name and
+// " (…)"; or its `name:` template, each `${{ matrix.<key> }}` one of the key's listed values (else any text), when the
+// template has words of its own (`${{ matrix.name }}` alone could be any job). A reusable workflow's job ("stage / build")
+// is its caller's.
+export function isJob(n, b) {
+  const caller = n.indexOf(" / ");
+  if (caller >= 0) n = n.slice(0, caller);
+  if (n === b.id || n === b.name) return true;
+  const matrix = b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l));
+  const x = b.name ?? b.id;
+  if (!x.includes("${{")) return matrix && n.startsWith(`${x} (`);
+  const parts = x.split(/\$\{\{.*?\}\}/);
+  if (!parts.some((p) => /[A-Za-z0-9]/.test(p))) return false;
+  const values = (key) => {
+    const at = b.lines.findIndex((l) => /^\s+matrix:\s*(?:#.*)?$/.test(l));
+    if (at < 0) return null;
+    const indent = /^ */.exec(b.lines[at])[0].length;
+    for (const l of b.lines.slice(at + 1)) {
+      if (l.trim() && !/^\s*#/.test(l) && /^ */.exec(l)[0].length <= indent) break;
+      const m = new RegExp(`^\\s+${escapeRe(key)}:\\s*(?:\\[([^\\]$]*)\\]|([^\\s#\\[{$][^#]*?))\\s*(?:#.*)?$`).exec(l);
+      if (m) return (m[1] ?? m[2]).split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
+    }
+    return null;
+  };
+  const exprs = [...x.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((m) => {
+    const key = /^matrix\.([\w-]+)$/.exec(m[1])?.[1];
+    const vs = key && values(key);
+    return vs?.length ? `(?:${vs.map(escapeRe).join("|")})` : ".*?";
+  });
+  return new RegExp(`^${parts.map((p, i) => escapeRe(p) + (exprs[i] ?? "")).join("")}$`).test(n);
+}
 
-// The ids and names of the jobs a run's job `needs:` in the workflow (a name, a [list] or a block list), or [].
+// A gate: the failing step reads its needs' results (`toJSON(needs)`, `needs.<id>.result`) outside a step's `if:`.
+const READS_NEEDS = /\btoJSON\(\s*needs\s*\)|\bneeds\.(?:\*|[\w-]+)\.result\b/;
+export const gateStep = (block) => READS_NEEDS.test(String(block ?? "").split("\n").filter((l) => !/^\s*(?:-\s*)?if:/.test(l)).join("\n"));
+
+// The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
 export function jobNeeds(yml, name) {
+  if (name.includes(" / ")) return [];
   const jobs = jobBlocks(yml);
-  const own = jobs.find((j) => [j.id, j.name].some((x) => namesJob(name, x)));
+  const own = jobs.find((j) => isJob(name, j));
   if (!own) return [];
   const ids = [];
   for (const [i, line] of own.lines.entries()) {
@@ -519,7 +553,7 @@ export function jobNeeds(yml, name) {
     break;
   }
   const needed = new Set(ids.map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
-  return jobs.filter((j) => needed.has(j.id)).flatMap((j) => [j.id, j.name].filter(Boolean));
+  return jobs.filter((j) => needed.has(j.id));
 }
 
 // The lines of the job a run's job name names, in the workflow file at that commit, or null. A reusable workflow's job
@@ -602,6 +636,9 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   if (red.length && !failed.length) return { infra: `only report-only jobs failed (${red.map((j) => j.name).join(", ")})` };
   const out = [];
   const infra = [];
+  // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
+  const coded = new Set();
+  const gates = [];
   for (const j of failed) {
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
@@ -627,32 +664,46 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
         const roots = [...new Set([file, ...named].filter(Boolean))];
         out.push({ key: `${file ?? "?"} :: ${t.name}`, test: t.name, file, roots, job: jobName, text: t.text.slice(0, 4000) });
       }
-      continue;
-    }
-    // A job with no failing test of its own that needs a job which failed in this run (an `if: always()` gate that fails when
-    // one of its needs did) failed for that job: its failure is the run's, and the gate's own key is no other. A consuming
-    // app, 2026-12-02: a gate's log printed its needs' outputs, a table naming every test file, and one of those quotes a
-    // document; a promote-only merge, the range's one pull request, had edited it, so the gate's red was blamed on it one
-    // reference away, it was no longer blamed only as the range's one pull request, no cause check ran at its parent, and it
-    // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
-    const need = yml ? jobNeeds(yml, j.name) : [];
-    if (need.length && failed.some((k) => k !== j && need.some((x) => namesJob(k.name, x)))) continue;
-    const notes = await readNotes(a, repo, j.id, cache);
-    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
-    if (verdict.infra) {
-      infra.push(verdict.reason);
+      coded.add(j.name);
       continue;
     }
     const step = (j.steps ?? []).find((s) => s.conclusion === "failure")?.name ?? "";
     const wf = step && read && run.path ? run.path.split("@")[0] : null;
     const block = wf ? await jobSource(read, wf, j.name) : null;
     const own = wf ? stepBlock(block ?? (await read(wf)), step) : "";
-    const runs = [...mentions(own.replace(/^\s*- name: .*$/m, ""), files), ...actionFiles(own, files)];
-    const setup = block ? setupBefore(block, step, files) : [];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...runs])], setup, job: jobName, step });
+    // A gate over needs (an `if: always()` job whose step fails when a job it needs did) is judged once the others are: if
+    // one it needs failed with a failure of the code's, that failure is the gate's, and the gate's own key is no other. A
+    // consuming app, 2026-12-02: a gate's log printed its needs' outputs, a table naming every test file, one of which quotes
+    // a document; a promote-only merge, the range's one pull request, had edited it, so the gate's red was blamed on it one
+    // reference away, it was no longer blamed only as the range's one pull request, no cause check ran at its parent, and it
+    // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
+    const needs = yml && gateStep(own) ? jobNeeds(yml, j.name) : [];
+    if (needs.length) {
+      gates.push({ j, parsed, needs, jobName, step, block, own });
+      continue;
+    }
+    if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
+  }
+  for (const g of gates) {
+    if ([...coded].some((n) => n !== g.j.name && g.needs.some((b) => isJob(n, b)))) continue;
+    await jobOnly(g);
   }
   if (!out.length) return { infra: infra[0] ?? (failed.length ? "no failure of the code's" : "no failed job") };
   return { failures: dedupe(out) };
+
+  // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
+  async function jobOnly({ j, parsed, jobName, step, block, own }) {
+    const notes = await readNotes(a, repo, j.id, cache);
+    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
+    if (verdict.infra) {
+      infra.push(verdict.reason);
+      return false;
+    }
+    const runs = [...mentions(own.replace(/^\s*- name: .*$/m, ""), files), ...actionFiles(own, files)];
+    const setup = block ? setupBefore(block, step, files) : [];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...runs])], setup, job: jobName, step });
+    return true;
+  }
 }
 function dedupe(fs) {
   const m = new Map();

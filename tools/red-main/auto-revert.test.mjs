@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, codeNames, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, codeNames, gateStep, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -614,7 +614,9 @@ test("a gate that failed because a job it needs failed is no failure of its own,
     "  changes:", "    runs-on: ubuntu-latest", "    steps:", "      - run: node scripts/changes.ts",
     "  npm-test:", "    name: npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "    needs: changes", "    steps:", "      - name: npm test, one shard of the files", "        run: npm test",
     "  npm-test-windows:", "    name: npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "    needs:", "      - changes", "    steps:", "      - name: npm test, one shard of the files", "        run: npm test",
-    "  test-windows:", "    name: test (windows-latest)", "    needs: [changes, npm-test-windows] # its gate", "    if: ${{ always() }}", "    steps:", "      - name: Every test job of this system passed", "        shell: node {0}", "        run: |", "          if (Object.values(JSON.parse(process.env.NEEDS)).some((n) => n.result !== \"success\")) process.exit(1);",
+    "  test-windows:", "    name: test (windows-latest)", "    needs: [changes, npm-test-windows] # its gate", "    if: ${{ always() }}", "    steps:", "      - name: Every test job of this system passed", "        shell: node {0}", "        env:", "          NEEDS: ${{ toJSON(needs) }}", "        run: |", "          if (Object.values(JSON.parse(process.env.NEEDS)).some((n) => n.result !== \"success\")) process.exit(1);",
+    "  journeys:", "    name: smoke (windows-latest)", "    needs: [windows-engine]", "    if: ${{ !cancelled() }}", "    steps:", "      - name: Build the engine here", "        if: needs.windows-engine.result != 'success'", "        run: cargo build", "      - name: compose journey (strict)", "        run: node scripts/journey.ts",
+    "  windows-engine:", "    name: Windows' engine binary", "    steps:", "      - run: cargo build",
   ].join("\n");
   const read = async (_, p) => ({
     ".github/workflows/ci.yml": ci,
@@ -630,7 +632,7 @@ test("a gate that failed because a job it needs failed is no failure of its own,
     "2026-12-02T06:58:10.3Z ##[error]Process completed with exit code 1.",
   ];
   const promote = { sha: sha("b"), parent: sha("g"), subject: "Promote: judge typing as a distribution (#21)", pr: 21, files: ["docs/train.md", "scripts/promote.ts", "test/promote.test.ts"], added: [], deleted: [] };
-  const replay = async (needsFail) => {
+  const replay = async (needsFail, extra = () => []) => {
     const g = run({ conclusion: "success", head_sha: sha("g") });
     const b = run({ head_sha: sha("b") });
     const n = run({ head_sha: sha("n") });
@@ -639,8 +641,9 @@ test("a gate that failed because a job it needs failed is no failure of its own,
       job(r, 1, "npm test (ubuntu-latest, 2/24)", "npm test, one shard of the files", needsFail ? "failure" : "success"),
       job(r, 2, "npm test (windows-latest, 1/1)", "npm test, one shard of the files", needsFail ? "failure" : "success"),
       job(r, 3, "test (windows-latest)", "Every test job of this system passed"),
+      ...extra(r, job),
     ]]));
-    const logs = Object.fromEntries([b, n].flatMap((r) => [[r.id * 10 + 1, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 2, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 3, gate]]));
+    const logs = Object.fromEntries([b, n].flatMap((r) => [[r.id * 10 + 1, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 2, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 3, gate], [r.id * 10 + 4, ["2026-12-02T06:58:11.1Z ##[error]compose journey: the reply box never drew"]], [r.id * 10 + 5, ["2026-12-02T06:50:11.1Z ##[error]the engine's build failed: a type error"]]]));
     const gh = fakeGitHub([n, b, g], {}, { jobsOf });
     gh.lines = (p) => (async function* () {
       yield* logs[Number(/jobs\/(\d+)\//.exec(p)[1])] ?? [];
@@ -654,9 +657,39 @@ test("a gate that failed because a job it needs failed is no failure of its own,
   assert.ok(culprits(results)[0].failures.every((x) => x.ciOnly), "every failure is ci-only, so it isn't reverted");
   const own = await replay(false);
   assert.deepEqual(own.map((x) => x.failure.key), ["job test (windows-latest) :: Every test job of this system passed"], "a gate whose needs passed keeps its own red");
-  assert.deepEqual(jobNeeds(ci, "npm test (windows-latest, 1/1)").sort(), ["changes"]);
-  assert.deepEqual(jobNeeds(ci, "test (windows-latest)").sort(), ["changes", "npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "npm-test-windows"]);
-  assert.deepEqual(jobNeeds(ci, "nope"), []);
+  const ids = (n) => jobNeeds(ci, n).map((b) => b.id).sort();
+  assert.deepEqual(ids("test (windows-latest)"), ["changes", "npm-test-windows"]);
+  assert.deepEqual(ids("nope"), []);
+  // A job that isn't a gate keeps its failure when a job it needs failed: its failing step reads no need's result (only an
+  // earlier step's `if:` does), and it ran code of its own.
+  const smoke = await replay(true, (r, job) => [job(r, 4, "smoke (windows-latest)", "compose journey (strict)"), job(r, 5, "Windows' engine binary", "Run cargo build")]);
+  assert.ok(smoke.some((x) => x.failure.key === "job Windows' engine binary :: Run cargo build"), "its need failed on the code");
+  assert.ok(smoke.some((x) => x.failure.key === "job smoke (windows-latest) :: compose journey (strict)"));
+  // A gate whose need failed only as infra keeps its red: none of its needs failed with a failure of the code's.
+  const infra = await replay(false, (r, job) => [job(r, 4, "npm test (windows-latest, 2/2)", "npm test, one shard of the files", "timed_out")]);
+  assert.deepEqual(infra.map((x) => x.failure.key), ["job test (windows-latest) :: Every test job of this system passed"]);
+});
+
+test("isJob: a run's job name is a workflow job by id, name, matrix suffix, template with its matrix values, or its caller", () => {
+  const blocks = jobBlocks([
+    "jobs:",
+    "  win:", "    name: npm test (${{ matrix.os }}, ${{ matrix.shard }}/2)", "    strategy:", "      matrix:", "        os: [windows-latest] # Windows", "        shard: ${{ fromJSON('[1, 2]') }}",
+    "  any:", "    name: ${{ matrix.name }}", "    strategy:", "      matrix:", "        include: [{ name: a }]",
+    "  checks:", "    name: main checks",
+    "  shards:", "    name: main checks", "    strategy:", "      matrix:", "        shard: [1, 2]",
+    "  stage:", "    uses: ./.github/workflows/stage.yml",
+  ].join("\n"));
+  const [win, any, checks, shards, stage] = blocks;
+  assert.equal(isJob("npm test (windows-latest, 2/2)", win), true);
+  assert.equal(isJob("npm test (ubuntu-latest, 2/2)", win), false, "another matrix's os");
+  assert.equal(isJob("anything at all", any), false, "a name that is only an expression names no job");
+  assert.equal(isJob("main checks", checks), true);
+  assert.equal(isJob("main checks (1/2)", checks), false, "no matrix: no suffix");
+  assert.equal(isJob("main checks (1/2)", shards), true);
+  assert.equal(isJob("stage / build-and-sign", stage), true, "a reusable workflow's job is its caller's");
+  assert.deepEqual(jobNeeds("jobs:\n  a:\n    needs: b\n  b:\n    steps: []\n", "a / x"), [], "a called workflow's job: its needs are in the file it runs");
+  assert.equal(gateStep("      - name: All passed\n        env:\n          NEEDS: ${{ toJSON(needs) }}\n        run: node gate.js"), true);
+  assert.equal(gateStep("      - name: Build here\n        if: needs.engine.result != 'success'\n        run: cargo build"), false, "only its if: reads a need");
 });
 
 test("#257: a report-only or continue-on-error job's red, or one already red on the green run before, blames no one", async () => {
