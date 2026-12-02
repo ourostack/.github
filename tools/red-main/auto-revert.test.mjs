@@ -700,6 +700,13 @@ test("isJob: a run's job name is a workflow job by id, name, matrix suffix, temp
   assert.equal(isJob("test (ubuntu-latest)", os), true, "a block list, not the excluded value");
   assert.equal(isJob("test (macos-14)", os), false);
   assert.equal(isJob("x", { id: null, name: null, keyIndent: 4, lines: ['  "quoted":'] }), false, "a job read with no id or name is none");
+  const one = (lines) => jobBlocks(["jobs:", ...lines].join("\n"))[0];
+  assert.equal(isJob("build (ubuntu-latest)", one(["  build:", "    strategy:", "      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}", "    steps: []"])), true, "a matrix given as an expression");
+  const test = (include) => one(["  test:", "    name: test (${{ matrix.os }})", "    strategy:", "      matrix:", "        os: [ubuntu-latest]", ...include, "    steps: []"]);
+  assert.equal(isJob("test (macos-14)", test(["        include: [{ os: macos-14 }]"])), true, "a flow include");
+  assert.equal(isJob("test (macos-14)", test(["        include: ${{ fromJSON(needs.plan.outputs.extra) }}"])), true, "an include from an expression");
+  assert.equal(isJob("test (macos-14)", test(["        include:", "        - os: macos-14"])), true, "include's items at its own indent");
+  assert.equal(isJob("test (macos-14)", test([])), false, "and with none, only its listed values");
 });
 
 test("a gate is judged in its own steps, an aliased gate too, by its exact name first, and a gate over a dropped gate goes with it", () => {

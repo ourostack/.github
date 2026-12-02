@@ -519,8 +519,11 @@ export function isJob(n, b) {
 // A job's matrix (`strategy:` → `matrix:`): its direct keys' listed values (`[a, b]` or a block list), or null with no matrix.
 // A key that `include:` also sets, or whose values are an expression, is left out: any value can come of it.
 function matrixOf(b) {
-  const at = b.lines.findIndex((l) => /^\s+matrix:\s*(?:#.*)?$/.test(l));
-  if (at < 0 || !b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l))) return null;
+  if (!b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l))) return null;
+  const at = b.lines.findIndex((l) => /^\s+matrix:(?:\s|$)/.test(l));
+  if (at < 0) return null;
+  // A matrix given whole on its line (an expression, a flow map): a matrix, with no value known.
+  if (!/^\s+matrix:\s*(?:#.*)?$/.test(b.lines[at])) return new Map();
   const top = /^ */.exec(b.lines[at])[0].length;
   const rows = [];
   for (const l of b.lines.slice(at + 1)) {
@@ -531,20 +534,27 @@ function matrixOf(b) {
   const child = rows.length ? /^ */.exec(rows[0])[0].length : 0;
   const out = new Map();
   const loose = new Set();
+  const keysIn = (text) => [...text.matchAll(/(?:^|[\s{,-])([\w-]+):/g)].map((k) => k[1]);
   let key = null;
   for (const l of rows) {
     const indent = /^ */.exec(l)[0].length;
-    if (indent === child) {
+    if (indent === child && !l.trimStart().startsWith("- ")) {
       const kv = /^\s*([\w-]+):\s*(.*?)\s*(?:#.*)?$/.exec(l);
       key = kv?.[1] ?? null;
-      if (!kv || key === "include" || key === "exclude") continue;
+      if (!kv || key === "exclude") continue;
+      if (key === "include") {
+        // Rows an expression adds could set any key: no value is known.
+        if (kv[2].includes("$")) return new Map();
+        keysIn(kv[2]).forEach((k) => loose.add(k));
+        continue;
+      }
       const list = /^\[([^\]]*)\]$/.exec(kv[2]);
       if (list && !list[1].includes("$")) out.set(key, list[1].split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
       else if (kv[2]) loose.add(key);
       else out.set(key, []);
       continue;
     }
-    if (key === "include") for (const k of l.matchAll(/(?:^|[\s{,-])([\w-]+):/g)) loose.add(k[1]);
+    if (key === "include") keysIn(l).forEach((k) => loose.add(k));
     else if (key && key !== "exclude" && out.has(key)) {
       const item = /^\s*-\s*(.+?)\s*(?:#.*)?$/.exec(l);
       if (item && !item[1].includes("$")) out.get(key).push(item[1].replace(/^(["'])(.*)\1$/, "$2"));
