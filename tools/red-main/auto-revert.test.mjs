@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, gitSource, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -1334,7 +1334,7 @@ test("land: the tool's own revert gets auto-merge once its head's required check
   assert.deepEqual(gh.calls.filter((c) => c[0] === "gql").map((c) => ({ ...c[2], b: undefined })), [{ id: "R99", sha: sha("h"), h: 'Revert "Breaks y" (#11) (#99)', b: undefined }], "a revert someone else opened is theirs to merge; armed on the head judged, so a later push leaves it off");
   assert.equal(gh.calls.filter((c) => c[0] === "put").length, 0);
   // A pull request GitHub can merge now takes no auto-merge ("clean status"), nor does a repository without it.
-  for (const refusal of ["Pull request is in clean status", "Pull request Auto merge is not allowed for this repository"]) {
+  for (const refusal of ["Pull request is in clean status", "Pull request Auto merge is not allowed for this repository", "Pull request Protected branch rules not configured for this branch"]) {
     const now = fakeGitHub([], {}, green);
     now.graphql = async (q, v) => (now.calls.push(["gql", q.slice(0, 40), v]), Promise.reject(new Error(`POST /graphql: ${refusal}`)));
     await landReverts("o/r", [mine], { a: now, required: ["ci checks"], apply: true, log() {} });
@@ -1342,6 +1342,55 @@ test("land: the tool's own revert gets auto-merge once its head's required check
     assert.equal(put?.[1], "/repos/o/r/pulls/99/merge", refusal);
     assert.deepEqual({ ...put[2], commit_message: undefined }, { merge_method: "squash", sha: sha("h"), commit_title: 'Revert "Breaks y" (#11) (#99)', commit_message: undefined });
   }
+});
+
+test("land: each check is judged by its newest run across the head's suites and pages, and a revert a failed check holds says so once", async () => {
+  const pr = { number: 99, node_id: "R99", title: 'Revert "Breaks y" (#11)', body: `x\n${MARKER}`, head: { ref: "revert-11-breaks", sha: sha("h") } };
+  const check = (name, conclusion, mins, over = {}) => ({ name, status: "completed", conclusion, started_at: at(mins), ...over });
+  const paged = (all, comments = []) => {
+    const gh = fakeGitHub([], {}, { comments });
+    const get = gh.get;
+    gh.get = async (p) => {
+      const m = /\/commits\/\w+\/check-runs\?per_page=100&page=(\d+)/.exec(p);
+      if (!m) return get(p);
+      gh.calls.push(["get", p]);
+      return { check_runs: all.slice((m[1] - 1) * 100, m[1] * 100) };
+    };
+    return gh;
+  };
+  const armed = (gh) => gh.calls.some((c) => c[0] === "gql" && c[2]?.h);
+  // An old verify suite's cancelled shard, replaced by a later pass of the same check: green.
+  let gh = paged([check("npm test (ubuntu-latest, 3/14)", "cancelled", 40), check("npm test (ubuntu-latest, 3/14)", "success", 10), check("ci checks", "success", 5)]);
+  await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log() {} });
+  assert.ok(armed(gh), "the newest run of each check counts");
+  // 136 check runs: one failed on the second page holds it, and says so once.
+  const many = [...Array.from({ length: 135 }, (_, i) => check(`job ${i}`, "success", 20)), check("ci checks", "success", 5)];
+  many[120] = check("job 120", "failure", 20);
+  gh = paged(many);
+  const lines = [];
+  await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log: (l) => lines.push(l) });
+  const said = gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues/99/comments").map((c) => c[2].body);
+  assert.ok(!armed(gh) && lines.includes("o/r: revert #99 not merged yet: a check failed") && said.length === 1, lines.join("\n"));
+  assert.ok(said[0].startsWith("Held, not merged: each failure it reverts for passed at this head (hhhhhhhhh), but `job 120` failed there") && said[0].endsWith(`<!-- auto-revert held: checks ${sha("h")} -->`), said[0]);
+  gh = paged(many, [{ body: said[0] }]);
+  await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log() {} });
+  assert.ok(!gh.calls.some((c) => c[0] === "post"), "said once");
+});
+
+test("checkFailures: null unless every failed check is a run here and all it failed reads as the code's", async () => {
+  const r = run({ event: "pull_request", head_sha: sha("h") });
+  const lint = { id: r.id * 10, name: "lint", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "lint", conclusion: "failure" }] };
+  const shard = { id: r.id * 10 + 1, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "cancelled", runner_id: 1, steps: [{ name: "npm test", conclusion: "cancelled" }] };
+  const files = new Set(["test/clock.test.ts"]);
+  const failed = (name, n) => ({ name, status: "completed", conclusion: "failure", details_url: `https://github.com/o/r/actions/runs/${r.id}/job/${r.id * 10 + n}` });
+  const at_ = (jobs) => fakeGitHub([r], { [`job:${lint.id}`]: TAP("the clock is pinned", "test/clock.test.ts") }, { jobsOf: { [r.id]: jobs } });
+  const got = await checkFailures("o/r", { check_runs: [failed("lint", 0)] }, { a: at_([lint]), files });
+  assert.deepEqual(got.map((f) => f.key), ["test/clock.test.ts :: the clock is pinned"]);
+  assert.equal(await checkFailures("o/r", { check_runs: [failed("lint", 0), { name: "Another app", status: "completed", conclusion: "failure", details_url: "https://ci.example.com/build/7" }] }, { a: at_([lint]), files }), null, "a check that isn't a run here");
+  assert.equal(await checkFailures("o/r", { check_runs: [failed("lint", 0)] }, { a: at_([lint, shard]), files }), null, "a cancelled shard beside the failure found");
+  const unread = at_([lint, { ...shard, conclusion: "failure", steps: [{ name: "npm test", conclusion: "failure" }] }]);
+  unread.lines = (p) => (/jobs\/(\d+)\//.exec(p)[1] === String(shard.id) ? (async function* () { throw new Error("HTTP 502"); })() : (async function* () { yield* TAP("the clock is pinned", "test/clock.test.ts"); })());
+  assert.equal(await checkFailures("o/r", { check_runs: [failed("lint", 0)] }, { a: unread, files }), null, "a log it couldn't read");
 });
 
 test("land: one revert GitHub won't merge is logged with its error, and the others still land", async () => {
@@ -1377,11 +1426,12 @@ test("land: a revert whose own checks fail only with main's known failures, none
   ] }]);
   const gate = { key: "job pr gate :: Every pull request job", test: null, job: "pr gate" };
   const clock = { key: "site/browser.test.mjs :: every use of the real clock is pinned", test: "every use of the real clock is pinned", job: "npm test" };
-  assert.equal(onlyKnown([clock, gate], known, 4635, ["pr gate"]), true, "the gate's own job only adds the others up");
-  assert.equal(onlyKnown([clock, { key: "test/compose.test.ts :: the @ picker offers the chat's members", test: "x" }], known, 4635, ["pr gate"]), false, "never over its own culprit's failure: then it doesn't fix main");
-  assert.equal(onlyKnown([{ key: "test/new.test.ts :: something else", test: "y" }], known, 4635, ["pr gate"]), false, "never over a failure main doesn't have");
-  assert.equal(onlyKnown([gate], known, 4635, ["pr gate"]), false, "nothing of its own to judge");
-  assert.equal(onlyKnown([{ key: "test/x.test.ts :: a flake", test: "a flake" }], known, 4635, ["pr gate"]), true, "a known flake on main");
+  assert.equal(onlyKnown([clock], known, 4635), true);
+  assert.equal(onlyKnown([clock, gate], known, 4635), false, "a gate's own failure counts unless runFailures dropped it as a gate over a failed need (isGate)");
+  assert.equal(onlyKnown([clock, { key: "test/compose.test.ts :: the @ picker offers the chat's members", test: "x" }], known, 4635), false, "never over its own culprit's failure: then it doesn't fix main");
+  assert.equal(onlyKnown([{ key: "test/new.test.ts :: something else", test: "y" }], known, 4635), false, "never over a failure main doesn't have");
+  assert.equal(onlyKnown([], known, 4635), false, "nothing of its own to judge");
+  assert.equal(onlyKnown([{ key: "test/x.test.ts :: a flake", test: "a flake" }], known, 4635), true, "a known flake on main");
   // landReverts: a failed gate, still nothing running, merges only with failuresOf saying so.
   const mine = { number: 4641, title: 'Revert "Everyone in @" (#4635)', body: `x\n${MARKER}`, head: { ref: "revert-4635-everyone", sha: sha("h") } };
   const checks = { check_runs: [
@@ -1389,14 +1439,14 @@ test("land: a revert whose own checks fail only with main's known failures, none
     { name: "npm test (ubuntu-latest, 2/5)", status: "completed", conclusion: "failure", details_url: "https://github.com/o/r/actions/runs/7/job/71" },
   ] };
   const gh = fakeGitHub([], {}, { checks: { [sha("h")]: checks } });
-  await landReverts("o/r", [mine], { a: gh, required: ["pr gate"], apply: true, log() {}, known, failuresOf: async () => [clock, gate] });
+  await landReverts("o/r", [mine], { a: gh, required: ["pr gate"], apply: true, log() {}, known, failuresOf: async () => [clock] });
   // Merged, not armed: auto-merge never merges over a failed required check.
   const merged = (x) => x.calls.filter((c) => c[0] === "put").map((c) => [c[1], c[2].sha]);
   assert.deepEqual(merged(gh), [["/repos/o/r/pulls/4641/merge", sha("h")]]);
   assert.ok(!gh.calls.some((c) => c[0] === "gql"), "not armed");
   // One armed before is merged the same way, not left behind its auto-merge.
   const armed = fakeGitHub([], {}, { checks: { [sha("h")]: checks } });
-  await landReverts("o/r", [{ ...mine, auto_merge: { merge_method: "squash" } }], { a: armed, required: ["pr gate"], apply: true, log() {}, known, failuresOf: async () => [clock, gate] });
+  await landReverts("o/r", [{ ...mine, auto_merge: { merge_method: "squash" } }], { a: armed, required: ["pr gate"], apply: true, log() {}, known, failuresOf: async () => [clock] });
   assert.deepEqual(merged(armed), [["/repos/o/r/pulls/4641/merge", sha("h")]]);
   const held = fakeGitHub([], {}, { checks: { [sha("h")]: checks } });
   await landReverts("o/r", [mine], { a: held, required: ["pr gate"], apply: true, log() {}, known, failuresOf: async () => [{ key: "test/new.test.ts :: y", test: "y" }] });
@@ -1872,12 +1922,6 @@ test("a new issue is written with ISSUE_TOKEN when it is set; reads with READ_TO
   assert.equal(envFor("POST", "/repos/o/r/pulls", env).GH_TOKEN, "pat", "a revert pull request stays the PAT's, so its checks run");
   assert.equal(envFor("PUT", "/repos/o/r/pulls/7/merge", env).GH_TOKEN, "pat");
   assert.equal(envFor("POST", "/repos/o/r/issues", { GH_TOKEN: "pat" }).GH_TOKEN, "pat", "no ISSUE_TOKEN: as before");
-  // A GraphQL query that only reads (a culprit's timeline) goes with the reading token, which has issues: read; a mutation never.
-  assert.equal(envFor("POST", "/graphql", env, { query: "query($o:String!){repository(owner:$o){id}}" }).GH_TOKEN, "read");
-  assert.equal(envFor("POST", "/graphql", env, { query: "{ viewer { login } }" }).GH_TOKEN, "read");
-  assert.equal(envFor("POST", "/graphql", env, { query: "mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}" }).GH_TOKEN, "pat");
-  assert.equal(envFor("POST", "/graphql", env, { query: "  mutation { x }" }).GH_TOKEN, "pat");
-  assert.equal(envFor("POST", "/graphql", { GH_TOKEN: "pat" }, { query: "query { x }" }).GH_TOKEN, "pat", "no READ_TOKEN: as before");
 });
 
 test("check: Tandem, #7976: a culprit is reverted only for a failure that itself failed again at the same commit, not one that passed there", async () => {
@@ -2092,18 +2136,6 @@ test("cause: the parent passing 5 of 5 and the culprit failing reverts, and an o
   assert.ok(!arm[2].b.includes("<!--"), "the merge message carries no hidden data");
 });
 
-// Answers a fake's GraphQL queries with fn(query, variables) where it returns something (an Error is thrown).
-const answer = (gh, fn) => {
-  const g = gh.graphql;
-  gh.graphql = async (q, v) => {
-    const r = fn(q, v);
-    if (r === undefined) return g(q, v);
-    gh.calls.push(["query", q.slice(0, 40), v]);
-    if (r instanceof Error) throw r;
-    return r;
-  };
-};
-const timeline = (...prs) => (q) => (q.includes("timelineItems") ? { repository: { pullRequest: { timelineItems: { nodes: prs.map((source) => ({ source })) } } } } : undefined);
 
 test("land: a green revert gets auto-merge only once its head's verify run passed its failure, and keeps it when its branch is brought up to date; one its head still fails is closed", async () => {
   const open = (opts = {}) => {
@@ -2135,7 +2167,7 @@ test("land: a green revert gets auto-merge only once its head's verify run passe
   assert.match(writes(failed.gh).find((c) => c[1] === "/repos/o/r/issues/99/comments")[2].body, /still failed when its workflow ran at this revert's head .*, so reverting #21 doesn't fix it and #21 isn't its cause/);
 });
 
-test("proof: a head that merged main into a proven one keeps its proof only when it changed nothing else and main changed nothing its failures reach", async () => {
+test("proof: a head rearm-merges brought up to date needs its own pass: the old head's verify run or pull_request run proves nothing of it", async () => {
   // Armed at h, which its verify run (or its own pull_request run) proved; rearm-merges then merged main (d) into it as u.
   const up = (opts = {}) => {
     const live = rowsCase({ later: null, open: [{}], ...opts });
@@ -2143,135 +2175,104 @@ test("proof: a head that merged main into a proven one keeps its proof only when
     live.gh.open[0].head = { ...live.gh.open[0].head, sha: sha("u") };
     return live.gh;
   };
-  const merged = (files, clean = true) => ({
-    updated: async (s_) => (s_ === sha("u") && clean ? { from: sha("h"), main: sha("d") } : null),
-    commits: async (base, head) => (base === sha("h") && head === sha("d") ? [{ sha: sha("d"), pr: 22, files }] : rowsSrc().commits(base, head)),
-  });
   const fresh = (gh) => writes(gh).some((c) => /dispatches$/.test(c[1]) && c[2].ref === `auto-revert/verify-${"u".repeat(12)}`);
   const disarmed = (gh) => writes(gh).some((c) => c[0] === "gql" && c[1].includes("disablePullRequestAuto"));
-  // Main changed only a file the test doesn't reach: still proven, neither disarmed nor run again.
-  let gh = up(headVerify());
-  let lines = await tick(gh, CAUSE_CFG, undefined, merged(["src/other.ts"]));
-  assert.ok(lines.some((l) => l.includes("its head uuuuuuuuu merged main into hhhhhhhhh, which https://x/run/")) && !fresh(gh) && !disarmed(gh), lines.join("\n"));
-  // Proven at h by its own pull_request run, with no verify run there: the same.
-  const own = run({ ...BURST, event: "pull_request", head_branch: "revert-21-promote", head_sha: sha("h"), conclusion: "success" });
-  gh = up({ prRuns: [own], jobsOf: { [own.id]: [{ id: own.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] }, extraLogs: { [`job:${own.id * 10}`]: [`ok 7 - ${ROWS}`] } });
-  lines = await tick(gh, CAUSE_CFG, undefined, merged(["src/other.ts"]));
-  assert.ok(!fresh(gh) && !disarmed(gh), lines.join("\n"));
-  // Main changed what the test imports, or its workflow; or the merge isn't a clean one (a person resolved a conflict):
-  // its own proof, so it is disarmed and its workflow runs at u.
-  for (const [over, why] of [[merged(["src/rows.ts"]), "main changed src/rows.ts there"], [merged([".github/workflows/burst.yml"]), "main changed .github/workflows/burst.yml"], [merged(["src/other.ts"], false), null]]) {
-    gh = up(headVerify());
-    lines = await tick(gh, CAUSE_CFG, undefined, over);
-    assert.ok(fresh(gh) && disarmed(gh) && (!why || lines.some((l) => l.includes(why) && l.includes("it needs a proof of its own"))), lines.join("\n"));
+  const own = (sha_) => {
+    const r = run({ ...BURST, event: "pull_request", head_branch: "revert-21-promote", head_sha: sha(sha_), conclusion: "success" });
+    return { prRuns: [r], jobsOf: { [r.id]: [{ id: r.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] }, extraLogs: { [`job:${r.id * 10}`]: [`ok 7 - ${ROWS}`] }, r };
+  };
+  // A clean merge of main into h that touched nothing the test reaches: still its own pass, never h's.
+  const merged = {
+    updated: async (s_) => (s_ === sha("u") ? { from: sha("h"), main: sha("d") } : null),
+    commits: async (base, head) => (base === sha("h") ? [{ sha: sha("d"), pr: 22, files: ["src/other.ts"] }] : rowsSrc().commits(base, head)),
+  };
+  for (const opts of [headVerify(), own("h")]) {
+    const gh = up(opts);
+    const lines = await tick(gh, CAUSE_CFG, undefined, merged);
+    assert.ok(fresh(gh) && disarmed(gh), lines.join("\n"));
+    assert.ok(lines.some((l) => l.includes(`revert #99 held: \`${ROWS}\` (test/rows.test.ts) hasn't passed on its head's verify run`)), lines.join("\n"));
   }
   // Its own pull_request run at u passing proves u.
-  const mine = run({ ...BURST, event: "pull_request", head_branch: "revert-21-promote", head_sha: sha("u"), conclusion: "success" });
-  gh = up({ prRuns: [mine], jobsOf: { [mine.id]: [{ id: mine.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] }, extraLogs: { [`job:${mine.id * 10}`]: [`ok 7 - ${ROWS}`] } });
-  lines = await tick(gh, CAUSE_CFG, undefined, merged(["src/rows.ts"]));
-  assert.ok(!fresh(gh) && !disarmed(gh) && lines.some((l) => l.includes(`its own burst run (${mine.html_url}) ran its failures and passed them`)), lines.join("\n"));
+  const mine = own("u");
+  const gh = up(mine);
+  const lines = await tick(gh);
+  assert.ok(!fresh(gh) && !disarmed(gh) && lines.some((l) => l.includes(`its own burst run (${mine.r.html_url}) ran its failures and passed them`)), lines.join("\n"));
 });
 
-test("gitSource.updated: a merge of main into a revert's head counts as an update only when its tree is the two parents' clean merge", async () => {
-  const { execFileSync } = await import("node:child_process");
-  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  const { join } = await import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "auto-revert-git-"));
-  const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1" } }).trim();
-  const commit = (file, text, msg) => (writeFileSync(join(dir, file), text), git("add", file), git("commit", "-q", "-m", msg), git("rev-parse", "HEAD"));
-  try {
-    git("init", "-q", "-b", "main");
-    commit("a.txt", "1\n", "base");
-    commit("b.txt", "x\n", "b");
-    git("checkout", "-q", "-b", "revert");
-    const from = commit("a.txt", "reverted\n", "revert");
-    git("checkout", "-q", "main");
-    const main = commit("b.txt", "y\n", "main moves");
-    git("checkout", "-q", "revert");
-    git("merge", "-q", "--no-edit", "main");
-    const clean = git("rev-parse", "HEAD");
-    git("checkout", "-q", "-b", "edited", from);
-    git("merge", "-q", "--no-commit", "main");
-    writeFileSync(join(dir, "a.txt"), "half reverted\n");
-    git("add", "a.txt");
-    git("commit", "-q", "--no-edit");
-    const edited = git("rev-parse", "HEAD");
-    const s_ = await gitSource("o/r", { dir });
-    try {
-      assert.deepEqual(await s_.updated(clean), { from, main });
-      assert.equal(await s_.updated(edited), null, "a merge that changed the revert too");
-      assert.equal(await s_.updated(from), null, "no merge");
-    } finally {
-      s_.close();
-    }
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("check: the fail-fast incident end to end: a revert whose own run failed only main's known failure and cancelled its failure's shard is held, its verify run tried twice, said once, and armed only once its head passed it", async () => {
+test("check: the fail-fast incident end to end: a revert whose own run failed only main's known failure and cancelled its failure's shard is held, its verify run tried twice, said once, and landed only once its head passed it and no check it can't read stands", async () => {
   // As it happened in a consuming app (2026-12-02): main failed a window test and a clock test (red before the range too, so
   // main's own); the revert's pull_request run failed the clock test and fail-fast cancelled the window test's shard. Over
   // main's known failures it merged, the window test never run, and main still failed it.
   const CLOCK = "every use of the real clock is pinned";
   const shard = "npm test (ubuntu-latest, 3/14)";
-  const ff = (r, [lint, test], logs = {}) => [
-    { id: r.id * 10, name: "lint", status: "completed", conclusion: lint, steps: [{ name: "lint", conclusion: lint }] },
-    { id: r.id * 10 + 1, name: shard, status: "completed", conclusion: test, steps: [{ name: "npm test", conclusion: test }] },
-  ].map((j) => (logs[j.name] ? Object.assign(j, { log: logs[j.name] }) : j));
+  const clockLog = TAP(CLOCK, "test/clock.test.ts");
+  // A run's jobs: lint, the window test's shard and the required aggregate, each [conclusion, log].
+  const jobsOf_ = (r, [lint, test, gate = null]) => [
+    { id: r.id * 10, name: "lint", conclusion: lint, log: lint === "failure" ? clockLog : [] },
+    { id: r.id * 10 + 1, name: shard, conclusion: test, log: test === "success" ? [`ok 7 - ${ROWS}`] : [] },
+    ...(gate ? [{ id: r.id * 10 + 2, name: "ci checks", conclusion: gate, log: [] }] : []),
+  ].map((j) => ({ ...j, status: "completed", steps: [{ name: j.name, conclusion: j.conclusion }] }));
+  // Each job as the check run it reports on the revert's head.
+  const checksOf = (r, js, at_) => js.map((j) => ({ name: j.name, status: "completed", conclusion: j.conclusion, started_at: at_, details_url: `https://github.com/o/r/actions/runs/${r.id}/job/${j.id}` }));
   const own = run({ ...BURST, event: "pull_request", head_branch: "revert-21-promote", head_sha: sha("h") });
-  const tickAt = async (verifyRun = null, comments = []) => {
-    const vjobs = verifyRun ? ff(verifyRun.r, verifyRun.c, verifyRun.logs) : [];
-    const ojobs = ff(own, ["failure", "cancelled"], { lint: TAP(CLOCK, "test/clock.test.ts") });
-    const live = rowsCase({ later: null, open: [{}], also: TAP(CLOCK, "test/clock.test.ts"), greenLog: TAP(CLOCK, "test/clock.test.ts"), prRuns: [own], extra: verifyRun ? [verifyRun.r] : [], jobsOf: { [own.id]: ojobs, ...(verifyRun ? { [verifyRun.r.id]: vjobs } : {}) }, extraLogs: Object.fromEntries([...ojobs, ...vjobs].map((j) => [`job:${j.id}`, j.log ?? []])) });
+  const tickAt = async (verifyRun = null, comments = [], ownJobs = ["failure", "cancelled", "failure"]) => {
+    const vjobs = verifyRun ? jobsOf_(verifyRun.r, verifyRun.c) : [];
+    const ojobs = jobsOf_(own, ownJobs);
+    const live = rowsCase({ later: null, open: [{}], also: clockLog, greenLog: clockLog, prRuns: [own], extra: verifyRun ? [verifyRun.r] : [], jobsOf: { [own.id]: ojobs, ...(verifyRun ? { [verifyRun.r.id]: vjobs } : {}) }, extraLogs: Object.fromEntries([...ojobs, ...vjobs].map((j) => [`job:${j.id}`, j.log])) });
     Object.assign(live.gh.open[0], rowsRevert(live.red, live.g, live.verify));
     const get = live.gh.get;
-    const details = (n) => `https://github.com/o/r/actions/runs/${own.id}/job/${own.id * 10 + n}`;
-    const checks = { check_runs: [
-      { name: "lint", status: "completed", conclusion: "failure", details_url: details(0) },
-      { name: shard, status: "completed", conclusion: "cancelled", details_url: details(1) },
-      { name: "ci checks", status: "completed", conclusion: "failure" },
-    ] };
+    // The verify run's jobs report on the same commit, after the pull_request run's.
+    const checks = { check_runs: [...checksOf(own, ojobs, at(50)), ...(verifyRun ? checksOf(verifyRun.r, vjobs, at(10)) : [])] };
     live.gh.get = async (p) => (p.includes(`/commits/${sha("h")}/check-runs`) ? (live.gh.calls.push(["get", p]), checks) : /\/issues\/99\/comments/.test(p) ? (live.gh.calls.push(["get", p]), comments) : get(p));
     const lines = await tick(live.gh);
     const w = writes(live.gh);
     return { lines, landed: w.some((c) => c[0] === "put" || (c[0] === "gql" && c[2]?.h)), dispatched: w.some((c) => /dispatches$/.test(c[1])), reran: w.some((c) => /rerun-failed-jobs$/.test(c[1])), comment: w.find((c) => c[1] === "/repos/o/r/issues/99/comments")?.[2].body };
   };
-  const verifyRun = (c, over = {}, logs = {}) => ({ r: run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"h".repeat(12)}`, head_sha: sha("h"), conclusion: c.includes("failure") || c.includes("cancelled") ? "failure" : "success", ...over }), c, logs });
+  const verifyRun = (c, over = {}) => ({ r: run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"h".repeat(12)}`, head_sha: sha("h"), conclusion: c.includes("failure") || c.includes("cancelled") ? "failure" : "success", ...over }), c });
   // Its own run cancelled the shard: no proof, so its workflow is dispatched at its head, and it doesn't land over the
   // known failure.
   let t = await tickAt();
   assert.ok(!t.landed && t.dispatched, t.lines.join("\n"));
   assert.ok(t.lines.includes(`o/r: revert #99 not merged yet: \`${ROWS}\` (test/rows.test.ts) hasn't passed on its head's verify run`), t.lines.join("\n"));
   // The verify run there failed fast the same way: its failed jobs run once more.
-  t = await tickAt(verifyRun(["failure", "cancelled"], {}, { lint: TAP(CLOCK, "test/clock.test.ts") }));
+  t = await tickAt(verifyRun(["failure", "cancelled"]));
   assert.ok(!t.landed && t.reran && !t.dispatched, t.lines.join("\n"));
   // Cancelled again: no third try, one comment, still held.
-  const twice = verifyRun(["failure", "cancelled"], { run_attempt: 2 }, { lint: TAP(CLOCK, "test/clock.test.ts") });
+  const twice = verifyRun(["failure", "cancelled"], { run_attempt: 2 });
   t = await tickAt(twice);
   assert.ok(!t.landed && !t.reran && !t.dispatched && t.comment.includes(twice.r.html_url), t.lines.join("\n"));
   t = await tickAt(twice, [{ body: t.comment }]);
   assert.ok(!t.landed && !t.comment, "said once");
-  // The second try ran it and passed it: armed.
-  t = await tickAt(verifyRun(["failure", "success"], { run_attempt: 2 }, { lint: TAP(CLOCK, "test/clock.test.ts"), [shard]: [`ok 7 - ${ROWS}`] }));
-  assert.ok(t.landed, t.lines.join("\n"));
+  // The second try ran it and passed it. Its shard's newest check is the verify run's pass, but the required aggregate
+  // failed in the pull_request run beside a cancelled shard: that may hide a failure of its own, so it is held, said once.
+  const passed = verifyRun(["failure", "success"], { run_attempt: 2 });
+  t = await tickAt(passed);
+  assert.ok(!t.landed && /failed there, and not only with failures main already has/.test(t.comment ?? ""), t.lines.join("\n"));
+  // Its pull_request run's failed jobs passed when run again: only main's known failure is left, so it is merged over it.
+  t = await tickAt(passed, [], ["failure", "success", "success"]);
+  assert.ok(t.landed && t.lines.some((l) => /revert #99 fails only what main already fails without it \(every use of the real clock is pinned\); merge it/.test(l)), t.lines.join("\n"));
 });
 
 test("judge: a revert a person closed in this red stretch isn't opened again; a culprit whose revert's head still failed it is passed over for it; a later stretch is judged afresh", async () => {
+  // This tool's closed revert of #21, as the closed pull requests list it (pull-requests: read is all that reads them).
   const closedRevert = (t, edit = (d) => d) => {
     const pr = rowsRevert(t.red, t.g, t.verify);
-    return { number: 99, state: "CLOSED", merged: false, body: pr.body.replace(/<!-- auto-revert: (\{.*?\}) -->/s, (_, j) => `<!-- auto-revert: ${JSON.stringify(edit(JSON.parse(j)))} -->`) };
+    return { number: 99, state: "closed", merged_at: null, body: pr.body.replace(/<!-- auto-revert: (\{.*?\}) -->/s, (_, j) => `<!-- auto-revert: ${JSON.stringify(edit(JSON.parse(j)))} -->`) };
+  };
+  const listing = (t, closed) => {
+    const get = t.gh.get;
+    t.gh.get = async (p) => (p.includes("/pulls?state=closed") ? (t.gh.calls.push(["get", p]), closed instanceof Error ? Promise.reject(closed) : closed) : get(p));
+    return t.gh;
   };
   const next = (edit) => {
     const t = rowsCase({ later: null });
-    answer(t.gh, timeline(closedRevert(t, edit)));
-    return t.gh;
+    return listing(t, [closedRevert(t, edit)]);
   };
   const after = next();
   let lines = await tick(after);
   assert.ok(lines.some((l) => /culprit #21 .*: not reverting: its revert #99 was closed, not merged, for the same failures/.test(l)), lines.join("\n"));
   assert.ok(!writes(after).some((c) => c[0] === "gql"), "no second revert");
+  assert.ok(after.calls.some((c) => c[0] === "get" && c[1] === "/repos/o/r/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=1"));
   // One closed for another failure, or for this one in an earlier red stretch (it first failed at another commit then), doesn't stop it.
   // Nor does one its own head cleared (of another failure): no person kept it.
   for (const edit of [(d) => ({ ...d, failures: d.failures.map((f) => ({ ...f, key: "test/other.test.ts :: another" })) }), (d) => ({ ...d, failures: d.failures.map((f) => ({ ...f, first: sha("e") })) }), (d) => ({ ...d, cleared: ["test/other.test.ts :: another"] })]) {
@@ -2279,23 +2280,14 @@ test("judge: a revert a person closed in this red stretch isn't opened again; a 
     await tick(gh);
     assert.ok(writes(gh).some((c) => c[0] === "gql"), "reverted");
   }
-  // Cleared by its own head, and past the closed pull requests ruledOutBy reads: its timeline still says so.
-  const old = next((d) => ({ ...d, cleared: [ROWS_KEY] }));
-  lines = await tick(old);
-  assert.ok(lines.some((l) => /culprit #21 .*: not reverting: its revert #99's own head still failed the same failures, so #21 isn't their cause/.test(l)) && !writes(old).some((c) => c[0] === "gql"), lines.join("\n"));
-  // Its timeline unreadable (a caller's token without issues: read): not reverted on a guess, and the tick goes on.
+  // Its closed pull requests unreadable: not reverted on a guess, and the tick goes on.
   const blind = rowsCase({ later: null });
-  answer(blind.gh, (q) => (q.includes("timelineItems") ? new Error("POST /graphql: Resource not accessible by integration (HTTP 403)") : undefined));
-  lines = await tick(blind.gh);
-  assert.ok(lines.some((l) => /culprit #21 .*: not reverting: its timeline can't be read \(.*HTTP 403.*\), so whether a person closed a revert of it isn't known/.test(l)), lines.join("\n"));
+  lines = await tick(listing(blind, new Error("GET /repos/o/r/pulls?state=closed: Not Found (HTTP 404)")));
+  assert.ok(lines.some((l) => /culprit #21 .*: not reverting: its closed pull requests can't be read, so whether a person closed a revert of it isn't known/.test(l)), lines.join("\n"));
   // Closed because its head still failed it: #21 is passed over for it while it fails from p, so nothing else in the
   // range left, it is unattributed, not reverted again and not skipped forever as a person's close.
   const t = rowsCase({ later: null });
-  const cleared = closedRevert(t, (d) => ({ ...d, cleared: [ROWS_KEY] }));
-  answer(t.gh, timeline(cleared));
-  const get = t.gh.get;
-  t.gh.get = async (p) => (p.includes("/pulls?state=closed") ? (t.gh.calls.push(["get", p]), [{ ...cleared, merged_at: null }]) : get(p));
-  lines = await tick(t.gh);
+  lines = await tick(listing(t, [closedRevert(t, (d) => ({ ...d, cleared: [ROWS_KEY] }))]));
   assert.ok(lines.some((l) => l.includes(`unattributed: #21 cleared, its revert still failing it at its head; no other pull request in the range touches what it reaches`)), lines.join("\n"));
   assert.ok(!writes(t.gh).some((c) => c[0] === "gql"), "no revert");
 });
