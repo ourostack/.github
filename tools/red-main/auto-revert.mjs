@@ -2171,14 +2171,16 @@ export function landable(checks, required, over = false) {
 }
 const FAILED = ["failure", "timed_out", "cancelled", "action_required", "startup_failure"];
 // Each check name's newest run on a commit, of every suite there (as rearm-merges reads them): a verify run dispatched at a
-// revert's head reports its jobs on that commit too, and an old one cancelled or lost to infrastructure never holds it.
+// revert's head reports its jobs on that commit too, and an old one cancelled or lost to infrastructure never holds it. A
+// skipped run never stands for one that ran (a dispatched verify run skips the pull_request-only jobs, whose failure or pass
+// still counts); otherwise the later start wins, and the higher id on a tie.
 export const newestChecks = (runs) => {
   const m = new Map();
-  for (const r of runs ?? []) {
-    const at = Date.parse(r.started_at ?? r.completed_at ?? "") || 0;
-    if (!m.has(r.name) || at >= m.get(r.name).at) m.set(r.name, { at, r });
-  }
-  return [...m.values()].map((x) => x.r);
+  const skipped = (r) => r.conclusion === "skipped";
+  const at = (r) => Date.parse(r.started_at ?? r.completed_at ?? "") || 0;
+  const newer = (r, o) => (skipped(r) !== skipped(o) ? skipped(o) : at(r) !== at(o) ? at(r) > at(o) : (r.id ?? 0) > (o.id ?? 0));
+  for (const r of runs ?? []) if (!m.has(r.name) || newer(r, m.get(r.name))) m.set(r.name, r);
+  return [...m.values()];
 };
 // Every page of a commit's check runs (a revert's head had 136), each name's newest.
 async function checksAt(repo, sha, a) {

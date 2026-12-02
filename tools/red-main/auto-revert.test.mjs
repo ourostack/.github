@@ -1344,28 +1344,36 @@ test("land: the tool's own revert gets auto-merge once its head's required check
   }
 });
 
-test("land: each check is judged by its newest run across the head's suites and pages, and a revert a failed check holds says so once", async () => {
-  const pr = { number: 99, node_id: "R99", title: 'Revert "Breaks y" (#11)', body: `x\n${MARKER}`, head: { ref: "revert-11-breaks", sha: sha("h") } };
-  const check = (name, conclusion, mins, over = {}) => ({ name, status: "completed", conclusion, started_at: at(mins), ...over });
-  const paged = (all, comments = []) => {
-    const gh = fakeGitHub([], {}, { comments });
-    const get = gh.get;
-    gh.get = async (p) => {
-      const m = /\/commits\/\w+\/check-runs\?per_page=100&page=(\d+)/.exec(p);
-      if (!m) return get(p);
-      gh.calls.push(["get", p]);
-      return { check_runs: all.slice((m[1] - 1) * 100, m[1] * 100) };
-    };
-    return gh;
+// A proven revert's head and its check runs, answered a page of 100 at a time.
+const landPr = { number: 99, node_id: "R99", title: 'Revert "Breaks y" (#11)', body: `x\n${MARKER}`, head: { ref: "revert-11-breaks", sha: sha("h") } };
+const checkRun = (name, conclusion, mins, over = {}) => ({ name, status: "completed", conclusion, started_at: at(mins), ...over });
+const paged = (all, comments = []) => {
+  const gh = fakeGitHub([], {}, { comments });
+  const get = gh.get;
+  gh.get = async (p) => {
+    const m = /\/commits\/\w+\/check-runs\?per_page=100&page=(\d+)/.exec(p);
+    if (!m) return get(p);
+    gh.calls.push(["get", p]);
+    return { check_runs: all.slice((m[1] - 1) * 100, m[1] * 100) };
   };
-  const armed = (gh) => gh.calls.some((c) => c[0] === "gql" && c[2]?.h);
+  return gh;
+};
+const armed = (gh) => gh.calls.some((c) => c[0] === "gql" && c[2]?.h);
+const landsWith = async (runs, required = ["ci checks"]) => {
+  const gh = paged([...runs, checkRun("ci checks", "success", 5)]);
+  await landReverts("o/r", [landPr], { a: gh, required, apply: true, log() {} });
+  return armed(gh);
+};
+
+test("land: each check is judged by its newest run across the head's suites and pages, and a revert a failed check holds says so once", async () => {
+  const pr = landPr;
   // An old verify suite's cancelled shard, replaced by a later pass of the same check: green.
-  let gh = paged([check("npm test (ubuntu-latest, 3/14)", "cancelled", 40), check("npm test (ubuntu-latest, 3/14)", "success", 10), check("ci checks", "success", 5)]);
+  let gh = paged([checkRun("npm test (ubuntu-latest, 3/14)", "cancelled", 40), checkRun("npm test (ubuntu-latest, 3/14)", "success", 10), checkRun("ci checks", "success", 5)]);
   await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log() {} });
   assert.ok(armed(gh), "the newest run of each check counts");
   // 136 check runs: one failed on the second page holds it, and says so once.
-  const many = [...Array.from({ length: 135 }, (_, i) => check(`job ${i}`, "success", 20)), check("ci checks", "success", 5)];
-  many[120] = check("job 120", "failure", 20);
+  const many = [...Array.from({ length: 135 }, (_, i) => checkRun(`job ${i}`, "success", 20)), checkRun("ci checks", "success", 5)];
+  many[120] = checkRun("job 120", "failure", 20);
   gh = paged(many);
   const lines = [];
   await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log: (l) => lines.push(l) });
@@ -1375,6 +1383,26 @@ test("land: each check is judged by its newest run across the head's suites and 
   gh = paged(many, [{ body: said[0] }]);
   await landReverts("o/r", [pr], { a: gh, required: ["ci checks"], apply: true, log() {} });
   assert.ok(!gh.calls.some((c) => c[0] === "post"), "said once");
+});
+
+// A verify run dispatched at the head skips the jobs its workflow runs on pull_request only, and its skipped check run of
+// one stands for nothing, listed after the pull_request run's or before it.
+const skippedAfter = (conclusion) => [[checkRun("e2e", conclusion, 40), checkRun("e2e", "skipped", 10)], [checkRun("e2e", "skipped", 10), checkRun("e2e", conclusion, 40)]];
+test("land: a verify run's skipped job after the pull_request run's failure of it still holds the revert", async () => {
+  for (const runs of skippedAfter("failure")) assert.equal(await landsWith(runs), false);
+});
+
+test("land: a verify run's skipped job after the pull_request run's pass of it doesn't hold the revert", async () => {
+  for (const runs of skippedAfter("success")) assert.equal(await landsWith(runs, ["ci checks", "e2e"]), true, "e2e, a required check, passed");
+});
+
+test("land: two runs of a check started at the same moment: the higher id is the newer, whichever is listed first", async () => {
+  const one = (c) => checkRun("e2e", c, 10, { id: 1 });
+  const two = (c) => checkRun("e2e", c, 10, { id: 2 });
+  assert.equal(await landsWith([one("failure"), two("success")]), true);
+  assert.equal(await landsWith([two("success"), one("failure")]), true);
+  assert.equal(await landsWith([one("success"), two("failure")]), false);
+  assert.equal(await landsWith([two("failure"), one("success")]), false);
 });
 
 test("checkFailures: null unless every failed check is a run here and all it failed reads as the code's", async () => {
