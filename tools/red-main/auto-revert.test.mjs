@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, codeNames, gateStep, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -690,6 +690,50 @@ test("isJob: a run's job name is a workflow job by id, name, matrix suffix, temp
   assert.deepEqual(jobNeeds("jobs:\n  a:\n    needs: b\n  b:\n    steps: []\n", "a / x"), [], "a called workflow's job: its needs are in the file it runs");
   assert.equal(gateStep("      - name: All passed\n        env:\n          NEEDS: ${{ toJSON(needs) }}\n        run: node gate.js"), true);
   assert.equal(gateStep("      - name: Build here\n        if: needs.engine.result != 'success'\n        run: cargo build"), false, "only its if: reads a need");
+  // A matrix's values are its direct keys' lists, flow or block; a key `include:` also sets could be anything.
+  const [legs, os] = jobBlocks([
+    "jobs:",
+    "  native-mac-app:", "    name: native-mac-app (${{ matrix.legs }})", "    strategy:", "      matrix:", "        include:", "          - os: macos-14", "            legs: launch walk-1 walk-2", "          - legs: update",
+    "  test:", "    name: test (${{ matrix.os }})", "    strategy:", "      matrix:", "        os:", "          - ubuntu-latest", "          - windows-latest", "        node: [18, 20]", "        exclude:", "          - os: windows-latest", "            node: 18",
+  ].join("\n"));
+  assert.equal(isJob("native-mac-app (menus walk-3 surfaces)", legs), true);
+  assert.equal(isJob("test (ubuntu-latest)", os), true, "a block list, not the excluded value");
+  assert.equal(isJob("test (macos-14)", os), false);
+  assert.equal(isJob("x", { id: null, name: null, keyIndent: 4, lines: ['  "quoted":'] }), false, "a job read with no id or name is none");
+});
+
+test("a gate is judged in its own steps, an aliased gate too, by its exact name first, and a gate over a dropped gate goes with it", () => {
+  const yml = [
+    "jobs:",
+    "  build:", "    steps:", "      - run: make",
+    "  earlier-gate:", "    needs: [build]", "    if: always()", "    steps:", "      - name: Verify", "        env:", "          NEEDS: ${{ toJSON(needs) }}", "        run: node gate.js",
+    "  real-journey:", "    name: smoke (${{ matrix.os }})", "    needs: [build]", "    strategy:", "      matrix:", "        os: [windows-latest]", "    steps:", "      - name: Verify", "        run: node scripts/verify-ui.ts",
+    "  test-matrix:", "    name: test (${{ matrix.os }})", "    needs: [build]", "    strategy:", "      matrix:", "        os: ${{ fromJSON(needs.build.outputs.os) }}", "    steps:", "      - run: npm test",
+    "  test-windows:", "    name: test (windows-latest)", "    needs: [build, test-matrix]", "    if: always()", "    steps: &gate-steps", "      - name: All passed", "        env:", "          NEEDS: ${{ toJSON(needs) }}", "        run: node gate.js",
+    "  test-ubuntu:", "    needs: [build]", "    if: always()", "    steps: *gate-steps",
+  ].join("\n");
+  assert.equal(isGate(yml, "earlier-gate", "Verify"), true);
+  assert.equal(isGate(yml, "smoke (windows-latest)", "Verify"), false, "another job's step of the same name is not its own");
+  assert.equal(isGate(yml, "test-ubuntu", "All passed"), true, "its steps are the anchor's");
+  assert.deepEqual(jobNeeds(yml, "test (windows-latest)").map((b) => b.id), ["build", "test-matrix"], "the exact name before an earlier template");
+});
+
+test("a gate over a gate over a failed build: both go, and the build's failure stays", async () => {
+  const files = new Set([".github/workflows/ci.yml"]);
+  const ci = [
+    "jobs:",
+    "  build:", "    steps:", "      - name: compile", "        run: make",
+    "  gate1:", "    needs: [build]", "    if: always()", "    steps:", "      - name: Check 1", "        run: test ${{ needs.build.result }} = success",
+    "  gate2:", "    needs: [gate1]", "    if: always()", "    steps:", "      - name: Check 2", "        run: test ${{ needs.gate1.result }} = success",
+  ].join("\n");
+  const red = run({ head_sha: sha("b") });
+  const job = (k, name, step) => ({ id: red.id * 10 + k, name, status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: step, conclusion: "failure" }] });
+  const gh = fakeGitHub([red], {}, { jobsOf: { [red.id]: [job(3, "gate2", "Check 2"), job(2, "gate1", "Check 1"), job(1, "build", "compile")] } });
+  gh.lines = () => (async function* () {
+    yield "2026-12-02T06:58:10.1Z ##[error]Process completed with exit code 2.";
+  })();
+  const r = await runFailures("o/r", red, { a: gh, files, read: async (p) => (p === ".github/workflows/ci.yml" ? ci : null) });
+  assert.deepEqual(r.failures.map((f) => f.key), ["job build :: compile"]);
 });
 
 test("#257: a report-only or continue-on-error job's red, or one already red on the green run before, blames no one", async () => {

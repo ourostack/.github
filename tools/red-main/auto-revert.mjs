@@ -502,39 +502,89 @@ export function isJob(n, b) {
   const caller = n.indexOf(" / ");
   if (caller >= 0) n = n.slice(0, caller);
   if (n === b.id || n === b.name) return true;
-  const matrix = b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l));
   const x = b.name ?? b.id;
-  if (!x.includes("${{")) return matrix && n.startsWith(`${x} (`);
+  if (!x) return false;
+  if (!x.includes("${{")) return Boolean(matrixOf(b)) && n.startsWith(`${x} (`);
   const parts = x.split(/\$\{\{.*?\}\}/);
   if (!parts.some((p) => /[A-Za-z0-9]/.test(p))) return false;
-  const values = (key) => {
-    const at = b.lines.findIndex((l) => /^\s+matrix:\s*(?:#.*)?$/.test(l));
-    if (at < 0) return null;
-    const indent = /^ */.exec(b.lines[at])[0].length;
-    for (const l of b.lines.slice(at + 1)) {
-      if (l.trim() && !/^\s*#/.test(l) && /^ */.exec(l)[0].length <= indent) break;
-      const m = new RegExp(`^\\s+${escapeRe(key)}:\\s*(?:\\[([^\\]$]*)\\]|([^\\s#\\[{$][^#]*?))\\s*(?:#.*)?$`).exec(l);
-      if (m) return (m[1] ?? m[2]).split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
-    }
-    return null;
-  };
-  const exprs = [...x.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((m) => {
-    const key = /^matrix\.([\w-]+)$/.exec(m[1])?.[1];
-    const vs = key && values(key);
+  const m = matrixOf(b);
+  const exprs = [...x.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((e) => {
+    const key = /^matrix\.([\w-]+)$/.exec(e[1])?.[1];
+    const vs = key && m?.get(key);
     return vs?.length ? `(?:${vs.map(escapeRe).join("|")})` : ".*?";
   });
   return new RegExp(`^${parts.map((p, i) => escapeRe(p) + (exprs[i] ?? "")).join("")}$`).test(n);
 }
 
+// A job's matrix (`strategy:` → `matrix:`): its direct keys' listed values (`[a, b]` or a block list), or null with no matrix.
+// A key that `include:` also sets, or whose values are an expression, is left out: any value can come of it.
+function matrixOf(b) {
+  const at = b.lines.findIndex((l) => /^\s+matrix:\s*(?:#.*)?$/.test(l));
+  if (at < 0 || !b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l))) return null;
+  const top = /^ */.exec(b.lines[at])[0].length;
+  const rows = [];
+  for (const l of b.lines.slice(at + 1)) {
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    if (/^ */.exec(l)[0].length <= top) break;
+    rows.push(l);
+  }
+  const child = rows.length ? /^ */.exec(rows[0])[0].length : 0;
+  const out = new Map();
+  const loose = new Set();
+  let key = null;
+  for (const l of rows) {
+    const indent = /^ */.exec(l)[0].length;
+    if (indent === child) {
+      const kv = /^\s*([\w-]+):\s*(.*?)\s*(?:#.*)?$/.exec(l);
+      key = kv?.[1] ?? null;
+      if (!kv || key === "include" || key === "exclude") continue;
+      const list = /^\[([^\]]*)\]$/.exec(kv[2]);
+      if (list && !list[1].includes("$")) out.set(key, list[1].split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
+      else if (kv[2]) loose.add(key);
+      else out.set(key, []);
+      continue;
+    }
+    if (key === "include") for (const k of l.matchAll(/(?:^|[\s{,-])([\w-]+):/g)) loose.add(k[1]);
+    else if (key && key !== "exclude" && out.has(key)) {
+      const item = /^\s*-\s*(.+?)\s*(?:#.*)?$/.exec(l);
+      if (item && !item[1].includes("$")) out.get(key).push(item[1].replace(/^(["'])(.*)\1$/, "$2"));
+      else loose.add(key);
+    }
+  }
+  for (const k of loose) out.delete(k);
+  return out;
+}
+
+// The lines of job `b`'s steps: its own, or the anchored steps (`steps: &x`) its `steps: *x` names.
+function stepsOf(yml, b) {
+  const alias = b.lines.map((l) => /^\s*steps:\s*\*([\w-]+)\s*$/.exec(l)?.[1]).find(Boolean);
+  if (!alias) return b.lines.join("\n");
+  const lines = String(yml ?? "").split("\n");
+  const at = lines.findIndex((l) => new RegExp(`^\\s*steps:\\s*&${escapeRe(alias)}\\s*$`).test(l));
+  if (at < 0) return "";
+  const indent = /^ */.exec(lines[at])[0].length;
+  const end = lines.findIndex((l, i) => i > at && l.trim() && !/^\s*#/.test(l) && /^ */.exec(l)[0].length <= indent);
+  return lines.slice(at, end < 0 ? lines.length : end).join("\n");
+}
+
+// The workflow job a run's job name is: by id or name first, then as isJob reads it.
+const jobOf = (jobs, name) => jobs.find((j) => name === j.id || name === j.name) ?? jobs.find((j) => isJob(name, j));
+
 // A gate: the failing step reads its needs' results (`toJSON(needs)`, `needs.<id>.result`) outside a step's `if:`.
 const READS_NEEDS = /\btoJSON\(\s*needs\s*\)|\bneeds\.(?:\*|[\w-]+)\.result\b/;
 export const gateStep = (block) => READS_NEEDS.test(String(block ?? "").split("\n").filter((l) => !/^\s*(?:-\s*)?if:/.test(l)).join("\n"));
+
+// Whether a top-level run job is a gate over its needs: its failing step (in its own steps, never another job's) reads them.
+export function isGate(yml, name, step) {
+  const own = name.includes(" / ") || !step ? null : jobOf(jobBlocks(yml), name);
+  return Boolean(own) && gateStep(stepBlock(stepsOf(yml, own), step));
+}
 
 // The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
 export function jobNeeds(yml, name) {
   if (name.includes(" / ")) return [];
   const jobs = jobBlocks(yml);
-  const own = jobs.find((j) => isJob(name, j));
+  const own = jobOf(jobs, name);
   if (!own) return [];
   const ids = [];
   for (const [i, line] of own.lines.entries()) {
@@ -677,16 +727,27 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // a document; a promote-only merge, the range's one pull request, had edited it, so the gate's red was blamed on it one
     // reference away, it was no longer blamed only as the range's one pull request, no cause check ran at its parent, and it
     // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
-    const needs = yml && gateStep(own) ? jobNeeds(yml, j.name) : [];
+    const needs = yml && isGate(yml, j.name, step) ? jobNeeds(yml, j.name) : [];
     if (needs.length) {
       gates.push({ j, parsed, needs, jobName, step, block, own });
       continue;
     }
     if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
   }
-  for (const g of gates) {
-    if ([...coded].some((n) => n !== g.j.name && g.needs.some((b) => isJob(n, b)))) continue;
-    await jobOnly(g);
+  // Gates in order of their needs: one whose need failed on the code, or was a gate dropped for that, is dropped; one with no
+  // need left to judge is judged as any job is (a gate over gates: each in turn).
+  const dropped = new Set();
+  const needsOf = (g, names) => [...names].some((n) => n !== g.j.name && g.needs.some((b) => isJob(n, b)));
+  for (let left = [...gates]; left.length; ) {
+    const drop = left.find((g) => needsOf(g, coded) || needsOf(g, dropped));
+    if (drop) {
+      dropped.add(drop.j.name);
+      left = left.filter((g) => g !== drop);
+      continue;
+    }
+    const next = left.find((g) => !needsOf(g, left.map((x) => x.j.name))) ?? left[0];
+    if (await jobOnly(next)) coded.add(next.j.name);
+    left = left.filter((g) => g !== next);
   }
   if (!out.length) return { infra: infra[0] ?? (failed.length ? "no failure of the code's" : "no failed job") };
   return { failures: dedupe(out) };
