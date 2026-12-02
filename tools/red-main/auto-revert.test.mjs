@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, codeNames, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, codeNames, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -601,6 +601,62 @@ test("a job's failing step that nothing explains is blamed on the setup its earl
   const none = await replay("(cd engine && cargo build --release --locked -p tandem)", range.slice(0, 2));
   assert.equal(none.blame, null, "no pull request changed the setup either");
   assert.equal(none.why, "its failure names no file and its step runs none");
+});
+
+// A consuming app, 2026-12-02, replayed: a test whose fixture's dates aged past the store's retention failed on every run from
+// a promote-only merge on, and the `if: always()` gate over its test jobs failed with it. The gate's log printed its needs'
+// outputs, a test-time table naming test files; one of them quotes a document the merge edited. The gate's red was blamed on
+// the merge one reference away, so the merge was no longer blamed only as the range's one pull request, and it was reverted.
+test("a gate that failed because a job it needs failed is no failure of its own, so a lone suspect stays lone", async () => {
+  const files = new Set([".github/workflows/ci.yml", "test/open-draft.test.ts", "test/affected.test.ts", "test/failure-copy.test.ts", "test/promote.test.ts", "scripts/fixture.ts", "scripts/promote.ts", "docs/train.md"]);
+  const ci = [
+    "on: push", "jobs:",
+    "  changes:", "    runs-on: ubuntu-latest", "    steps:", "      - run: node scripts/changes.ts",
+    "  npm-test:", "    name: npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "    needs: changes", "    steps:", "      - name: npm test, one shard of the files", "        run: npm test",
+    "  npm-test-windows:", "    name: npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "    needs:", "      - changes", "    steps:", "      - name: npm test, one shard of the files", "        run: npm test",
+    "  test-windows:", "    name: test (windows-latest)", "    needs: [changes, npm-test-windows] # its gate", "    if: ${{ always() }}", "    steps:", "      - name: Every test job of this system passed", "        shell: node {0}", "        run: |", "          if (Object.values(JSON.parse(process.env.NEEDS)).some((n) => n.result !== \"success\")) process.exit(1);",
+  ].join("\n");
+  const read = async (_, p) => ({
+    ".github/workflows/ci.yml": ci,
+    "test/open-draft.test.ts": `import { buildFixture } from "../scripts/fixture.ts";\n`,
+    "scripts/fixture.ts": "export const buildFixture = () => 1;\n",
+    "test/affected.test.ts": `const doc = "docs/train.md";\n`,
+  })[p] ?? null;
+  const name = "an opened conversation shows its messages";
+  const gate = [
+    "2026-12-02T06:58:10.1Z   NEEDS: {",
+    `2026-12-02T06:58:10.1Z     "changes": { "result": "success", "outputs": { "win_times": "{\\"times\\":{\\"test/affected.test.ts\\":1200,\\"test/failure-copy.test.ts\\":80}}" } },`,
+    "2026-12-02T06:58:10.2Z npm-test-windows: failure",
+    "2026-12-02T06:58:10.3Z ##[error]Process completed with exit code 1.",
+  ];
+  const promote = { sha: sha("b"), parent: sha("g"), subject: "Promote: judge typing as a distribution (#21)", pr: 21, files: ["docs/train.md", "scripts/promote.ts", "test/promote.test.ts"], added: [], deleted: [] };
+  const replay = async (needsFail) => {
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const b = run({ head_sha: sha("b") });
+    const n = run({ head_sha: sha("n") });
+    const job = (r, k, jobName, step, conclusion = "failure") => ({ id: r.id * 10 + k, name: jobName, status: "completed", conclusion, runner_id: 1, steps: [{ name: step, conclusion }] });
+    const jobsOf = Object.fromEntries([b, n].map((r) => [r.id, [
+      job(r, 1, "npm test (ubuntu-latest, 2/24)", "npm test, one shard of the files", needsFail ? "failure" : "success"),
+      job(r, 2, "npm test (windows-latest, 1/1)", "npm test, one shard of the files", needsFail ? "failure" : "success"),
+      job(r, 3, "test (windows-latest)", "Every test job of this system passed"),
+    ]]));
+    const logs = Object.fromEntries([b, n].flatMap((r) => [[r.id * 10 + 1, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 2, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 3, gate]]));
+    const gh = fakeGitHub([n, b, g], {}, { jobsOf });
+    gh.lines = (p) => (async function* () {
+      yield* logs[Number(/jobs\/(\d+)\//.exec(p)[1])] ?? [];
+    })();
+    return (await analyse("o/r", verdicts([n, b, g])[0], { a: gh, src: src({ files: async () => files, read, commits: async () => [promote] }) })).results;
+  };
+  const results = await replay(true);
+  assert.deepEqual(results.map((x) => x.failure.key), [`test/open-draft.test.ts :: ${name}`], "the gate's red is its test jobs' failure, not one of its own");
+  assert.equal(results[0].blame.how, "the only pull request in the range");
+  assert.match(results[0].ciOnly, /changed only paths the test doesn't load/, "a promote script, a document and another test: never the failing test's");
+  assert.ok(culprits(results)[0].failures.every((x) => x.ciOnly), "every failure is ci-only, so it isn't reverted");
+  const own = await replay(false);
+  assert.deepEqual(own.map((x) => x.failure.key), ["job test (windows-latest) :: Every test job of this system passed"], "a gate whose needs passed keeps its own red");
+  assert.deepEqual(jobNeeds(ci, "npm test (windows-latest, 1/1)").sort(), ["changes"]);
+  assert.deepEqual(jobNeeds(ci, "test (windows-latest)").sort(), ["changes", "npm test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.of || strategy.job-total }})", "npm-test-windows"]);
+  assert.deepEqual(jobNeeds(ci, "nope"), []);
 });
 
 test("#257: a report-only or continue-on-error job's red, or one already red on the green run before, blames no one", async () => {

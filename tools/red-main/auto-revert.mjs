@@ -493,6 +493,35 @@ export function jobBlocks(yml) {
   return out;
 }
 
+// Whether a run's job name is a workflow job's id or `name:` (a matrix job's adds " (…)"; a name's `${{ … }}` is any text).
+const namesJob = (n, x) =>
+  Boolean(x) && (n === x || n.startsWith(`${x} (`) || (x.includes("${{") && new RegExp(`^${x.split(/\$\{\{.*?\}\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*?")}$`).test(n)));
+
+// The ids and names of the jobs a run's job `needs:` in the workflow (a name, a [list] or a block list), or [].
+export function jobNeeds(yml, name) {
+  const jobs = jobBlocks(yml);
+  const own = jobs.find((j) => [j.id, j.name].some((x) => namesJob(name, x)));
+  if (!own) return [];
+  const ids = [];
+  for (const [i, line] of own.lines.entries()) {
+    const m = /^(\s*)needs:\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    if (!m || m[1].length !== own.keyIndent) continue;
+    if (m[2].startsWith("[")) ids.push(...m[2].replace(/^\[|\]$/g, "").split(","));
+    else if (m[2]) ids.push(m[2]);
+    else {
+      for (const l of own.lines.slice(i + 1)) {
+        if (!l.trim() || /^\s*#/.test(l)) continue;
+        const item = /^\s*-\s*(\S+)/.exec(l);
+        if (!item) break;
+        ids.push(item[1]);
+      }
+    }
+    break;
+  }
+  const needed = new Set(ids.map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
+  return jobs.filter((j) => needed.has(j.id)).flatMap((j) => [j.id, j.name].filter(Boolean));
+}
+
 // The lines of the job a run's job name names, in the workflow file at that commit, or null. A reusable workflow's job
 // ("stage / build-and-sign") is read from the file its caller's job (`stage`) uses: its steps aren't in the caller's file.
 export async function jobSource(read, path, name, depth = 0) {
@@ -567,7 +596,8 @@ export const softJob = (name, soft = new Set()) =>
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs((p) => a.get(p), cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
-  const soft = red.length && read && run.path ? softJobs(await read(run.path.split("@")[0])) : new Set();
+  const yml = red.length && read && run.path ? await read(run.path.split("@")[0]) : null;
+  const soft = yml ? softJobs(yml) : new Set();
   const failed = red.filter((j) => !softJob(j.name, soft));
   if (red.length && !failed.length) return { infra: `only report-only jobs failed (${red.map((j) => j.name).join(", ")})` };
   const out = [];
@@ -599,6 +629,14 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       }
       continue;
     }
+    // A job with no failing test of its own that needs a job which failed in this run (an `if: always()` gate that fails when
+    // one of its needs did) failed for that job: its failure is the run's, and the gate's own key is no other. A consuming
+    // app, 2026-12-02: a gate's log printed its needs' outputs, a table naming every test file, and one of those quotes a
+    // document; a promote-only merge, the range's one pull request, had edited it, so the gate's red was blamed on it one
+    // reference away, it was no longer blamed only as the range's one pull request, no cause check ran at its parent, and it
+    // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
+    const need = yml ? jobNeeds(yml, j.name) : [];
+    if (need.length && failed.some((k) => k !== j && need.some((x) => namesJob(k.name, x)))) continue;
     const notes = await readNotes(a, repo, j.id, cache);
     const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
     if (verdict.infra) {
