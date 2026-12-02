@@ -493,6 +493,129 @@ export function jobBlocks(yml) {
   return out;
 }
 
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// Whether a run's job name `n` is workflow job `b` (jobBlocks): its id or `name:` exactly; a matrix job's static name and
+// " (…)"; or its `name:` template, each `${{ matrix.<key> }}` one of the key's listed values (else any text), when the
+// template has words of its own (`${{ matrix.name }}` alone could be any job). A reusable workflow's job ("stage / build")
+// is its caller's.
+export function isJob(n, b) {
+  const caller = n.indexOf(" / ");
+  if (caller >= 0) n = n.slice(0, caller);
+  if (n === b.id || n === b.name) return true;
+  const x = b.name ?? b.id;
+  if (!x) return false;
+  if (!x.includes("${{")) return Boolean(matrixOf(b)) && n.startsWith(`${x} (`);
+  const parts = x.split(/\$\{\{.*?\}\}/);
+  if (!parts.some((p) => /[A-Za-z0-9]/.test(p))) return false;
+  const m = matrixOf(b);
+  const exprs = [...x.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)].map((e) => {
+    const key = /^matrix\.([\w-]+)$/.exec(e[1])?.[1];
+    const vs = key && m?.get(key);
+    return vs?.length ? `(?:${vs.map(escapeRe).join("|")})` : ".*?";
+  });
+  return new RegExp(`^${parts.map((p, i) => escapeRe(p) + (exprs[i] ?? "")).join("")}$`).test(n);
+}
+
+// A job's matrix (`strategy:` → `matrix:`): its direct keys' listed values (`[a, b]` or a block list), or null with no matrix.
+// A key that `include:` also sets, or whose values are an expression, is left out: any value can come of it.
+function matrixOf(b) {
+  if (!b.lines.some((l) => new RegExp(`^ {${b.keyIndent}}strategy:`).test(l))) return null;
+  const at = b.lines.findIndex((l) => /^\s+matrix:(?:\s|$)/.test(l));
+  if (at < 0) return null;
+  // A matrix given whole on its line (an expression, a flow map): a matrix, with no value known.
+  if (!/^\s+matrix:\s*(?:#.*)?$/.test(b.lines[at])) return new Map();
+  const top = /^ */.exec(b.lines[at])[0].length;
+  const rows = [];
+  for (const l of b.lines.slice(at + 1)) {
+    if (!l.trim() || /^\s*#/.test(l)) continue;
+    if (/^ */.exec(l)[0].length <= top) break;
+    rows.push(l);
+  }
+  const child = rows.length ? /^ */.exec(rows[0])[0].length : 0;
+  const out = new Map();
+  const loose = new Set();
+  const keysIn = (text) => [...text.matchAll(/(?:^|[\s{,-])([\w-]+):/g)].map((k) => k[1]);
+  let key = null;
+  for (const l of rows) {
+    const indent = /^ */.exec(l)[0].length;
+    if (indent === child && !l.trimStart().startsWith("- ")) {
+      const kv = /^\s*([\w-]+):\s*(.*?)\s*(?:#.*)?$/.exec(l);
+      key = kv?.[1] ?? null;
+      if (!kv || key === "exclude") continue;
+      if (key === "include") {
+        // Rows an expression adds could set any key: no value is known.
+        if (kv[2].includes("$")) return new Map();
+        keysIn(kv[2]).forEach((k) => loose.add(k));
+        continue;
+      }
+      const list = /^\[([^\]]*)\]$/.exec(kv[2]);
+      if (list && !list[1].includes("$")) out.set(key, list[1].split(",").map((v) => v.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
+      else if (kv[2]) loose.add(key);
+      else out.set(key, []);
+      continue;
+    }
+    if (key === "include") keysIn(l).forEach((k) => loose.add(k));
+    else if (key && key !== "exclude" && out.has(key)) {
+      const item = /^\s*-\s*(.+?)\s*(?:#.*)?$/.exec(l);
+      if (item && !item[1].includes("$")) out.get(key).push(item[1].replace(/^(["'])(.*)\1$/, "$2"));
+      else loose.add(key);
+    }
+  }
+  for (const k of loose) out.delete(k);
+  return out;
+}
+
+// The lines of job `b`'s steps: its own, or the anchored steps (`steps: &x`) its `steps: *x` names.
+function stepsOf(yml, b) {
+  const alias = b.lines.map((l) => /^\s*steps:\s*\*([\w-]+)\s*$/.exec(l)?.[1]).find(Boolean);
+  if (!alias) return b.lines.join("\n");
+  const lines = String(yml ?? "").split("\n");
+  const at = lines.findIndex((l) => new RegExp(`^\\s*steps:\\s*&${escapeRe(alias)}\\s*$`).test(l));
+  if (at < 0) return "";
+  const indent = /^ */.exec(lines[at])[0].length;
+  const end = lines.findIndex((l, i) => i > at && l.trim() && !/^\s*#/.test(l) && /^ */.exec(l)[0].length <= indent);
+  return lines.slice(at, end < 0 ? lines.length : end).join("\n");
+}
+
+// The workflow job a run's job name is: by id or name first, then as isJob reads it.
+const jobOf = (jobs, name) => jobs.find((j) => name === j.id || name === j.name) ?? jobs.find((j) => isJob(name, j));
+
+// A gate: the failing step reads its needs' results (`toJSON(needs)`, `needs.<id>.result`) outside a step's `if:`.
+const READS_NEEDS = /\btoJSON\(\s*needs\s*\)|\bneeds\.(?:\*|[\w-]+)\.result\b/;
+export const gateStep = (block) => READS_NEEDS.test(String(block ?? "").split("\n").filter((l) => !/^\s*(?:-\s*)?if:/.test(l)).join("\n"));
+
+// Whether a top-level run job is a gate over its needs: its failing step (in its own steps, never another job's) reads them.
+export function isGate(yml, name, step) {
+  const own = name.includes(" / ") || !step ? null : jobOf(jobBlocks(yml), name);
+  return Boolean(own) && gateStep(stepBlock(stepsOf(yml, own), step));
+}
+
+// The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
+export function jobNeeds(yml, name) {
+  if (name.includes(" / ")) return [];
+  const jobs = jobBlocks(yml);
+  const own = jobOf(jobs, name);
+  if (!own) return [];
+  const ids = [];
+  for (const [i, line] of own.lines.entries()) {
+    const m = /^(\s*)needs:\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    if (!m || m[1].length !== own.keyIndent) continue;
+    if (m[2].startsWith("[")) ids.push(...m[2].replace(/^\[|\]$/g, "").split(","));
+    else if (m[2]) ids.push(m[2]);
+    else {
+      for (const l of own.lines.slice(i + 1)) {
+        if (!l.trim() || /^\s*#/.test(l)) continue;
+        const item = /^\s*-\s*(\S+)/.exec(l);
+        if (!item) break;
+        ids.push(item[1]);
+      }
+    }
+    break;
+  }
+  const needed = new Set(ids.map((s) => s.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean));
+  return jobs.filter((j) => needed.has(j.id));
+}
+
 // The lines of the job a run's job name names, in the workflow file at that commit, or null. A reusable workflow's job
 // ("stage / build-and-sign") is read from the file its caller's job (`stage`) uses: its steps aren't in the caller's file.
 export async function jobSource(read, path, name, depth = 0) {
@@ -567,11 +690,15 @@ export const softJob = (name, soft = new Set()) =>
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs((p) => a.get(p), cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
-  const soft = red.length && read && run.path ? softJobs(await read(run.path.split("@")[0])) : new Set();
+  const yml = red.length && read && run.path ? await read(run.path.split("@")[0]) : null;
+  const soft = yml ? softJobs(yml) : new Set();
   const failed = red.filter((j) => !softJob(j.name, soft));
   if (red.length && !failed.length) return { infra: `only report-only jobs failed (${red.map((j) => j.name).join(", ")})` };
   const out = [];
   const infra = [];
+  // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
+  const coded = new Set();
+  const gates = [];
   for (const j of failed) {
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
@@ -597,24 +724,57 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
         const roots = [...new Set([file, ...named].filter(Boolean))];
         out.push({ key: `${file ?? "?"} :: ${t.name}`, test: t.name, file, roots, job: jobName, text: t.text.slice(0, 4000) });
       }
-      continue;
-    }
-    const notes = await readNotes(a, repo, j.id, cache);
-    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
-    if (verdict.infra) {
-      infra.push(verdict.reason);
+      coded.add(j.name);
       continue;
     }
     const step = (j.steps ?? []).find((s) => s.conclusion === "failure")?.name ?? "";
     const wf = step && read && run.path ? run.path.split("@")[0] : null;
     const block = wf ? await jobSource(read, wf, j.name) : null;
     const own = wf ? stepBlock(block ?? (await read(wf)), step) : "";
-    const runs = [...mentions(own.replace(/^\s*- name: .*$/m, ""), files), ...actionFiles(own, files)];
-    const setup = block ? setupBefore(block, step, files) : [];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...runs])], setup, job: jobName, step });
+    // A gate over needs (an `if: always()` job whose step fails when a job it needs did) is judged once the others are: if
+    // one it needs failed with a failure of the code's, that failure is the gate's, and the gate's own key is no other. A
+    // consuming app, 2026-12-02: a gate's log printed its needs' outputs, a table naming every test file, one of which quotes
+    // a document; a promote-only merge, the range's one pull request, had edited it, so the gate's red was blamed on it one
+    // reference away, it was no longer blamed only as the range's one pull request, no cause check ran at its parent, and it
+    // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
+    const needs = yml && isGate(yml, j.name, step) ? jobNeeds(yml, j.name) : [];
+    if (needs.length) {
+      gates.push({ j, parsed, needs, jobName, step, block, own });
+      continue;
+    }
+    if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
+  }
+  // Gates in order of their needs: one whose need failed on the code, or was a gate dropped for that, is dropped; one with no
+  // need left to judge is judged as any job is (a gate over gates: each in turn).
+  const dropped = new Set();
+  const needsOf = (g, names) => [...names].some((n) => n !== g.j.name && g.needs.some((b) => isJob(n, b)));
+  for (let left = [...gates]; left.length; ) {
+    const drop = left.find((g) => needsOf(g, coded) || needsOf(g, dropped));
+    if (drop) {
+      dropped.add(drop.j.name);
+      left = left.filter((g) => g !== drop);
+      continue;
+    }
+    const next = left.find((g) => !needsOf(g, left.map((x) => x.j.name))) ?? left[0];
+    if (await jobOnly(next)) coded.add(next.j.name);
+    left = left.filter((g) => g !== next);
   }
   if (!out.length) return { infra: infra[0] ?? (failed.length ? "no failure of the code's" : "no failed job") };
   return { failures: dedupe(out) };
+
+  // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
+  async function jobOnly({ j, parsed, jobName, step, block, own }) {
+    const notes = await readNotes(a, repo, j.id, cache);
+    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
+    if (verdict.infra) {
+      infra.push(verdict.reason);
+      return false;
+    }
+    const runs = [...mentions(own.replace(/^\s*- name: .*$/m, ""), files), ...actionFiles(own, files)];
+    const setup = block ? setupBefore(block, step, files) : [];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...runs])], setup, job: jobName, step });
+    return true;
+  }
 }
 function dedupe(fs) {
   const m = new Map();
