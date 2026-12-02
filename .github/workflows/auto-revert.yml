@@ -1,8 +1,8 @@
 name: Auto-revert red main
 
 # When main's newest completed run is red, this traces each failure to the pull request that caused it and, once the failure
-# reproduces (its workflow dispatched at the same commit, or two runs in a row; a main run is never re-run), is not infrastructure and main has been red an hour, opens its revert with
-# auto-merge and wakes the repo's owner. Every guard and the opt-in list
+# reproduces (its workflow dispatched at the same commit, or two runs in a row; a main run is never re-run), is not infrastructure and main has been red an hour, opens its revert,
+# turns on its auto-merge once the failure passed at its head, and wakes the repo's owner. Every guard and the opt-in list
 # (tools/red-main/auto-revert.json) are in tools/red-main/auto-revert.mjs. The tests run with red-main's.
 #
 # Needs the REARM_MERGES_TOKEN secret with contents and pull-request write on the opted-in repositories. Without it the
