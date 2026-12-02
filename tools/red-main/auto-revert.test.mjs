@@ -2137,7 +2137,7 @@ test("cause: the parent passing 5 of 5 and the culprit failing reverts, and an o
 });
 
 
-test("land: a green revert gets auto-merge only once its head's verify run passed its failure, and keeps it when its branch is brought up to date; one its head still fails is closed", async () => {
+test("land: a green revert gets auto-merge only once its head's verify run passed its failure; one its head still fails is closed", async () => {
   const open = (opts = {}) => {
     const live = rowsCase({ later: null, open: [{}], ...opts });
     Object.assign(live.gh.open[0], rowsRevert(live.red, live.g, live.verify), opts.auto ? { auto_merge: { merge_method: "squash" } } : {});
