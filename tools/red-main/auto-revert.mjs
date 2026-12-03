@@ -1398,11 +1398,14 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
 // The verdict over a culprit's failure keys, from each side's runs (causeSide) and the runs a side needs: "caused" (for one
 // key, every parent run passed it and a culprit run failed it), "race" (a parent run failed it too) or "inconclusive" (both
 // passed, or runs are missing); "running" while one is, "none" before any.
+// `expected`: the runs each side needs, one count for both or [parent's, culprit's] (a side of repeats needs one run, a side
+// of single tries n).
 export function causeVerdict(keys, parent, culprit, expected) {
   if ([...parent, ...culprit].some((x) => x.running)) return { state: "running" };
   if (!parent.length && !culprit.length) return { state: "none" };
   const fails = (side, k) => side.filter((x) => x.keys.has(k));
-  const full = parent.length >= expected && culprit.length >= expected;
+  const [ep, ec] = Array.isArray(expected) ? expected : [expected, expected];
+  const full = parent.length >= ep && culprit.length >= ec;
   const caused = full ? keys.find((k) => !fails(parent, k).length && fails(culprit, k).length) : undefined;
   const race = keys.find((k) => fails(parent, k).length);
   const key = caused ?? race ?? keys[0];
@@ -2688,15 +2691,22 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const sides = [];
     for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf }));
     const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
-    const expected = repeat ? 1 : n;
     // Every branch a cause check may make at a commit: `n` of them, as a commit from before the repeats gets `n` runs.
     const branches = (sha) => Array.from({ length: n }, (_, i) => causeBranch(sha, c.pr, i + 1, stem(redRun)));
+    // Each side's cause branches. With repeatInput, a side needs one run only while it has no branch past the first: a side
+    // dispatched n times (a commit that refused the repeats, or an earlier tick without them) needs all n, its branches
+    // made before any of its runs started (#558's review).
+    // Null when unread: that side then needs all n.
+    const refsOf = async (sha) => (await a.get(`/repos/${repo}/git/matching-refs/heads/${causePrefix(sha, c.pr)}`).then((l) => (l ?? []).map((r) => r.ref.replace(/^refs\/heads\//, "")), () => null));
+    const refs = [];
+    for (const [i, sha] of shas.entries()) refs.push(cfg.repeatInput || !sides[i].listed ? await refsOf(sha) : []);
+    const expected = shas.map((sha, i) => (repeat && refs[i] && !refs[i].some((r) => r !== branches(sha)[0] && branches(sha).includes(r)) ? 1 : n));
+    const repeated = expected.map((e) => e === 1 && n > 1);
     // A side with no run listed: dispatched, its runs not listed yet (its branches are there), or not yet dispatched.
     const empty = [];
     for (const [i, sha] of shas.entries()) {
       if (sides[i].listed) continue;
-      const refs = ((await a.get(`/repos/${repo}/git/matching-refs/heads/${causePrefix(sha, c.pr)}`).catch(() => [])) ?? []).map((r) => r.ref.replace(/^refs\/heads\//, ""));
-      if (refs.some((r) => branches(sha).includes(r))) sides[i].push({ running: true });
+      if ((refs[i] ?? []).some((r) => branches(sha).includes(r))) sides[i].push({ running: true });
       else empty.push(sha);
     }
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
@@ -2719,7 +2729,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // at each side, then is inconclusive. It has no key, and reading one threw on every check for six hours (2026-12-03).
     if (v.state === "none") {
       const listed = sides.map((side) => side.listed);
-      if (listed.every((k) => k < 2 * expected)) {
+      if (listed.every((k, i) => k < 2 * expected[i])) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
         try {
           await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), repeat, apply, a, log });
@@ -2735,12 +2745,12 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // name, so no cause is found, rather than a throw that ends the repository's whole check (2026-12-03).
     const f = c.failures.find((x) => x.failure?.key === v.key)?.failure;
     if (!f) return { action: "inconclusive", reason: `${why}; its cause check named no failure of #${c.pr}'s` };
-    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${repeat ? ` of ${n} repeats` : ""}`;
+    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${repeated[i] ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
     if (v.verdict === "caused") return { action: "revert", reason: `${why}; ${found}, so #${c.pr} caused it` };
     if (v.verdict === "race") return { action: "race", reason: `${why}; ${found}: a race on main, not #${c.pr}'s` };
-    return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((n) => n < expected) ? ` (runs missing: ${expected} needed at each)` : ""}` };
+    return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
   }
   async function judge() {
     for (const v of red) {

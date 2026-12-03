@@ -5,7 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { causeBranch, causePrefix, causeRepeats, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
+import { causeBranch, causePrefix, causeRepeats, causeVerdict, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2774,4 +2774,34 @@ test("causeRepeats: one run of n repeats only for test failures in files; a comm
   posts.length = 0;
   await dispatchCause("o/r", red, [culprit], 7, { n: 2, cfg, tests: ["test/a.test.ts"], named, repeat: false, apply: true, a, log() {} });
   assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: causeBranch(culprit, 7, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(culprit, 7, 2, "ci"), inputs: { jobs } }]);
+});
+
+// #558's review: a side of n single tries (a commit that refused the repeats) needs all n, even beside a side of one run.
+test("causeVerdict: each side needs its own count of runs, so one passing try of n never clears a parent", () => {
+  const pass = (id) => ({ run: { id, html_url: `u${id}` }, keys: new Set() });
+  const fail = (id) => ({ run: { id, html_url: `u${id}` }, keys: new Set(["test/a.test.ts :: x works"]) });
+  const keys = ["test/a.test.ts :: x works"];
+  assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], [5, 1]).verdict, "inconclusive", "the parent's n tries: 1 of 5 listed");
+  assert.equal(causeVerdict(keys, [pass(1), pass(3), pass(4), pass(5), pass(6)], [fail(2)], [5, 1]).verdict, "caused");
+  assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], [1, 1]).verdict, "caused", "both sides repeated in one run");
+  assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], 1).verdict, "caused", "one count for both, as before");
+  assert.equal(causeVerdict(keys, [fail(1)], [fail(2)], [5, 1]).verdict, "race");
+});
+
+// #558's review: with repeatInput, a parent that refused the repeats got 5 single tries. One of them passing, the other four
+// not listed yet, never reads as "caused" beside the culprit's one run of repeats.
+test("cause: with repeatInput, a side of n single tries needs all n, by its branches; a side of one run of repeats needs one", async () => {
+  const cfg = { ...CAUSE_CFG, repeatInput: "repeat", testInput: "tests" };
+  const withRefs = (gh, counts) => Object.assign(gh, { get: ((get) => async (p) => {
+    const m = /\/git\/matching-refs\/heads\/auto-revert\/verify-(\w)\w{11}-cause-21-$/.exec(p);
+    if (m) return Array.from({ length: counts[m[1]] ?? 0 }, (_, i) => ({ ref: `refs/heads/auto-revert/verify-${m[1].repeat(12)}-cause-21-${i + 1}-burst` }));
+    return get(p);
+  })(gh.get) });
+  const fallback = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 5, p: 1 });
+  const lines = await tick(fallback, cfg);
+  assert.ok(!lines.some((l) => /so #21 caused it/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /runs missing: 5 and 1 needed/.test(l)), lines.join("\n"));
+  const repeated = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 1, p: 1 });
+  const ok = await tick(repeated, cfg);
+  assert.ok(ok.some((l) => /failed in 0 of 1 run of 5 repeats at #21's parent \(ggggggggg\) and in 1 of 1 run of 5 repeats at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), ok.join("\n"));
 });
