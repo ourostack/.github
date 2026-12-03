@@ -2639,6 +2639,22 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       shas.flatMap(branches).forEach((b) => keep.add(b));
       return { action: "wait", reason: `${why}; its cause check is running` };
     }
+    // Every cause run listed ended without judging (each cancelled, or failed on infrastructure only): the check runs once more
+    // at each side, then is inconclusive. It has no key, and reading one threw on every check for six hours (2026-12-03).
+    if (v.state === "none") {
+      const listed = sides.map((side) => side.listed);
+      if (listed.every((k) => k < 2 * expected)) {
+        if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
+        try {
+          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], apply, a, log });
+          shas.flatMap(branches).forEach((b) => keep.add(b));
+        } catch (e) {
+          log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
+        }
+        return { action: "wait", reason: `${why}; its cause check ${at} judged nothing (each run cancelled or failed on infrastructure only), so it runs again` };
+      }
+      return { action: "inconclusive", reason: `${why}; its cause check ${at} judged nothing in ${listed[0]} and ${listed[1]} runs (each cancelled or failed on infrastructure only)` };
+    }
     const f = c.failures.find((x) => x.failure.key === v.key).failure;
     const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
@@ -2649,129 +2665,144 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   }
   async function judge() {
     for (const v of red) {
-      const s = await getSrc();
-      if (closed === undefined) closed = asOf ? [] : await closedReverts(repo, a);
-      ruledOut ??= ruledOutBy(closed);
-      const r = await analyse(repo, v, { a, src: s, cache, asOf, cfg, ruledOut });
-      analyses.push(r);
-      if (r.infra) {
-        log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
-        // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
-        // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
-        if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
-        continue;
-      }
-      const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
-      const minutes = Math.round((now - since) / 60000);
-      log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
-      for (const x of r.results) log(describe(x));
-      const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
-      if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
-      // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
-      // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
-      const vi = r.vi;
-      const unverified = r.results.filter((x) => !x.confirmed && !x.flake && !x.outside);
-      // A proof-job-only red (vi.full) gets the whole workflow, with no input.
-      const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
-      // A proof-job-only red gets one full run past the cap: its key names its tree, so two red runs in a row never confirm it.
-      // One at most, so a full run that never reached the proof job (its changes job failed) gets no other.
-      const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full && (r.check.count ?? 1) < VERIFY_RUNS + 1);
-      const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
-      if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, sha: verifyShaOf(cfg, r.newest) });
-      if (again) keep.add(verifyBranch(r.newest.head_sha));
-      if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
-      if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
-      await scan(r);
-      const cs = culprits(r.results);
-      if (!cs.length) {
-        log(`  no culprit to revert; red-main wakes the owner`);
-        continue;
-      }
-      openPrs ??= asOf ? [] : await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
-      const later = await s.later(r.newest.head_sha);
-      const after = new Set(later.map((c) => c.sha));
-      const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
-      for (const c of cs.slice(0, 5)) {
-        let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true });
-        // A reproduced pick from several (revertOnlyNamed) is judged as a revert is, and its cause check decides; only one
-        // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
-        // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
-        const picked = d.action === "issue" ? d.reason.replace(/, not named alone$/, "") : null;
-        if (picked) d = { action: "revert", reason: "reproduced" };
-        let culpritNow = c;
-        let ci = [];
-        if (d.action === "revert") {
-          const reasons = [];
-          for (const x of c.failures) {
-            const before = x.base?.created_at ?? x.first.created_at;
-            const key = `${wfKey(r.newest)}|${before}|${c.parent ?? ""}`;
-            if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before) }).catch(unlessLimited([])));
-            earlierOf.set(x, earlier.get(key) ?? []);
-            reasons.push(knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x), flakes: await flakesNow(r.newest.head_sha), flakeDoc: cfg.knownFlakes }));
-            const seen = reasons.at(-1) && !x.touched && !x.cleared ? seenBefore(x.failure, earlierOf.get(x)) : null;
-            if (seen) declined.push(earlierLine(c.pr, x.failure, seen));
-          }
-          if (reasons.every(Boolean)) {
-            d = { action: "known", reason: [...new Set(reasons)].join("; ") };
-          } else if (reasons.some(Boolean)) {
-            for (const [i, x] of c.failures.entries()) if (reasons[i]) log(`  not blaming #${c.pr} for ${x.failure.key}: ${reasons[i]}`);
-            culpritNow = { ...c, failures: c.failures.filter((_, i) => !reasons[i]) };
-          }
-          ci = d.action === "revert" ? culpritNow.failures.filter((x) => x.ciOnly) : [];
-          if (ci.length && ci.length === culpritNow.failures.length) d = { action: "ci-only", reason: ci[0].ciOnly };
-          else if (ci.length) {
-            for (const x of ci) log(`  not blaming #${c.pr} for ${x.failure.key}: ${x.ciOnly}`);
-            culpritNow = { ...culpritNow, failures: culpritNow.failures.filter((x) => !x.ciOnly) };
-          }
-          if (d.action === "revert") d = reproducedNow(culpritNow) ?? d;
-          if (d.action === "revert") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
-          if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
-        }
-        // A revert of it this tool opened that was closed, not merged, for these failures in this red stretch (each first
-        // failing at the same commit) is not opened again: a person kept it. One its own head still failed is ruledOutBy's.
-        if (d.action === "revert" && !asOf) {
-          const stretch = culpritNow.failures.map((x) => `${x.failure.key}|${x.first?.head_sha}`);
-          const was = closed?.find(({ data: k }) => k.pr === c.pr && !k.cleared && stretch.every((e) => k.failures?.some((f) => `${f.key}|${f.first}` === e)));
-          if (!closed) d = { action: "skip", reason: "its closed pull requests can't be read, so whether a person closed a revert of it isn't known" };
-          else if (was) d = { action: "skip", reason: `its revert #${was.number} was closed, not merged, for the same failures` };
-        }
-        log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "revert" ? (d.reason === "reproduced" ? "revert" : `revert: ${d.reason}`) : `${d.action === "wait" ? "revert pending" : d.action === "issue" ? "an issue, not a revert" : "not reverting"}: ${d.reason}`}`);
-        if (d.action === "flake") {
-          for (const x of culpritNow.failures) {
-            const line = flakeLine(c.pr, x, r.newest);
-            log(`  declined revert, a flake to fix: ${line}`);
-            declined.push(line);
-          }
+      try {
+        const s = await getSrc();
+        if (closed === undefined) closed = asOf ? [] : await closedReverts(repo, a);
+        ruledOut ??= ruledOutBy(closed);
+        const r = await analyse(repo, v, { a, src: s, cache, asOf, cfg, ruledOut });
+        analyses.push(r);
+        if (r.infra) {
+          log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
+          // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
+          // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
+          if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
           continue;
         }
-        if (d.action === "ci-only") {
-          for (const x of ci) {
-            const line = ciOnlyLine(c.pr, x, r.newest);
-            log(`  declined revert, not its cause: ${line}`);
-            declined.push(line);
+        const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
+        const minutes = Math.round((now - since) / 60000);
+        log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
+        for (const x of r.results) log(describe(x));
+        const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
+        if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
+        // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
+        // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
+        const vi = r.vi;
+        const unverified = r.results.filter((x) => !x.confirmed && !x.flake && !x.outside);
+        // A proof-job-only red (vi.full) gets the whole workflow, with no input.
+        const jobs = vi && !vi.full ? [...new Set(unverified.flatMap((x) => (x.failure.jobs ?? [x.failure.job]).filter((j) => !vi.unrun?.test(j))))] : [];
+        // A proof-job-only red gets one full run past the cap: its key names its tree, so two red runs in a row never confirm it.
+        // One at most, so a full run that never reached the proof job (its changes job failed) gets no other.
+        const room = (r.check.count ?? 1) < VERIFY_RUNS || (vi?.full && !r.check.full && (r.check.count ?? 1) < VERIFY_RUNS + 1);
+        const again = vi && r.check.state === "done" && unverified.length && (vi.full || jobs.length) && room;
+        if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, sha: verifyShaOf(cfg, r.newest) });
+        if (again) keep.add(verifyBranch(r.newest.head_sha));
+        if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
+        if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
+        await scan(r);
+        const cs = culprits(r.results);
+        if (!cs.length) {
+          log(`  no culprit to revert; red-main wakes the owner`);
+          continue;
+        }
+        openPrs ??= asOf ? [] : await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
+        const later = await s.later(r.newest.head_sha);
+        const after = new Set(later.map((c) => c.sha));
+        const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
+        for (const c of cs.slice(0, 5)) {
+          try {
+            let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true });
+            // A reproduced pick from several (revertOnlyNamed) is judged as a revert is, and its cause check decides; only one
+            // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
+            // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
+            const picked = d.action === "issue" ? d.reason.replace(/, not named alone$/, "") : null;
+            if (picked) d = { action: "revert", reason: "reproduced" };
+            let culpritNow = c;
+            let ci = [];
+            if (d.action === "revert") {
+              const reasons = [];
+              for (const x of c.failures) {
+                const before = x.base?.created_at ?? x.first.created_at;
+                const key = `${wfKey(r.newest)}|${before}|${c.parent ?? ""}`;
+                if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before) }).catch(unlessLimited([])));
+                earlierOf.set(x, earlier.get(key) ?? []);
+                reasons.push(knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x), flakes: await flakesNow(r.newest.head_sha), flakeDoc: cfg.knownFlakes }));
+                const seen = reasons.at(-1) && !x.touched && !x.cleared ? seenBefore(x.failure, earlierOf.get(x)) : null;
+                if (seen) declined.push(earlierLine(c.pr, x.failure, seen));
+              }
+              if (reasons.every(Boolean)) {
+                d = { action: "known", reason: [...new Set(reasons)].join("; ") };
+              } else if (reasons.some(Boolean)) {
+                for (const [i, x] of c.failures.entries()) if (reasons[i]) log(`  not blaming #${c.pr} for ${x.failure.key}: ${reasons[i]}`);
+                culpritNow = { ...c, failures: c.failures.filter((_, i) => !reasons[i]) };
+              }
+              ci = d.action === "revert" ? culpritNow.failures.filter((x) => x.ciOnly) : [];
+              if (ci.length && ci.length === culpritNow.failures.length) d = { action: "ci-only", reason: ci[0].ciOnly };
+              else if (ci.length) {
+                for (const x of ci) log(`  not blaming #${c.pr} for ${x.failure.key}: ${x.ciOnly}`);
+                culpritNow = { ...culpritNow, failures: culpritNow.failures.filter((x) => !x.ciOnly) };
+              }
+              if (d.action === "revert") d = reproducedNow(culpritNow) ?? d;
+              if (d.action === "revert") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
+              if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
+            }
+            // A revert of it this tool opened that was closed, not merged, for these failures in this red stretch (each first
+            // failing at the same commit) is not opened again: a person kept it. One its own head still failed is ruledOutBy's.
+            if (d.action === "revert" && !asOf) {
+              const stretch = culpritNow.failures.map((x) => `${x.failure.key}|${x.first?.head_sha}`);
+              const was = closed?.find(({ data: k }) => k.pr === c.pr && !k.cleared && stretch.every((e) => k.failures?.some((f) => `${f.key}|${f.first}` === e)));
+              if (!closed) d = { action: "skip", reason: "its closed pull requests can't be read, so whether a person closed a revert of it isn't known" };
+              else if (was) d = { action: "skip", reason: `its revert #${was.number} was closed, not merged, for the same failures` };
+            }
+            log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "revert" ? (d.reason === "reproduced" ? "revert" : `revert: ${d.reason}`) : `${d.action === "wait" ? "revert pending" : d.action === "issue" ? "an issue, not a revert" : "not reverting"}: ${d.reason}`}`);
+            if (d.action === "flake") {
+              for (const x of culpritNow.failures) {
+                const line = flakeLine(c.pr, x, r.newest);
+                log(`  declined revert, a flake to fix: ${line}`);
+                declined.push(line);
+              }
+              continue;
+            }
+            if (d.action === "ci-only") {
+              for (const x of ci) {
+                const line = ciOnlyLine(c.pr, x, r.newest);
+                log(`  declined revert, not its cause: ${line}`);
+                declined.push(line);
+              }
+              continue;
+            }
+            if (d.action === "race" || d.action === "inconclusive") {
+              log(`  declined revert, ${d.action === "race" ? "a race on main" : "no cause found"}: #${c.pr}`);
+              declined.push(`#${c.pr}: ${d.reason}`);
+              continue;
+            }
+            if (d.action === "known") {
+              await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not post the evidence on #${c.pr}: ${e.message}`));
+              continue;
+            }
+            if (d.action === "issue") {
+              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
+              continue;
+            }
+            if (d.action !== "revert") continue;
+            try {
+              await revert(repo, culpritNow, { run: r.newest, minutes, apply, log, a });
+            } catch (e) {
+              log(`  could not revert #${c.pr}: ${e.message}`);
+              if (!isRateLimit(e)) process.exitCode = 1;
+            }
+          } catch (err) {
+            if (isRateLimit(err)) throw err;
+            // One culprit's error is its own: said with its stack, and the other culprits are still judged.
+            log(`::error::${repo}: ${v.workflow}: culprit #${c.pr} could not be judged: ${err.stack ?? err.message}`);
+            process.exitCode = 1;
           }
-          continue;
         }
-        if (d.action === "race" || d.action === "inconclusive") {
-          log(`  declined revert, ${d.action === "race" ? "a race on main" : "no cause found"}: #${c.pr}`);
-          declined.push(`#${c.pr}: ${d.reason}`);
-          continue;
-        }
-        if (d.action === "known") {
-          await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not post the evidence on #${c.pr}: ${e.message}`));
-          continue;
-        }
-        if (d.action === "issue") {
-          await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
-          continue;
-        }
-        if (d.action !== "revert") continue;
-        try {
-          await revert(repo, culpritNow, { run: r.newest, minutes, apply, log, a });
-        } catch (e) {
-          log(`  could not revert #${c.pr}: ${e.message}`);
-          if (!isRateLimit(e)) process.exitCode = 1;
-        }
+      } catch (err) {
+        if (isRateLimit(err)) throw err;
+        // One workflow's error is its own: said with its stack, and the rest are still judged (2026-12-03: one undefined read
+        // in a cause check stopped every check of a consuming app for six hours).
+        log(`::error::${repo}: ${v.workflow} could not be judged: ${err.stack ?? err.message}`);
+        process.exitCode = 1;
       }
     }
   }

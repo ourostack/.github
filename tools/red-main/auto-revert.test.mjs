@@ -2042,8 +2042,8 @@ function rowsCase({ later = {}, job = "success", laterLog = [`ok 7 - ${ROWS}`], 
     jobsOf[d.id] = [{ id: d.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: job }];
     logs[d.id] = laterLog;
   }
-  const causeRuns = cause.map(([c, failed, status = "completed"], i) => {
-    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${i % 5 + 1}-burst`, head_sha: sha(c), status, conclusion: status === "completed" ? (failed ? "failure" : "success") : null });
+  const causeRuns = cause.map(([c, failed, status = "completed", conclusion], i) => {
+    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${i % 5 + 1}-burst`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
     if (failed) logs[r.id] = fail;
     return r;
   });
@@ -2129,6 +2129,37 @@ test("cause: still running, it reverts nothing and dispatches nothing again", as
   const lines = await tick(gh);
   assert.ok(lines.some((l) => /culprit #21 .*revert pending: .*; its cause check is running$/.test(l)), lines.join("\n"));
   assert.deepEqual(writes(gh), [], "no revert, no dispatch, no branch deleted");
+});
+
+// 2026-12-03: every run of a cause check was cancelled, so it judged nothing; reading its verdict's key threw, and every check of a
+// consuming app said "could not check" for six hours.
+test("cause: a check whose runs were all cancelled judged nothing: it runs once more at each side, then is inconclusive, never a crash", async () => {
+  const cancelled = (c, k) => Array.from({ length: k }, () => [c, false, "completed", "cancelled"]);
+  const { gh } = rowsCase({ cause: [...cancelled("g", 5), ...cancelled("p", 5)] });
+  const lines = await tick(gh);
+  assert.ok(lines.some((l) => /culprit #21 .*revert pending: .*its cause check at #21's parent .* judged nothing \(each run cancelled or failed on infrastructure only\), so it runs again$/.test(l)), lines.join("\n"));
+  assert.equal(writes(gh).filter((c) => /\/actions\/workflows\/[^/]+\/dispatches$/.test(c[1])).length, 10, "5 more at each side");
+  assert.ok(!writes(gh).some((c) => c[0] === "gql"), "no revert");
+  const again = rowsCase({ cause: [...cancelled("g", 10), ...cancelled("p", 10)] });
+  const said = await tick(again.gh);
+  assert.ok(said.some((l) => /declined revert, no cause found: #21/.test(l)), said.join("\n"));
+  assert.ok(said.some((l) => /judged nothing in 10 and 10 runs/.test(l)), said.join("\n"));
+  assert.ok(!writes(again.gh).some((c) => c[0] === "gql" || /dispatches$/.test(c[1])), "no revert, and no more runs");
+});
+
+test("an error judging one culprit or one workflow is said with its stack, and the rest are still judged", async () => {
+  const { gh } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
+  const get = gh.get;
+  gh.get = async (p) => { if (p.includes(`head_sha=${sha("g")}`)) throw new TypeError("Cannot read properties of undefined (reading 'failure')"); return get(p); };
+  const before = process.exitCode;
+  try {
+    const lines = await tick(gh);
+    assert.ok(lines.some((l) => /^::error::o\/r: burst: culprit #21 could not be judged: TypeError: Cannot read properties of undefined \(reading 'failure'\)\n\s+at /.test(l)), lines.join("\n"));
+    assert.equal(process.exitCode, 1, "the run still goes red");
+    const broken = rowsCase();
+    const said = await tick(broken.gh, CAUSE_CFG, undefined, { files: async () => { throw new TypeError("x is undefined"); } });
+    assert.ok(said.some((l) => /^::error::o\/r: burst could not be judged: TypeError: x is undefined/.test(l)), said.join("\n"));
+  } finally { process.exitCode = before; }
 });
 
 test("cause: the parent failing 1 of 5 and the culprit 2 of 5 is a race on main: no revert, a line in the flake issue, and an open revert is closed, not merged", async () => {
