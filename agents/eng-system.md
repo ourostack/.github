@@ -24,6 +24,11 @@ It prints the median and p90 from PR opened to merged, merged to live (the first
 - **Outcomes live:** a reported bug or roadmap goal counts only when its acceptance check (for a bug, a check that reproduces the report) passes on the live build. A regression against the previous release, a revert or a bug reported twice counts against it.
 - **Quality floor:** the live build's own measured experience (launch, typing, freezes) is never worse than the previous release's, so speed can't be bought by cutting quality.
 
+Then find where the minutes go, and keep the numbers honest:
+- **Split each change's time by stage, from the platform's own record.** Use the pushes, check runs, merges, releases and deploy receipts. Give each stage its p50, p90 and the lane that owns it. A stage the record can't split is unmeasured, never zero. One such split showed CI taking minutes while the wait between a built candidate and live held most of the time.
+- **Never meter only the eligible.** A lag meter that counted only candidates it judged eligible read zero while live was stuck for five hours. Start each clock at the default branch, and count a change still waiting at its age so far.
+- **A read that fails names its measure and fails nothing else.** Retry a server error with backoff. If it still fails, mark that measure "not measured" and say why. One 502 once painted a whole default branch red.
+
 ## Before you start
 
 - Update Desk. Its `fast-honest-ci`, `curator` and `lesson-capture` skills carry the general rules ([desk#1119](https://github.com/ourostack/desk/pull/1119), [desk#1150](https://github.com/ourostack/desk/pull/1150)): turn a correction into a check before writing prose, and never pay to test the same tree twice.
