@@ -51,7 +51,7 @@
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
 //      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
 //      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf), as do its cause
-//      check's and bisect's runs (namedJobs), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
+//      check's runs (namedJobs; a bisect's are whole), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
 //      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
 //      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
@@ -1274,7 +1274,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
 
 // Dispatches `file` on `ref` with `inputs`. A commit from before its workflow took `optional` (the repo's verifyInput) refuses
 // the dispatch, HTTP 422 "Unexpected inputs provided": dispatched again without it, that run runs every job, as before the
-// input. A cause check's parent and a bisect's commits are older than the red commit, so they meet that first.
+// input. A cause check's parent is older than the red commit, so it meets that first.
 export async function dispatchAt(repo, file, ref, inputs, { a = api, log = console.log, optional = null } = {}) {
   const body = (i) => ({ ref, ...(Object.keys(i).length ? { inputs: i } : {}) });
   try {
@@ -1287,7 +1287,7 @@ export async function dispatchAt(repo, file, ref, inputs, { a = api, log = conso
   }
 }
 
-// The failed jobs a cause check's or bisect's run is given through the repo's verifyInput, or none (every job): none when
+// The failed jobs a cause check's run is given through the repo's verifyInput, or none (every job): none when
 // one of them is a job such a run never runs (`unrun`), as that run couldn't judge its failure.
 export function namedJobs(cfg, red, failures) {
   const vi = verifyOf(cfg, red);
@@ -1344,10 +1344,12 @@ export function scanAt(commits, n = SCAN) {
   if (old.length <= n) return old;
   return [...new Set(Array.from({ length: n }, (_, i) => old[Math.floor(((i + 1) * old.length) / (n + 1))]))];
 }
-export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null }) {
+// A bisect run is always the whole workflow: check() judges main by commit order with bisect runs among the push runs
+// (verdicts), so a green one bounds every failure's range, not only the failures of the jobs a narrowed one would run
+// (ourostack/.github#557's review).
+export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  const inputs = named ? { [named.input]: named.jobs.join("\n") } : {};
-  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}, to find where it began`);
+  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}, to find where it began`);
   if (!apply) return;
   for (const c of commits) {
     const ref = `${BISECT}${c.sha.slice(0, 12)}`;
@@ -1355,7 +1357,7 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
       await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha: c.sha }).catch((e) => {
         if (!/Reference already exists|422/.test(e.message)) throw e;
       });
-      await dispatchAt(repo, file, ref, inputs, { a, log, optional: named?.input ?? null });
+      await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, { ref });
     } catch (e) {
       log(`  could not dispatch ${file} at ${short(c.sha)} (${e.message.slice(0, 120)}); the next tick tries again`);
     }
@@ -2634,8 +2636,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const ran = new Set(runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest)).map((y) => y.head_sha));
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
       const at = scanAt(inside).filter((c) => !ran.has(c.sha));
-      const range = r.results.filter((y) => y.confirmed && y.base?.head_sha === x.base.head_sha && y.first?.head_sha === x.first.head_sha);
-      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, range.map((y) => y.failure)) });
+      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log });
     }
   }
 
