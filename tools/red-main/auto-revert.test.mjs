@@ -5,6 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
+import { causeBranch, causePrefix, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2696,4 +2697,48 @@ test("scan: an open fixes-main pull request that names the failing test or job h
     await scanTick(gh);
     assert.ok(writes(gh).some((c) => /bisect-/.test(JSON.stringify(c))), JSON.stringify(other));
   }
+});
+
+// Tandem's cause check for #11033 ran all of ci 10 times (2026-12-03): its runs at a culprit and its parent, and a bisect's,
+// had no red run at their commit for ci to read its failed jobs from, so they now name them through the repo's verifyInput.
+test("dispatchCause and dispatchScan name the culprit's failed jobs through verifyInput; a commit from before that input gets a whole run", async () => {
+  const red = { path: ".github/workflows/ci.yml", name: "ci" };
+  const cfg = { verifyInput: { ci: { input: "jobs" } } };
+  const failures = [{ job: "npm test (windows-latest)" }, { job: "x", jobs: ["rich, rich menu (windows-latest)"] }, { job: "npm test (windows-latest)" }];
+  const named = namedJobs(cfg, red, failures);
+  assert.deepEqual(named, { input: "jobs", jobs: ["npm test (windows-latest)", "rich, rich menu (windows-latest)"] });
+  assert.equal(namedJobs({}, red, failures), null, "no verifyInput: the whole workflow, as before");
+  assert.equal(namedJobs({ verifyInput: { app: { input: "jobs" } } }, red, failures), null, "another workflow's verifyInput");
+  assert.equal(namedJobs({ verifyInput: { ci: { input: "jobs", unrun: "^proof" } } }, red, [...failures, { job: "proof (ubuntu-latest)" }]), null, "a job such a run never runs: it couldn't judge that failure");
+  const parent = "p".repeat(40), culprit = "c".repeat(40);
+  const posts = [], lines = [];
+  // The parent's ci.yml is from before it took `jobs`: GitHub refuses the input there.
+  const a = {
+    post: async (p, b) => {
+      posts.push([p, b]);
+      if (p.endsWith("/dispatches") && b.inputs?.jobs !== undefined && (b.ref.startsWith(causePrefix(parent, 11033)) || b.ref.endsWith(parent.slice(0, 12)))) throw new Error(`POST ${p}: Unexpected inputs provided: ["jobs"] (HTTP 422)`);
+      return {};
+    },
+  };
+  await dispatchCause("o/r", red, [parent, culprit], 11033, { n: 2, cfg, named, apply: true, a, log: (l) => lines.push(l) });
+  const jobs = "npm test (windows-latest)\nrich, rich menu (windows-latest)";
+  const sent = posts.filter(([p]) => p.endsWith("/ci.yml/dispatches")).map(([, b]) => b);
+  assert.deepEqual(sent, [
+    { ref: causeBranch(parent, 11033, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 11033, 1, "ci") },
+    { ref: causeBranch(parent, 11033, 2, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 11033, 2, "ci") },
+    { ref: causeBranch(culprit, 11033, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(culprit, 11033, 2, "ci"), inputs: { jobs } },
+  ]);
+  assert.ok(lines[0].includes("its failed jobs only (npm test (windows-latest); rich, rich menu (windows-latest))"), lines[0]);
+  assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 1, "ci")} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
+  posts.length = 0;
+  await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, named });
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [
+    { ref: `auto-revert/bisect-${culprit.slice(0, 12)}`, inputs: { jobs } },
+    { ref: `auto-revert/bisect-${parent.slice(0, 12)}`, inputs: { jobs } }, { ref: `auto-revert/bisect-${parent.slice(0, 12)}` },
+  ]);
+  // Any other refusal is no fallback: it stays the dispatch's error, as before.
+  const other = { post: async (p) => { if (p.endsWith("/dispatches")) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`); return {}; } };
+  const logs = [];
+  await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }], { apply: true, a: other, log: (l) => logs.push(l), named });
+  assert.ok(logs.some((l) => /could not dispatch ci\.yml at c{9}/.test(l)), logs.join("\n"));
 });
