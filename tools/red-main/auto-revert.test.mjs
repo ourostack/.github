@@ -57,7 +57,8 @@ const TAP = (name, file, extra = "") => [
 ];
 // A fake GitHub for runs, jobs and logs: logs[runId] is the failing job's log lines (none: the run is green), and
 // logs[`job:${jobId}`] a job's own. prRuns: the pull_request runs; closed: the closed pull requests; graphql: queries' answers.
-function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}) } = {}) {
+// head: the sha main's ref names (none: reading the ref fails); atHead: what a workflow's runs at a head_sha list.
+function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [] } = {}) {
   const calls = [];
   return {
     calls,
@@ -68,6 +69,11 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       const one = /\/actions\/runs\/(\d+)$/.exec(p);
       if (one) return [...runs, ...dispatched, ...prRuns].find((r) => r.id === Number(one[1]));
       if (p.includes("/git/matching-refs/")) return [];
+      if (p.includes("/git/ref/heads/")) {
+        if (!head) throw new Error(`HTTP 404 ${p}`);
+        return { ref: "refs/heads/main", object: { sha: head } };
+      }
+      if (p.includes("head_sha=")) return { workflow_runs: atHead.filter((r) => p.includes(`head_sha=${r.head_sha}`)) };
       if (/\/actions\/(workflows\/[^/]+\/)?runs\?/.test(p)) return { workflow_runs: runs.filter((r) => !/created=/.test(p) || true) };
       const jobs = /\/runs\/(\d+)\/jobs/.exec(p);
       // A function in jobsOf answers each page of the run's jobs (page 1 when the path names none).
@@ -1234,6 +1240,37 @@ test("check: a red on infrastructure only is not re-run once a newer push of its
   const only = fakeGitHub([newer, n, g], {}, { jobsOf: { [n.id]: lost, [newer.id]: [] } });
   await check("o/r", { workflows: ["ci"] }, { a: only, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
   assert.ok(!only.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")));
+});
+
+test("check: a red is not re-run when main's ref is at a newer commit its workflow has a run at, though the run list missed it", async () => {
+  // gatefold's App run 46915450757 (9aeee88d, 2026-12-02): at 17:07Z GitHub's run list for main's pushes still named it the
+  // newest, though run 46930154067 had been running since 17:02 and 46931249527 was created at 17:04. It was re-run; the
+  // re-run never started and sat queued about 20 h. Main's ref can't lag: it named the newer commit.
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n"), head_branch: "main" });
+  const newer = run({ status: "in_progress", conclusion: null, head_sha: sha("m"), head_branch: "main" });
+  const lost = [{ id: n.id * 10, name: "test (windows-latest)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Every test job of this system passed", conclusion: "success" }] }];
+  const stale = (over) => fakeGitHub([n, g], {}, { jobsOf: { [n.id]: lost }, head: sha("m"), atHead: [newer], ...over });
+  let gh = stale();
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.ok(!gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`not re-running run ${n.id}: main is at mmmmmmmmm now, where run ${newer.id} decides`)), lines.join("\n"));
+  gh = stale();
+  await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
+  assert.ok(!gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "rerunOnly too");
+  // Main moved to a commit its workflow has no run at (a Markdown-only push its paths-ignore skips): nothing else decides.
+  gh = stale({ atHead: [] });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "no run at main's head: re-run");
+  // Main still at the red run's commit: re-run, and the head's runs aren't read.
+  gh = stale({ head: sha("n") });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")) && !gh.calls.some((c) => /head_sha=/.test(c[1] ?? "")), "main at its commit: re-run");
+  // The ref can't be read: as before, the run list alone decides.
+  gh = stale({ head: null });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "an unreadable ref: re-run");
 });
 
 test("check: a red run is not verified on a branch once a newer push of its workflow exists, running or not", async () => {
