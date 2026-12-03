@@ -1,0 +1,116 @@
+{
+  "$comment": "Policy text that can drift from what we actually do. node brand/tools/stale.mjs reads this next to tells.json. An item with find is one step of a file: reviewed is the date someone last read that step against reality (editing the file does not move it, because one edit says nothing about the other steps); set it to today when you re-read the step. An item is stale when reviewed is more than everyDays ago, or when a material change landed in its truth sources (the repos and paths that decide whether the step is still right, same shape as sources in tells.json) after reviewed. Files in agents/ not named here fall under default and are dated by their last edit.",
+  "version": 1,
+  "items": [
+    {
+      "id": "agents/eng-system.md#1",
+      "file": "agents/eng-system.md",
+      "find": "1. **A fast linter with a baseline.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#2",
+      "file": "agents/eng-system.md",
+      "find": "2. **AGENTS.md: every rule is a check or",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#3",
+      "file": "agents/eng-system.md",
+      "find": "3. **Delete agent leftovers.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#4",
+      "file": "agents/eng-system.md",
+      "find": "4. **Comments: measure, don't ban.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#5",
+      "file": "agents/eng-system.md",
+      "find": "5. **Never test the same tree twice.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45,
+      "truth": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            ".github/workflows/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "agents/eng-system.md#6",
+      "file": "agents/eng-system.md",
+      "find": "6. **Expensive runners wait.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45,
+      "truth": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            ".github/workflows/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "agents/eng-system.md#7",
+      "file": "agents/eng-system.md",
+      "find": "7. **One statechart pass",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#8",
+      "file": "agents/eng-system.md",
+      "find": "8. **One trunk.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#9",
+      "file": "agents/eng-system.md",
+      "find": "9. **The release path runs where runners are free.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45,
+      "truth": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            ".github/workflows/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "agents/eng-system.md#10",
+      "file": "agents/eng-system.md",
+      "find": "10. **The release users get is never stuck.",
+      "reviewed": "2026-12-03",
+      "everyDays": 45,
+      "truth": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            ".github/workflows/"
+          ],
+          "threshold": 3
+        }
+      ]
+    }
+  ],
+  "default": {
+    "everyDays": 90,
+    "except": []
+  }
+}

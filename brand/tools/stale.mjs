@@ -13,7 +13,7 @@
 import { InfraError, callWithInfraRetry, exitInfra } from "../../tools/infra/infra.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -91,6 +91,36 @@ export function problems(tells, surfaces) {
   return out;
 }
 
+// One source of a tell: its material changes after `since`, and whether they are enough to call the text stale.
+async function checkSource(s, { since, exceptSha, api, skip }) {
+  const key = (c) => new Date(c.commit.committer.date).getTime();
+  let changes;
+  let capped = false;
+  if (s.releases) changes = releasesAfter(await api(`/repos/${s.repo}/releases?per_page=100`), since);
+  else {
+    const commits = [];
+    for (const p of s.paths) {
+      const page = await api(`/repos/${s.repo}/commits?path=${encodeURIComponent(clean(p))}&since=${encodeURIComponent(since)}&per_page=100`);
+      capped ||= page.length >= 100;
+      commits.push(...page);
+    }
+    commits.sort((a, b) => key(b) - key(a));
+    changes = material(commits, { since, exceptSha, skip });
+  }
+  const headline = changes.filter((c) => c.headline).length;
+  return {
+    repo: s.repo,
+    releases: Boolean(s.releases),
+    what: s.releases ? "releases" : s.paths.join(", "),
+    count: changes.length,
+    capped,
+    headline,
+    threshold: s.threshold,
+    stale: changes.length >= s.threshold || headline > 0,
+    samples: changes.slice(0, SAMPLES)
+  };
+}
+
 // api(path) returns parsed JSON or throws. Returns one record per tell: { id, url, status: "current"|"stale"|"unchecked", ... }.
 export async function evaluate(tell, { api, skip }) {
   const touched = [];
@@ -105,51 +135,89 @@ export async function evaluate(tell, { api, skip }) {
   const since = last.commit.committer.date;
   const text = { date: since, url: last.html_url, title: subjectOf(last.commit.message) };
   const sources = [];
-  for (const s of tell.sources) {
-    let changes;
-    let capped = false;
-    if (s.releases) changes = releasesAfter(await api(`/repos/${s.repo}/releases?per_page=100`), since);
-    else {
-      const commits = [];
-      for (const p of s.paths) {
-        const page = await api(`/repos/${s.repo}/commits?path=${encodeURIComponent(clean(p))}&since=${encodeURIComponent(since)}&per_page=100`);
-        capped ||= page.length >= 100;
-        commits.push(...page);
-      }
-      commits.sort((a, b) => key(b) - key(a));
-      changes = material(commits, { since, exceptSha: last.sha, skip });
-    }
-    const headline = changes.filter((c) => c.headline).length;
-    sources.push({
-      repo: s.repo,
-      releases: Boolean(s.releases),
-      what: s.releases ? "releases" : s.paths.join(", "),
-      count: changes.length,
-      capped,
-      headline,
-      threshold: s.threshold,
-      stale: changes.length >= s.threshold || headline > 0,
-      samples: changes.slice(0, SAMPLES)
-    });
-  }
+  for (const s of tell.sources) sources.push(await checkSource(s, { since, exceptSha: last.sha, api, skip }));
   const hit = sources.filter((s) => s.stale);
   return { id: tell.id, url: tell.url, status: hit.length ? "stale" : "current", text, sources: hit.length ? hit : sources };
+}
+
+const DAY = 86400000;
+const POLICY_REPO = "ourostack/.github";
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d)) && !Number.isNaN(new Date(d).getTime());
+
+// The policy items brand/policy.json names, plus a default item for every other file in `files` (the agents/ folder).
+export function expandPolicy(policy, files) {
+  const named = new Set(policy.items.map((i) => i.file));
+  const d = policy.default;
+  const extra = files.filter((f) => !named.has(f) && !d.except.includes(f)).map((f) => ({ id: f, file: f, everyDays: d.everyDays }));
+  return [...policy.items, ...extra];
+}
+
+// read(file) returns the file's text, or null when it does not exist.
+export function policyProblems(policy, read) {
+  const out = [];
+  const seen = new Set();
+  for (const i of policy.items) {
+    if (seen.has(i.id)) out.push(`${i.id}: listed twice`);
+    seen.add(i.id);
+    const text = read(i.file);
+    if (text === null) out.push(`${i.id}: ${i.file} does not exist`);
+    else if (i.find && !text.includes(i.find)) out.push(`${i.id}: ${i.file} no longer contains "${i.find}"; update find, then re-read the text and set reviewed`);
+    if (i.find && !isDate(i.reviewed)) out.push(`${i.id}: needs reviewed as YYYY-MM-DD`);
+    if (i.reviewed && !isDate(i.reviewed)) out.push(`${i.id}: reviewed is not a date`);
+    if (!(i.everyDays >= 1)) out.push(`${i.id}: needs everyDays of 1 or more`);
+    for (const s of i.truth ?? []) if (!s.repo || !(s.releases || s.paths?.length) || !(s.threshold >= 1)) out.push(`${i.id}: truth ${s.repo} needs paths or releases, and a threshold of 1 or more`);
+  }
+  return out;
+}
+
+// A policy text is stale when it was last read (its reviewed date, or for an item with no find its file's last edit) more
+// than everyDays ago, or when a source of truth it states changed materially since. Editing a step is not reviewing it: only
+// reviewed moves a step's date, because one edit to a file says nothing about the other steps in it.
+export async function evaluatePolicy(item, { api, skip, now = Date.now() }) {
+  const id = `policy:${item.id}`;
+  const url = `https://github.com/${POLICY_REPO}/blob/main/${item.file}`;
+  // A review date is a whole day: changes made that day came before the person finished reading.
+  let date = item.reviewed ? new Date(new Date(item.reviewed).getTime() + DAY - 1).toISOString() : null;
+  let exceptSha;
+  if (!item.find) {
+    const list = await api(`/repos/${POLICY_REPO}/commits?path=${encodeURIComponent(item.file)}&per_page=50`);
+    const last = list.find((c) => !skip(subjectOf(c.commit.message)));
+    if (last && (!date || new Date(last.commit.committer.date) > new Date(date))) {
+      date = last.commit.committer.date;
+      exceptSha = last.sha;
+    }
+  }
+  if (!date) return { id, url, kind: "policy", status: "unchecked", reason: `no commit touches ${item.file}` };
+  const days = Math.floor((now - new Date(date).getTime()) / DAY);
+  const why = [];
+  if (days > item.everyDays) why.push(`not read for over ${item.everyDays} days`);
+  const sources = [];
+  for (const s of item.truth ?? []) sources.push(await checkSource(s, { since: date, exceptSha, api, skip }));
+  const hit = sources.filter((s) => s.stale);
+  return { id, url, kind: "policy", status: why.length || hit.length ? "stale" : "current", reviewed: date, why, sources: hit };
 }
 
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 export function lineOf(r) {
+  if (r.kind === "policy") {
+    const parts = [...r.why, ...r.sources.map((s) => `${plural(s.count, s.releases ? "release" : "change")} in ${s.repo} ${s.what}${s.capped ? " (and more)" : ""} since it was read`)];
+    return `[\`${r.id}\`](${r.url}): ${parts.join("; ")} (last read ${r.reviewed.slice(0, 10)})`;
+  }
   const since = r.text.date.slice(0, 10);
   const parts = r.sources.map((s) => `${plural(s.count, s.releases ? "release" : "change")} in ${s.repo} ${s.what}${s.capped ? " (and more)" : ""}`);
   return `[\`${r.id}\`](${r.url}): text last touched ${since} ([${r.text.title}](${r.text.url})); since then ${parts.join("; ")}`;
 }
 
 export function render(stale) {
-  const sections = stale.map((r) => {
-    const samples = r.sources.flatMap((s) => s.samples.map((c) => `  - [${c.title}](${c.url}) (${c.date.slice(0, 10)})`));
-    return `- ${lineOf(r)}\n${samples.join("\n")}`;
-  });
-  return `These surfaces describe products that have changed since the surface's own text was last touched. Update the text, or, if the change does not alter what the product can do, say so in the pull request that touches the surface. Each line shows what changed, newest first. The mapping is brand/tells.json; this issue rewrites itself and closes when the list is empty. Close it as "not planned" to silence it until the list of surfaces changes.\n\n${sections.join("\n")}\n\n\`node brand/tools/stale.mjs\` prints the same list.`;
+  const list = (rs) => rs.map((r) => `- ${lineOf(r)}\n${r.sources.flatMap((s) => s.samples.map((c) => `  - [${c.title}](${c.url}) (${c.date.slice(0, 10)})`)).join("\n")}`.trimEnd()).join("\n");
+  const surfaces = stale.filter((r) => r.kind !== "policy");
+  const policy = stale.filter((r) => r.kind === "policy");
+  const parts = ["The mapping is brand/tells.json for surfaces and brand/policy.json for policy text; this issue rewrites itself and closes when both lists are empty. Close it as \"not planned\" to silence it until the list changes."];
+  if (surfaces.length) parts.push(`### Surfaces\n\nThese describe products that have changed since the surface's own text was last touched. Update the text, or, if the change does not alter what the product can do, say so in the pull request that touches the surface. Each line shows what changed, newest first.\n\n${list(surfaces)}`);
+  if (policy.length) parts.push(`### Policy text\n\nThese rules were last read too long ago, or the thing they state changed since. Re-read the step against its source, fix it if it drifted, then set its \`reviewed\` date in brand/policy.json to today.\n\n${list(policy)}`);
+  parts.push("`node brand/tools/stale.mjs` prints the same lists.");
+  return parts.join("\n\n");
 }
 
 export const keyOf = (stale) => createHash("sha256").update(stale.map((r) => r.id).sort().join("\n")).digest("hex").slice(0, 12);
@@ -243,11 +311,29 @@ async function main() {
       return { id: t.id, url: t.url, status: "unchecked", reason: String(err.message).slice(0, 200) };
     }
   });
-  const stale = results.filter((r) => r.status === "stale").sort((a, b) => b.sources.reduce((n, s) => n + s.count, 0) - a.sources.reduce((n, s) => n + s.count, 0));
+  const policy = JSON.parse(readFileSync(join(here, "..", "policy.json"), "utf8"));
+  const root = join(here, "..", "..");
+  const read = (f) => (existsSync(join(root, f)) ? readFileSync(join(root, f), "utf8") : null);
+  const badPolicy = policyProblems(policy, read);
+  if (badPolicy.length) {
+    console.error(`brand/policy.json is wrong:\n${badPolicy.map((b) => `- ${b}`).join("\n")}`);
+    process.exit(1);
+  }
+  const files = readdirSync(join(root, "agents")).filter((f) => f.endsWith(".md")).map((f) => `agents/${f}`);
+  const pol = await pool(expandPolicy(policy, files).filter((i) => `policy:${i.id}`.startsWith(args.only)), 6, async (i) => {
+    try {
+      return await evaluatePolicy(i, { api, skip });
+    } catch (err) {
+      if (err instanceof InfraError) throw err;
+      return { id: `policy:${i.id}`, kind: "policy", url: `https://github.com/${POLICY_REPO}/blob/main/${i.file}`, status: "unchecked", reason: String(err.message).slice(0, 200) };
+    }
+  });
+  results.push(...pol);
+  const stale = results.filter((r) => r.status === "stale").sort((a, b) => (a.kind === "policy") - (b.kind === "policy") || b.sources.reduce((n, s) => n + s.count, 0) - a.sources.reduce((n, s) => n + s.count, 0));
   const unchecked = results.filter((r) => r.status === "unchecked");
   if (args.format === "json") console.log(JSON.stringify({ summary: { checked: results.length, stale: stale.length, unchecked: unchecked.length }, items: results }, null, 2));
   else {
-    console.log(`${results.length} surfaces: ${stale.length} stale, ${unchecked.length} unchecked, ${results.length - stale.length - unchecked.length} current`);
+    console.log(`${results.length} checked: ${stale.length} stale, ${unchecked.length} unchecked, ${results.length - stale.length - unchecked.length} current`);
     for (const r of stale) console.log(`\nSTALE ${r.id}\n  ${lineOf(r)}\n${r.sources.flatMap((s) => s.samples.map((c) => `    - ${c.title} (${c.date.slice(0, 10)}) ${c.url}`)).join("\n")}`);
     for (const r of unchecked) console.log(`\nUNCHECKED ${r.id}: ${r.reason}`);
   }
