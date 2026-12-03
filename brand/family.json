@@ -11,6 +11,7 @@
     { "id": "ouro-md", "label": "Ouro MD", "href": "https://ouroboros.bot/ouro-md/", "parent": "ouro" },
     { "id": "desk", "label": "Desk", "href": "https://ouroboros.bot/desk/", "parent": "ouro" },
     { "id": "shepherd", "label": "Shepherd", "href": "https://ouroboros.bot/shepherd/", "parent": "ouro" },
+    { "id": "flow-review", "label": "Flow review", "href": "https://ouroboros.bot/flow-review/", "parent": "ouro" },
     { "id": "apps", "label": "All apps", "href": "https://ouroboros.bot/apps/", "parent": "ouro" },
     { "id": "hackamore", "label": "Hackamore", "href": "https://github.com/ourostack/hackamore", "parent": "ouro-ui" }
   ]
