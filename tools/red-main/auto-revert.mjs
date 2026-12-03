@@ -2639,7 +2639,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       shas.flatMap(branches).forEach((b) => keep.add(b));
       return { action: "wait", reason: `${why}; its cause check is running` };
     }
-    const f = c.failures.find((x) => x.failure.key === v.key).failure;
+    // No failure of the culprit's matches the verdict's key (no keys at all: causeVerdict falls back to keys[0]): nothing to
+    // name, so no cause is found, rather than a throw that ends the repository's whole check (2026-12-03).
+    const f = c.failures.find((x) => x.failure?.key === v.key)?.failure;
+    if (!f) return { action: "inconclusive", reason: `${why}; its cause check named no failure of #${c.pr}'s` };
     const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
@@ -2812,6 +2815,9 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       await check(repo, cfg, { a, now: asOf ? ms(asOf) : now, apply: apply && cfg.enabled, asOf, gitDir: opt("--git"), cache, source, rerunOnly });
     } catch (err) {
       console.log(`${repo}: could not check: ${err.message}`);
+      // A throw that isn't GitHub's answer is this script's own: its stack names the line (2026-12-03, six hours of
+      // "Cannot read properties of undefined (reading 'failure')" with no line to fix).
+      if (!isRateLimit(err) && !err.status && err.stack) console.log(err.stack.split("\n").slice(1, 6).join("\n"));
       if (isRateLimit(err)) {
         console.log(`::warning::GitHub's API rate limit is exhausted; the remaining repositories wait for the next tick.`);
         // The caller's workflow runs this again after the reset (rerun_at, epoch seconds), not at the next hourly tick.
