@@ -44,6 +44,8 @@ A branding update (a new or redrawn header, mark, crop, card or icon) is done on
 
 A pull request that changes what a product can do says in its description which surface it updates (the product's README, a page on ouroboros.bot or ui.ouroboros.bot, the organization profile), or why none. Put it on its own line: `Surface: README, /desk/` or `Surface: none, internal refactor`. [`brand/tells.json`](brand/tells.json) records what each surface tells, meaning the repository paths and releases its text describes. Each morning `node brand/tools/stale.mjs --issue` lists the surfaces whose sources changed after their text was last touched in one issue, "Public surfaces have not caught up with the products", and closes it when the list is empty. A new surface goes into `brand/tells.json` in the change that registers it; run `node brand/tools/stale.mjs` to see the list yourself.
 
+Policy text drifts the same way. A change to what we actually do (how we merge, what runs before or after a merge, how we release) updates the playbook step or rule that states it in the same pull request, and moves that step's `reviewed` date in [`brand/policy.json`](brand/policy.json). That file maps each step of `agents/eng-system.md` to the repository paths that decide whether it is still true, and gives every step and every file in `agents/` a re-read limit in days. The same daily check lists a step as stale when its source changed after its `reviewed` date or when the date is older than its limit, in the same tracking issue.
+
 ## How each kind of surface takes the brand
 
 | Kind | Where it lives | How to update it |

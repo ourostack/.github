@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { bodyFor, decide, evaluate, expand, gh, material, parseArgs, problems, releasesAfter, skipper, syncIssue } from "./stale.mjs";
+import { bodyFor, decide, evaluate, evaluatePolicy, expand, expandPolicy, gh, lineOf, policyProblems, material, parseArgs, problems, releasesAfter, skipper, syncIssue } from "./stale.mjs";
 
 const skip = skipper(["^Update to Ouro UI", "^Release "]);
 const commit = (sha, date, message) => ({ sha, html_url: `https://x/${sha}`, commit: { message, committer: { date } } });
@@ -122,4 +122,58 @@ test("parseArgs", () => {
   assert.deepEqual(parseArgs(["--format", "json", "--only", "page:", "--issue", "--dry-run"]), { format: "json", only: "page:", issue: true, dry: true });
   assert.throws(() => parseArgs(["--nope"]));
   assert.throws(() => parseArgs(["--format", "xml"]));
+});
+
+const policy = JSON.parse(readFileSync(new URL("../policy.json", import.meta.url), "utf8"));
+const rootRead = (f) => { try { return readFileSync(new URL(`../../${f}`, import.meta.url), "utf8"); } catch { return null; } };
+const step = { id: "doc.md#10", file: "doc.md", find: "10. **Never stuck", reviewed: "2026-11-27", everyDays: 45, truth: [{ repo: "o/prod", paths: [".github/workflows/"], threshold: 2 }] };
+const now = new Date("2026-12-03T00:00:00Z").getTime();
+
+test("policy.json points at real steps with review dates, and agents/ files get the default", () => {
+  assert.deepEqual(policyProblems(policy, rootRead), []);
+  const all = expandPolicy(policy, ["agents/eng-system.md", "agents/one-paid-seat.md"]);
+  assert.equal(all.filter((i) => i.file === "agents/eng-system.md").length, policy.items.length);
+  assert.ok(all.some((i) => i.id === "agents/one-paid-seat.md" && !i.find));
+});
+
+test("policyProblems names a step whose text moved, a missing file and a missing review date", () => {
+  const bad = policyProblems({ items: [{ ...step, reviewed: undefined }, { ...step, id: "b", find: "gone" }, { ...step, id: "c", file: "nope.md" }] }, (f) => (f === "doc.md" ? "10. **Never stuck" : null));
+  assert.equal(bad.length, 3);
+});
+
+test("a step is stale when its source of truth changed after it was last read, even if its file was edited since", async () => {
+  const api = fakeApi({ "/o/prod/commits": [commit("w1", "2026-12-02T00:00:00Z", "Drop the merge queue (#9)"), commit("w2", "2026-12-01T00:00:00Z", "Run checks after merge (#8)")], "/.github/commits": [commit("e", "2026-12-02T12:00:00Z", "Fix a typo")] });
+  const r = await evaluatePolicy(step, { api, skip, now });
+  assert.equal(r.status, "stale");
+  assert.equal(r.sources[0].count, 2);
+  assert.match(lineOf(r), /2 changes in o\/prod .*since it was read.*last read 2026-11-27/);
+});
+
+test("a step is stale after everyDays unread, and current when read recently with quiet sources", async () => {
+  const quiet = fakeApi({ "/o/prod/commits": [] });
+  assert.deepEqual((await evaluatePolicy({ ...step, reviewed: "2026-10-01" }, { api: quiet, skip, now })).why, ["not read for over 45 days"]);
+  assert.equal((await evaluatePolicy(step, { api: quiet, skip, now })).status, "current");
+});
+
+test("a file with no find is dated by its last edit, not by a marker", async () => {
+  const api = fakeApi({ "/.github/commits": [commit("e", "2026-08-01T00:00:00Z", "Edit"), ] });
+  const r = await evaluatePolicy({ id: "agents/x.md", file: "agents/x.md", everyDays: 90 }, { api, skip, now });
+  assert.equal(r.status, "stale");
+  assert.equal(r.reviewed.slice(0, 10), "2026-08-01");
+});
+
+test("the issue body lists surfaces and policy text apart", () => {
+  const surface = { id: "page:x", url: "u", kind: undefined, text: { date: "2026-11-01T00:00:00Z", title: "t", url: "tu" }, sources: [{ repo: "o/p", what: "src/", count: 1, samples: [] }] };
+  const pol = { id: "policy:doc.md#10", kind: "policy", url: "pu", reviewed: "2026-11-27T00:00:00Z", why: ["not read for over 45 days"], sources: [] };
+  const body = bodyFor([surface, pol]);
+  assert.match(body, /### Surfaces[\s\S]*page:x[\s\S]*### Policy text[\s\S]*policy:doc.md#10/);
+});
+
+test("a truth change on the review day itself came before the review, and a body does not change as days pass", async () => {
+  const api = fakeApi({ "/o/prod/commits": [commit("w", "2026-11-27T09:00:00Z", "Early change (#1)")] });
+  assert.equal((await evaluatePolicy(step, { api, skip, now })).status, "current");
+  const old = { ...step, reviewed: "2026-10-01", truth: [] };
+  const a = await evaluatePolicy(old, { api, skip, now });
+  const b = await evaluatePolicy(old, { api, skip, now: now + 5 * 86400000 });
+  assert.equal(bodyFor([a]), bodyFor([b]));
 });
