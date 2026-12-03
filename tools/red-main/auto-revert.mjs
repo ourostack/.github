@@ -1406,13 +1406,39 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
 export const newerPush = (run, runs = []) =>
   runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
 
-// Not once a newer push of the same workflow exists (`runs`, any status): that run gives main its verdict, and re-running an
-// older commit only spends runners (a consuming app's main run was re-run while a newer commit's ran: about 38 Mac jobs).
+// The push run of `run`'s workflow at its branch's head, when the head is another commit, or null. GitHub's run list can miss
+// newer runs for minutes; the branch's ref can't. gatefold's App run 46915450757 was re-run at 17:07Z on 2026-12-02 while
+// its list for main's pushes still named it the newest, though run 46930154067 had been running since 17:02; the re-run
+// never started. Null when the head is the run's own commit, when the workflow has no run there (a push its paths skip),
+// or when either can't be read.
+export async function headRun(repo, run, a = api) {
+  const branch = run.head_branch;
+  const file = String(run.path ?? "").split("@")[0].split("/").pop();
+  if (!branch || !file) return null;
+  try {
+    const head = (await a.get(`/repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`))?.object?.sha;
+    if (!head || head === run.head_sha) return null;
+    const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${head}&per_page=5`);
+    return (body.workflow_runs ?? []).find((r) => r.head_sha === head && r.event === "push" && r.id !== run.id) ?? null;
+  } catch (e) {
+    if (isRateLimit(e)) throw e;
+    return null;
+  }
+}
+
+// Not once a newer push of the same workflow exists (`runs`, any status, or a run at its branch's head: headRun): that run
+// gives main its verdict, and re-running an older commit only spends runners (a consuming app's main run was re-run while a
+// newer commit's ran: about 38 Mac jobs).
 export async function rerunFailed(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
   if ((run.run_attempt ?? 1) > 1 || run.status !== "completed" || run.event !== "push" || run.conclusion !== "failure") return false;
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not re-running run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
+    return false;
+  }
+  const atHead = await headRun(repo, run, a);
+  if (atHead) {
+    log(`  not re-running run ${run.id}: ${run.head_branch} is at ${short(atHead.head_sha)} now, where run ${atHead.id} decides`);
     return false;
   }
   log(`  ${apply ? "" : "would "}re-run the failed jobs of run ${run.id} once (attempt 1)`);

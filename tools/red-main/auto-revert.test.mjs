@@ -1247,8 +1247,8 @@ test("check: a red is not re-run when main's ref is at a newer commit its workfl
   // newest, though run 46930154067 had been running since 17:02 and 46931249527 was created at 17:04. It was re-run; the
   // re-run never started and sat queued about 20 h. Main's ref can't lag: it named the newer commit.
   const g = run({ conclusion: "success", head_sha: sha("g") });
-  const n = run({ head_sha: sha("n") });
-  const newer = run({ status: "in_progress", conclusion: null, head_sha: sha("m") });
+  const n = run({ head_sha: sha("n"), head_branch: "main" });
+  const newer = run({ status: "in_progress", conclusion: null, head_sha: sha("m"), head_branch: "main" });
   const lost = [{ id: n.id * 10, name: "test (windows-latest)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Every test job of this system passed", conclusion: "success" }] }];
   const stale = (over) => fakeGitHub([n, g], {}, { jobsOf: { [n.id]: lost }, head: sha("m"), atHead: [newer], ...over });
   let gh = stale();
