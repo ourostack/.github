@@ -1,0 +1,456 @@
+{
+  "$comment": "What each public surface tells, and where that comes from. node brand/tools/stale.mjs reads this: a surface is stale when its sources changed materially after its own text was last touched. text is where the surface's words live (repo, paths). A source is a repo with paths whose commits count, or releases:true for its published releases; a path with a trailing slash is a folder. threshold is how many material changes make the surface stale (a commit that says feat: always does). Commits whose first line matches skipSubject never count, on either side.",
+  "version": 1,
+  "org": "ourostack",
+  "skipSubject": [
+    "^Update to Ouro UI",
+    "^Release ",
+    "^Merge ",
+    "^Revert ",
+    "^Bump ",
+    "^Sync brand",
+    "^Brand: ",
+    "^Point the docs at a release"
+  ],
+  "readmeDefault": {
+    "comment": "Every github-readme in surfaces.json without its own entry below: README.md against the repository's own code.",
+    "paths": [
+      "src/",
+      "lib/",
+      "Sources/",
+      "cmd/",
+      "internal/",
+      "bin/"
+    ],
+    "threshold": 10,
+    "except": [
+      ".github",
+      "cmux",
+      "playwright-focus-proof",
+      "homebrew-tap",
+      "ouro-apps-site",
+      "ouroboros-website",
+      "ouro-md"
+    ]
+  },
+  "tells": [
+    {
+      "id": "readme:ouroboros",
+      "url": "https://github.com/ourostack/ouroboros#readme",
+      "text": {
+        "repo": "ourostack/ouroboros",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            "changes/"
+          ],
+          "threshold": 15
+        }
+      ]
+    },
+    {
+      "id": "readme:desk",
+      "url": "https://github.com/ourostack/desk#readme",
+      "text": {
+        "repo": "ourostack/desk",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/desk",
+          "paths": [
+            "plugins/desk/"
+          ],
+          "threshold": 10
+        }
+      ]
+    },
+    {
+      "id": "readme:ouro-ui",
+      "url": "https://github.com/ourostack/ouro-ui#readme",
+      "text": {
+        "repo": "ourostack/ouro-ui",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouro-ui",
+          "paths": [
+            "changes/"
+          ],
+          "threshold": 40
+        }
+      ]
+    },
+    {
+      "id": "readme:shepherd",
+      "url": "https://github.com/ourostack/shepherd#readme",
+      "text": {
+        "repo": "ourostack/shepherd",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/shepherd",
+          "releases": true,
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "readme:housesitter",
+      "url": "https://github.com/ourostack/housesitter#readme",
+      "text": {
+        "repo": "ourostack/housesitter",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/housesitter",
+          "releases": true,
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "readme:flow-review",
+      "url": "https://github.com/ourostack/flow-review#readme",
+      "text": {
+        "repo": "ourostack/flow-review",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/flow-review",
+          "releases": true,
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "readme:hackamore",
+      "url": "https://github.com/ourostack/hackamore#readme",
+      "text": {
+        "repo": "ourostack/hackamore",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/hackamore",
+          "paths": [
+            "CHANGELOG.md"
+          ],
+          "threshold": 5
+        }
+      ]
+    },
+    {
+      "id": "readme:ouro-md",
+      "url": "https://github.com/ourostack/ouro-md#readme",
+      "text": {
+        "repo": "ourostack/ouro-md",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouro-md",
+          "releases": true,
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "readme:gatefold",
+      "url": "https://github.com/ourostack/gatefold#readme",
+      "text": {
+        "repo": "ourostack/gatefold",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/gatefold",
+          "paths": [
+            "changelog.d/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "readme:m365crawl",
+      "url": "https://github.com/ourostack/m365crawl#readme",
+      "text": {
+        "repo": "ourostack/m365crawl",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/m365crawl",
+          "releases": true,
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "profile",
+      "url": "https://github.com/ourostack",
+      "text": {
+        "repo": "ourostack/.github",
+        "paths": [
+          "profile/README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/desk",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/shepherd",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/housesitter",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/hackamore",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/flow-review",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/ouro-md",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/",
+      "url": "https://ouroboros.bot/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/index.astro"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            "changes/"
+          ],
+          "threshold": 25
+        },
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/desk/",
+      "url": "https://ouroboros.bot/desk/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/desk.astro"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/desk",
+          "paths": [
+            "plugins/desk/"
+          ],
+          "threshold": 10
+        },
+        {
+          "repo": "ourostack/desk",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/shepherd/",
+      "url": "https://ouroboros.bot/shepherd/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/shepherd.astro"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/shepherd",
+          "releases": true,
+          "threshold": 1
+        },
+        {
+          "repo": "ourostack/shepherd",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/housesitter/",
+      "url": "https://ouroboros.bot/housesitter/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/housesitter.astro"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/housesitter",
+          "releases": true,
+          "threshold": 1
+        },
+        {
+          "repo": "ourostack/housesitter",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/ouro-md/",
+      "url": "https://ouroboros.bot/ouro-md/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/ouro-md.astro",
+          "src/pages/ouro-md/"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouro-md",
+          "releases": true,
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "page:ouroboros.bot/apps/",
+      "url": "https://ouroboros.bot/apps/",
+      "registry": "site:ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouroboros-website",
+        "paths": [
+          "src/pages/apps.astro"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouro-md",
+          "releases": true,
+          "threshold": 3
+        },
+        {
+          "repo": "ourostack/gatefold",
+          "paths": [
+            "changelog.d/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "page:ui.ouroboros.bot/",
+      "url": "https://ui.ouroboros.bot/",
+      "registry": "site:ui.ouroboros.bot",
+      "text": {
+        "repo": "ourostack/ouro-ui",
+        "paths": [
+          "site/src/",
+          "site/index.html",
+          "site/llms.txt"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/ouro-ui",
+          "paths": [
+            "changes/"
+          ],
+          "threshold": 40
+        },
+        {
+          "repo": "ourostack/ouro-ui",
+          "paths": [
+            "README.md"
+          ],
+          "threshold": 1
+        }
+      ]
+    }
+  ]
+}
