@@ -2503,6 +2503,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // Each failure a revert was declined for, because it passed at the same commit or a cause check found it failing without
   // its culprit: a flake to fix (cfg.flakeIssue).
   const declined = [];
+  // Set when judge() logged a workflow or culprit it couldn't judge (their branches aren't in `keep`).
+  let judgeFailed = false;
   const flakesNow = async (sha) => (flakes ??= cfg.knownFlakes ? openFlakes((await (await getSrc()).read(sha, cfg.knownFlakes)) ?? "") : new Map());
   const causeRuns = cfg.causeRuns ?? CONFIG.causeRuns ?? 5;
   try {
@@ -2521,7 +2523,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log }).catch((e) => log(`  could not update the flake issue: ${e.message}`));
     src?.close?.();
   }
-  if (apply && !asOf) await pruneVerify(repo, keep, { apply, a, log });
+  // A workflow or culprit judge() couldn't judge kept no branches: pruning now would delete its verify and cause runs.
+  if (apply && !asOf && !judgeFailed) await pruneVerify(repo, keep, { apply, a, log });
 
   // Before the tool's own open revert merges, its culprit is judged again by cause (byCause), from the data its body keeps,
   // and its head must pass its failures (revertProof): { why } holds it while those run, and one found not to be its
@@ -2655,7 +2658,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       }
       return { action: "inconclusive", reason: `${why}; its cause check ${at} judged nothing in ${listed[0]} and ${listed[1]} runs (each cancelled or failed on infrastructure only)` };
     }
-    const f = c.failures.find((x) => x.failure.key === v.key).failure;
+    // No failure of the culprit's matches the verdict's key (no keys at all: causeVerdict falls back to keys[0]): nothing to
+    // name, so no cause is found, rather than a throw that ends the repository's whole check (2026-12-03).
+    const f = c.failures.find((x) => x.failure?.key === v.key)?.failure;
+    if (!f) return { action: "inconclusive", reason: `${why}; its cause check named no failure of #${c.pr}'s` };
     const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
@@ -2794,6 +2800,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             if (isRateLimit(err)) throw err;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
             log(`::error::${repo}: ${v.workflow}: culprit #${c.pr} could not be judged: ${err.stack ?? err.message}`);
+            judgeFailed = true;
             process.exitCode = 1;
           }
         }
@@ -2802,6 +2809,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         // One workflow's error is its own: said with its stack, and the rest are still judged (2026-12-03: one undefined read
         // in a cause check stopped every check of a consuming app for six hours).
         log(`::error::${repo}: ${v.workflow} could not be judged: ${err.stack ?? err.message}`);
+        judgeFailed = true;
         process.exitCode = 1;
       }
     }
@@ -2843,6 +2851,9 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       await check(repo, cfg, { a, now: asOf ? ms(asOf) : now, apply: apply && cfg.enabled, asOf, gitDir: opt("--git"), cache, source, rerunOnly });
     } catch (err) {
       console.log(`${repo}: could not check: ${err.message}`);
+      // A throw that isn't GitHub's answer is this script's own: its stack names the line (2026-12-03, six hours of
+      // "Cannot read properties of undefined (reading 'failure')" with no line to fix).
+      if (!isRateLimit(err) && !err.status && err.stack) console.log(err.stack.split("\n").slice(1, 6).join("\n"));
       if (isRateLimit(err)) {
         console.log(`::warning::GitHub's API rate limit is exhausted; the remaining repositories wait for the next tick.`);
         // The caller's workflow runs this again after the reset (rerun_at, epoch seconds), not at the next hourly tick.

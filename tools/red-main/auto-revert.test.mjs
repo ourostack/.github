@@ -2150,12 +2150,18 @@ test("cause: a check whose runs were all cancelled judged nothing: it runs once 
 test("an error judging one culprit or one workflow is said with its stack, and the rest are still judged", async () => {
   const { gh } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
   const get = gh.get;
-  gh.get = async (p) => { if (p.includes(`head_sha=${sha("g")}`)) throw new TypeError("Cannot read properties of undefined (reading 'failure')"); return get(p); };
+  const live = `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`;
+  gh.get = async (p) => {
+    if (p.includes(`head_sha=${sha("g")}`)) throw new TypeError("Cannot read properties of undefined (reading 'failure')");
+    if (p.includes("/git/matching-refs/heads/auto-revert/verify-")) return [{ ref: `refs/heads/${live}` }];
+    return get(p);
+  };
   const before = process.exitCode;
   try {
     const lines = await tick(gh);
     assert.ok(lines.some((l) => /^::error::o\/r: burst: culprit #21 could not be judged: TypeError: Cannot read properties of undefined \(reading 'failure'\)\n\s+at /.test(l)), lines.join("\n"));
     assert.equal(process.exitCode, 1, "the run still goes red");
+    assert.ok(!lines.some((l) => l.includes(`delete ${live}`)) && !gh.calls.some((c) => c[0] === "del"), "the culprit it couldn't judge keeps its cause branches");
     const broken = rowsCase();
     const said = await tick(broken.gh, CAUSE_CFG, undefined, { files: async () => { throw new TypeError("x is undefined"); } });
     assert.ok(said.some((l) => /^::error::o\/r: burst could not be judged: TypeError: x is undefined/.test(l)), said.join("\n"));
