@@ -5,7 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { causeBranch, causePrefix, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
+import { causeBranch, causePrefix, causeRepeats, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2737,4 +2737,41 @@ test("dispatchCause names the culprit's failed jobs through verifyInput, and a c
   // Any refusal but "Unexpected inputs" is no fallback: it stays the dispatch's error, as before.
   const other = { post: async (p) => { if (p.endsWith("/dispatches")) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`); return {}; } };
   await assert.rejects(dispatchCause("o/r", red, [culprit], 11033, { n: 1, cfg, named, apply: true, a: other, log() {} }), /workflow_dispatch' trigger/);
+});
+
+// A cause check runs once at each commit with the failing files repeated only when every failure is a test in a file: a job's
+// own failure repeats only by running the workflow again, and one run would try it once (63dc56ab, 2026-12-03).
+test("causeRepeats: one run of n repeats only for test failures in files; a commit from before the repeats gets n runs", async () => {
+  const cfg = { repeatInput: "repeat", testInput: "tests", verifyInput: { ci: { input: "jobs" } } };
+  const t = (file, test = "x works") => ({ key: `${file} :: ${test}`, test, file, job: "npm test (windows-latest)" });
+  const step = { key: "job smoke, compose (windows-latest) :: Run journeys", test: null, file: null, job: "smoke, compose (windows-latest)" };
+  assert.equal(causeRepeats(cfg, [t("test/a.test.ts"), t("test/b.test.ts")]), true);
+  assert.equal(causeRepeats(cfg, [t("test/a.test.ts"), step]), false, "a job's own failure: n runs");
+  assert.equal(causeRepeats(cfg, []), false);
+  assert.equal(causeRepeats({ testInput: "tests" }, [t("test/a.test.ts")]), false, "no repeatInput");
+  const red = { path: ".github/workflows/ci.yml", name: "ci" };
+  const named = namedJobs(cfg, red, [t("test/a.test.ts")]);
+  const parent = "p".repeat(40), culprit = "c".repeat(40), posts = [], lines = [];
+  // The parent's ci is from before the repeats: GitHub refuses them there.
+  const a = {
+    post: async (p, b) => {
+      posts.push([p, b]);
+      if (p.endsWith("/dispatches") && b.inputs?.repeat !== undefined && b.ref.startsWith(causePrefix(parent, 7))) throw new Error(`POST ${p}: Unexpected inputs provided: ["repeat", "tests"] (HTTP 422)`);
+      return {};
+    },
+  };
+  await dispatchCause("o/r", red, [parent, culprit], 7, { n: 3, cfg, tests: ["test/a.test.ts"], named, repeat: true, apply: true, a, log: (l) => lines.push(l) });
+  const sent = posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b);
+  const jobs = "npm test (windows-latest)";
+  assert.deepEqual(sent, [
+    { ref: causeBranch(parent, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
+    { ref: causeBranch(parent, 7, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 7, 2, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 7, 3, "ci"), inputs: { jobs } },
+    { ref: causeBranch(culprit, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
+  ], "one run of 3 repeats at the culprit; at the parent, refused, 3 runs of its failed jobs");
+  assert.match(lines[0], /dispatch ci\.yml once with 3 repeats at each of p{9} and c{9} \(test\/a\.test\.ts\)/);
+  assert.ok(lines.some((l) => l.includes(`ci.yml at ${parent.slice(0, 9)} takes no repeat input yet: 3 runs there instead`)), lines.join("\n"));
+  // Without repeat: n runs, never the repeats or the files.
+  posts.length = 0;
+  await dispatchCause("o/r", red, [culprit], 7, { n: 2, cfg, tests: ["test/a.test.ts"], named, repeat: false, apply: true, a, log() {} });
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: causeBranch(culprit, 7, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(culprit, 7, 2, "ci"), inputs: { jobs } }]);
 });

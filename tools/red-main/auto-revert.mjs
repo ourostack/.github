@@ -68,7 +68,7 @@
 //      passed), whose failure passed when its workflow ran again at the red commit, or that is blamed only as the range's one
 //      pull request with nothing it changed reaching the failure, is reverted only once its workflow,
 //      dispatched "causeRuns" times (5 by default) at its parent and at it (cause branches, `auto-revert/verify-<sha>-cause-<pr>-<i>-<workflow>`;
-//      one run with "repeatInput" set, only the failing files with "testInput", only the failed jobs with "verifyInput"), passed every time at the parent and failed at
+//      one run with "repeatInput" set and only the failing files with "testInput" when every failure is a test in a file, only the failed jobs with "verifyInput"), passed every time at the parent and failed at
 //      it. A parent that failed it too is a race on main, and no cause found is no revert: either way an open revert of it is
 //      closed, naming the runs, and the flake issue gets a line. The same check runs again before its own open revert merges.
 //      A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each side,
@@ -1409,21 +1409,39 @@ export function causeVerdict(keys, parent, culprit, expected) {
   return { state: "done", verdict: caused ? "caused" : race ? "race" : "inconclusive", key, parent: fails(parent, key).map((x) => x.run), culprit: fails(culprit, key).map((x) => x.run), runs: [parent.length, culprit.length] };
 }
 
-// Dispatches the red run's workflow at each commit: `n` runs, each on its own cause branch, or one run given `n` repeats
-// through the workflow's `repeatInput`; with a `testInput`, only the failing tests' files run.
-export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, apply, a = api, log = console.log }) {
+// Whether a cause check runs once at each commit with its failing tests' files repeated (the repo's `repeatInput` and
+// `testInput`): only when every failure is a test in a file. A job's own failure (a step, no test) can be repeated only by
+// running the workflow again, and one run would try it once, so a race the parent passes once would read as caused.
+export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.length > 0 && failures.every((f) => f?.test && f.file);
+
+// Dispatches the red run's workflow at each commit: `n` runs, each on its own cause branch, or, with `repeat`
+// (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`.
+export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, repeat = false, apply, a = api, log = console.log }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  const inputs = { ...(cfg.repeatInput ? { [cfg.repeatInput]: String(n) } : {}), ...(cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...(named ? { [named.input]: named.jobs.join("\n") } : {}) };
-  log(`  ${apply ? "" : "would "}dispatch ${file} ${cfg.repeatInput ? `once with ${n} repeats` : `${n} times`} at each of ${shas.map(short).join(" and ")}${inputs[cfg.testInput] ? ` (${inputs[cfg.testInput]})` : ""}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}, to find the cause`);
+  const inputs = { ...(repeat ? { [cfg.repeatInput]: String(n) } : {}), ...(repeat && cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...(named ? { [named.input]: named.jobs.join("\n") } : {}) };
+  log(`  ${apply ? "" : "would "}dispatch ${file} ${repeat ? `once with ${n} repeats` : `${n} times`} at each of ${shas.map(short).join(" and ")}${inputs[cfg.testInput] ? ` (${inputs[cfg.testInput]})` : ""}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}, to find the cause`);
   if (!apply) return;
+  const at = async (sha, i, given, optional = named?.input ?? null) => {
+    const ref = causeBranch(sha, pr, i, stem(red));
+    await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
+      if (!/Reference already exists|422/.test(e.message)) throw e;
+    });
+    await dispatchAt(repo, file, ref, given, { a, log, optional });
+  };
+  // Without the repeats and the files: the failed jobs alone, `n` runs.
+  const whole = named ? { [named.input]: named.jobs.join("\n") } : {};
   for (const sha of shas) {
-    for (let i = 1; i <= (cfg.repeatInput ? 1 : n); i++) {
-      const ref = causeBranch(sha, pr, i, stem(red));
-      await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
-        if (!/Reference already exists|422/.test(e.message)) throw e;
-      });
-      await dispatchAt(repo, file, ref, inputs, { a, log, optional: named?.input ?? null });
+    if (repeat) {
+      try {
+        await at(sha, 1, inputs, null);
+        continue;
+      } catch (e) {
+        // A commit from before its workflow took the repeats: `n` runs there, never one run that tries the failure once.
+        if (!/Unexpected inputs/.test(e.message)) throw e;
+        log(`  ${file} at ${short(sha)} takes no ${cfg.repeatInput} input yet: ${n} runs there instead`);
+      }
     }
+    for (let i = 1; i <= n; i++) await at(sha, i, whole);
   }
 }
 
@@ -2669,8 +2687,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const shas = [c.parent, c.sha];
     const sides = [];
     for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf }));
-    const expected = cfg.repeatInput ? 1 : n;
-    const branches = (sha) => Array.from({ length: expected }, (_, i) => causeBranch(sha, c.pr, i + 1, stem(redRun)));
+    const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
+    const expected = repeat ? 1 : n;
+    // Every branch a cause check may make at a commit: `n` of them, as a commit from before the repeats gets `n` runs.
+    const branches = (sha) => Array.from({ length: n }, (_, i) => causeBranch(sha, c.pr, i + 1, stem(redRun)));
     // A side with no run listed: dispatched, its runs not listed yet (its branches are there), or not yet dispatched.
     const empty = [];
     for (const [i, sha] of shas.entries()) {
@@ -2683,7 +2703,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
       try {
-        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), apply, a, log });
+        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), repeat, apply, a, log });
         empty.flatMap(branches).forEach((b) => keep.add(b));
       } catch (e) {
         log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -2702,7 +2722,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (listed.every((k) => k < 2 * expected)) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
         try {
-          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), apply, a, log });
+          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), repeat, apply, a, log });
           shas.flatMap(branches).forEach((b) => keep.add(b));
         } catch (e) {
           log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -2715,7 +2735,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // name, so no cause is found, rather than a throw that ends the repository's whole check (2026-12-03).
     const f = c.failures.find((x) => x.failure?.key === v.key)?.failure;
     if (!f) return { action: "inconclusive", reason: `${why}; its cause check named no failure of #${c.pr}'s` };
-    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${cfg.repeatInput ? ` of ${n} repeats` : ""}`;
+    const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${repeat ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
     if (v.verdict === "caused") return { action: "revert", reason: `${why}; ${found}, so #${c.pr} caused it` };
