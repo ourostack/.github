@@ -40,6 +40,10 @@ A branding update (a new or redrawn header, mark, crop, card or icon) is done on
 
 **A new surface goes into the registry in the same change that creates it.** A new repository gets a README header and a social preview entry (draw its scene with the prompt chain in `provenance.json`); a new site or page gets a `website` entry or a sitemap the audit already walks. The audit fails on any ourostack repository that is neither registered nor excluded with a reason.
 
+## The rule: a feature PR names the surface it updates
+
+A pull request that changes what a product can do says in its description which surface it updates (the product's README, a page on ouroboros.bot or ui.ouroboros.bot, the organization profile), or why none. Put it on its own line: `Surface: README, /desk/` or `Surface: none, internal refactor`. [`brand/tells.json`](brand/tells.json) records what each surface tells, meaning the repository paths and releases its text describes. Each morning `node brand/tools/stale.mjs --issue` lists the surfaces whose sources changed after their text was last touched in one issue, "Public surfaces have not caught up with the products", and closes it when the list is empty. A new surface goes into `brand/tells.json` in the change that registers it; run `node brand/tools/stale.mjs` to see the list yourself.
+
 ## How each kind of surface takes the brand
 
 | Kind | Where it lives | How to update it |

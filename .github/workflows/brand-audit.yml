@@ -61,6 +61,25 @@ jobs:
           BRAND_COMMIT: ${{ github.sha }}
         run: node brand/tools/converge.mjs
 
+  # Once a day (and on demand): has a product changed since the text of a surface that describes it? Keeps one issue,
+  # "Public surfaces have not caught up with the products". brand/tells.json maps surfaces to sources.
+  stale:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 7 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: surface-stale
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Open, update or close the staleness issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node brand/tools/stale.mjs --issue
+
   upscale-tests:
     runs-on: ubuntu-latest
     # about twice main's median with the pip cache (5m07s over three runs, #416)
@@ -106,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test how the audit tells a sync in flight from stale
-        run: node --test brand/tools/pending.test.mjs brand/tools/canonical.test.mjs brand/tools/converge.test.mjs brand/tools/exit-after-flush.test.mjs brand/tools/fetch-retry.test.mjs
+        run: node --test brand/tools/pending.test.mjs brand/tools/canonical.test.mjs brand/tools/converge.test.mjs brand/tools/exit-after-flush.test.mjs brand/tools/fetch-retry.test.mjs brand/tools/stale.test.mjs
 
   # Always runs on every pull request (no path filter), so it can be a required check.
   red-main-tests:
