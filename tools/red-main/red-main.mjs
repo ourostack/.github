@@ -147,7 +147,7 @@ export function route(openReds, { now, owners = OWNERS, escalateMin = ESCALATE_M
     const link = red.url ? ` ${red.url}` : "";
     // A repository's drain fixes a red main, so it hears first and drops what it is doing; its owner still hears, to steer.
     for (const fixer of owner.fixers ?? []) {
-      wakes.push({ repo, session: fixer.session, who: fixer.name, reason: "fixer", minutes, message: `main is red in ${repo} (${red.name ?? "a check"}, ${minutes}m): find the breaking commit and revert it or fix forward before other work.${link}` });
+      wakes.push({ repo, session: fixer.session, who: fixer.name, reason: "fixer", minutes, message: `main is red in ${repo} (${red.name ?? "a check"}, ${minutes}m): find the breaking commit and fix it forward before other work.${link}` });
     }
     wakes.push({ repo, session: owner.session, who: owner.name, reason: "owner", minutes, message: `main is red in ${repo} (${red.name ?? "a check"}, ${minutes}m).${link}` });
     const tooling = owners.tooling;

@@ -21,7 +21,7 @@ export async function check(repos, get, probe) {
       try {
         write = await probe(repo);
       } catch (e) {
-        // This check only reports; a dropped connection here must not stop the revert step that follows it.
+        // This check only reports; a dropped connection here must not stop the step that follows it.
         lines.push(`::warning::${repo}: could not tell whether the token may write (${e.cause?.message ?? e.message}); auto-revert still tries.`);
         continue;
       }

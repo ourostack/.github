@@ -1,11 +1,11 @@
-name: Auto-revert red main
+name: Report what broke main
 
 # When main's newest completed run is red, this traces each failure to the pull request that caused it and, once the failure
-# reproduces (its workflow dispatched at the same commit, or two runs in a row; a main run is never re-run), is not infrastructure and main has been red an hour, opens its revert,
-# turns on its auto-merge once the failure passed at its head, and wakes the repo's owner. Every guard and the opt-in list
+# reproduces (its workflow dispatched at the same commit, or two runs in a row; a main run is never re-run), is not infrastructure and main has been red an hour, reports it:
+# a comment on its pull request and a fixes-main issue for its lane, never a revert (fix forward). It wakes the repo's owner. Every guard and the opt-in list
 # (tools/red-main/auto-revert.json) are in tools/red-main/auto-revert.mjs. The tests run with red-main's.
 #
-# Needs the REARM_MERGES_TOKEN secret with contents and pull-request write on the opted-in repositories. Without it the
+# Needs the REARM_MERGES_TOKEN secret with contents, pull-request and issues write on the opted-in repositories. Without it the
 # job says so in a notice and does nothing.
 on:
   schedule:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       apply:
-        description: "Act (verify and revert). Off is a dry run."
+        description: "Act (verify and report). Off is a dry run."
         type: boolean
         default: true
 

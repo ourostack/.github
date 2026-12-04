@@ -1,4 +1,4 @@
-name: Auto-revert red main (reusable)
+name: Report what broke main (reusable)
 
 # Opt a repository into auto-revert with its own token, no cross-repo secret. The caller is the whole opt-in:
 # tools/red-main/README.md has the caller file. Guards and behaviour: tools/red-main/auto-revert.mjs.
@@ -6,16 +6,16 @@ on:
   workflow_call:
     inputs:
       apply:
-        description: "Act (verify and revert). False is a dry run."
+        description: "Act (verify and report). False is a dry run."
         type: boolean
         default: true
       rerun-only:
-        description: "Only re-run the failed jobs of a first red push run (needs actions write, nothing else); the revert stays with the central cron."
+        description: "Only re-run the failed jobs of a first red push run (needs actions write, nothing else); the report stays with the central cron."
         type: boolean
         default: false
     secrets:
       token:
-        description: "Optional PAT or App token, used only for writes (revert branch, PR, auto-merge, merging its own green revert, the verify branch and its workflow_dispatch); reads, check runs and annotations included, use the caller's GITHUB_TOKEN. Without it the caller's GITHUB_TOKEN is used, and a PR it opens does not start the repository's pull_request workflows."
+        description: "Optional PAT or App token, used only for writes (the report issue and comment, and the verify, cause and bisect branches and their workflow_dispatch); reads, check runs and annotations included, use the caller's GITHUB_TOKEN. Without it the caller's GITHUB_TOKEN is used, which needs issues: write for the report issue."
         required: false
 
 jobs:

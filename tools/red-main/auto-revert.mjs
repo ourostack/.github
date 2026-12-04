@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Auto-revert: when main's ci goes red, find the pull request that broke it and revert it, so nobody has to be awake.
+// Auto-revert: when main's ci goes red, find the pull request that broke it and report it to its lane, so a fix forward starts
+// without anyone awake to bisect. It never reverts (fix forward, no rollbacks: a consuming app's ruling, 2026-12-04): a
+// confirmed culprit gets one comment saying what broke and how to fix it forward, and one fixes-main issue for its lane.
 // (Tandem, 2026-11: one regression stayed red 793 minutes overnight; on 2026-11-19 main stayed red 90 minutes while the old
-// version, which judged only the newest commit and reverted only the last one, kept saying "main is not red".)
+// version, which judged only the newest commit, kept saying "main is not red".)
 //
 //   node tools/red-main/auto-revert.mjs                 # dry run: say what it would do for every opted-in repo
-//   node tools/red-main/auto-revert.mjs --apply         # verify, revert and land the revert
+//   node tools/red-main/auto-revert.mjs --apply         # verify, find the cause and report the culprit
 //   node tools/red-main/auto-revert.mjs --repo o/r      # only that repo (it must be listed in auto-revert.json, enabled or not)
 //   node tools/red-main/auto-revert.mjs --self o/r      # caller-workflow mode: that repo, opted in by the caller, with its token
 //   --as-of <ISO time>   replay: judge main as it stood then (runs created later are unseen, runs finishing later still running)
@@ -49,45 +51,37 @@
 //      goes back to pending in main's shared concurrency group and may be replaced by the next push, losing its verdict (markPartial
 //      keeps the failed jobs of its previous attempt). So the workflow is also dispatched (workflow_dispatch,
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
-//      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
+//      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reported. A row's
 //      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf), as do its cause
 //      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives them the failing
 //      tests' files too when every failure is a test in a file and the red run has ended (namedFiles; a cause check's branches
 //      are named for its files, causeWf, and a bisect's name them, bisectBranch, so it judges only those), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
 //      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
-//      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
+//      confirmed culprits are reported, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
 //      the repository's flake issue ("flakeIssue" in auto-revert.json: one open issue, by title, a line added per flake). Verify branches are deleted once main has moved past them.
 //   5. Guards: skip a culprit already reverted or fixed on main since the red run (a later commit names #N), whose every failure
-//      is settled since (a newer commit changed its test or a file its failure names), with an open fix or
-//      revert PR, or while main has been red under the repo's minRedMinutes (Tandem: 0, act on confirmation). And a failure main
+//      is settled since (a newer commit changed its test or a file its failure names), with an open fix PR, or while main has been red under the repo's minRedMinutes (Tandem: 0, act on confirmation). And a failure main
 //      already had is never blamed on the range (knownBefore): one a red run of the workflow (a bisect run too) failed the same
 //      way at a commit before the suspect's tree, from 24 hours before the range began until now (beforeTree), or whose test the repo's flake table (its "knownFlakes" file, under "Open known flakes") names,
 //      unless the culprit changed the failing test or a file its failure names. Nor is a failure blamed on the range's one
 //      pull request when nothing it changed reaches the failure and it changed only existing test files and documents
-//      (loneCleared). A culprit left with no failure is not reverted, and the evidence is posted on its pull request instead.
+//      (loneCleared). A culprit left with no failure is not reported as one, and the evidence is posted on its pull request.
 //   6. Cause check: a culprit whose failure a later main run passed at a commit that contains it (laterPass: the test ran and
 //      passed), whose failure passed when its workflow ran again at the red commit, or that is blamed only as the range's one
-//      pull request with nothing it changed reaching the failure, is reverted only once its workflow,
+//      pull request with nothing it changed reaching the failure, is reported only once its workflow,
 //      dispatched "causeRuns" times (5 by default) at its parent and at it (cause branches, `auto-revert/verify-<sha>-cause-<pr>-<i>-<workflow>`;
 //      one run with "repeatInput" set and only the failing files with "testInput" when every failure is a test in a file, only the failed jobs with "verifyInput"), passed every time at the parent and failed at
-//      it. A parent that failed it too is a race on main, and no cause found is no revert: either way an open revert of it is
-//      closed, naming the runs, and the flake issue gets a line. The same check runs again before its own open revert merges.
-//      A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each side,
-//      and is reverted when it proves the cause; otherwise it gets its issue.
-// Then it opens the revert with GitHub's revertPullRequest (one per culprit, so two breaks in one range are both reverted in
-// one cycle), without auto-merge, and on every tick lands its own open revert PRs whose head checks are green (the repo's
-// .github/merge-checks.json `required` list when it has one; never with a failed check, unless main already fails it now
-// and its culprit isn't the revert's): it turns on squash auto-merge for that head (a merge queue's way in; rearm-merges
-// keeps it up to date with a base that must be), or merges it where GitHub takes no auto-merge or over a known failure.
-// Neither lands a revert until each failure it is blamed for ran and passed at its head (revertProof): in its own
-// pull_request run of the red run's workflow, or in that workflow dispatched there (`auto-revert/verify-<sha>`), with one
-// more try when that run showed nothing, and a comment on the revert for what no try can fix. A verify run there that still
-// fails one closes the revert, its data keeping the failure, so attribution passes over its culprit for it (ruledOutBy)
-// while main stays red from the same commit.
+//      it. A parent that failed it too is a race on main, and no cause found is no report: either way the flake issue gets a
+//      line. A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each
+//      side, and is reported when it proves the cause; otherwise it gets a suspect issue.
+// Then it reports each culprit (report): one comment on its pull request naming each failure, its job and file, the runs it
+// failed and passed in, and how to fix it forward, and one open issue labelled fixes-main, assigned to its author, or
+// labelled with its lane labels when GitHub won't assign them. An open report for the culprit is never repeated. It opens
+// no revert, no revert branch and no proof run.
 // It prints the API calls it spent. Reads use READ_TOKEN when set (the caller's GITHUB_TOKEN, which can read Checks); a new issue
-// uses ISSUE_TOKEN when set (the caller's GITHUB_TOKEN with issues: write); other writes, comments on pull requests among
-// them, use GH_TOKEN (contents, pull-requests and actions write).
+// uses ISSUE_TOKEN when set (the caller's GITHUB_TOKEN with issues: write); other writes, comments on pull requests and the
+// dispatches among them, use GH_TOKEN (contents, pull-requests and actions write).
 
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -97,11 +91,9 @@ import { dirname, join, posix } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { ARTIFACT_SERVICE, OWNERS, RUNNER_LOST, neverStarted } from "./red-main.mjs";
-import { cleanBody } from "../rearm-merges/rearm-merges.mjs";
+import { ARTIFACT_SERVICE, RUNNER_LOST, neverStarted } from "./red-main.mjs";
 
 export const CONFIG = JSON.parse(readFileSync(new URL("./auto-revert.json", import.meta.url), "utf8"));
-export const MARKER = "Opened by tools/red-main/auto-revert.mjs in ourostack/.github.";
 
 // A failure that says nothing about the commit under test.
 const INFRA_LOG = [
@@ -126,7 +118,7 @@ export function classifyFailure(run, jobs) {
   if (!jobs.length) return { infra: true, reason: "no failed job to inspect" };
   for (const j of jobs) {
     if (["cancelled", "timed_out", "startup_failure"].includes(j.conclusion)) return { infra: true, reason: `job "${j.name}" ${j.conclusion}` };
-    if (j.unreadable) return { infra: true, reason: `job "${j.name}": annotations unreadable, can't tell infra from code, not reverting` };
+    if (j.unreadable) return { infra: true, reason: `job "${j.name}": annotations unreadable, can't tell infra from code, not judged` };
     if (neverStarted(j)) return { infra: true, reason: `job "${j.name}" never started (no runner assigned)` };
     const hitNote = INFRA_LOG.find((re) => re.test(j.notes ?? ""));
     if (hitNote) return { infra: true, reason: `job "${j.name}" annotation matches ${hitNote}` };
@@ -141,7 +133,7 @@ export function classifyFailure(run, jobs) {
   return { infra: false };
 }
 
-// An open PR that already reverts or fixes the red PR (or is this tool's own revert of it).
+// An open PR that already reverts or fixes the red PR.
 export function fixPrOpen(openPrs, pr, sha) {
   const n = pr.number;
   const short = (sha ?? "").slice(0, 7);
@@ -1225,8 +1217,7 @@ export function revertOf(subject) {
 
 // Each failure of the newest red run, traced back through the older completed runs to where it began, and attributed.
 // reds: the workflow's red runs, newest first; green: the run before them (or null).
-// ruledOut: "<pr>|<failure key>|<commit it first failed at>" for each pull request a revert's own head cleared (ruledOutBy).
-export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf = null, cfg = {}, ruledOut = null }) {
+export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf = null, cfg = {} }) {
   const files = await src.files(v.reds[0].head_sha);
   const chain = [];
   await prefetchJobs(a, cache, [...v.reds.slice(0, maxWalk), ...(v.green ? [v.green] : [])].filter((r) => !r.jobs));
@@ -1323,9 +1314,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     // A pull request already reverted after the failure began (its revert landed and the failure stayed) is not the culprit.
     const reverted = new Set((first.run.head_sha === newest.run.head_sha ? [] : await src.commits(first.run.head_sha, newest.run.head_sha)).map((c) => revertOf(c.subject)).filter(Boolean));
     const inRange = (await src.commits(base.head_sha, first.run.head_sha)).filter((c) => !reverted.has(c.pr));
-    // One whose revert still failed it at its head isn't its cause, while it fails from the same commit: the next is tried.
-    const passedOver = inRange.filter((c) => ruledOut?.has(`${c.pr}|${f.key}|${first.run.head_sha}`)).map((c) => `#${c.pr}`);
-    const commits = inRange.filter((c) => !passedOver.includes(`#${c.pr}`));
+    const commits = inRange;
     const firstFiles = first.run.head_sha === v.reds[0].head_sha ? files : await src.files(first.run.head_sha);
     const read = (p) => src.read(first.run.head_sha, p);
     const dist = await distances(f.roots.filter((x) => firstFiles.has(x)), { read, files: firstFiles });
@@ -1355,7 +1344,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const touched = blame?.distance === 0 && !blame.setup;
     const cleared = blame?.distance === Infinity ? loneCleared(commits.find((c) => c.pr === blame.pr), f) : null;
     const ciOnly = blame?.distance === Infinity && f.test ? ciOnlyCleared(commits.find((c) => c.pr === blame.pr), f, await jobRuns(read, first.run, f.job, firstFiles), cfg.outsideRelease ?? []) : null;
-    results.push({ ...r, prs: inRange.filter((c) => c.pr).length, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? `${passedOver.length ? `${passedOver.join(", ")} cleared, its revert still failing it at its head; ` : ""}${f.roots.length ? `no ${passedOver.length ? "other " : ""}pull request in the range touches what it reaches` : "its failure names no file and its step runs none"}` });
+    results.push({ ...r, prs: inRange.filter((c) => c.pr).length, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? `${f.roots.length ? "no pull request in the range touches what it reaches" : "its failure names no file and its step runs none"}` });
   }
   return { newest: newest.run, results, check, vi };
 }
@@ -1599,9 +1588,9 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
 // --- Cause check: the failing test at the culprit's parent and at the culprit, the same number of times ------------------
 // A failure that a later main run passed, or that passed when its workflow ran again at the red commit, may be a race main
 // already had rather than the culprit's (2026-11-28: a racy window test failed twice at a commit whose only pull request
-// changed release promotion code, then passed on the next commit, and that pull request was reverted). So it is reverted only
+// changed release promotion code, then passed on the next commit, and that pull request was reverted). So it is reported only
 // once its workflow, dispatched `causeRuns` times at each of the two commits, passed every time at the parent and failed it
-// at least once at the culprit. A parent that fails it too is a race on main: no revert, and the flake issue gets it.
+// at least once at the culprit. A parent that fails it too is a race on main: no report, and the flake issue gets it.
 // Each cause check's runs are its own: the commit, the culprit, the run's index and the workflow name the branch, so two
 // culprits that share a commit, or two workflows that blame one culprit, never count each other's runs.
 export const CAUSE = "-cause-";
@@ -1885,7 +1874,7 @@ export async function passedIn(lines, f) {
   return !skipped && (ok || found || (!tap && named));
 }
 
-// Why a failure no longer needs its culprit reverted, or null: a commit on main since changed the test or a file its failure
+// Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
 // names (changedLater, first-parent commits after the red run with their files). A consuming app, 2026-11-20: two reverts of #4243
 // were opened over a test #4252 had already fixed. A later run that passed it settles nothing on its own: a flaky
 // regression passes now and then, so that starts a cause check (causeCheck) instead.
@@ -1908,7 +1897,7 @@ export function reproducedNow(c) {
   return { action: "wait", reason: "not yet reproduced: the verify run at the same commit decides" };
 }
 
-// Per culprit: { action: "revert" | "wait" | "skip" | "flake" | "known" | "issue", reason }.
+// Per culprit: { action: "report" | "wait" | "skip" | "flake" | "known" | "issue", reason }.
 export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, changedLater = [], namedOnly = false }) {
   const landed = fixLanded(later, c.pr);
   if (landed) return { action: "skip", reason: `${short(landed.sha)} on main since names #${c.pr}: ${landed.subject}` };
@@ -1917,11 +1906,11 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater }));
   if (settled.length && settled.every(Boolean)) return { action: "skip", reason: settled.join("; ") };
   const open = fixPrOpen(openPrs, { number: c.pr }, c.sha) ?? fixForFailure(openPrs, (c.failures ?? []).map((x) => x.failure).filter(Boolean));
-  if (open) return { action: "skip", reason: `a fix or revert PR is already open (#${open.number})` };
+  if (open) return { action: "skip", reason: `a fix PR is already open (#${open.number})` };
   if (!c.confirmed && c.flake) return { action: "flake", reason: FLAKE_REASON };
   if (!c.confirmed) return { action: "wait", reason: "not yet reproduced: the verify run at the same commit decides" };
   if (minutes < minRedMinutes) return { action: "wait", reason: `red for ${minutes}m, under ${minRedMinutes}m` };
-  // namedOnly (a repository's revertOnlyNamed): reverted only when its range is that one pull request (a bisect or a single
+  // namedOnly (a repository's revertOnlyNamed): reported only when its range is that one pull request (a bisect or a single
   // merge named it); one picked among several by what it changed gets an issue for its lane instead. Tandem, 2026-11-24:
   // #5333 reverted #5289 over Windows failures #5289 didn't cause, picked from a range of several.
   // Named alone, too: a failure that names a file only this pull request in the range changed (coordinator ruling, Tandem,
@@ -1930,7 +1919,7 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   const alone = (x) => (x.prs ?? 1) <= 1 || (x.blame?.distance === 0 && x.blame?.pr === c.pr && (x.blame?.ties?.length ?? 1) === 1);
   const shared = (c.failures ?? []).find((x) => (x.prs ?? 1) > 1);
   if (namedOnly && shared && !(c.failures ?? []).some(alone)) return { action: "issue", reason: `#${c.pr} was picked from ${shared.prs} pull requests in the range (${shared.blame?.how ?? "by what it changed"}), not named alone` };
-  return { action: "revert", reason: "reproduced" };
+  return { action: "report", reason: "reproduced" };
 }
 
 // --- Failures main already had: never blamed on the range -----------------------------------------------------------
@@ -2065,14 +2054,14 @@ export function knownBefore(x, { pr, earlier = [], flakes = new Map(), flakeDoc 
   return null;
 }
 
-// Posts the evidence on the pull request it didn't revert, once per pull request.
+// Posts the evidence on the pull request it didn't report, once per pull request.
 export async function postKnown(repo, c, reasons, { run, apply, a = api, log = console.log }) {
   const body = [
     `${KNOWN_MARKER} main's \`${run.name}\` went red (${run.html_url}) and blamed #${c.pr}, but none of its failures is #${c.pr}'s:`,
     "",
     ...c.failures.map((x, i) => `- ${x.failure.test ? `\`${x.failure.test}\` (${x.failure.file ?? x.failure.jobs.join(", ")})` : `job \`${x.failure.job}\`${x.failure.step ? `, step "${x.failure.step}"` : ""}`}: ${reasons[i]}.`),
     "",
-    "So #" + c.pr + " stays. A failure in what it changed, or one main never had before, is still reverted.",
+    "So #" + c.pr + " isn't reported as its cause. A failure in what it changed, or one main never had before, still is.",
   ].join("\n");
   log(`  ${apply ? "" : "would "}post the evidence on #${c.pr}`);
   if (!apply) return;
@@ -2081,24 +2070,11 @@ export async function postKnown(repo, c, reasons, { run, apply, a = api, log = c
   await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body });
 }
 
-// GitHub's revert of a culprit that conflicts with main (a later merge changed the same lines): said once on the culprit, for
-// its lane to revert or fix by hand, and not a failure of the tick (a consuming app's ticks exited red for 9 hours on one, its
-// #11321, 2026-12-04). Each tick still tries the revert, so one main no longer conflicts with opens.
-export const CONFLICT_MARKER = "Revert conflicted, said by tools/red-main/auto-revert.mjs in ourostack/.github:";
-export const CONFLICT = /\bmerge conflict\b/i;
-export async function noteConflict(repo, c, error, { run, apply, a = api, log = console.log }) {
-  log(`  ${apply ? "" : "would "}say on #${c.pr} that its revert conflicts with main`);
-  if (!apply) return;
-  const had = (await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100`)) ?? [];
-  if (had.some((m) => String(m.body ?? "").includes(CONFLICT_MARKER))) return log(`  #${c.pr} already has it`);
-  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: `${CONFLICT_MARKER} main's \`${run.name}\` is red (${run.html_url}) and its failures are #${c.pr}'s, but GitHub's revert of #${c.pr} conflicts with main (${error.slice(0, 160)}). Next: its lane reverts or fixes it by hand. auto-revert tries the revert again each tick and says nothing more here.` });
-}
-
-// A declined revert's line for the flake issue: the culprit it spared, the test, and the runs that failed and passed it.
+// A declined report's line for the flake issue: the culprit it spared, the test, and the runs that failed and passed it.
 export const flakeLine = (pr, x, run) =>
   `#${pr}: ${x.failure.test ? `\`${x.failure.test}\` (${x.failure.file ?? x.failure.jobs.join(", ")})` : `job \`${x.failure.job}\`${x.failure.step ? `, step "${x.failure.step}"` : ""}`} failed in main's \`${run.name}\` (${x.first.html_url}) and passed when ${x.verify?.html_url ?? "its workflow"} ran at the same commit (${short(x.first.head_sha)})`;
 
-// The repository's one open issue for declined reverts (cfg.flakeIssue: { title, labels }), found by title: a new line is
+// The repository's one open issue for declined reports (cfg.flakeIssue: { title, labels }), found by title: a new line is
 // added to its body, never a comment per tick; opened when none is open. Closing it once its flakes are fixed starts the next.
 export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a = api, log = console.log }) {
   const q = labels.length ? `&labels=${encodeURIComponent(labels.join(","))}` : "";
@@ -2111,13 +2087,13 @@ export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a
   if (!apply) return;
   const items = fresh.map((l) => `- ${l}`).join("\n");
   if (had) return a.patch(`/repos/${repo}/issues/${had.number}`, { body: `${body.trimEnd()}\n${items}` });
-  const head = `Auto-revert declined to revert these pull requests: each failure passed when its workflow ran again at the same commit, or failed without the pull request too. Each is a flake to fix, by its test's owner. ${FLAKE_MARKER}`;
+  const head = `Auto-revert didn't report these pull requests as main's culprits: each failure passed when its workflow ran again at the same commit, or failed without the pull request too. Each is a flake to fix, by its test's owner. ${FLAKE_MARKER}`;
   await a.post(`/repos/${repo}/issues`, { title, body: `${head}\n\n${items}`, labels });
 }
 export const FLAKE_MARKER = "Written by tools/red-main/auto-revert.mjs in ourostack/.github.";
 
 export const SUSPECT_MARKER = "Opened by tools/red-main/auto-revert.mjs in ourostack/.github instead of a revert:";
-// One open issue per suspect pull request, for its lane: what failed, the range, and why it wasn't reverted.
+// One open issue per suspect pull request, for its lane: what failed, the range, and why it wasn't reported as the cause.
 export async function suspectIssue(repo, c, reason, { run, apply, log = console.log, a = api }) {
   const title = `Main red: #${c.pr} is one suspect of several for main's ${run.name}`;
   log(`  ${apply ? "" : "would "}open issue "${title}"`);
@@ -2125,55 +2101,10 @@ export async function suspectIssue(repo, c, reason, { run, apply, log = console.
   const open = (await a.get(`/repos/${repo}/issues?state=open&per_page=100`)) ?? [];
   if (open.some((i) => String(i.body ?? "").includes(SUSPECT_MARKER) && i.title === title)) return log(`  already open`);
   const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\``}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); ${r.prs} pull requests between.`);
-  const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reverted.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours; fix forward, or revert it yourself. ${SUSPECT_MARKER}`].join("\n");
+  const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
   const made = await a.post(`/repos/${repo}/issues`, { title, body });
   log(`  opened ${made?.html_url ?? "the issue"}`);
   return made;
-}
-
-// What a revert needs to be judged again before it merges, kept in its body as a hidden comment: the red run, the culprit,
-// its parent and each failure.
-const DATA = /<!-- auto-revert: (\{.*?\}) -->\n*/s;
-export function revertData(body) {
-  try {
-    return JSON.parse(DATA.exec(String(body ?? ""))?.[1] ?? "null");
-  } catch {
-    return null;
-  }
-}
-// This tool's closed, unmerged reverts, with their data, from the 300 pull requests closed or edited last (pull-requests:
-// read is all it needs); null when they can't be read.
-export async function closedReverts(repo, a) {
-  const out = [];
-  for (let page = 1; page <= 3; page++) {
-    const got = await a.get(`/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`).catch(unlessLimited(null));
-    if (!Array.isArray(got)) return null;
-    for (const p of got) if (!p.merged_at && String(p.body ?? "").includes(MARKER) && revertData(p.body)) out.push({ number: p.number, data: revertData(p.body) });
-    if (got.length < 100) break;
-  }
-  return out;
-}
-// The failures a closed revert still failed at its own head (revertProof keeps them in its data): "<culprit>|<failure
-// key>|<commit it first failed at>", each a pull request analyse passes over for that failure.
-export const ruledOutBy = (closed) => new Set((closed ?? []).flatMap(({ data: d }) => (d.failures ?? []).filter((f) => d.cleared?.includes(f.key)).map((f) => `${d.pr}|${f.key}|${f.first}`)));
-// A revert's body as its merge commit's message: without the hidden data or any AI credit.
-export const plainBody = (body) => cleanBody(String(body ?? "").replace(DATA, ""));
-const dataLine = (data) => `<!-- auto-revert: ${JSON.stringify(data).replace(/>/g, "\\u003e")} -->`;
-
-// `first`: the commit each failure first failed at, so a revert closed for it holds back only that red stretch's.
-export function revertBody({ repo, c, run, minutes }) {
-  const data = { run: run.id, pr: c.pr, sha: c.sha, parent: c.parent ?? null, failures: c.failures.map((x) => ({ key: x.failure.key, test: x.failure.test, file: x.failure.file, job: x.failure.job, jobs: x.failure.jobs, step: x.failure.step, first: x.first?.head_sha, ...(x.passedVerify || x.flake ? { passedVerify: true } : {}), ...(x.blame?.distance === Infinity ? { lone: true } : {}), ...(x.touched ? { touched: true } : {}), before: x.base?.created_at ?? x.first?.created_at })) };
-  const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\`${r.failure.step ? `, step "${r.failure.step}"` : ""}`}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); of the ${r.prs} pull requests between, #${c.pr} ${r.blame.how}. Failed in ${r.runs} run${r.runs > 1 ? "s" : ""}${r.runs >= 2 ? " in a row" : r.confirmed ? `, and again when ${r.verify?.html_url ?? "its workflow"} ran at the same commit` : r.flake ? `, and passed when ${r.verify?.html_url ?? "its workflow"} ran at the same commit` : ""}.`);
-  return [
-    dataLine(data),
-    `Automatic revert of #${c.pr} (${c.subject.replace(/\s*\(#\d+\)\s*$/, "")}).`,
-    "",
-    `Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes (${run.html_url}). What it failed and why #${c.pr}:`,
-    "",
-    ...lines,
-    "",
-    `Merging this turns those failures green. Re-land #${c.pr} with the fix; to keep it instead, close this and fix forward. ${MARKER}`,
-  ].join("\n");
 }
 
 // --- GitHub ----------------------------------------------------------------------------------------------------------
@@ -2182,7 +2113,7 @@ const run = promisify(execFile);
 // A new issue (for a suspect picked from several) uses ISSUE_TOKEN when set: the caller's own GITHUB_TOKEN with issues: write.
 // A fine-grained GH_TOKEN without Issues was refused with HTTP 403 ("Resource not accessible by personal access token",
 // Tandem, 2026-11-26), and no issue was opened. Comments stay GH_TOKEN's: each is on a pull request (the evidence on one
-// that stays, the owner on a revert), which the caller's token, with pull-requests: read, was refused with HTTP 403
+// that stays, a report on a culprit), which the caller's token, with pull-requests: read, was refused with HTTP 403
 // ("Resource not accessible by integration", #6869's evidence, 2026-11-26), and GH_TOKEN's pull-requests: write allows.
 export const ISSUE_WRITE = /^\/repos\/[^/]+\/[^/]+\/issues(\/\d+)?$/;
 // QUERY is a GraphQL read (api.query), sent as a POST with the reading token.
@@ -2485,328 +2416,36 @@ export function parseLog1e(out) {
 
 // --- Acting ----------------------------------------------------------------------------------------------------------
 
-const ENABLE = `mutation($id:ID!,$sha:GitObjectID!,$h:String!,$b:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,expectedHeadOid:$sha,mergeMethod:SQUASH,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
-const DISABLE = `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`;
-const REVERT = `mutation($id:ID!,$t:String!,$b:String!){revertPullRequest(input:{pullRequestId:$id,title:$t,body:$b,draft:false}){revertPullRequest{id number url}}}`;
-
-// Opened without auto-merge: GitHub would merge it once its checks are green, before its head proved it fixes its failures
-// (revertProof); landReverts arms it then.
-export async function revert(repo, c, { run, minutes, apply, log = console.log, a = api, owners = OWNERS }) {
-  const title = `Revert "${c.subject.replace(/\s*\(#\d+\)\s*$/, "")}" (#${c.pr})`;
-  const body = revertBody({ repo, c, run, minutes });
-  log(`  ${apply ? "" : "would "}open revert PR "${title}"`);
+// A confirmed culprit is reported, never reverted: one fixes-main issue for its lane, assigned to its author (or labelled with
+// its pull request's lane labels when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. An open
+// report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again.
+export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ourostack/.github:";
+const LANE = /^lane[:/]/i;
+export const reportTitle = (pr, run) => `Main red: #${pr} broke main's ${run.name}`;
+export async function report(repo, c, { run, minutes, apply, a = api, log = console.log }) {
+  const title = reportTitle(c.pr, run);
+  log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
-  const { node_id } = await a.get(`/repos/${repo}/pulls/${c.pr}`);
-  const made = (await a.graphql(REVERT, { id: node_id, t: title, b: body })).revertPullRequest.revertPullRequest;
-  log(`  opened ${made.url}; a later tick merges it once its failures pass at its head`);
-  const owner = owners.repos[repo] ?? owners.fallback;
-  await a.post(`/repos/${repo}/issues/${made.number}/comments`, { body: `Owner: ${owner.name} (session ${owner.session}). Main is red in ${repo}; merging this reverts #${c.pr}. The red-main gate wakes the owner.` });
+  const open = (await a.get(`/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`)) ?? [];
+  const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && String(i.title ?? "").startsWith(`Main red: #${c.pr} broke `));
+  if (had) return log(`  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`);
+  const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
+  const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? (r.failure.jobs ?? [r.failure.job]).join(", ")})` : `job \`${r.failure.job}\`${r.failure.step ? `, step "${r.failure.step}"` : ""}`}: first failed in ${r.first.html_url} (${short(r.first.head_sha)})${r.base ? `, passed in ${r.base.html_url} (${short(r.base.head_sha)})` : ""}; of the ${r.prs ?? 1} pull request${(r.prs ?? 1) === 1 ? "" : "s"} between, #${c.pr} ${r.blame?.how ?? "is the one"}.`);
+  const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
+  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes (${run.html_url}), and #${c.pr} broke it:`, "", ...lines, "", fix, "", REPORT_MARKER].join("\n");
+  const author = pr.user?.login;
+  let made;
+  try {
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels: ["fixes-main"], ...(author ? { assignees: [author] } : {}) });
+  } catch (e) {
+    if (!/HTTP 422\b/.test(e.message)) throw e;
+    const lanes = (pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n));
+    log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); labelled with its lane instead: ${lanes.join(", ") || "none"}`);
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels: ["fixes-main", ...lanes] });
+  }
+  log(`  opened ${made?.html_url ?? "the issue"}`);
+  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red (${run.html_url}), and this pull request broke it:`, "", ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", REPORT_MARKER].join("\n") });
   return made;
-}
-
-// The tool's own open revert PRs whose head checks are green merge now (squash), the way any pull request lands.
-// `over`: its failed checks carry only main's known failures (onlyKnown), so a failed check doesn't hold it, and a required
-// check that ended counts as reported.
-export function landable(checks, required, over = false) {
-  const runs = checks.check_runs ?? [];
-  if (!over && runs.some((r) => FAILED.includes(r.conclusion))) return { ok: false, why: "a check failed" };
-  if (over && runs.some((r) => r.status !== "completed")) return { ok: false, why: "checks still running" };
-  if (required?.length) {
-    const missing = required.filter((n) => !runs.some((r) => r.name === n && r.status === "completed" && (r.conclusion === "success" || (over && FAILED.includes(r.conclusion)))));
-    return missing.length ? { ok: false, why: `waiting for ${missing.join(", ")}` } : { ok: true };
-  }
-  if (!runs.length || runs.some((r) => r.status !== "completed")) return { ok: false, why: "checks still running" };
-  return { ok: true };
-}
-const FAILED = ["failure", "timed_out", "cancelled", "action_required", "startup_failure"];
-// Each check name's newest run on a commit, of every suite there (as rearm-merges reads them): a verify run dispatched at a
-// revert's head reports its jobs on that commit too, and an old one cancelled or lost to infrastructure never holds it. A
-// skipped run never stands for one that ran (a dispatched verify run skips the pull_request-only jobs, whose failure or pass
-// still counts); otherwise the later start wins, and the higher id on a tie.
-export const newestChecks = (runs) => {
-  const m = new Map();
-  const skipped = (r) => r.conclusion === "skipped";
-  const at = (r) => Date.parse(r.started_at ?? r.completed_at ?? "") || 0;
-  const newer = (r, o) => (skipped(r) !== skipped(o) ? skipped(o) : at(r) !== at(o) ? at(r) > at(o) : (r.id ?? 0) > (o.id ?? 0));
-  for (const r of runs ?? []) if (!m.has(r.name) || newer(r, m.get(r.name))) m.set(r.name, r);
-  return [...m.values()];
-};
-// Every page of a commit's check runs (a revert's head had 136), each name's newest.
-async function checksAt(repo, sha, a) {
-  const all = [];
-  for (let page = 1; page <= 10; page++) {
-    const got = (await a.get(`/repos/${repo}/commits/${sha}/check-runs?per_page=100&page=${page}`))?.check_runs ?? [];
-    all.push(...got);
-    if (got.length < 100) break;
-  }
-  return { check_runs: newestChecks(all) };
-}
-
-// The failures a revert's failed checks carry, or null unless every failed check is a run of a workflow here and all it
-// failed is read as the code's: a check of another app, or a job dropped as infrastructure (a cancelled shard) or one whose
-// log couldn't be read beside the failures found, could hide a failure of the revert's own.
-export async function checkFailures(repo, checks, { a, files, cache = null, read = null }) {
-  const ids = (checks.check_runs ?? []).filter((r) => FAILED.includes(r.conclusion)).map((r) => /\/actions\/runs\/(\d+)\//.exec(r.details_url ?? "")?.[1] ?? null);
-  if (!ids.length || ids.includes(null)) return null;
-  const out = [];
-  for (const id of new Set(ids)) {
-    const run = await a.get(`/repos/${repo}/actions/runs/${id}`);
-    const r = await runFailures(repo, run, { a, files, cache, read });
-    if (!r.failures || r.dropped?.length) return null;
-    out.push(...r.failures);
-  }
-  return out;
-}
-
-// Main's red now, failure by failure: each failure's key and the pull request blamed for it (null: a flake, or not
-// attributed). A revert may carry these and still land (onlyKnown).
-export function knownOnMain(analyses) {
-  const m = new Map();
-  for (const r of analyses) for (const x of r?.results ?? []) m.set(x.failure.key, x.blame?.pr ?? null);
-  return m;
-}
-
-// Whether a revert's own failures are all main's already and none is its culprit's: it adds no red and takes its culprit's
-// out, so it lands over them (a consuming app's revert waited 33 minutes behind another pull request's failure in its own
-// gate). A gate that only adds the others up is no failure of its own: runFailures drops it (isGate).
-export function onlyKnown(failures, known, culpritPr) {
-  return (failures ?? []).length > 0 && failures.every((f) => known.has(f.key) && known.get(f.key) !== culpritPr);
-}
-
-// `hold(pr)`: why a revert must not merge now ({ why, closed }), or null. A held revert with auto-merge on has it turned off.
-// It is asked before the checks, so a verify run it needs (revertProof) runs beside them. A proven revert whose checks are
-// green gets auto-merge, which a merge queue takes as joining the queue and rearm-merges keeps up to date with a base that
-// must be; GitHub refuses auto-merge on a pull request it can merge now, or in a repository without it, and that one is
-// merged here. One revert's error is logged and the others still land.
-export async function landReverts(repo, openPrs, { a, required, apply, log = console.log, known = new Map(), failuresOf = null, hold = null }) {
-  const mine = openPrs.filter((p) => /^revert-\d+-/.test(p.head?.ref ?? "") && String(p.body ?? "").includes(MARKER) && !p.draft);
-  for (const pr of mine) {
-    try {
-      await land(pr);
-    } catch (e) {
-      if (isRateLimit(e)) throw e;
-      log(`${repo}: revert #${pr.number} not landed this tick: ${/HTTP \d{3}/.exec(e.message)?.[0] ?? e.name} (${e.message.slice(0, 160)}); the next tick tries again`);
-    }
-  }
-  async function land(pr) {
-    const h = hold ? await hold(pr) : null;
-    if (h) {
-      if (h.closed) return;
-      if (!pr.auto_merge) return log(`${repo}: revert #${pr.number} not merged yet: ${h.why}`);
-      log(`${repo}: revert #${pr.number} held: ${h.why}; ${apply ? "" : "would "}turn its auto-merge off`);
-      if (apply) await a.graphql(DISABLE, { id: pr.node_id });
-      return;
-    }
-    const checks = await checksAt(repo, pr.head.sha, a);
-    let v = landable(checks, required);
-    let over = null;
-    if (!v.ok && v.why === "a check failed" && known.size && failuresOf) {
-      const target = Number(/^revert-(\d+)-/.exec(pr.head.ref)[1]);
-      const fs = await failuresOf(checks).catch(unlessLimited(null));
-      if (fs && onlyKnown(fs, known, target)) {
-        const w = landable(checks, required, true);
-        if (w.ok) { v = w; over = [...new Set(fs.filter((f) => known.has(f.key)).map((f) => f.test ?? f.key))]; }
-        else v = w;
-      }
-    }
-    if (!v.ok) {
-      log(`${repo}: revert #${pr.number} not merged yet: ${v.why}`);
-      if (v.why !== "a check failed") return;
-      // Proven, and held by a check that failed with more than main's known failures: said once, not each tick.
-      const bad = checks.check_runs.filter((r) => FAILED.includes(r.conclusion)).map((r) => `\`${r.name}\``);
-      await heldNotes(repo, pr, { a, apply, log }).note("checks", `each failure it reverts for passed at this head (${short(pr.head.sha)}), but ${bad.slice(0, 5).join(", ")}${bad.length > 5 ? ` and ${bad.length - 5} more` : ""} failed there, and not only with failures main already has. Re-run them (\`gh pr checks ${pr.number} -R ${repo}\` lists them) or push a fix to this branch; the next tick lands it once they pass.`);
-      return;
-    }
-    // Over a failed required check, auto-merge would wait for ever (GitHub calls it blocked): it is merged here, armed or not.
-    if (pr.auto_merge && !over) return log(`${repo}: revert #${pr.number} has auto-merge on; GitHub merges it once its checks pass`);
-    log(over ? `${repo}: revert #${pr.number} fails only what main already fails without it (${over.slice(0, 3).join("; ")}); ${apply ? "" : "would "}merge it` : `${repo}: revert #${pr.number} is green; ${apply ? "" : "would "}merge it`);
-    if (!apply) return;
-    const msg = { h: `${pr.title} (#${pr.number})`, b: plainBody(pr.body) };
-    const merge = () => a.put(`/repos/${repo}/pulls/${pr.number}/merge`, { merge_method: "squash", sha: pr.head.sha, commit_title: msg.h, commit_message: msg.b });
-    if (over) return merge();
-    try {
-      // On the head revertProof judged: a push after it leaves auto-merge off.
-      await a.graphql(ENABLE, { id: pr.node_id, sha: pr.head.sha, ...msg });
-      log(`  auto-merge on`);
-    } catch (e) {
-      if (!/clean status|unstable status|auto.?merge is not allowed|not allowed for this repository|protected branch rules not configured/i.test(e.message)) throw e;
-      await merge();
-    }
-  }
-}
-
-// Closes the tool's own revert that a cause check found isn't its culprit's, saying why on it. `cleared`: the failures its
-// own head still failed, kept in its data, so attribution passes over its culprit for them (ruledOutBy).
-export async function closeRevert(repo, pr, why, { apply, a = api, log = console.log, cleared = null }) {
-  log(`${repo}: ${apply ? "" : "would "}close revert #${pr.number}: ${why}`);
-  if (!apply) return;
-  await a.post(`/repos/${repo}/issues/${pr.number}/comments`, { body: `Closed, not merged: ${why}. ${MARKER}` });
-  const data = cleared && revertData(pr.body);
-  await a.patch(`/repos/${repo}/pulls/${pr.number}`, { state: "closed", ...(data ? { body: String(pr.body).replace(DATA, () => `${dataLine({ ...data, cleared })}\n`) } : {}) });
-}
-
-// The held revert's comments, said once per blocker (`kind`) and head, never one a tick: { noted(kind), note(kind, text) }.
-function heldNotes(repo, pr, { a, apply, log, sha = pr.head.sha }) {
-  const mark = (kind) => `<!-- auto-revert held: ${kind} ${sha} -->`;
-  let said = null;
-  const noted = async (kind) => (said ??= ((await a.get(`/repos/${repo}/issues/${pr.number}/comments?per_page=100`).catch(unlessLimited([]))) ?? []).map((c) => String(c.body ?? ""))).some((b) => b.includes(mark(kind)));
-  const note = async (kind, text) => {
-    if (await noted(kind)) return;
-    log(`  ${apply ? "" : "would "}say on revert #${pr.number} what holds it: ${text}`);
-    if (apply) await a.post(`/repos/${repo}/issues/${pr.number}/comments`, { body: `Held, not merged: ${text}\n${mark(kind)}` });
-  };
-  return { noted, note };
-}
-
-// A revert merges only once each failure it is blamed for ran and passed at its head, in each job it failed in that a
-// verify run runs (passIn): in the revert's own pull_request run of the red run's workflow there, or that workflow
-// dispatched there as a verify run (dispatchVerify). Green checks, or checks red only with main's known failures, prove
-// nothing of a failure they never ran: a consuming app's revert merged while fail-fast had cancelled the shard that runs the
-// failure it was for, and main still failed it. A failure verifyInput's `unrun` leaves out of judgement stays out. A test or
-// job the culprit (`culpritSha`) added or renamed, not there at its parent (`parent`), is gone at the revert's head: the
-// jobs that ran it passing, or the whole run passing for a job that is gone, proves it. A verify run there that fails one
-// closes the revert: it doesn't fix that failure, so its culprit isn't the cause. Only runs on that exact head count: a head
-// rearm-merges brought up to date needs its own pass. A verify run that ended without showing it
-// (cancelled, fail-fast, a lost runner) gets one more try, a re-run of its failed jobs or a new dispatch; what no try can fix
-// (GitHub refusing the dispatch or the re-run, a job that runs on push only, a second try that showed nothing either) is said
-// once on the revert, which stays held, never while its pull_request run there is still going. Null once proven, else
-// { why } or { why, closed }. `probe` ({ fits, took, atCap }): the repo's maxProbes, so a proof run or re-run waits for room.
-export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {}, files, cache = null, src = null, apply, log = console.log, keep = null, parent = null, culpritSha = null, probe = null }) {
-  const vi = verifyScope(cfg, red, failures);
-  const judged = failures.filter((f) => !vi || vi.full || !unrunOnly(vi, f));
-  if (!judged.length) return null;
-  const wf = String(red.path ?? "").split("@")[0];
-  const file = wf.split("/").pop();
-  // The clone holds main's commits: a head it lacks is read at the red commit.
-  const local = src && wf ? { ...src, read: async (s, p) => src.read((await src.read(s, wf)) == null ? red.head_sha : s, p) } : src;
-  const at = (s) => ({ ...red, head_sha: s });
-  const verify = (s) => verification(repo, at(s), { a, files, cache, src: local, cfg, vi });
-  const ownRuns = async (s) => ((await a.get(`/repos/${repo}/actions/runs?head_sha=${s}&event=pull_request&per_page=100`).catch(unlessLimited(null)))?.workflow_runs ?? [])
-    .filter((r) => r.event === "pull_request" && r.head_sha === s && wfKey(r) === wfKey(red));
-  const sha = pr.head.sha;
-  keep?.add(verifyBranch(sha));
-  const v = await verify(sha);
-  const what = (f) => (f.test ? `\`${f.test}\` (${f.file ?? f.job})` : `job \`${f.job}\``);
-  const held = (f, more = "") => ({ why: `${what(f)} hasn't passed on its head's verify run${more}` });
-  const same = vi ? (n) => sameJob(vi, n) : undefined;
-  const jobsOf = (f) => (f.jobs ?? [f.job]).filter((j) => !vi || vi.full || !vi.unrun?.test(j));
-  const gone = new Map();
-  // What the culprit added, so the revert takes it away: { test, jobs }. A test is its when the culprit's commit has its
-  // file and the parent hasn't, or hasn't the case; a job, when the culprit's workflow file has it and the parent's hasn't.
-  const absent = (f) => {
-    if (!gone.has(f.key)) gone.set(f.key, (async () => {
-      const jobs = new Set();
-      if (!src || !parent || !culpritSha) return { test: false, jobs };
-      const job = (s, j) => (wf ? jobSource((p) => src.read(s, p), wf, j) : null);
-      for (const j of jobsOf(f)) if ((await job(culpritSha, j)) && !(await job(parent, j))) jobs.add(j);
-      const now = f.file && f.test ? await src.read(culpritSha, f.file) : null;
-      const before = now == null ? null : await src.read(parent, f.file);
-      return { test: now != null && (before == null || (!before.includes(f.test) && now.includes(f.test))), jobs };
-    })());
-    return gone.get(f.key);
-  };
-  // The first failure `run` doesn't show passing, { f, got, job }, or null.
-  const unproven = async (run) => {
-    for (const f of judged) {
-      const g = await absent(f);
-      for (const job of jobsOf(f)) {
-        if (g.jobs.has(job)) {
-          if (run.status === "completed" && run.conclusion === "success") continue;
-          return { f, got: "missing", job };
-        }
-        const got = await passIn(repo, run, { ...f, job, ...(g.test ? { test: null, step: null } : {}) }, { a, cache, same });
-        if (got !== "passed") return { f, got, job };
-      }
-    }
-    return null;
-  };
-  const failed = v.state === "done" ? judged.filter((f) => (v.reproduced ? v.reproduced(f) : v.keys.has(f.key))) : [];
-  if (failed.length) {
-    const why = `${what(failed[0])} still failed when its workflow ran at this revert's head (${v.run.html_url}), so reverting #${culprit} doesn't fix it and #${culprit} isn't its cause`;
-    await closeRevert(repo, pr, why, { apply, a, log, cleared: failed.map((f) => f.key) });
-    return { why, closed: true };
-  }
-  // Its verify run, or a completed pull_request run of the workflow there, showing every failure passing.
-  const miss = v.state === "done" ? await unproven(v.run) : null;
-  if (v.state === "done" && !miss) return null;
-  const prs = await ownRuns(sha);
-  for (const r of prs.filter((x) => x.status === "completed")) {
-    if (await unproven(r)) continue;
-    log(`  revert #${pr.number}: its own ${r.name} run (${r.html_url}) ran its failures and passed them`);
-    return null;
-  }
-  // Its own pull_request run still going may yet prove it: nothing is said on the revert until it ends.
-  const going = prs.find((r) => r.status !== "completed");
-  const wait = going ? `; its pull_request run is still going (${going.html_url})` : "";
-  const { noted, note: say } = heldNotes(repo, pr, { a, apply, log });
-  const note = (kind, text) => (going ? null : say(kind, text));
-  const by_hand = `or run it at ${short(sha)} yourself and merge this pull request by hand`;
-  const input = verifyShaOf(cfg, red);
-  const full = () => {
-    if (!probe || probe.fits()) return false;
-    log(`  revert #${pr.number}: its proof run waits: ${probe.atCap()}`);
-    return true;
-  };
-  const again = async () => {
-    if (full()) return false;
-    const jobs = vi && !vi.full ? [...new Set(judged.flatMap(jobsOf))] : [];
-    const d = await dispatchVerify(repo, at(sha), { apply, a, log, input: jobs.length ? vi.input : null, jobs, sha: input, why: `to prove revert #${pr.number} fixes its failures`, otherwise: "the next tick tries again" });
-    if (d === true) probe?.took();
-    return d;
-  };
-  const refuse = async (err, f) => {
-    const fix = /workflow_dispatch/i.test(err)
-      ? `add \`workflow_dispatch:\` to the \`on:\` of \`${wf}\`, then update this branch (\`gh pr update-branch ${pr.number} -R ${repo}\`) and the next tick runs it at the new head`
-      : /HTTP 404/.test(err)
-      ? `check that \`${wf}\` is on this branch and the token can see this repository, then delete this comment and the next tick tries again`
-      : `give the token auto-revert writes with (the \`token\` secret, or its caller's \`GITHUB_TOKEN\`) contents and actions write, and workflow write if this branch changes a workflow file, then delete this comment and the next tick tries again`;
-    await note("refused", `GitHub refused to run ${file} at this revert's head (${short(sha)}), so nothing can show ${what(f)} passing there: ${err.slice(0, 200)}. Next: ${fix}; ${by_hand}.`);
-    return held(f, going ? wait : ": GitHub refused the dispatch");
-  };
-  const spent = async (run, f) => {
-    const cmd = run ? `gh run rerun ${run.id}${run.conclusion === "success" ? "" : " --failed"} -R ${repo}` : input ? `gh workflow run ${file} --ref ${red.head_branch ?? "main"} -f ${input}=${sha} -R ${repo}` : `gh workflow run ${file} --ref ${verifyBranch(sha)} -R ${repo}`;
-    log(`  revert #${pr.number}: ${what(f)} hasn't passed in 2 tries at its head; the last: ${run?.html_url ?? `${v.dropped} verify runs that ended with no verdict`}`);
-    await note("retries", `${file} ran twice at this revert's head (${short(sha)}) and never showed ${what(f)} passing${run ? ` (${run.html_url})` : ""}. Run it again (\`${cmd}\`) and the next tick reads it, ${by_hand}.`);
-    return held(f, `${run ? ` (${run.html_url})` : ""} in 2 tries${wait}`);
-  };
-  // One more try: the run's failed and cancelled jobs again, or a new dispatch after a run that passed without showing it,
-  // one GitHub won't re-run (it never started, or waits for approval), or a re-run GitHub refused.
-  const retry = async (f) => {
-    const more = held(f, ` (${v.run.html_url}); trying once more${wait}`);
-    if (v.run.conclusion !== "success" && !["startup_failure", "action_required"].includes(v.run.conclusion)) {
-      if (full()) return held(f, ` (${v.run.html_url}); it tries once more when there is room${wait}`);
-      log(`  ${apply ? "" : "would "}re-run the failed jobs of verify run ${v.run.id} once, for ${what(f)}`);
-      if (!apply) return more;
-      try {
-        await a.post(`/repos/${repo}/actions/runs/${v.run.id}/rerun-failed-jobs`, {});
-        probe?.took();
-        return more;
-      } catch (e) {
-        if (isRateLimit(e)) throw e;
-        if (!/HTTP (403|422)\b/.test(e.message)) {
-          log(`  could not re-run run ${v.run.id} (${e.message.slice(0, 120)}); the next tick tries again`);
-          return more;
-        }
-        log(`  GitHub won't re-run verify run ${v.run.id} (${e.message.slice(0, 120)}); dispatching its workflow once more instead`);
-      }
-    }
-    const d = await again();
-    return d?.refused ? refuse(d.refused, f) : more;
-  };
-  if (await noted("refused")) return held(judged[0], `: GitHub refuses the dispatch (see the comment on #${pr.number})`);
-  if (v.state === "none") {
-    if (v.tries >= 2) return spent(null, judged[0]);
-    const d = await again();
-    return d?.refused ? refuse(d.refused, judged[0]) : held(judged[0], wait);
-  }
-  if (v.state !== "done") return held(judged[0], wait);
-  // Skipped in a run nothing failed in: its `if:` skips it on a dispatched run (one that runs on push only, say).
-  if (miss.got === "skipped" && v.run.conclusion === "success") {
-    await note("skipped", `job \`${miss.job}\` was skipped when ${file} ran at this revert's head (${v.run.html_url}): its \`if:\` skips it on a dispatched run (one that runs on push only, say), so no run here shows ${what(miss.f)} passing. Next: let it run on \`workflow_dispatch\` too (its \`if:\`), then update this branch (\`gh pr update-branch ${pr.number} -R ${repo}\`) and the next tick runs it at the new head; ${by_hand}.`);
-    return held(miss.f, ` (${v.run.html_url}): job \`${miss.job}\` is skipped on a dispatched run${wait}`);
-  }
-  if (v.tries >= 2 || (await noted("retries"))) return spent(v.run, miss.f);
-  return retry(miss.f);
 }
 
 function describe(r) {
@@ -2847,7 +2486,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
   let red = vs.filter((v) => v.state === "red");
-  // Re-run only: a caller whose token has actions write and nothing else (the revert stays with the central cron's PAT).
+  // Re-run only: a caller whose token has actions write and nothing else (the report stays with the central cron's PAT).
   if (rerunOnly) {
     if (!red.length) log(`${repo}: main is not red`);
     for (const v of red) {
@@ -2871,9 +2510,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     }
   }
   if (apply && !asOf) openPrs = await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
-  const mine = () => apply && !asOf && openPrs.some((p) => String(p.body ?? "").includes(MARKER));
   const keep = new Set();
-  const analyses = [];
   // Failures main had before a range (earlierReds), by the range's start, and the flake table's open flakes, read once a tick.
   const earlier = new Map();
   const earlierOf = new Map();
@@ -2894,10 +2531,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const fits = (red, k) => probeRoom(red) > 0 && (probeRoom(red) >= k || !(probing.get(wfKey(red)) ?? 0));
   const atCap = (red) => yielding ? `${yielding}, and a release outranks a probe (yieldTo)` : `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
   let flakes = null;
-  // This tool's closed reverts (closedReverts), read once a tick main is red.
-  let closed;
-  let ruledOut = null;
-  // Each failure a revert was declined for, because it passed at the same commit or a cause check found it failing without
+  // Each failure a report was declined for, because it passed at the same commit or a cause check found it failing without
   // its culprit: a flake to fix (cfg.flakeIssue).
   const declined = [];
   // Set when judge() logged a workflow or culprit it couldn't judge (their branches aren't in `keep`).
@@ -2905,66 +2539,17 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const flakesNow = async (sha) => (flakes ??= cfg.knownFlakes ? openFlakes((await (await getSrc()).read(sha, cfg.knownFlakes)) ?? "") : new Map());
   const causeRuns = cfg.causeRuns ?? CONFIG.causeRuns ?? 5;
   try {
-    if (cfg.yieldTo?.length && !asOf && (red.length || mine())) yielding = await waitingFor(repo, cfg.yieldTo, a);
+    if (cfg.yieldTo?.length && !asOf && red.length) yielding = await waitingFor(repo, cfg.yieldTo, a);
     if (yielding) log(`${repo}: dispatching nothing this tick: ${yielding}`);
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
-    if (mine()) {
-      const s = await getSrc();
-      // Main is red: a revert may land over what main already fails without it, but never over its own culprit's failure.
-      const head = red[0]?.reds[0].head_sha;
-      const files = head ? await s.files(head) : null;
-      const failuresOf = (checks) => checkFailures(repo, checks, { a, files, cache, read: (p) => s.read(head, p) });
-      await landReverts(repo, openPrs, { a, required: await s.mergeChecks(), apply, log, hold, ...(head ? { known: knownOnMain(analyses), failuresOf } : {}) });
-    }
   } finally {
-    // Even when a later write failed: a revert closed this tick is never judged again.
+    // Even when a later write failed.
     if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log }).catch((e) => log(`  could not update the flake issue: ${e.message}`));
     src?.close?.();
   }
   // A workflow or culprit judge() couldn't judge kept no branches: pruning now would delete its verify and cause runs.
   if (apply && !asOf && !judgeFailed) await pruneVerify(repo, keep, { apply, a, log });
-
-  // Before the tool's own open revert merges, its culprit is judged again by cause (byCause), from the data its body keeps,
-  // and its head must pass its failures (revertProof): { why } holds it while those run, and one found not to be its
-  // culprit's is closed ({ closed }).
-  async function hold(pr) {
-    const kept = revertData(pr.body);
-    if (!kept?.failures?.length) return null;
-    const redRun = runs.find((r) => r.id === kept.run) ?? (await a.get(`/repos/${repo}/actions/runs/${kept.run}`));
-    order ??= (await (await getSrc()).order?.()) ?? null;
-    const c = { pr: kept.pr, sha: kept.sha, parent: kept.parent, failures: kept.failures.map(({ passedVerify, lone, touched, before, first, ...failure }) => ({ failure, passedVerify: passedVerify === true, lone: lone === true, touched: touched === true, before })) };
-    // A failure main had before the culprit's tree is never its: the revert closes, as one never opened would not have opened.
-    // Read as the judge read it (the same window, by the range's start); a revert whose data has no start predates the rule.
-    const s = await getSrc();
-    const seen = [];
-    for (const x of c.failures) {
-      if (x.touched || !x.before) {
-        seen.push(undefined);
-        continue;
-      }
-      const key = `${wfKey(redRun)}|${x.before}|${c.parent ?? ""}`;
-      if (!earlier.has(key)) earlier.set(key, await earlierReds(repo, redRun, x.before, { a, files: await s.files(redRun.head_sha), cache, src: s, until: now, bisect: bisects(redRun), keep: beforeTree(order, c.parent, x.before) }).catch(unlessLimited([])));
-      seen.push(seenBefore(x.failure, earlier.get(key)));
-    }
-    if (seen.every(Boolean)) {
-      for (const [i, x] of c.failures.entries()) declined.push(earlierLine(c.pr, x.failure, seen[i]));
-      const why = `main already failed it before #${c.pr}'s tree: ${[...new Set(seen.map((e) => `${e.run.html_url} (${short(e.run.head_sha)})`))].join(", ")}`;
-      await closeRevert(repo, pr, why, { apply, a, log });
-      return { why, closed: true };
-    }
-    c.failures = c.failures.filter((_, i) => !seen[i]);
-    const d = await byCause(c, redRun);
-    if (d && d.action !== "revert" && d.action !== "wait") {
-      declined.push(`#${c.pr}: ${d.reason}`);
-      await closeRevert(repo, pr, d.reason, { apply, a, log });
-      return { why: d.reason, closed: true };
-    }
-    // Its verify run is dispatched while a cause check still runs, so the two run side by side.
-    const proof = await revertProof(repo, pr, c.pr, redRun, c.failures.map((x) => x.failure), { a, cfg, files: await s.files(redRun.head_sha), cache, src: s, apply, log, keep, parent: c.parent, culpritSha: c.sha, probe: { fits: () => fits(redRun, 1), took: () => took(redRun, 1), atCap: () => atCap(redRun) } });
-    if (proof?.closed || d?.action !== "wait") return proof;
-    return { why: d.reason };
-  }
 
   // Scan (dispatchScan) each range a reproduced failure nothing in it reaches began in, but for commits its workflow already
   // ran at there, and not while an open fixes-main pull request names the failure or links a run it failed in. The oldest
@@ -3010,13 +2595,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
 
   // A culprit with a failure a later main run passed (laterPass), one that passed when its workflow ran again at the red
   // commit, or one it is blamed for only as the range's one pull request (nothing it changed reaches it: reproducing at the
-  // culprit says nothing of its cause), is decided by a cause check: { action: "revert" | "wait" | "race" | "inconclusive",
+  // culprit says nothing of its cause), is decided by a cause check: { action: "report" | "wait" | "race" | "inconclusive",
   // reason }. Null for any other. `picked`: why a reproduced culprit picked from several pull requests (revertOnlyNamed) is
   // one; it runs once at each side, as its failure already reproduced.
   async function byCause(c, redRun, picked = null) {
     const what = (f) => (f.test ? `\`${f.test}\` (${f.file ?? f.job})` : `job \`${f.job}\``);
     const flaky = c.failures.find((x) => x.passedVerify || x.flake);
-    // Only when it reaches none of them: a failure it does reach reverts it as before.
+    // Only when it reaches none of them: a failure it does reach reports it as before.
     const lone = c.failures.length && c.failures.every((x) => x.lone || x.blame?.distance === Infinity) ? c.failures[0] : null;
     let why = flaky ? `${what(flaky.failure)} passed when its workflow ran again at ${short(redRun.head_sha)}`
       : lone ? `#${c.pr} is blamed for ${what(lone.failure)} only as the range's one pull request: nothing it changed reaches it`
@@ -3102,7 +2687,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${repeated[i] ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
-    if (v.verdict === "caused") return { action: "revert", reason: `${why}; ${found}, so #${c.pr} caused it` };
+    if (v.verdict === "caused") return { action: "report", reason: `${why}; ${found}, so #${c.pr} caused it` };
     if (v.verdict === "race") return { action: "race", reason: `${why}; ${found}: a race on main, not #${c.pr}'s` };
     return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
   }
@@ -3112,10 +2697,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     for (const v of red) {
       try {
         const s = await getSrc();
-        if (closed === undefined) closed = asOf ? [] : await closedReverts(repo, a);
-        ruledOut ??= ruledOutBy(closed);
-        const r = await analyse(repo, v, { a, src: s, cache, asOf, cfg, ruledOut });
-        analyses.push(r);
+        const r = await analyse(repo, v, { a, src: s, cache, asOf, cfg });
         if (r.infra) {
           log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
           // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
@@ -3152,7 +2734,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         scans.push(r);
         const cs = culprits(r.results);
         if (!cs.length) {
-          log(`  no culprit to revert; red-main wakes the owner`);
+          log(`  no culprit to report; red-main wakes the owner`);
           continue;
         }
         openPrs ??= asOf ? [] : await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
@@ -3162,14 +2744,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         for (const c of cs.slice(0, 5)) {
           try {
             let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true });
-            // A reproduced pick from several (revertOnlyNamed) is judged as a revert is, and its cause check decides; only one
+            // A reproduced pick from several (revertOnlyNamed) is judged as a culprit is, and its cause check decides; only one
             // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
             // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
             const picked = d.action === "issue" ? d.reason.replace(/, not named alone$/, "") : null;
-            if (picked) d = { action: "revert", reason: "reproduced" };
+            if (picked) d = { action: "report", reason: "reproduced" };
             let culpritNow = c;
             let ci = [];
-            if (d.action === "revert") {
+            if (d.action === "report") {
               const reasons = [];
               for (const x of c.failures) {
                 const before = x.base?.created_at ?? x.first.created_at;
@@ -3186,29 +2768,21 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                 for (const [i, x] of c.failures.entries()) if (reasons[i]) log(`  not blaming #${c.pr} for ${x.failure.key}: ${reasons[i]}`);
                 culpritNow = { ...c, failures: c.failures.filter((_, i) => !reasons[i]) };
               }
-              ci = d.action === "revert" ? culpritNow.failures.filter((x) => x.ciOnly) : [];
+              ci = d.action === "report" ? culpritNow.failures.filter((x) => x.ciOnly) : [];
               if (ci.length && ci.length === culpritNow.failures.length) d = { action: "ci-only", reason: ci[0].ciOnly };
               else if (ci.length) {
                 for (const x of ci) log(`  not blaming #${c.pr} for ${x.failure.key}: ${x.ciOnly}`);
                 culpritNow = { ...culpritNow, failures: culpritNow.failures.filter((x) => !x.ciOnly) };
               }
-              if (d.action === "revert") d = reproducedNow(culpritNow) ?? d;
-              if (d.action === "revert") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
+              if (d.action === "report") d = reproducedNow(culpritNow) ?? d;
+              if (d.action === "report") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
               if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
             }
-            // A revert of it this tool opened that was closed, not merged, for these failures in this red stretch (each first
-            // failing at the same commit) is not opened again: a person kept it. One its own head still failed is ruledOutBy's.
-            if (d.action === "revert" && !asOf) {
-              const stretch = culpritNow.failures.map((x) => `${x.failure.key}|${x.first?.head_sha}`);
-              const was = closed?.find(({ data: k }) => k.pr === c.pr && !k.cleared && stretch.every((e) => k.failures?.some((f) => `${f.key}|${f.first}` === e)));
-              if (!closed) d = { action: "skip", reason: "its closed pull requests can't be read, so whether a person closed a revert of it isn't known" };
-              else if (was) d = { action: "skip", reason: `its revert #${was.number} was closed, not merged, for the same failures` };
-            }
-            log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "revert" ? (d.reason === "reproduced" ? "revert" : `revert: ${d.reason}`) : `${d.action === "wait" ? "revert pending" : d.action === "issue" ? "an issue, not a revert" : "not reverting"}: ${d.reason}`}`);
+            log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "report" ? (d.reason === "reproduced" ? "report" : `report: ${d.reason}`) : `${d.action === "wait" ? "report pending" : d.action === "issue" ? "a suspect issue" : "not reporting"}: ${d.reason}`}`);
             if (d.action === "flake") {
               for (const x of culpritNow.failures) {
                 const line = flakeLine(c.pr, x, r.newest);
-                log(`  declined revert, a flake to fix: ${line}`);
+                log(`  not reported, a flake to fix: ${line}`);
                 declined.push(line);
               }
               continue;
@@ -3216,13 +2790,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             if (d.action === "ci-only") {
               for (const x of ci) {
                 const line = ciOnlyLine(c.pr, x, r.newest);
-                log(`  declined revert, not its cause: ${line}`);
+                log(`  not reported, not its cause: ${line}`);
                 declined.push(line);
               }
               continue;
             }
             if (d.action === "race" || d.action === "inconclusive") {
-              log(`  declined revert, ${d.action === "race" ? "a race on main" : "no cause found"}: #${c.pr}`);
+              log(`  not reported, ${d.action === "race" ? "a race on main" : "no cause found"}: #${c.pr}`);
               declined.push(`#${c.pr}: ${d.reason}`);
               continue;
             }
@@ -3234,14 +2808,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
               continue;
             }
-            if (d.action !== "revert") continue;
-            try {
-              await revert(repo, culpritNow, { run: r.newest, minutes, apply, log, a });
-            } catch (e) {
-              log(`  could not revert #${c.pr}: ${e.message}`);
-              if (CONFLICT.test(e.message)) await noteConflict(repo, c, e.message, { run: r.newest, apply: apply && !asOf, a, log }).catch((err) => log(`  could not say so on #${c.pr}: ${err.message}`));
-              else if (!isRateLimit(e)) process.exitCode = 1;
-            }
+            if (d.action !== "report") continue;
+            await report(repo, culpritNow, { run: r.newest, minutes, apply: apply && !asOf, a, log });
           } catch (err) {
             if (isRateLimit(err)) throw err;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
