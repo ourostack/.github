@@ -2774,7 +2774,7 @@ export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {
   const retry = async (f) => {
     const more = held(f, ` (${v.run.html_url}); trying once more${wait}`);
     if (v.run.conclusion !== "success" && !["startup_failure", "action_required"].includes(v.run.conclusion)) {
-      if (full()) return held(f, ` (${v.run.html_url}); it tries once more when fewer probe runs are going${wait}`);
+      if (full()) return held(f, ` (${v.run.html_url}); it tries once more when there is room${wait}`);
       log(`  ${apply ? "" : "would "}re-run the failed jobs of verify run ${v.run.id} once, for ${what(f)}`);
       if (!apply) return more;
       try {
@@ -2815,6 +2815,29 @@ function describe(r) {
   const where = r.base ? `failing since ${short(r.first.head_sha)} (run ${r.first.id}), passing at ${short(r.base.head_sha)}` : `failing since ${short(r.first.head_sha)}`;
   const who = r.blame ? `#${r.blame.pr} (${r.blame.how}${r.prs ? `; ${r.prs} PRs in range` : ""})` : `unattributed: ${r.why}`;
   return `  ${what}: ${where}, ${r.runs} run${r.runs > 1 ? "s" : ""}${r.outside ? ", not judged: a verify run of the failed jobs never runs it" : r.confirmed ? "" : r.flake ? ", passed at the same commit (flake)" : ", unconfirmed"} -> ${who}`;
+}
+
+// The first job of a `yieldTo` workflow's active runs that waits for a runner, said as a reason, or null. A run that hasn't
+// started (queued, pending, requested or waiting: a pending run lists no jobs yet, as a consuming app's release did) waits
+// whole, and so does a job queued or waiting inside one in progress. A read that fails (not for the quota) counts as waiting:
+// shipping a fix outranks proving a revert.
+export async function waitingFor(repo, workflows, a = api) {
+  for (const w of workflows) {
+    try {
+      const file = /\.ya?ml$/.test(w) ? w : `${w}.yml`;
+      const active = ((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?per_page=20`))?.workflow_runs ?? []).filter((r) => r.status !== "completed");
+      for (const r of active) {
+        if (r.status !== "in_progress") return `${w} run ${r.id} (${r.status}) waits for a runner`;
+        const jobs = (await a.get(`/repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`))?.jobs ?? [];
+        const q = jobs.find((j) => ["queued", "waiting", "pending", "requested"].includes(j.status));
+        if (q) return `${w}'s job "${q.name}" (run ${r.id}) waits for a runner`;
+      }
+    } catch (e) {
+      if (isRateLimit(e)) throw e;
+      return `${w}'s runs couldn't be read (${e.message.slice(0, 80)}), so it may be waiting`;
+    }
+  }
+  return null;
 }
 
 // One repo, one tick.
@@ -2860,12 +2883,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // while its runners were short (2026-12-04). A cause check starts only when all its runs fit (fits).
   const probing = runs.probing ?? new Map();
   const probed = (red) => bisects(red) || Object.keys(cfg.verifyInput ?? {}).includes(stem(red));
-  const probeRoom = (red) => (cfg.maxProbes == null || !probed(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
+  // While a job of a workflow the repo yields to (yieldTo, its release) waits for a runner, nothing is dispatched: a consuming
+  // app's proof run and two cause checks held 69 running jobs while its release's plan and build-and-sign sat queued
+  // (2026-12-04, the lead's ruling). Read once a tick, before anything is dispatched.
+  let yielding = null;
+  const probeRoom = (red) => (yielding ? 0 : cfg.maxProbes == null || !probed(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
   const took = (red, k) => probing.set(wfKey(red), (probing.get(wfKey(red)) ?? 0) + k);
   // A probe of `k` runs goes only within the cap, or alone: a cause check of more runs than the cap starts with none going.
   // maxProbes 0 dispatches none.
   const fits = (red, k) => probeRoom(red) > 0 && (probeRoom(red) >= k || !(probing.get(wfKey(red)) ?? 0));
-  const atCap = (red) => `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
+  const atCap = (red) => yielding ? `${yielding}, and a release outranks a probe (yieldTo)` : `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
   let flakes = null;
   // This tool's closed reverts (closedReverts), read once a tick main is red.
   let closed;
@@ -2878,6 +2905,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const flakesNow = async (sha) => (flakes ??= cfg.knownFlakes ? openFlakes((await (await getSrc()).read(sha, cfg.knownFlakes)) ?? "") : new Map());
   const causeRuns = cfg.causeRuns ?? CONFIG.causeRuns ?? 5;
   try {
+    if (cfg.yieldTo?.length && !asOf && (red.length || mine())) yielding = await waitingFor(repo, cfg.yieldTo, a);
+    if (yielding) log(`${repo}: dispatching nothing this tick: ${yielding}`);
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
     if (mine()) {
@@ -3033,7 +3062,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
-      if (!fits(redRun, empty.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; a cause check runs it ${at} once fewer probe runs are going: ${atCap(redRun)}` };
+      if (!fits(redRun, empty.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; a cause check runs it ${at} when there is room: ${atCap(redRun)}` };
       try {
         took(redRun, empty.length * (repeat ? 1 : n));
         await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
@@ -3054,7 +3083,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const listed = sides.map((side) => side.listed);
       if (listed.every((k, i) => k < 2 * expected[i])) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
-        if (!fits(redRun, shas.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again once fewer probe runs are going: ${atCap(redRun)}` };
+        if (!fits(redRun, shas.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again when there is room: ${atCap(redRun)}` };
         try {
           took(redRun, shas.length * (repeat ? 1 : n));
           await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
