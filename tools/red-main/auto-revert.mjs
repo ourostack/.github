@@ -2657,8 +2657,8 @@ function heldNotes(repo, pr, { a, apply, log, sha = pr.head.sha }) {
 // (cancelled, fail-fast, a lost runner) gets one more try, a re-run of its failed jobs or a new dispatch; what no try can fix
 // (GitHub refusing the dispatch or the re-run, a job that runs on push only, a second try that showed nothing either) is said
 // once on the revert, which stays held, never while its pull_request run there is still going. Null once proven, else
-// { why } or { why, closed }.
-export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {}, files, cache = null, src = null, apply, log = console.log, keep = null, parent = null, culpritSha = null }) {
+// { why } or { why, closed }. `probe` ({ fits, took, atCap }): the repo's maxProbes, so a proof run or re-run waits for room.
+export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {}, files, cache = null, src = null, apply, log = console.log, keep = null, parent = null, culpritSha = null, probe = null }) {
   const vi = verifyScope(cfg, red, failures);
   const judged = failures.filter((f) => !vi || vi.full || !unrunOnly(vi, f));
   if (!judged.length) return null;
@@ -2729,9 +2729,17 @@ export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {
   const note = (kind, text) => (going ? null : say(kind, text));
   const by_hand = `or run it at ${short(sha)} yourself and merge this pull request by hand`;
   const input = verifyShaOf(cfg, red);
+  const full = () => {
+    if (!probe || probe.fits()) return false;
+    log(`  revert #${pr.number}: its proof run waits: ${probe.atCap()}`);
+    return true;
+  };
   const again = async () => {
+    if (full()) return false;
     const jobs = vi && !vi.full ? [...new Set(judged.flatMap(jobsOf))] : [];
-    return dispatchVerify(repo, at(sha), { apply, a, log, input: jobs.length ? vi.input : null, jobs, sha: input, why: `to prove revert #${pr.number} fixes its failures`, otherwise: "the next tick tries again" });
+    const d = await dispatchVerify(repo, at(sha), { apply, a, log, input: jobs.length ? vi.input : null, jobs, sha: input, why: `to prove revert #${pr.number} fixes its failures`, otherwise: "the next tick tries again" });
+    if (d === true) probe?.took();
+    return d;
   };
   const refuse = async (err, f) => {
     const fix = /workflow_dispatch/i.test(err)
@@ -2753,10 +2761,12 @@ export async function revertProof(repo, pr, culprit, red, failures, { a, cfg = {
   const retry = async (f) => {
     const more = held(f, ` (${v.run.html_url}); trying once more${wait}`);
     if (v.run.conclusion !== "success" && !["startup_failure", "action_required"].includes(v.run.conclusion)) {
+      if (full()) return held(f, ` (${v.run.html_url}); it tries once more when fewer probe runs are going${wait}`);
       log(`  ${apply ? "" : "would "}re-run the failed jobs of verify run ${v.run.id} once, for ${what(f)}`);
       if (!apply) return more;
       try {
         await a.post(`/repos/${repo}/actions/runs/${v.run.id}/rerun-failed-jobs`, {});
+        probe?.took();
         return more;
       } catch (e) {
         if (isRateLimit(e)) throw e;
@@ -2909,7 +2919,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       return { why: d.reason, closed: true };
     }
     // Its verify run is dispatched while a cause check still runs, so the two run side by side.
-    const proof = await revertProof(repo, pr, c.pr, redRun, c.failures.map((x) => x.failure), { a, cfg, files: await s.files(redRun.head_sha), cache, src: s, apply, log, keep, parent: c.parent, culpritSha: c.sha });
+    const proof = await revertProof(repo, pr, c.pr, redRun, c.failures.map((x) => x.failure), { a, cfg, files: await s.files(redRun.head_sha), cache, src: s, apply, log, keep, parent: c.parent, culpritSha: c.sha, probe: { fits: () => fits(redRun, 1), took: () => took(redRun, 1), atCap: () => atCap(redRun) } });
     if (proof?.closed || d?.action !== "wait") return proof;
     return { why: d.reason };
   }
