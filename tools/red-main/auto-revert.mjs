@@ -196,7 +196,7 @@ export const BISECT = "auto-revert/bisect-";
 // only (a shared concurrency group: a burst of merges, one run), and bisects a red range itself: its workflow_dispatch runs
 // on a `BISECT` branch at a commit inside the range are read too, one page, marked `bisect`. They judge their commits like
 // push runs once runs are in commit order (check), so a red range narrows to the one commit that broke it.
-export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES } = {}) {
+export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES } = {}) {
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
   const lists = workflows?.length ? workflows.map((w) => ({ base: `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs`, tags: tagRuns.includes(stemOf(w)) })) : [{ base: `/repos/${repo}/actions/runs`, tags: false }];
@@ -228,13 +228,13 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     }
   }
   // Each bisect workflow's probe runs (this tool's verify, cause-check and bisect dispatches) queued or running, read from the
-  // same list: the repo's maxProbes caps them.
+  // same list, and each `probed` one's (verifyInput's, whose bisect runs may be off): the repo's maxProbes caps them.
   const probing = new Map();
-  for (const w of (workflows ?? []).filter((x) => bisectRuns.includes(stemOf(x)))) {
+  for (const w of (workflows ?? []).filter((x) => bisectRuns.includes(stemOf(x)) || probed.includes(stemOf(x)))) {
     const body = await get(`/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs?event=workflow_dispatch&per_page=${perPage}&page=1${created}`);
     const listed = (body.workflow_runs ?? []).map((r) => replay(r, asOf)).filter(Boolean);
     for (const r of listed.filter((x) => x.status !== "completed" && /^auto-revert\/(verify|bisect)-/.test(String(x.head_branch ?? "")))) probing.set(wfKey(r), (probing.get(wfKey(r)) ?? 0) + 1);
-    all.push(...listed.filter((r) => String(r.head_branch ?? "").startsWith(BISECT)).map((r) => ({ ...r, bisect: true })));
+    if (bisectRuns.includes(stemOf(w))) all.push(...listed.filter((r) => String(r.head_branch ?? "").startsWith(BISECT)).map((r) => ({ ...r, bisect: true })));
   }
   all.probing = probing;
   return all;
@@ -2797,7 +2797,7 @@ function describe(r) {
 // One repo, one tick.
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
-  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], asOf });
+  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
   let red = vs.filter((v) => v.state === "red");
@@ -2836,7 +2836,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // dispatches none. A consuming app's six bisect runs at once held 144 queued hosted jobs, its biggest discretionary load
   // while its runners were short (2026-12-04). A cause check starts only when all its runs fit (fits).
   const probing = runs.probing ?? new Map();
-  const probeRoom = (red) => (cfg.maxProbes == null || !bisects(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
+  const probed = (red) => bisects(red) || Object.keys(cfg.verifyInput ?? {}).includes(stem(red));
+  const probeRoom = (red) => (cfg.maxProbes == null || !probed(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
   const took = (red, k) => probing.set(wfKey(red), (probing.get(wfKey(red)) ?? 0) + k);
   // A probe of `k` runs goes only within the cap, or alone: a cause check of more runs than the cap starts with none going.
   // maxProbes 0 dispatches none.
