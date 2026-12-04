@@ -5,7 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { causeBranch, causePrefix, causeRepeats, causeVerdict, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
+import { causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2221,7 +2221,7 @@ const rowsSrc = (pFiles = ["src/rows.ts"]) => src({
 });
 // later: the burst's run at d (null: none yet), its test job's conclusion and log; cause: [side, failed, status] per cause run.
 // greenLog: a failing job's log in the green run g (a job the workflow lets fail); prRuns: the pull_request runs.
-function rowsCase({ later = {}, job = "success", laterLog = [`ok 7 - ${ROWS}`], verified = true, cause = [], open = [], extra = [], jobsOf = {}, also = [], extraLogs = {}, greenLog = null, prRuns = [] } = {}) {
+function rowsCase({ later = {}, job = "success", laterLog = [`ok 7 - ${ROWS}`], verified = true, cause = [], causeWf = "burst", open = [], extra = [], jobsOf = {}, also = [], extraLogs = {}, greenLog = null, prRuns = [] } = {}) {
   const g = run({ ...BURST, conclusion: "success", head_sha: sha("g"), created_at: at(70) });
   const red = run({ ...BURST, head_sha: sha("p"), updated_at: at(20) });
   const verify = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"p".repeat(12)}`, head_sha: sha("p") });
@@ -2233,7 +2233,7 @@ function rowsCase({ later = {}, job = "success", laterLog = [`ok 7 - ${ROWS}`], 
     logs[d.id] = laterLog;
   }
   const causeRuns = cause.map(([c, failed, status = "completed", conclusion], i) => {
-    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${i % 5 + 1}-burst`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
+    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${i % 5 + 1}-${causeWf}`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
     if (failed) logs[r.id] = fail;
     return r;
   });
@@ -2376,6 +2376,24 @@ test("cause: the parent failing 1 of 5 and the culprit 2 of 5 is a race on main:
   assert.ok(comment[2].body.startsWith("Closed, not merged:") && comment[2].body.includes(live.causeRuns[0].html_url), comment[2].body);
   assert.deepEqual(writes(live.gh).find((c) => c[0] === "patch"), ["patch", "/repos/o/r/pulls/99", { state: "closed" }]);
   assert.ok(writes(live.gh).some((c) => c[1] === "/repos/o/r/issues"), "the flake issue gets it");
+});
+
+test("cause: a check given its failures' files runs on branches named for them, so runs made for other files never count", async () => {
+  const cfg = { ...CAUSE_CFG, verifyInput: { burst: { input: "jobs" } }, filesInput: "tests" };
+  const files = { input: "tests", files: ["test/rows.test.ts"] };
+  const tagged = causeWf({ path: ".github/workflows/burst.yml" }, files);
+  assert.match(tagged, /^burst-f[0-9a-f]{8}$/);
+  assert.notEqual(tagged, causeWf({ path: ".github/workflows/burst.yml" }, { ...files, files: ["test/a.test.ts", "test/rows.test.ts"] }), "another set of files, other branches");
+  assert.equal(causeWf({ path: ".github/workflows/burst.yml" }, null), "burst", "no files: the branches as before");
+  // Runs from a check without the files (or for fewer of them): not counted, so the check runs again on its own branches.
+  const old = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
+  await tick(old.gh, cfg);
+  const sent = writes(old.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]).filter((b) => /-cause-/.test(b.ref));
+  assert.ok(sent.length && sent.every((b) => b.ref.endsWith(`-${tagged}`) && b.inputs.tests === "test/rows.test.ts" && b.inputs.jobs === "npm test (ubuntu-latest)"), JSON.stringify(sent));
+  // Its own runs, on its own branches, decide it.
+  const own = rowsCase({ cause: [...side("g", 0), ...side("p", 2)], causeWf: tagged });
+  const lines = await tick(own.gh, cfg);
+  assert.ok(lines.some((l) => /culprit #21 .*: revert: .*so #21 caused it/.test(l)), lines.join("\n"));
 });
 
 test("cause: the parent passing 5 of 5 and the culprit failing reverts, and an open revert merges", async () => {
@@ -2894,13 +2912,15 @@ test("markPartial: a bisect run still going has judged only the jobs it finished
   assert.deepEqual([...going.pending], ["npm test (ubuntu-latest)"]);
 });
 
-test("scan and verify: a probe given the failed jobs takes the failing tests' files too, through filesInput", async () => {
+test("scan and verify: a verify run takes the failing tests' files through filesInput; a bisect run only the failed jobs", async () => {
+  // A bisect run given test/chats.test.ts would read as passing a later red's other test in npm test that broke before its
+  // commit (#568's review): it runs the named jobs whole.
   const gh = scanCase();
   const lines = [];
   await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } }, filesInput: "tests" }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   const bodies = writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]);
   assert.ok(bodies.length, lines.join("\n"));
-  assert.ok(bodies.every((b) => b.inputs?.jobs === "npm test (ubuntu-latest)" && b.inputs?.tests === "test/chats.test.ts"), JSON.stringify(bodies));
+  assert.deepEqual([...new Set(bodies.map((b) => JSON.stringify(b.inputs)))], [JSON.stringify({ jobs: "npm test (ubuntu-latest)" })]);
   const posts = [];
   const red = run({ head_sha: sha("n") });
   await dispatchVerify("o/r", red, { apply: true, a: { post: async (p, b) => posts.push([p, b]) }, log() {}, input: "jobs", jobs: ["npm test (ubuntu-latest)"], files: { input: "tests", files: ["test/chats.test.ts"] } });

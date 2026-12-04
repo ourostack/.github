@@ -51,8 +51,9 @@
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
 //      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
 //      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf), as do its cause
-//      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives them the failing
-//      tests' files too when every failure is a test in a file and the red run has ended (namedFiles), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
+//      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives a verify run and a
+//      cause check's the failing tests' files too when every failure is a test in a file and the red run has ended
+//      (namedFiles; a cause check's branches are named for its files, causeWf), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
 //      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
 //      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
@@ -89,6 +90,7 @@
 // them, use GH_TOKEN (contents, pull-requests and actions write).
 
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix } from "node:path";
@@ -1435,10 +1437,12 @@ export async function dispatchAt(repo, file, ref, inputs, { a = api, log = conso
   }
 }
 
-// The failing tests' files a verify, cause or bisect run's test jobs are given through the repo's `filesInput` (one space
-// between), so each runs those files alone, or none (each named job runs whole). None unless every failure is a test in a
-// file (a job's own failure, or one whose file its log doesn't name, has nothing to run), and, with `known` false (the red
-// run still going), none either: a failure found after would be in a job the run ran without its file, read as passed.
+// The failing tests' files a verify or cause run's test jobs are given through the repo's `filesInput` (one space between),
+// so each runs those files alone, or none (each named job runs whole). None unless every failure is a test in a file (a job's
+// own failure, or one whose file its log doesn't name, has nothing to run), and, with `known` false (the red run still going),
+// none either: a failure found after would be in a job the run ran without its file, read as passed. Never a bisect run's:
+// a later red's failure in the same job, from before its commit, would read as passed there (#568's review); a cause check's
+// runs are named for their files (causeWf).
 export function namedFiles(cfg, failures, known = true) {
   if (!cfg?.filesInput || !known || !failures.length || !failures.every((f) => f?.test && f.file && TEST_FILE.test(f.file))) return null;
   return { input: cfg.filesInput, files: [...new Set(failures.map((f) => f.file))].sort() };
@@ -1508,10 +1512,9 @@ export function scanAt(commits, n = SCAN) {
 // It judges only the jobs it ran (markPartial's `judged`): a failure in a job it skipped is unjudged there, and one that
 // passed is never the workflow's green (verdicts), so it bounds only those failures' ranges (ourostack/.github#557's review).
 // A commit from before the input gets a whole run (dispatchAt).
-export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null, files = null }) {
+export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  files = named ? files : null;
-  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find where it began`);
+  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}, to find where it began`);
   if (!apply) return;
   for (const c of commits) {
     const ref = `${BISECT}${c.sha.slice(0, 12)}`;
@@ -1519,7 +1522,7 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
       await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha: c.sha }).catch((e) => {
         if (!/Reference already exists|422/.test(e.message)) throw e;
       });
-      await dispatchAt(repo, file, ref, named ? { [named.input]: named.jobs.join("\n"), ...filesOf(files) } : {}, { a, log, optional: [files?.input, named?.input] });
+      await dispatchAt(repo, file, ref, named ? { [named.input]: named.jobs.join("\n") } : {}, { a, log, optional: named?.input ?? null });
     } catch (e) {
       log(`  could not dispatch ${file} at ${short(c.sha)} (${e.message.slice(0, 120)}); the next tick tries again`);
     }
@@ -1537,13 +1540,18 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
 export const CAUSE = "-cause-";
 export const causePrefix = (sha, pr) => `${verifyBranch(sha)}${CAUSE}${pr}-`;
 export const causeBranch = (sha, pr, i, wf) => `${causePrefix(sha, pr)}${i}-${wf}`;
+// The workflow part of a cause check's branches: its workflow's stem, and with files (namedFiles) a digest of them, so a check
+// for another set of files (its culprit blamed for one more failure since) never counts these runs: a file they didn't run
+// would read as passed.
+export const causeWf = (red, files) => `${stem(red)}${files ? `-f${createHash("sha1").update(files.files.join(" ")).digest("hex").slice(0, 8)}` : ""}`;
 
 // One side of a cause check: the red run's workflow's runs dispatched on culprit `pr`'s cause branches at `sha`, each
 // { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
 // failed on infrastructure only, judged nothing.
-async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null }) {
+async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red) }) {
   const list = (await a.get(`/repos/${repo}/actions/runs?head_sha=${sha}&event=workflow_dispatch&per_page=100`)).workflow_runs ?? [];
-  const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && String(x.head_branch ?? "").startsWith(causePrefix(sha, pr)));
+  const ours = (b) => b.startsWith(causePrefix(sha, pr)) && b.slice(causePrefix(sha, pr).length).replace(/^\d+-/, "") === wf;
+  const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && ours(String(x.head_branch ?? "")));
   const out = [];
   out.listed = mine.length;
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
@@ -1589,7 +1597,7 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
   log(`  ${apply ? "" : "would "}dispatch ${file} ${repeat ? `once with ${n} repeats` : `${n} times`} at each of ${shas.map(short).join(" and ")}${repeat && inputs[cfg.testInput] ? ` (${inputs[cfg.testInput]})` : ""}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find the cause`);
   if (!apply) return;
   const at = async (sha, i, given, optional = [files?.input, named?.input]) => {
-    const ref = causeBranch(sha, pr, i, stem(red));
+    const ref = causeBranch(sha, pr, i, causeWf(red, files));
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
     });
@@ -2852,7 +2860,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
       const at = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
       at.forEach((c) => sent.add(c.sha));
-      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)), files: namedFiles(cfg, r.results.map((y) => y.failure), r.newest.status === "completed") });
+      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)) });
     }
   }
 
@@ -2884,10 +2892,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const files = await s.files(redRun.head_sha);
     const shas = [c.parent, c.sha];
     const sides = [];
-    for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf }));
+    const named = namedJobs(cfg, redRun, c.failures.map((x) => x.failure));
+    const probeFiles = named ? namedFiles(cfg, c.failures.map((x) => x.failure)) : null;
+    const wf = causeWf(redRun, probeFiles);
+    for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf, wf }));
     const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
     // Every branch a cause check may make at a commit: `n` of them, as a commit from before the repeats gets `n` runs.
-    const branches = (sha) => Array.from({ length: n }, (_, i) => causeBranch(sha, c.pr, i + 1, stem(redRun)));
+    const branches = (sha) => Array.from({ length: n }, (_, i) => causeBranch(sha, c.pr, i + 1, wf));
     // Each side's cause branches. With repeatInput, a side needs one run only while it has no branch past the first: a side
     // dispatched n times (a commit that refused the repeats, or an earlier tick without them) needs all n, its branches
     // made before any of its runs started (#558's review).
@@ -2908,7 +2919,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
       try {
-        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), files: namedFiles(cfg, c.failures.map((x) => x.failure)), repeat, apply, a, log });
+        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
         empty.flatMap(branches).forEach((b) => keep.add(b));
       } catch (e) {
         log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -2927,7 +2938,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (listed.every((k, i) => k < 2 * expected[i])) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
         try {
-          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named: namedJobs(cfg, redRun, c.failures.map((x) => x.failure)), files: namedFiles(cfg, c.failures.map((x) => x.failure)), repeat, apply, a, log });
+          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
           shas.flatMap(branches).forEach((b) => keep.add(b));
         } catch (e) {
           log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
