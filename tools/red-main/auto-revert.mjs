@@ -302,7 +302,8 @@ const RED_A_QUERY = 40;
 const RED_JOB = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
 const CHECK_RUN = "id databaseId name status conclusion startedAt completedAt";
 const RUN_JOBS = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on WorkflowRun { id checkSuite { checkRuns(first: 100, filterBy: {checkType: LATEST}) { pageInfo { hasNextPage endCursor } nodes { ${CHECK_RUN} } } } } } }`;
-const MORE_JOBS = `query($id: ID!, $after: String) { node(id: $id) { ... on WorkflowRun { checkSuite { checkRuns(first: 100, after: $after, filterBy: {checkType: LATEST}) { pageInfo { hasNextPage endCursor } nodes { ${CHECK_RUN} } } } } } }`;
+// The next page of each run's check runs, RUNS_A_QUERY runs a query, one alias each (their cursors differ).
+const moreJobs = (pages) => `query { ${pages.map(({ id, after }, i) => `r${i}: node(id: ${JSON.stringify(id)}) { ... on WorkflowRun { checkSuite { checkRuns(first: 100, after: ${JSON.stringify(after)}, filterBy: {checkType: LATEST}) { pageInfo { hasNextPage endCursor } nodes { ${CHECK_RUN} } } } } }`).join(" ")} }`;
 const JOB_DETAIL = `query($ids: [ID!]!, $notes: Boolean!) { nodes(ids: $ids) { ... on CheckRun { id steps(first: 100) { nodes { name number status conclusion startedAt completedAt } } annotations(first: 100) @include(if: $notes) { nodes { annotationLevel title message path } } } } }`;
 const lower = (s) => (s ? String(s).toLowerCase() : null);
 const stepOf = (s) => ({ name: s.name, number: s.number, status: lower(s.status), conclusion: lower(s.conclusion), started_at: s.startedAt ?? null, completed_at: s.completedAt ?? null });
@@ -321,24 +322,44 @@ async function detail(a, jobs, notes) {
     }
   }
 }
-// Runs' latest attempts' jobs, in REST's shape, by run id: one query per RUNS_A_QUERY runs, a page more for a run with over 100.
+// A query GitHub's gateway gave up on (HTTP 502 or 504: a batch too big to answer in time) is tried again in halves, down to
+// one item; three judging-run reads of a consuming app fell back to REST that way on 2026-12-04.
+async function halves(items, read) {
+  try {
+    return await read(items);
+  } catch (e) {
+    if (items.length < 2 || !/HTTP 50[24]\b/.test(e.message)) throw e;
+    const mid = items.length >> 1;
+    return [...(await halves(items.slice(0, mid), read)), ...(await halves(items.slice(mid), read))];
+  }
+}
+// Runs' latest attempts' jobs, in REST's shape, by run id: one query per RUNS_A_QUERY runs, and their pages past 100 as many
+// at a time (a consuming app's ci runs have 125 jobs: a query a run for its second page made most of a judging run's 678
+// GraphQL reads, 2026-12-04).
 export async function queryJobs(a, runs) {
   const out = new Map();
   for (let i = 0; i < runs.length; i += RUNS_A_QUERY) {
     const part = runs.slice(i, i + RUNS_A_QUERY);
-    const nodes = new Map(((await a.query(RUN_JOBS, { ids: part.map((r) => r.node_id) })).nodes ?? []).filter(Boolean).map((n) => [n.id, n]));
-    for (const r of part) {
-      let page = nodes.get(r.node_id)?.checkSuite?.checkRuns;
-      if (!page) continue;
-      const jobs = page.nodes.map(checkJob);
-      for (let more = 0; page.pageInfo?.hasNextPage && more < 9; more++) {
-        page = (await a.query(MORE_JOBS, { id: r.node_id, after: page.pageInfo.endCursor })).node?.checkSuite?.checkRuns;
-        if (!page) break;
-        jobs.push(...page.nodes.map(checkJob));
+    const first = await halves(part, async (rs) => {
+      const nodes = new Map(((await a.query(RUN_JOBS, { ids: rs.map((r) => r.node_id) })).nodes ?? []).filter(Boolean).map((n) => [n.id, n]));
+      return rs.map((r) => [r, nodes.get(r.node_id)?.checkSuite?.checkRuns]);
+    });
+    let open = first.filter(([, page]) => page).map(([r, page]) => ({ r, page, jobs: page.nodes.map(checkJob) }));
+    for (let more = 0; more < 9; more++) {
+      const next = open.filter((x) => x.page.pageInfo?.hasNextPage);
+      if (!next.length) break;
+      const got = await halves(next, async (xs) => {
+        const data = await a.query(moreJobs(xs.map((x) => ({ id: x.r.node_id, after: x.page.pageInfo.endCursor }))));
+        return xs.map((x, k) => [x, data?.[`r${k}`]?.checkSuite?.checkRuns]);
+      });
+      for (const [x, page] of got) {
+        x.page = page ?? { pageInfo: { hasNextPage: true }, nodes: [], cut: true };
+        x.jobs.push(...x.page.nodes.map(checkJob));
       }
-      // Only a whole list: a run whose pages GraphQL stopped answering, or past ten, is read by REST (runJobs).
-      if (page && !page.pageInfo?.hasNextPage) out.set(r.id, jobs);
+      open = open.filter((x) => !x.page.cut);
     }
+    // Only a whole list: a run whose pages GraphQL stopped answering, or past ten, is read by REST (runJobs).
+    for (const x of open) if (!x.page.pageInfo?.hasNextPage) out.set(x.r.id, x.jobs);
   }
   await detail(a, [...out.values()].flat().filter((j) => RED_JOB.has(j.conclusion)), true);
   return out;
@@ -415,8 +436,12 @@ export async function allJobs(reader, cache, repo, run, opts = {}) {
   }
   return jobs;
 }
-const RUN_JOBS_KEPT = 100;
-const NOTES_KEPT = 400;
+// Runs' job-list pages and failed jobs' parsed logs kept across ticks. At 100 pages (50 runs of over 100 jobs) and 400 parsed
+// jobs, a consuming app's red main of 47 failures and its bisect runs pushed out what the tick before read, so every tick read
+// them again: 206 logs and 678 GraphQL reads in 20 minutes (2026-12-04).
+const RUN_JOBS_KEPT = 1000;
+const JOBS_KEPT = 2000;
+const NOTES_KEPT = 1500;
 
 // A first attempt still running is a red verdict for each job it already failed: those jobs are judged now, not when its
 // slowest unrelated job ends (2026-11-28: a consuming app's ci failed its test jobs early and stayed in progress 31 more
@@ -3160,7 +3185,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
   }
   if (cachePath) {
     const ids = Object.keys(cache.jobs ?? {}).sort((x, y) => Number(y) - Number(x));
-    for (const id of ids.slice(400)) delete cache.jobs[id];
+    for (const id of ids.slice(JOBS_KEPT)) delete cache.jobs[id];
     const newest = (o, n) => {
       for (const k of Object.keys(o ?? {}).sort((x, y) => Number(y.split("/")[0]) - Number(x.split("/")[0])).slice(n)) delete o[k];
     };
