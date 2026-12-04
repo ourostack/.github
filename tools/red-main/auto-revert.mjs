@@ -51,9 +51,9 @@
 //      its own group) on a throwaway branch `auto-revert/verify-<sha>` at the red run's commit. A failure is confirmed when it
 //      fails again in that run, or in two main runs in a row; one that passes there is a flake and is never reverted. A row's
 //      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf), as do its cause
-//      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives a verify run and a
-//      cause check's the failing tests' files too when every failure is a test in a file and the red run has ended
-//      (namedFiles; a cause check's branches are named for its files, causeWf), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
+//      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives them the failing
+//      tests' files too when every failure is a test in a file and the red run has ended (namedFiles; a cause check's branches
+//      are named for its files, causeWf, and a bisect's name them, bisectBranch, so it judges only those), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
 //      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
 //      confirmed culprits are reverted, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
@@ -432,7 +432,10 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
     for (const r of sorted) {
       // A bisect run judges only the jobs it ran: dispatched with the red run's failed jobs (verifyInput), it skips the rest,
       // and says nothing of their failures (unjudged), so one that passed is never the workflow's green (verdicts).
-      if (r.bisect) r.judged = new Set((r.jobs = await allJobs(reader, cache, repo, r)).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
+      if (r.bisect) {
+        r.judged = new Set((r.jobs = await allJobs(reader, cache, repo, r)).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
+        r.judgedFiles = branchFiles(r.head_branch);
+      }
       if (green(r)) break;
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
@@ -1316,8 +1319,13 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
 
 // A run still going has no verdict on a job it hasn't finished (markPartial's `pending`): it neither fails nor passes a
 // failure there.
-// A bisect run never ran a job outside its `judged` jobs (markPartial): it says nothing of a failure there either.
-const unjudged = (run, f) => (f.jobs ?? [f.job]).some((j) => run.pending?.has(j)) || Boolean(run.judged && !(f.jobs ?? [f.job]).some((j) => run.judged.has(j)));
+// A bisect run never ran a job outside its `judged` jobs (markPartial): it says nothing of a failure there either. One given
+// the failing tests' files (`judgedFiles`, its branch's) judges only a test in one of them: a failure in another file of a job
+// it ran, or with no file, was never run there (#568's review: a run at C5 for a.test.ts never bounds b.test.ts).
+const unjudged = (run, f) =>
+  (f.jobs ?? [f.job]).some((j) => run.pending?.has(j)) ||
+  Boolean(run.judged && !(f.jobs ?? [f.job]).some((j) => run.judged.has(j))) ||
+  Boolean(run.judgedFiles && !(f.file && run.judgedFiles.has(f.file)));
 // Each failure with the newest red that judged its job: a running run's failures, and an older red's in the jobs it is
 // still running. [{ f, from }]
 function heads(reds) {
@@ -1437,12 +1445,11 @@ export async function dispatchAt(repo, file, ref, inputs, { a = api, log = conso
   }
 }
 
-// The failing tests' files a verify or cause run's test jobs are given through the repo's `filesInput` (one space between),
+// The failing tests' files a verify, cause or bisect run's test jobs are given through the repo's `filesInput` (one space between),
 // so each runs those files alone, or none (each named job runs whole). None unless every failure is a test in a file (a job's
 // own failure, or one whose file its log doesn't name, has nothing to run), and, with `known` false (the red run still going),
-// none either: a failure found after would be in a job the run ran without its file, read as passed. Never a bisect run's:
-// a later red's failure in the same job, from before its commit, would read as passed there (#568's review); a cause check's
-// runs are named for their files (causeWf).
+// none either: a failure found after would be in a job the run ran without its file, read as passed. A cause check's runs are
+// named for their files (causeWf), and a bisect run's branch names them (bisectBranch), so it judges only those (unjudged).
 export function namedFiles(cfg, failures, known = true) {
   if (!cfg?.filesInput || !known || !failures.length || !failures.every((f) => f?.test && f.file && TEST_FILE.test(f.file))) return null;
   return { input: cfg.filesInput, files: [...new Set(failures.map((f) => f.file))].sort() };
@@ -1507,22 +1514,39 @@ export function scanAt(commits, n = SCAN) {
   if (old.length <= n) return old;
   return [...new Set(Array.from({ length: n }, (_, i) => old[Math.floor(((i + 1) * old.length) / (n + 1))]))];
 }
+// A bisect run given the failing tests' files (namedFiles) runs on a branch that names them, so whoever reads it knows what it
+// ran (branchFiles): `-files-`, then each file with "+" for "/", joined by ",", one path component (no "/", so the caller's
+// `auto-revert/bisect-*` filter matches it). A set whose name would pass BISECT_NAME_MAX, or a path with another character,
+// gets the plain branch and whole jobs.
+const BISECT_NAME_MAX = 200;
+export function bisectBranch(sha, files = null) {
+  const plain = `${BISECT}${sha.slice(0, 12)}`;
+  if (!files || files.files.some((f) => !/^[\w./-]+$/.test(f) || f.includes(".."))) return { ref: plain, files: null };
+  const ref = `${plain}-files-${files.files.map((f) => f.replaceAll("/", "+")).join(",")}`;
+  return ref.length > BISECT_NAME_MAX ? { ref: plain, files: null } : { ref, files };
+}
+// The files a bisect run's branch names (bisectBranch), or null: a run of whole jobs.
+export function branchFiles(branch) {
+  const m = new RegExp(`^${BISECT}[0-9a-z]{12}-files-(.+)$`).exec(String(branch ?? ""));
+  return m ? new Set(m[1].split(",").map((f) => f.replaceAll("+", "/"))) : null;
+}
 // With `named` (namedJobs: the repository's verifyInput and the red run's failed jobs), a bisect run runs those jobs alone,
 // as a cause check's do: a consuming app's whole bisect runs took 93 hosted jobs each, 31 of them in 12 hours (2026-12-04).
 // It judges only the jobs it ran (markPartial's `judged`): a failure in a job it skipped is unjudged there, and one that
 // passed is never the workflow's green (verdicts), so it bounds only those failures' ranges (ourostack/.github#557's review).
 // A commit from before the input gets a whole run (dispatchAt).
-export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null }) {
+export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null, files = null }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}, to find where it began`);
+  files = named ? bisectBranch(commits[0].sha, files).files : null;
+  log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find where it began`);
   if (!apply) return;
   for (const c of commits) {
-    const ref = `${BISECT}${c.sha.slice(0, 12)}`;
+    const { ref } = bisectBranch(c.sha, files);
     try {
       await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha: c.sha }).catch((e) => {
         if (!/Reference already exists|422/.test(e.message)) throw e;
       });
-      await dispatchAt(repo, file, ref, named ? { [named.input]: named.jobs.join("\n") } : {}, { a, log, optional: named?.input ?? null });
+      await dispatchAt(repo, file, ref, named ? { [named.input]: named.jobs.join("\n"), ...filesOf(files) } : {}, { a, log, optional: [files?.input, named?.input] });
     } catch (e) {
       log(`  could not dispatch ${file} at ${short(c.sha)} (${e.message.slice(0, 120)}); the next tick tries again`);
     }
@@ -2856,11 +2880,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // A commit's bisect run counts for this failure while it runs, and once it ran its job; a commit with two that didn't
       // gets no third (its workflow's plan there runs other jobs, and another would too).
       const mine = runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest));
-      const ran = new Set(mine.filter((y) => y.status !== "completed" || !unjudged({ judged: y.judged }, x.failure) || mine.filter((z) => z.head_sha === y.head_sha).length >= 2).map((y) => y.head_sha));
+      const ran = new Set(mine.filter((y) => y.status !== "completed" || !unjudged({ judged: y.judged, judgedFiles: y.judgedFiles }, x.failure) || mine.filter((z) => z.head_sha === y.head_sha).length >= 2).map((y) => y.head_sha));
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
       const at = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
       at.forEach((c) => sent.add(c.sha));
-      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)) });
+      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)), files: namedFiles(cfg, r.results.map((y) => y.failure), r.newest.status === "completed") });
     }
   }
 
