@@ -59,7 +59,8 @@ const TAP = (name, file, extra = "") => [
 // A fake GitHub for runs, jobs and logs: logs[runId] is the failing job's log lines (none: the run is green), and
 // logs[`job:${jobId}`] a job's own. prRuns: the pull_request runs; closed: the closed pull requests; graphql: queries' answers.
 // head: the sha main's ref names (none: reading the ref fails); atHead: what a workflow's runs at a head_sha list.
-function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [] } = {}) {
+// annotations[jobId]: a job's check-run annotations (none: no annotations).
+function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [], annotations = {} } = {}) {
   const calls = [];
   return {
     calls,
@@ -81,7 +82,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       if (jobs && typeof jobsOf[jobs[1]] === "function") return { jobs: jobsOf[jobs[1]](Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1)) };
       if (jobs && jobsOf[jobs[1]]) return { jobs: jobsOf[jobs[1]] };
       if (jobs) return { jobs: logs[jobs[1]] ? [{ id: Number(jobs[1]) * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }] : [] };
-      if (p.includes("/annotations")) return [];
+      if (p.includes("/annotations")) return annotations[/check-runs\/(\d+)\/annotations/.exec(p)?.[1]] ?? [];
       if (/\/issues\/\d+\/comments/.test(p)) return comments;
       if (/\/issues\?state=open/.test(p)) return issues;
       if (p.includes("/pulls?state=open")) return open;
@@ -569,6 +570,46 @@ test("a job that fails with no failing test starts from the files its failing st
   const r = await analyse("o/r", verdicts([n, g])[0], { a: gh, src: src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml : SRC[p] ?? null) }) });
   assert.deepEqual(r.results[0].failure.roots, ["test/x.test.ts"]);
   assert.equal(r.results[0].blame.pr, 11);
+});
+
+// Gatefold, 2026-12-03, replayed: main run 47209166097 failed its unit tests on a Swift test that #974, the range's one pull
+// request, had added. The job's log names no test file ("Expectation failed: await mousedown(...) == (text withheld)"), but
+// its check run's annotation does, at failure level: GatefoldTests/RecoveredWordTests.swift line 62. The failure's roots
+// were only what its step runs (scripts/ci-within.py), and it was left "unattributed: no pull request in the range touches
+// what it reaches".
+test("a failing job's failure annotation names a repository file: a pull request that added or changed it is the culprit", async () => {
+  const files = new Set([".github/workflows/app.yml", "scripts/ci-within.py", "GatefoldTests/RecoveredWordTests.swift", "Gatefold/Reader/ReaderJS.swift", "Gatefold/Reader/RecoveredPress.swift"]);
+  const app = 'on: push\njobs:\n  unit:\n    name: Unit tests (iPhone Duo)\n    runs-on: macos-latest\n    steps:\n      - name: Unit tests\n        id: tests\n        run: |\n          set -o pipefail\n          python3 -I scripts/ci-within.py --until "$STEP_UNTIL" -- xcodebuild test-without-building -only-testing:GatefoldTests 2>&1 | tee "$RUNNER_TEMP/unit.log" | tail -200\n';
+  const log = [
+    "2026-12-03T22:53:13.9949100Z \tRecoveredWordTests.thePresssOwnClickLeavesItsWordSelected()",
+    "2026-12-03T22:53:14.0000000Z ✘ Test run with 599 tests in 90 suites failed after 715.911 seconds with 1 issue.",
+    "2026-12-03T22:53:14.1000000Z ##[error]Process completed with exit code 65.",
+    "2026-12-03T22:53:19.6985680Z ##[error]Expectation failed: await mousedown(web, 40 + 12, 24 - 12) == (text withheld)",
+  ];
+  const notes = [
+    { path: ".github", start_line: 5, annotation_level: "warning", message: "Node.js 20 is deprecated." },
+    { path: "GatefoldTests/RecoveredWordTests.swift", start_line: 62, annotation_level: "failure", message: "Expectation failed: await mousedown(web, 40 + 12, 24 - 12) == (text withheld)" },
+    { path: ".github", start_line: 216, annotation_level: "failure", message: "Process completed with exit code 65." },
+  ];
+  const pr974 = { sha: sha("b"), subject: "Only a dropped press's own click, at its point and within 0.5 s, is kept off its word (#974)", pr: 974, files: ["Gatefold/Reader/ReaderJS.swift", "Gatefold/Reader/RecoveredPress.swift", "GatefoldTests/RecoveredWordTests.swift"] };
+  const replay = async (commits, at = notes) => {
+    const g = run({ conclusion: "success", head_sha: sha("g"), path: ".github/workflows/app.yml" });
+    const b = run({ head_sha: sha("b"), path: ".github/workflows/app.yml" });
+    const jobsOf = { [b.id]: [{ id: b.id * 10, name: "Unit tests (iPhone Duo)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Unit tests", conclusion: "failure" }] }] };
+    const read = async (_, p) => (p === ".github/workflows/app.yml" ? app : null);
+    const a = fakeGitHub([b, g], { [b.id]: log }, { jobsOf, annotations: { [b.id * 10]: at } });
+    return (await analyse("o/r", verdicts([b, g])[0], { a, src: src({ files: async () => files, read, commits: async () => commits }) })).results[0];
+  };
+  const r = await replay([pr974]);
+  assert.deepEqual([...r.failure.roots].sort(), ["GatefoldTests/RecoveredWordTests.swift", "scripts/ci-within.py"], "the annotated test file, beside what the step runs; never .github or a warning's path");
+  assert.equal(r.blame?.pr, 974, `blamed: ${r.why}`);
+  assert.equal(r.blame.distance, 0);
+  assert.match(r.why, /changed GatefoldTests\/RecoveredWordTests\.swift/);
+  assert.equal(r.touched, true, "its pull request changed the failing test itself");
+  const other = { sha: sha("b"), subject: "Unrelated (#12)", pr: 12, files: ["src/z.ts"] };
+  const none = await replay([other]);
+  assert.equal(none.blame, null, "a range that changed neither the test nor what its step runs blames no one");
+  assert.equal(none.why, "no pull request in the range touches what it reaches");
 });
 
 // Tandem, 2026-11-26, replayed: the release's engine build is a job of a reusable workflow ci.yml calls ("stage / build-and-sign"),
