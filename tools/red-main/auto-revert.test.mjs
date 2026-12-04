@@ -2445,6 +2445,11 @@ test("land: a green revert gets auto-merge only once its head's verify run passe
   assert.ok(lines.includes(`o/r: revert #99 not merged yet: \`${ROWS}\` (test/rows.test.ts) hasn't passed on its head's verify run`), lines.join("\n"));
   assert.ok(!armed(none.gh) && !writes(none.gh).some((c) => c[0] === "put"), "not merged");
   assert.deepEqual(writes(none.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]), [{ ref: `auto-revert/verify-${"h".repeat(12)}` }]);
+  // At maxProbes, with another probe run going, its proof run waits for room (a consuming app's revert proof made its third, 2026-12-04).
+  const full = open({ extra: [run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"z".repeat(12)}-cause-9-1-burst`, head_sha: sha("z"), status: "in_progress", conclusion: null })] });
+  lines = await tick(full.gh, { ...CAUSE_CFG, maxProbes: 1 });
+  assert.ok(lines.some((l) => /revert #99: its proof run waits: 1 of its probe runs are queued or running, the cap \(maxProbes 1\)/.test(l)), lines.join("\n"));
+  assert.ok(!writes(full.gh).some((c) => /dispatches$/.test(c[1])), "no proof run");
   // With auto-merge on before that (someone turned it on), it is turned off.
   const auto = open({ auto: true });
   lines = await tick(auto.gh);
