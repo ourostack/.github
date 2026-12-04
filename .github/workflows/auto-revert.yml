@@ -44,7 +44,7 @@ jobs:
           path: ${{ runner.temp }}/auto-revert
           key: auto-revert-${{ github.run_id }}
           restore-keys: auto-revert-
-      - name: Revert what keeps main red
+      - name: Report what keeps main red
         env:
           GH_TOKEN: ${{ secrets.REARM_MERGES_TOKEN }}
           # Every repository here is public, so reads use this workflow's own token (its own quota) and the PAT's quota is

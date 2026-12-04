@@ -27,6 +27,7 @@ jobs:
       pull-requests: write
       actions: write
       checks: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,10 +40,12 @@ jobs:
           path: ${{ runner.temp }}/auto-revert
           key: auto-revert-${{ github.run_id }}
           restore-keys: auto-revert-
-      - name: Revert what keeps main red
+      - name: Report what keeps main red
         env:
           GH_TOKEN: ${{ secrets.token || github.token }}
           READ_TOKEN: ${{ github.token }}
+          # The report issue: the caller's token, with issues: write, whatever the writing token can do.
+          ISSUE_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           APPLY: ${{ inputs.apply }}
           RERUN_ONLY: ${{ inputs.rerun-only }}

@@ -1,5 +1,5 @@
-// Prints what REARM_MERGES_TOKEN can do in each repo auto-revert.json enables, and a ::warning where it cannot revert
-// (a revert needs write: contents to push the branch and pull requests to open it). Read-only; run by auto-revert.yml before it acts.
+// Prints what REARM_MERGES_TOKEN can do in each repo auto-revert.json enables, and a ::warning where it cannot report
+// (a report needs write: contents to push its verify branches, pull requests to comment and issues to open its issue). Read-only; run by auto-revert.yml before it acts.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -12,7 +12,7 @@ export async function check(repos, get, probe) {
     try {
       perms = (await get(`/repos/${repo}`)).permissions ?? null;
     } catch (e) {
-      lines.push(`::warning::${repo}: the token cannot read the repository (${e.message}), so auto-revert cannot revert there.`);
+      lines.push(`::warning::${repo}: the token cannot read the repository (${e.message}), so auto-revert cannot report there.`);
       continue;
     }
     // permissions.push only says the account may push; a fine-grained token without Contents write still gets 403, so ask the write door itself.
@@ -28,7 +28,7 @@ export async function check(repos, get, probe) {
     }
     const can = { read: !!perms?.pull, write };
     lines.push(`${repo}: read ${can.read ? "yes" : "no"}, write (contents and pull requests) ${can.write ? "yes" : "no"}`);
-    if (!can.write) lines.push(`::warning::${repo}: the token has no write access, so auto-revert cannot push a revert or open its pull request there.`);
+    if (!can.write) lines.push(`::warning::${repo}: the token has no write access, so auto-revert cannot push its verify branches or report there.`);
   }
   return lines;
 }
