@@ -3042,6 +3042,14 @@ test("check: with maxProbes, a verify run and a cause check wait while the cap's
   await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   assert.ok(lines.some((l) => /culprit #3 .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\) once fewer probe runs are going/.test(l)), lines.join("\n"));
   assert.ok(!writes(gh).some((c) => /-cause-/.test(JSON.stringify(c))), "no cause run");
+  // Its ten runs (5 at each side) never fit a cap of 2: with one going it waits, and with none going it starts alone.
+  const causeRuns = async (inflight) => {
+    const one = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]], inflight });
+    await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: one, now: NOW, apply: true, log() {}, source: async () => scanSrc() });
+    return writes(one).filter((c) => /dispatches$/.test(c[1]) && /-cause-/.test(c[2].ref)).length;
+  };
+  assert.equal(await causeRuns([probeRun()]), 0, "1 going and 10 more: over the cap");
+  assert.equal(await causeRuns([]), 10, "alone");
 });
 
 test("scan: below maxProbes the oldest failure's range is bisected first", async () => {
