@@ -2839,7 +2839,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const probeRoom = (red) => (cfg.maxProbes == null || !bisects(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
   const took = (red, k) => probing.set(wfKey(red), (probing.get(wfKey(red)) ?? 0) + k);
   // A probe of `k` runs goes only within the cap, or alone: a cause check of more runs than the cap starts with none going.
-  const fits = (red, k) => probeRoom(red) >= k || !(probing.get(wfKey(red)) ?? 0);
+  // maxProbes 0 dispatches none.
+  const fits = (red, k) => probeRoom(red) > 0 && (probeRoom(red) >= k || !(probing.get(wfKey(red)) ?? 0));
   const atCap = (red) => `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
   let flakes = null;
   // This tool's closed reverts (closedReverts), read once a tick main is red.
