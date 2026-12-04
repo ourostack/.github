@@ -429,7 +429,7 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
     for (const r of sorted) {
       // A bisect run judges only the jobs it ran: dispatched with the red run's failed jobs (verifyInput), it skips the rest,
       // and says nothing of their failures (unjudged), so one that passed is never the workflow's green (verdicts).
-      if (r.bisect) r.judged = new Set((r.jobs = await allJobs(reader, cache, repo, r)).filter((j) => !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
+      if (r.bisect) r.judged = new Set((r.jobs = await allJobs(reader, cache, repo, r)).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
       if (green(r)) break;
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
@@ -470,9 +470,10 @@ export function verdicts(runs, order = null) {
       }
       if (r.status !== "completed") continue;
       if (NO_VERDICT.has(r.conclusion) && !r.partial && !r.recovered) continue;
-      // A passed bisect run is a step of a failure's walk, for the jobs it ran (markPartial's `judged`), not a green.
+      // A passed bisect run is a step of a failure's walk, for the jobs it ran (markPartial's `judged`), not a green; with no
+      // red above it, it says nothing.
       if (r.judged && r.conclusion === "success") {
-        v.reds.push(r);
+        if (v.reds.length) v.reds.push(r);
         continue;
       }
       if (r.conclusion === "success" || r.recovered) {
@@ -2811,13 +2812,15 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // Each run names every failed job of the red run (named), so a commit dispatched for one failure serves the others.
     const sent = new Set();
     for (const x of r.results) {
-      if (x.blame || !x.confirmed || !x.base || (x.prs ?? 0) < 2 || done.has(`${x.base.head_sha}|${x.first.head_sha}`)) continue;
-      done.add(`${x.base.head_sha}|${x.first.head_sha}`);
+      // A range is scanned once per job: another failure's probe or open fix over the same range says nothing of this one.
+      const key = `${x.base?.head_sha}|${x.first?.head_sha}|${(x.failure.jobs ?? [x.failure.job]).join(",")}`;
+      if (x.blame || !x.confirmed || !x.base || (x.prs ?? 0) < 2 || done.has(key)) continue;
       const fix = fixForFailure(openPrs, [x.failure]);
       if (fix) {
         log(`  not scanning: a fix is open (#${fix.number})`);
         continue;
       }
+      done.add(key);
       // A commit's bisect run counts for this failure while it runs, and once it ran its job; a commit with two that didn't
       // gets no third (its workflow's plan there runs other jobs, and another would too).
       const mine = runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest));

@@ -2864,6 +2864,34 @@ test("scan: a bisect run named the red run's failed jobs judges only the jobs it
   const twice = [];
   await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d, d2], jobsOf: { ...jobsOf, [d2.id]: jobsOf[d.id] } }), now: NOW, apply: false, log: (l) => twice.push(l), source: async () => scanSrc() });
   assert.deepEqual(twice.filter((l) => /would dispatch ci\.yml once at each of/.test(l)).map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "1"], twice.join("\n"));
+  // d still running: neither range sends it again, and nothing it has yet to finish counts as judged.
+  const going = { ...d, status: "in_progress", conclusion: null };
+  const running = fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, going], jobsOf: { ...jobsOf, [d.id]: [{ ...jobsOf[d.id][0], status: "in_progress", conclusion: null }, jobsOf[d.id][1]] } });
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: running, now: NOW, apply: true, log() {}, source: async () => scanSrc() });
+  const sentTo = writes(running).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref).filter((ref) => ref.includes("bisect-"));
+  assert.ok(sentTo.length && !sentTo.includes(`auto-revert/bisect-${"d".repeat(12)}`), sentTo.join(", "));
+  // With no bisect run, both failures share the range: an open fix for the chats test holds only its scan, not j2's.
+  const fixing = [{ number: 71, title: "Chats open again", body: "test/chats.test.ts fails on main", head: { ref: "lane/chats" }, labels: [{ name: "fixes-main" }] }];
+  const held = [];
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify], jobsOf, open: fixing }), now: NOW, apply: true, log: (l) => held.push(l), source: async () => scanSrc() });
+  assert.ok(held.some((l) => /not scanning: a fix is open \(#71\)/.test(l)) && held.some((l) => /dispatch ci\.yml once at each of/.test(l)), held.join("\n"));
+});
+
+test("verdicts: a passed bisect run below a red is a step of its walk, and with no red above it says nothing", () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const b = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"b".repeat(12)}`, head_sha: sha("b"), conclusion: "success", bisect: true, judged: new Set(["npm test (ubuntu-latest)"]) });
+  const n = run({ head_sha: sha("n") });
+  const order = new Map([sha("g"), sha("b"), sha("n")].map((x, i) => [x, i + 1]));
+  const [quiet] = verdicts([b, g], order);
+  assert.deepEqual([quiet.state, quiet.green?.id, quiet.reds], ["green", g.id, []], "main isn't red with nothing red in it");
+  assert.deepEqual(verdicts([n, b, g], order)[0].reds.map((r) => r.id), [n.id, b.id]);
+});
+
+test("markPartial: a bisect run still going has judged only the jobs it finished", async () => {
+  const going = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"d".repeat(12)}`, status: "in_progress", conclusion: null, bisect: true, updated_at: at(1) });
+  await markPartial("o/r", [going], async () => ({ jobs: [{ id: 1, name: "npm test (ubuntu-latest, 1/2)", status: "in_progress", conclusion: null }, { id: 2, name: "typecheck", status: "completed", conclusion: "success" }, { id: 3, name: "journeys (ubuntu-latest, ${{ matrix.group }})", status: "completed", conclusion: "skipped" }] }));
+  assert.deepEqual([...going.judged], ["typecheck"]);
+  assert.deepEqual([...going.pending], ["npm test (ubuntu-latest)"]);
 });
 
 test("scan: an open fixes-main pull request that names the failing test or job holds the scan, so a fix in flight isn't raced", async () => {
