@@ -3026,16 +3026,20 @@ test("scan: with maxProbes, a tick at the cap dispatches no bisect run, and belo
 test("check: with maxProbes, a verify run and a cause check wait while the cap's probe runs go", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ head_sha: sha("n") });
-  const verifyTick = async (dispatched) => {
+  const verifyTick = async (dispatched, cfg = { bisectRuns: ["ci"] }) => {
     const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { dispatched });
     const lines = [];
-    await check("o/r", { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0, rerun: false, maxProbes: 1 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, maxProbes: 1, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
     return { refs: dispatchedRefs(gh), lines };
   };
   const held = await verifyTick([probeRun()]);
   assert.deepEqual(held.refs, [], held.lines.join("\n"));
   assert.ok(held.lines.some((l) => /not verifying yet: 1 of its probe runs are queued or running/.test(l)), held.lines.join("\n"));
   assert.deepEqual((await verifyTick([])).refs, [`auto-revert/verify-${"n".repeat(12)}`]);
+  // Its bisect runs switched off (not in bisectRuns), a verifyInput workflow's probes are still counted and capped.
+  const off = await verifyTick([probeRun()], { verifyInput: { ci: { input: "jobs" } } });
+  assert.deepEqual(off.refs, [], off.lines.join("\n"));
+  assert.deepEqual((await verifyTick([], { verifyInput: { ci: { input: "jobs" } } })).refs, [`auto-revert/verify-${"n".repeat(12)}`]);
   // The bisect runs found #3: its cause check waits for room too.
   const gh = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]], inflight: [probeRun(), probeRun("queued")] });
   const lines = [];
