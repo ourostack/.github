@@ -2081,6 +2081,19 @@ export async function postKnown(repo, c, reasons, { run, apply, a = api, log = c
   await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body });
 }
 
+// GitHub's revert of a culprit that conflicts with main (a later merge changed the same lines): said once on the culprit, for
+// its lane to revert or fix by hand, and not a failure of the tick (a consuming app's ticks exited red for 9 hours on one, its
+// #11321, 2026-12-04). Each tick still tries the revert, so one main no longer conflicts with opens.
+export const CONFLICT_MARKER = "Revert conflicted, said by tools/red-main/auto-revert.mjs in ourostack/.github:";
+export const CONFLICT = /\bmerge conflict\b/i;
+export async function noteConflict(repo, c, error, { run, apply, a = api, log = console.log }) {
+  log(`  ${apply ? "" : "would "}say on #${c.pr} that its revert conflicts with main`);
+  if (!apply) return;
+  const had = (await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100`)) ?? [];
+  if (had.some((m) => String(m.body ?? "").includes(CONFLICT_MARKER))) return log(`  #${c.pr} already has it`);
+  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: `${CONFLICT_MARKER} main's \`${run.name}\` is red (${run.html_url}) and its failures are #${c.pr}'s, but GitHub's revert of #${c.pr} conflicts with main (${error.slice(0, 160)}). Next: its lane reverts or fixes it by hand. auto-revert tries the revert again each tick and says nothing more here.` });
+}
+
 // A declined revert's line for the flake issue: the culprit it spared, the test, and the runs that failed and passed it.
 export const flakeLine = (pr, x, run) =>
   `#${pr}: ${x.failure.test ? `\`${x.failure.test}\` (${x.failure.file ?? x.failure.jobs.join(", ")})` : `job \`${x.failure.job}\`${x.failure.step ? `, step "${x.failure.step}"` : ""}`} failed in main's \`${run.name}\` (${x.first.html_url}) and passed when ${x.verify?.html_url ?? "its workflow"} ran at the same commit (${short(x.first.head_sha)})`;
@@ -3197,7 +3210,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               await revert(repo, culpritNow, { run: r.newest, minutes, apply, log, a });
             } catch (e) {
               log(`  could not revert #${c.pr}: ${e.message}`);
-              if (!isRateLimit(e)) process.exitCode = 1;
+              if (CONFLICT.test(e.message)) await noteConflict(repo, c, e.message, { run: r.newest, apply: apply && !asOf, a, log }).catch((err) => log(`  could not say so on #${c.pr}: ${err.message}`));
+              else if (!isRateLimit(e)) process.exitCode = 1;
             }
           } catch (err) {
             if (isRateLimit(err)) throw err;

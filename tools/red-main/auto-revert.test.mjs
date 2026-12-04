@@ -5,7 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
+import { CONFLICT_MARKER, bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -1504,6 +1504,32 @@ test("the revert body names each failure, where it began and why the PR", async 
   assert.match(body, /Automatic revert of #11 \(Breaks y\)/);
   assert.match(body, /`x works` \(test\/x\.test\.ts\): first failed in https:\/\/x\/run\/\d+ \(nnnnnnnnn\), passed in https:\/\/x\/run\/\d+ \(ggggggggg\); of the 3 pull requests between, #11 changed src\/y\.ts, 2 references from the failure/);
   assert.ok(body.endsWith(MARKER));
+});
+
+test("check: a revert GitHub refuses over a merge conflict is said once on its culprit and doesn't fail the tick", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const b = run({ head_sha: sha("b"), updated_at: at(35) });
+  const n = run({ head_sha: sha("n"), updated_at: at(2) });
+  const logs = { [b.id]: TAP("x works", "test/x.test.ts"), [n.id]: TAP("x works", "test/x.test.ts") };
+  const tick = async (comments, error = "POST /graphql: gh: Merge conflict") => {
+    const gh = fakeGitHub([n, b, g], logs, { comments });
+    const gql = gh.graphql;
+    gh.graphql = async (q, v) => (q.includes("revertPullRequest") ? Promise.reject(new Error(error)) : gql(q, v));
+    const prev = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+      return { code: process.exitCode ?? 0, said: gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues/11/comments").map((c) => c[2].body) };
+    } finally {
+      process.exitCode = prev;
+    }
+  };
+  const first = await tick([]);
+  assert.equal(first.code, 0);
+  assert.equal(first.said.length, 1);
+  assert.ok(first.said[0].startsWith(CONFLICT_MARKER) && first.said[0].includes("conflicts with main"), first.said[0]);
+  assert.deepEqual(await tick([{ body: first.said[0] }]), { code: 0, said: [] }, "said once");
+  assert.deepEqual(await tick([], "POST /graphql: gh: Something else (HTTP 500)"), { code: 1, said: [] }, "any other refusal still fails the tick");
 });
 
 test("revert: apply opens it without auto-merge and comments the owner", async () => {
