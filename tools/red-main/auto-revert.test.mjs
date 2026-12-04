@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
-  KNOWN_MARKER, FLAKE_MARKER, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { causeBranch, causePrefix, causeRepeats, causeVerdict, dispatchCause, dispatchScan, namedJobs } from "./auto-revert.mjs";
 
@@ -463,6 +463,111 @@ test("cache: a run still going keeps its jobs list until the run's updated_at mo
   const three = reads();
   await runJobs((p) => three.a.get(p), cache, "o/r", { ...going, updated_at: "2026-11-29T00:01:00Z" });
   assert.equal(three.n(), 1, "the run changed: read again");
+});
+
+// GitHub's GraphQL for runs' jobs: byRun[run node id] is its check runs, each { id, databaseId, name, status, conclusion,
+// steps, annotations } as GraphQL names them. Any REST read throws, so a test sees none was made.
+function fakeChecks(byRun) {
+  const calls = [];
+  const all = Object.values(byRun).flat();
+  const page = (list, after) => {
+    const from = Number(after ?? 0);
+    return { pageInfo: { hasNextPage: from + 100 < list.length, endCursor: String(from + 100) }, nodes: list.slice(from, from + 100).map(({ steps, annotations, ...c }) => c) };
+  };
+  return {
+    calls,
+    get: async (p) => {
+      calls.push(`REST ${p}`);
+      throw new Error(`REST ${p}`);
+    },
+    query: async (q, v) => {
+      if (q.includes("... on CheckRun")) {
+        calls.push(`detail ${v.ids.length}${v.notes ? " with notes" : ""}`);
+        return { nodes: v.ids.map((id) => all.find((c) => c.id === id)).map((c) => c && { id: c.id, steps: { nodes: c.steps ?? [] }, ...(v.notes ? { annotations: { nodes: c.annotations ?? [] } } : {}) }) };
+      }
+      if ("after" in v) {
+        calls.push("more");
+        return { node: { checkSuite: { checkRuns: page(byRun[v.id], v.after) } } };
+      }
+      calls.push(`jobs ${v.ids.length}`);
+      return { nodes: v.ids.map((id) => byRun[id] && { id, checkSuite: { checkRuns: page(byRun[id]) } }) };
+    },
+  };
+}
+const graphCheck = (n, over = {}) => ({ id: `CR_${n}`, databaseId: n, name: `npm test (ubuntu-latest, ${n % 100}/9)`, status: "COMPLETED", conclusion: "SUCCESS", startedAt: at(20), completedAt: at(10), ...over });
+
+test("jobs: a run's jobs are its check runs, read with GraphQL, runs a query at a time, steps and annotations only for the red ones", async () => {
+  const green = run({ conclusion: "success", node_id: "WFR_3" });
+  const older = run({ status: "in_progress", conclusion: null, node_id: "WFR_2", updated_at: at(1) });
+  const going = run({ status: "in_progress", conclusion: null, node_id: "WFR_1", updated_at: at(1) });
+  const a = fakeChecks({
+    WFR_1: [graphCheck(1, { conclusion: "FAILURE", steps: [{ name: "npm test", number: 4, status: "COMPLETED", conclusion: "FAILURE" }], annotations: [{ annotationLevel: "FAILURE", title: "", message: "exit code 1", path: ".github" }] }), graphCheck(2, { status: "IN_PROGRESS", conclusion: null, completedAt: null })],
+    WFR_2: [graphCheck(3, { conclusion: "SKIPPED" })],
+  });
+  const cache = {};
+  Object.defineProperty(cache, "live", { value: new Map() });
+  await markPartial("o/r", [going, older, green], a, null, cache);
+  assert.deepEqual(a.calls, ["jobs 2", "detail 1 with notes"], "one query for both running runs' jobs, one for the red job's steps and annotations, no REST");
+  assert.equal(going.partial, true);
+  assert.deepEqual([...going.pending], ["npm test (ubuntu-latest)"]);
+  assert.deepEqual(going.jobs[0], { id: 1, check_id: "CR_1", name: "npm test (ubuntu-latest, 1/9)", status: "completed", conclusion: "failure", started_at: at(20), completed_at: at(10), steps: [{ name: "npm test", number: 4, status: "completed", conclusion: "failure", started_at: null, completed_at: null }], annotations: [{ annotation_level: "failure", title: "", message: "exit code 1", path: ".github" }] }, "REST's shape: the check run's databaseId is the job's id");
+  assert.equal(going.jobs[1].steps, undefined, "a job that isn't red is read without its steps");
+  assert.equal(older.partial, false);
+  // A run of 150 jobs: a second page of its check runs, and REST's two pages kept, so allJobs reads it whole without a call.
+  const big = run({ status: "in_progress", conclusion: null, node_id: "WFR_4", updated_at: at(1) });
+  const many = fakeChecks({ WFR_4: Array.from({ length: 150 }, (_, i) => graphCheck(1000 + i)) });
+  assert.equal((await runJobs(many, cache, "o/r", big)).length, 100);
+  assert.deepEqual(many.calls, ["jobs 1", "more"]);
+  assert.equal((await markPartial("o/r", [big], many, null, cache))[0].jobs.length, 150);
+  assert.deepEqual(many.calls, ["jobs 1", "more"], "both pages kept");
+  // A token GraphQL refuses (one that can't read Checks): REST reads the jobs, as before.
+  const refused = { ...fakeGitHub([], {}, { jobsOf: { [big.id]: [{ id: 7, name: "build", status: "completed", conclusion: "success", steps: [] }] } }), query: async () => { throw new Error("Resource not accessible by integration"); } };
+  assert.deepEqual((await runJobs(refused, null, "o/r", big)).map((j) => j.id), [7]);
+  assert.equal(refused.calls.filter(([k, p]) => k === "get" && /\/jobs\?/.test(p)).length, 1);
+  // A finished run of exactly 100 jobs keeps its empty second page too, so the next tick reads nothing.
+  const hundred = run({ conclusion: "success", node_id: "WFR_7" });
+  const exact = fakeChecks({ WFR_7: Array.from({ length: 100 }, (_, i) => graphCheck(2000 + i)) });
+  assert.equal((await markPartial("o/r", [hundred], exact, null, cache), (await runJobs(exact, cache, "o/r", hundred)).length), 100);
+  const nextTick = JSON.parse(JSON.stringify(cache));
+  Object.defineProperty(nextTick, "live", { value: new Map() });
+  for (const page of [1, 2]) await runJobs(exact, nextTick, "o/r", hundred, { page });
+  assert.deepEqual(exact.calls, ["jobs 1"], "both pages kept across ticks");
+  // A run whose second page GraphQL doesn't answer is never kept cut short: REST reads it.
+  const cut = run({ conclusion: "success", node_id: "WFR_8" });
+  const stops = fakeChecks({ WFR_8: Array.from({ length: 150 }, (_, i) => graphCheck(3000 + i)) });
+  const query = stops.query;
+  stops.query = async (q, v) => ("after" in v ? (stops.calls.push("more"), { node: null }) : query(q, v));
+  await assert.rejects(runJobs(stops, cache, "o/r", cut), /REST \/repos\/o\/r\/actions\/runs\/\d+\/jobs\?filter=latest/);
+  assert.equal(cache.runJobs?.[`${cut.id}/1/1`], undefined);
+  // An earlier attempt has no GraphQL read of its own (LATEST check runs are the newest attempt's): REST, as before.
+  await assert.rejects(runJobs(a, cache, "o/r", { ...green, run_attempt: 2 }, { attempt: 1 }), /REST \/repos\/o\/r\/actions\/runs\/\d+\/attempts\/1\/jobs/);
+});
+
+test("graphqlData: GraphQL's rate limit (HTTP 200, RATE_LIMITED) waits for the reset once, then stops the tick; a read keeps its data beside other errors", async () => {
+  const limited = { data: null, errors: [{ type: "RATE_LIMITED", message: "API rate limit already exceeded for installation ID 1." }] };
+  const answers = (...xs) => { const left = [...xs]; return async () => left.shift(); };
+  const waits = [];
+  assert.deepEqual(await graphqlData(answers(limited, { data: { ok: 1 } }), { retry: async (e) => (waits.push(e.message), true) }), { ok: 1 });
+  assert.equal(waits.length, 1);
+  assert.ok(isRateLimit({ message: waits[0] }), "untilReset sees a rate limit");
+  await assert.rejects(graphqlData(answers(limited, limited), { retry: async () => true }), (e) => isRateLimit(e), "tried once more only");
+  await assert.rejects(graphqlData(answers(limited), { partial: true, retry: async () => false }), (e) => isRateLimit(e), "a reset past the deadline: the tick stops (rerun_at)");
+  const gone = { data: { nodes: [null] }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }] };
+  assert.deepEqual(await graphqlData(answers(gone), { partial: true, retry: async () => true }), { nodes: [null] });
+  await assert.rejects(graphqlData(answers(gone), { retry: async () => true }), /Could not resolve/, "a mutation's error throws");
+});
+
+test("jobs: a red job read with GraphQL is judged from its own annotations, and a passing job's steps are read when a job's failure needs them", async () => {
+  const red = run({ node_id: "WFR_5" });
+  const a = fakeChecks({ WFR_5: [graphCheck(5, { name: "build", conclusion: "FAILURE", steps: [{ name: "Build", number: 3, status: "COMPLETED", conclusion: "FAILURE" }], annotations: [{ annotationLevel: "FAILURE", title: "infra", message: "the runner lost its connection" }] })] });
+  a.lines = async function* () { yield "2026-12-04T10:00:00Z ##[error]Process completed with exit code 1."; };
+  const got = await runFailures("o/r", red, { a, files: new Set(), cache: null });
+  assert.match(got.infra ?? got.dropped?.join(" ") ?? "", /the runner lost its connection/, "its annotation says infrastructure");
+  assert.ok(!a.calls.some((c) => c.startsWith("REST")), "no REST annotations read");
+  const later = run({ conclusion: "success", node_id: "WFR_6", head_sha: sha("n") });
+  const b = fakeChecks({ WFR_6: [graphCheck(6, { name: "build", steps: [{ name: "Build", number: 3, status: "COMPLETED", conclusion: "SUCCESS" }] })] });
+  assert.equal((await laterPass("o/r", [later, red], red, { job: "build", step: "Build", key: "job build :: Build" }, { a: b })), later);
+  assert.deepEqual(b.calls, ["jobs 1", "detail 1"], "the passing job's steps, read since its step is what passed");
 });
 
 test("analyse: a PR already reverted while the failure stayed is not blamed again; the next closest is", async () => {
@@ -2026,6 +2131,8 @@ test("check: #5252: the range's one pull request, a test's types only, isn't rev
 test("a new issue is written with ISSUE_TOKEN when it is set; reads with READ_TOKEN; other writes, pull request comments too, with GH_TOKEN", () => {
   const env = { GH_TOKEN: "pat", READ_TOKEN: "read", ISSUE_TOKEN: "issue" };
   assert.equal(envFor("GET", "/repos/o/r/issues?state=open", env).GH_TOKEN, "read");
+  assert.equal(envFor("QUERY", "/graphql", env).GH_TOKEN, "read", "a GraphQL read: the caller's token, which reads Checks");
+  assert.equal(envFor("POST", "/graphql", env).GH_TOKEN, "pat", "a mutation stays the PAT's");
   assert.equal(envFor("POST", "/repos/o/r/issues", env).GH_TOKEN, "issue", "an issue for a suspect: the PAT was refused with 403");
   assert.equal(envFor("POST", "/repos/o/r/issues/42/comments", env).GH_TOKEN, "pat", "a comment is on a pull request: the caller's token, pull-requests: read, was refused with 403");
   assert.equal(envFor("POST", "/repos/o/r/pulls", env).GH_TOKEN, "pat", "a revert pull request stays the PAT's, so its checks run");

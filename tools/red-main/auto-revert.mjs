@@ -266,14 +266,124 @@ const NO_VERDICT = new Set(["cancelled", "skipped", "stale", "neutral", "action_
 // ran at least 3 minutes, are looked at (a run replaced while it waited never started).
 // A completed run's jobs list (every job completed) and a failed job's annotations never change, so --cache keeps them: a tick
 // every few minutes while main is red read the same ones each time, a fifth of the repository's hourly quota (2026-11-26).
-const NOISE = ["url", "html_url", "node_id", "run_url", "check_run_url", "labels"];
-export async function runJobs(get, cache, repo, run, { attempt = run.run_attempt ?? 1, page = 1 } = {}) {
+const NOISE = ["url", "html_url", "node_id", "run_url", "check_run_url", "labels", "annotations"];
+// A run still going whose updated_at is the one its list was read at has no job newer: the list is read again only when the run changes.
+const jobKept = (cache, run, attempt, page) => {
   const key = `${run.id}/${attempt}/${page}`;
-  const kept = cache?.runJobs?.[key] ?? cache?.live?.get(key);
-  if (kept) return kept;
-  // A run still going whose updated_at is the one its list was read at has no job newer: the list is read again only when the run changes.
   const going = cache?.running?.[key];
-  if (going && run.updated_at && going.at === run.updated_at) return going.jobs;
+  return cache?.runJobs?.[key] ?? cache?.live?.get(key) ?? (going && run.updated_at && going.at === run.updated_at ? going.jobs : undefined);
+};
+// Every job of a run's attempt, kept as REST's pages of 100 would be (an empty last page when it ends on a full one).
+const keepPages = (cache, run, attempt, jobs) => {
+  for (let page = 1; page === 1 || (page - 1) * 100 <= jobs.length; page++) keepJobs(cache, run, attempt, page, jobs.slice((page - 1) * 100, page * 100));
+};
+function keepJobs(cache, run, attempt, page, jobs) {
+  const key = `${run.id}/${attempt}/${page}`;
+  cache?.live?.set(key, jobs);
+  if (cache && run.status !== "completed" && attempt === (run.run_attempt ?? 1) && run.updated_at) (cache.running ??= {})[key] = { at: run.updated_at, jobs: jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k)))) };
+  // A run still going can list only finished jobs while later ones aren't created yet, so only a finished run's list is kept.
+  // An empty page past the first is kept too: a run of exactly 100 jobs ends on one, and allJobs reads it.
+  if (cache && (jobs.length || page > 1) && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
+    (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
+  }
+}
+
+// A run's jobs are its check suite's check runs, read with GraphQL (`a.query`, the caller's GITHUB_TOKEN), so the reads
+// leave the repository's REST quota, which every workflow there shares: a consuming app's judging run made 612 REST
+// calls, 420 of them runs' job lists (2026-12-04). A check run's databaseId is its job's id, so its log is read as before.
+// RUNS_A_QUERY runs a query, each its latest attempt's jobs (LATEST: a re-run job's newest check run), 100 a page; the steps
+// and annotations only of the jobs that ended red (classifyFailure and runFailures read them), RED_A_QUERY a query.
+// A job keeps its check run's node id (`check_id`) for a read of its steps later (jobSteps).
+const RUNS_A_QUERY = 20;
+const RED_A_QUERY = 40;
+const RED_JOB = new Set(["failure", "timed_out", "cancelled", "startup_failure"]);
+const CHECK_RUN = "id databaseId name status conclusion startedAt completedAt";
+const RUN_JOBS = `query($ids: [ID!]!) { nodes(ids: $ids) { ... on WorkflowRun { id checkSuite { checkRuns(first: 100, filterBy: {checkType: LATEST}) { pageInfo { hasNextPage endCursor } nodes { ${CHECK_RUN} } } } } } }`;
+const MORE_JOBS = `query($id: ID!, $after: String) { node(id: $id) { ... on WorkflowRun { checkSuite { checkRuns(first: 100, after: $after, filterBy: {checkType: LATEST}) { pageInfo { hasNextPage endCursor } nodes { ${CHECK_RUN} } } } } } }`;
+const JOB_DETAIL = `query($ids: [ID!]!, $notes: Boolean!) { nodes(ids: $ids) { ... on CheckRun { id steps(first: 100) { nodes { name number status conclusion startedAt completedAt } } annotations(first: 100) @include(if: $notes) { nodes { annotationLevel title message path } } } } }`;
+const lower = (s) => (s ? String(s).toLowerCase() : null);
+const stepOf = (s) => ({ name: s.name, number: s.number, status: lower(s.status), conclusion: lower(s.conclusion), started_at: s.startedAt ?? null, completed_at: s.completedAt ?? null });
+const checkJob = (c) => ({ id: c.databaseId, check_id: c.id, name: c.name, status: lower(c.status), conclusion: lower(c.conclusion), started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null });
+// Each job's steps (and, with `notes`, its annotations in REST's shape), read by its check run's node id, in place. A job
+// GraphQL doesn't answer for throws: a red job without its steps would read as a runner lost (classifyFailure).
+async function detail(a, jobs, notes) {
+  for (let i = 0; i < jobs.length; i += RED_A_QUERY) {
+    const part = jobs.slice(i, i + RED_A_QUERY);
+    const got = new Map(((await a.query(JOB_DETAIL, { ids: part.map((j) => j.check_id), notes })).nodes ?? []).filter(Boolean).map((n) => [n.id, n]));
+    for (const j of part) {
+      const n = got.get(j.check_id);
+      if (!n) throw new Error(`GraphQL has no check run ${j.check_id} (job ${j.id})`);
+      j.steps = (n.steps?.nodes ?? []).map(stepOf);
+      if (notes) j.annotations = (n.annotations?.nodes ?? []).map((x) => ({ annotation_level: lower(x.annotationLevel), title: x.title, message: x.message, path: x.path }));
+    }
+  }
+}
+// Runs' latest attempts' jobs, in REST's shape, by run id: one query per RUNS_A_QUERY runs, a page more for a run with over 100.
+export async function queryJobs(a, runs) {
+  const out = new Map();
+  for (let i = 0; i < runs.length; i += RUNS_A_QUERY) {
+    const part = runs.slice(i, i + RUNS_A_QUERY);
+    const nodes = new Map(((await a.query(RUN_JOBS, { ids: part.map((r) => r.node_id) })).nodes ?? []).filter(Boolean).map((n) => [n.id, n]));
+    for (const r of part) {
+      let page = nodes.get(r.node_id)?.checkSuite?.checkRuns;
+      if (!page) continue;
+      const jobs = page.nodes.map(checkJob);
+      for (let more = 0; page.pageInfo?.hasNextPage && more < 9; more++) {
+        page = (await a.query(MORE_JOBS, { id: r.node_id, after: page.pageInfo.endCursor })).node?.checkSuite?.checkRuns;
+        if (!page) break;
+        jobs.push(...page.nodes.map(checkJob));
+      }
+      // Only a whole list: a run whose pages GraphQL stopped answering, or past ten, is read by REST (runJobs).
+      if (page && !page.pageInfo?.hasNextPage) out.set(r.id, jobs);
+    }
+  }
+  await detail(a, [...out.values()].flat().filter((j) => RED_JOB.has(j.conclusion)), true);
+  return out;
+}
+// GraphQL's answer, or null where it refused for anything but the rate limit (a token that can't read Checks): REST reads
+// those jobs as before.
+async function orRest(read) {
+  try {
+    return await read();
+  } catch (e) {
+    if (isRateLimit(e)) throw e;
+    console.log(`  jobs read by REST: GraphQL refused (${String(e.message).slice(0, 120)})`);
+    return null;
+  }
+}
+// Reads the latest attempt's jobs of each run not yet kept (`a.query` and the run's node id), and keeps them as REST's pages
+// would be (keepJobs), so allJobs reads them without a call. A run with neither is read by REST (runJobs).
+export async function prefetchJobs(a, cache, runs) {
+  if (!a?.query || !cache) return;
+  const need = [...new Map(runs.filter((r) => r?.node_id && !jobKept(cache, r, r.run_attempt ?? 1, 1)).map((r) => [r.id, r])).values()];
+  if (!need.length) return;
+  const got = await orRest(() => queryJobs(a, need));
+  if (!got) return;
+  for (const r of need) {
+    const jobs = got.get(r.id);
+    if (jobs) keepPages(cache, r, r.run_attempt ?? 1, jobs);
+  }
+}
+// The steps of jobs that were read without them (GraphQL reads only a red job's), in place; a refused read leaves them
+// unread, and no pass is read from a job without its steps (passIn).
+export async function jobSteps(a, jobs) {
+  const bare = jobs.filter((j) => !j.steps && j.check_id);
+  if (bare.length && a?.query) await orRest(() => detail(a, bare, false));
+}
+
+// `reader`: the API (a.get, and a.query for GraphQL), or a REST get function.
+export async function runJobs(reader, cache, repo, run, { attempt = run.run_attempt ?? 1, page = 1 } = {}) {
+  const a = typeof reader === "function" ? { get: reader } : reader;
+  const get = (p) => a.get(p);
+  const kept = jobKept(cache, run, attempt, page);
+  if (kept) return kept;
+  if (attempt === (run.run_attempt ?? 1) && run.node_id && a.query) {
+    const jobs = (await orRest(() => queryJobs(a, [run])))?.get(run.id);
+    if (jobs) {
+      keepPages(cache, run, attempt, jobs);
+      return jobs.slice((page - 1) * 100, page * 100);
+    }
+  }
   const path = attempt === (run.run_attempt ?? 1) ? `filter=latest&per_page=100&page=${page}` : `per_page=100&page=${page}`;
   const base = `/repos/${repo}/actions/runs/${run.id}/${attempt === (run.run_attempt ?? 1) ? "" : `attempts/${attempt}/`}jobs?`;
   let jobs;
@@ -287,21 +397,16 @@ export async function runJobs(get, cache, repo, run, { attempt = run.run_attempt
     jobs = await half(2 * page - 1);
     if (jobs.length === 50) jobs = [...jobs, ...(await half(2 * page))];
   }
-  cache?.live?.set(key, jobs);
-  if (cache && run.status !== "completed" && attempt === (run.run_attempt ?? 1) && run.updated_at) (cache.running ??= {})[key] = { at: run.updated_at, jobs: jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k)))) };
-  // A run still going can list only finished jobs while later ones aren't created yet, so only a finished run's list is kept.
-  if (cache && jobs.length && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
-    (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
-  }
+  keepJobs(cache, run, attempt, page, jobs);
   return jobs;
 }
 // Every page of a run's jobs. One page is 100 jobs, and a consuming app's main runs have 200: one failed four test jobs,
 // all on page 2, so the first page alone read "no failed job", called the red infrastructure and re-ran it (2026-11-28).
 // Ten pages bound a runaway listing.
-export async function allJobs(get, cache, repo, run, opts = {}) {
+export async function allJobs(reader, cache, repo, run, opts = {}) {
   const jobs = [];
   for (let page = 1; page <= 10; page++) {
-    const got = await runJobs(get, cache, repo, run, { ...opts, page });
+    const got = await runJobs(reader, cache, repo, run, { ...opts, page });
     jobs.push(...got);
     if (got.length < 100) break;
   }
@@ -313,20 +418,24 @@ const NOTES_KEPT = 400;
 // A first attempt still running is a red verdict for each job it already failed: those jobs are judged now, not when its
 // slowest unrelated job ends (2026-11-28: a consuming app's ci failed its test jobs early and stayed in progress 31 more
 // minutes behind a job that waits on a Mac pass, and its verify run waited for all of it). A job still running says nothing.
-export async function markPartial(repo, runs, get, order = null, cache = null, asOf = null) {
-  for (const rs of groupBy(runs, wfKey).values()) {
-    const sorted = [...rs].sort(newestFirst(order));
+export async function markPartial(repo, runs, reader, order = null, cache = null, asOf = null) {
+  const groups = [...groupBy(runs, wfKey).values()].map((rs) => [...rs].sort(newestFirst(order)));
+  // The runs read below (each workflow's down to its newest green, at their latest attempt), in as few reads as GraphQL takes.
+  const latest = (r) => (r.run_attempt ?? 1) === 1 && (r.status !== "completed" || (r.conclusion === "cancelled" && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) >= 3 * 60000));
+  const upToGreen = (g) => g.slice(0, g.findIndex(isGreen) < 0 ? g.length : g.findIndex(isGreen));
+  await prefetchJobs(reader, cache, groups.flatMap(upToGreen).filter(latest));
+  for (const sorted of groups) {
     for (const r of sorted) {
       if (isGreen(r)) break;
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
       if ((r.run_attempt ?? 1) > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) {
-        r.jobs = await allJobs(get, cache, repo, r, { attempt: r.run_attempt - 1 });
+        r.jobs = await allJobs(reader, cache, repo, r, { attempt: r.run_attempt - 1 });
         r.partial = r.jobs.some((j) => j.conclusion === "failure");
         continue;
       }
       if (r.status !== "completed") {
-        r.jobs = (await allJobs(get, cache, repo, r)).map((j) => (asOf && j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
+        r.jobs = (await allJobs(reader, cache, repo, r)).map((j) => (asOf && j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
         const failed = r.jobs.filter((j) => j.status === "completed" && j.conclusion === "failure");
         r.partial = failed.length > 0;
         r.pending = new Set(r.jobs.filter((j) => j.status !== "completed").map((j) => jobKey(j.name)));
@@ -334,7 +443,7 @@ export async function markPartial(repo, runs, get, order = null, cache = null, a
         continue;
       }
       if (r.conclusion !== "cancelled" || ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000) continue;
-      r.jobs = await allJobs(get, cache, repo, r);
+      r.jobs = await allJobs(reader, cache, repo, r);
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
       r.recovered = !r.partial && r.jobs.some((j) => GATE_JOB.test(j.name) && j.conclusion === "success");
@@ -695,7 +804,7 @@ export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
-  const jobs = run.jobs ?? (await allJobs((p) => a.get(p), cache, repo, run));
+  const jobs = run.jobs ?? (await allJobs(a, cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
   const yml = red.length && read && run.path ? await read(run.path.split("@")[0]) : null;
   const soft = yml ? softJobs(yml) : new Set();
@@ -774,7 +883,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
 
   // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
   async function jobOnly({ j, parsed, jobName, step, block, own }) {
-    const notes = await readNotes(a, repo, j.id, cache);
+    const notes = await readNotes(a, repo, j, cache);
     const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
     if (verdict.infra) {
       infra.push(verdict.reason);
@@ -808,11 +917,13 @@ function dedupe(fs) {
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
 // A kept read from before `paths` is read again.
-async function readNotes(a, repo, id, cache = null) {
+async function readNotes(a, repo, j, cache = null) {
+  const id = j.id;
   const kept = cache?.notes?.[id];
   if (kept && Array.isArray(kept.paths)) return kept;
   try {
-    const notes = await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`);
+    // A job read with GraphQL carries its annotations (queryJobs).
+    const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
     const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
@@ -1064,6 +1175,7 @@ export function revertOf(subject) {
 export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf = null, cfg = {}, ruledOut = null }) {
   const files = await src.files(v.reds[0].head_sha);
   const chain = [];
+  await prefetchJobs(a, cache, [...v.reds.slice(0, maxWalk), ...(v.green ? [v.green] : [])].filter((r) => !r.jobs));
   for (const run of v.reds.slice(0, maxWalk)) {
     const r = await runFailures(repo, run, { a, files, cache, read: (p) => src.read(run.head_sha, p) });
     chain.push({ run, ...r });
@@ -1267,8 +1379,9 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const ran = new Set();
   // Verify runs of the whole workflow: ones that ran a job a run given some jobs never runs.
   let full = 0;
+  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed"));
   for (const vr of mine.filter((r) => r.status === "completed")) {
-    const jobs = await allJobs((p) => a.get(p), cache, repo, vr);
+    const jobs = await allJobs(a, cache, repo, vr);
     const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
     for (const j of did) ran.add(sameJob(vi, j));
     if (did.some((j) => vi.unrun?.test(j))) full++;
@@ -1392,6 +1505,7 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && String(x.head_branch ?? "").startsWith(causePrefix(sha, pr)));
   const out = [];
   out.listed = mine.length;
+  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
   for (const r of mine) {
     if (r.status !== "completed") out.push({ run: r, running: true });
     else if (r.conclusion === "success") out.push({ run: r, keys: new Set() });
@@ -1576,6 +1690,7 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
     .filter((r) => !order?.size || !contains || pos(r.head_sha) >= pos(contains))
     .sort(newestFirst(order))
     .slice(0, max);
+  await prefetchJobs(a, cache, newer);
   for (const r of newer) if (await ranAndPassed(repo, r, f, { a, asOf, cache })) return r;
   return null;
 }
@@ -1587,12 +1702,13 @@ export const ranAndPassed = async (repo, r, f, opts) => (await passIn(repo, r, f
 // "passed", "skipped" (every job of its name skipped: one that runs only on push, in a dispatched run) or "missing".
 async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => n }) {
   // Always the latest attempt's jobs: markPartial may have left a run's previous attempt in r.jobs.
-  let jobs = await allJobs((p) => a.get(p), cache, repo, r);
+  let jobs = await allJobs(a, cache, repo, r);
   if (asOf) jobs = jobs.map((j) => (j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
   const js = jobs.filter((j) => same(jobKey(j.name)) === same(f.job));
   if (js.length && js.every((j) => j.status === "completed" && j.conclusion === "skipped")) return "skipped";
   if (!js.length || !js.every((j) => j.status === "completed" && ["success", "skipped"].includes(j.conclusion)) || !js.some((j) => j.conclusion === "success")) return "missing";
   const passed = js.filter((x) => x.conclusion === "success");
+  if (!f.test && f.step) await jobSteps(a, passed);
   if (!f.test) return !f.step || passed.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success")) ? "passed" : "missing";
   for (const j of passed) {
     const k = `${j.id}/${f.key}`;
@@ -1803,6 +1919,7 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
     .sort((x, y) => ms(y.created_at) - ms(x.created_at))
     .slice(0, max);
   const out = [];
+  await prefetchJobs(a, cache, reds);
   for (const r of reds) {
     const got = await runFailures(repo, r, { a, files, cache, read: src ? (p) => src.read(r.head_sha, p) : null });
     if (got.failures) out.push({ run: r, keys: new Set(got.failures.map((f) => f.key)), failures: got.failures });
@@ -1938,8 +2055,9 @@ const run = promisify(execFile);
 // that stays, the owner on a revert), which the caller's token, with pull-requests: read, was refused with HTTP 403
 // ("Resource not accessible by integration", #6869's evidence, 2026-11-26), and GH_TOKEN's pull-requests: write allows.
 export const ISSUE_WRITE = /^\/repos\/[^/]+\/[^/]+\/issues(\/\d+)?$/;
+// QUERY is a GraphQL read (api.query), sent as a POST with the reading token.
 export const envFor = (method, path, env = process.env) =>
-  method === "GET" && env.READ_TOKEN ? { ...env, GH_TOKEN: env.READ_TOKEN }
+  (method === "GET" || method === "QUERY") && env.READ_TOKEN ? { ...env, GH_TOKEN: env.READ_TOKEN }
   : method !== "GET" && env.ISSUE_TOKEN && ISSUE_WRITE.test(path) ? { ...env, GH_TOKEN: env.ISSUE_TOKEN }
   : env;
 // gh's own error, without the request trace GH_DEBUG adds before it ("* Request at", "> GET", "< HTTP/2.0 502"): kept from the
@@ -1995,7 +2113,7 @@ const quota = (method, path) => ({
   },
 });
 async function http1(method, path, body) {
-  const args = ["api", "-X", method, path.replace(/^\/graphql$/, "graphql"), ...(body ? ["--input", "-"] : [])];
+  const args = ["api", "-X", method === "QUERY" ? "POST" : method, path.replace(/^\/graphql$/, "graphql"), ...(body ? ["--input", "-"] : [])];
   const child = run("gh", args, { maxBuffer: 64 * 1024 * 1024, env: envFor(method, path) });
   if (body) child.child.stdin.end(JSON.stringify(body));
   else child.child.stdin.end();
@@ -2036,16 +2154,30 @@ export const api = {
   patch: (path, body) => http("PATCH", path, body ?? {}),
   del: (path) => http("DELETE", path),
   lines,
-  async graphql(query, variables) {
-    const r = await http("POST", "/graphql", { query, variables });
-    if (r.errors) throw new Error(r.errors.map((e) => e.message).join("; "));
-    return r.data;
-  },
+  graphql: (query, variables) => graphqlData(() => http("POST", "/graphql", { query, variables }), { retry: (e) => untilReset(e, quota("POST", "/graphql")) }),
+  // A read: its data even beside errors (a node gone since its run was listed is null), but never past a rate limit.
+  query: (query, variables) => graphqlData(() => http("QUERY", "/graphql", { query, variables }), { partial: true, retry: (e) => untilReset(e, quota("QUERY", "/graphql")) }),
 };
+
+// A GraphQL answer's data. GraphQL's rate limit comes as HTTP 200 with a RATE_LIMITED error, past http()'s wait for the reset:
+// it waits here (`retry`, untilReset) and is tried once more, or throws a rate-limit error, so the tick stops and asks to run
+// after the reset (rerun_at). Any other error throws, or with `partial` (a read) only when there is no data.
+export async function graphqlData(send, { partial = false, retry }) {
+  for (let tried = 0; ; tried++) {
+    const r = await send();
+    if (!r.errors) return r.data;
+    const limited = r.errors.some((e) => e.type === "RATE_LIMITED");
+    const message = r.errors.map((e) => e.message).join("; ");
+    const err = new Error(limited && !RATE_LIMIT.test(message) ? `API rate limit exceeded: ${message}` : message);
+    if (limited && !tried && (await retry(err))) continue;
+    if (limited || !partial || !r.data) throw err;
+    return r.data;
+  }
+}
 
 // Counts every API call a run makes, by method.
 export function counted(a = api) {
-  const calls = { GET: 0, POST: 0, graphql: 0 };
+  const calls = { GET: 0, POST: 0, graphql: 0, query: 0 };
   return {
     calls,
     get: (p) => (calls.GET++, a.get(p)),
@@ -2055,6 +2187,7 @@ export function counted(a = api) {
     patch: (p, b) => (calls.POST++, a.patch(p, b)),
     del: (p) => (calls.POST++, a.del(p)),
     graphql: (q, v) => (calls.graphql++, a.graphql(q, v)),
+    query: (q, v) => (calls.query++, a.query(q, v)),
   };
 }
 
@@ -2549,7 +2682,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
   const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], asOf });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
-  let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), (p) => a.get(p), null, cache, asOf));
+  let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
   let red = vs.filter((v) => v.state === "red");
   // Re-run only: a caller whose token has actions write and nothing else (the revert stays with the central cron's PAT).
   if (rerunOnly) {
@@ -2570,7 +2703,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     order = (await (await getSrc()).order?.()) ?? null;
     if (order?.size) {
       for (const r of runs) delete r.partial;
-      vs = verdicts(await markPartial(repo, runs, (p) => a.get(p), order, cache, asOf), order);
+      vs = verdicts(await markPartial(repo, runs, a, order, cache, asOf), order);
       red = vs.filter((v) => v.state === "red");
     }
   }
@@ -2974,8 +3107,8 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
   }
-  const { GET, POST, graphql } = a.calls;
-  console.log(`auto-revert: ${GET + POST + graphql} API calls (${GET} read, ${POST + graphql} write)`);
+  const { GET, POST, graphql, query } = a.calls;
+  console.log(`auto-revert: ${GET + query + POST + graphql} API calls (${GET + query} read, ${POST + graphql} write)${query ? `; ${GET} REST reads, ${query} GraphQL` : ""}`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();
