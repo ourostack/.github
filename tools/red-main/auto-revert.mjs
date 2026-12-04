@@ -156,6 +156,13 @@ export function fixForFailure(openPrs, failures) {
   return (openPrs ?? []).find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && names.some((n) => `${o.title}\n${o.body ?? ""}`.includes(n)));
 }
 
+// An open fixes-main pull request that links one of `ids`, the runs a failure failed in: a consuming app's fixes link a run
+// of main's red streak, and a bisect for a red already being fixed by hand is waste (2026-12-04).
+export function fixForRuns(openPrs, ids) {
+  const want = new Set(ids.map(String));
+  return (openPrs ?? []).find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && [...`${o.title}\n${o.body ?? ""}`.matchAll(/\/actions\/runs\/(\d+)/g)].some((m) => want.has(m[1])));
+}
+
 // A commit on main after the red run that names #N (a fix forward or a revert of it): the culprit is already handled.
 export function fixLanded(later, n) {
   const re = new RegExp(`(^|[^0-9])#${n}([^0-9]|$)`);
@@ -220,10 +227,16 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (done || (body.workflow_runs ?? []).length < perPage) break;
     }
   }
+  // Each bisect workflow's probe runs (this tool's verify, cause-check and bisect dispatches) queued or running, read from the
+  // same list: the repo's maxProbes caps them.
+  const probing = new Map();
   for (const w of (workflows ?? []).filter((x) => bisectRuns.includes(stemOf(x)))) {
     const body = await get(`/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs?event=workflow_dispatch&per_page=${perPage}&page=1${created}`);
-    all.push(...(body.workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith(BISECT)).map((r) => replay(r, asOf)).filter(Boolean).map((r) => ({ ...r, bisect: true })));
+    const listed = (body.workflow_runs ?? []).map((r) => replay(r, asOf)).filter(Boolean);
+    for (const r of listed.filter((x) => x.status !== "completed" && /^auto-revert\/(verify|bisect)-/.test(String(x.head_branch ?? "")))) probing.set(wfKey(r), (probing.get(wfKey(r)) ?? 0) + 1);
+    all.push(...listed.filter((r) => String(r.head_branch ?? "").startsWith(BISECT)).map((r) => ({ ...r, bisect: true })));
   }
+  all.probing = probing;
   return all;
 }
 // The paths of the workflow files on the default branch at HEAD, or null when they can't be read (a refusal for the quota
@@ -1256,11 +1269,14 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     let base = null;
     let runs = 1;
     let open = true;
+    // The runs it failed in, which an open fix may link (fixForRuns).
+    const failedIn = [from.run.id];
     for (const c of older) {
       if (unjudged(c.run, f)) continue;
       if (c.failures.some((g) => g.key === f.key)) {
         first = c;
         runs++;
+        failedIn.push(c.run.id);
       } else {
         base = c.run;
         open = false;
@@ -1285,6 +1301,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
         else hi = mid;
       }
       if (lo >= 0) first = { run: among[lo], failures: seen.get(among[lo].id) };
+      if (lo >= 0) failedIn.push(among[lo].id);
       runs += lo + 1;
       base = hi < among.length ? among[hi] : green.run;
     }
@@ -1297,7 +1314,8 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const confirmed = !unrun && (runs >= 2 || again);
     const verified = !unrun && (check.covers ? check.covers(f) : check.state === "done");
     const flake = !confirmed && verified;
-    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, ...(unrun ? { outside: true } : {}) };
+    if (again && check.run) failedIn.push(check.run.id);
+    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, failedIn, ...(unrun ? { outside: true } : {}) };
     if (!base) {
       results.push({ ...r, blame: null, why: "where it began is beyond the runs read" });
       continue;
@@ -2814,6 +2832,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const earlier = new Map();
   const earlierOf = new Map();
   const bisects = (run) => (cfg.bisectRuns ?? []).includes(stem(run));
+  // At most cfg.maxProbes of a bisect workflow's probe runs queued or running (readHistory counts them): a tick at the cap
+  // dispatches none. A consuming app's six bisect runs at once held 144 queued hosted jobs, its biggest discretionary load
+  // while its runners were short (2026-12-04). A cause check starts below the cap and its runs count from then.
+  const probing = runs.probing ?? new Map();
+  const probeRoom = (red) => (cfg.maxProbes == null || !bisects(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
+  const took = (red, k) => probing.set(wfKey(red), (probing.get(wfKey(red)) ?? 0) + k);
+  const atCap = (red) => `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
   let flakes = null;
   // This tool's closed reverts (closedReverts), read once a tick main is red.
   let closed;
@@ -2886,17 +2911,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   }
 
   // Scan (dispatchScan) each range a reproduced failure nothing in it reaches began in, but for commits its workflow already
-  // ran at there, and not while an open fixes-main pull request names the failure.
+  // ran at there, and not while an open fixes-main pull request names the failure or links a run it failed in. The oldest
+  // failure's range goes first, and below maxProbes only as many commits as there is room for, spread over the range.
   async function scan(r) {
     if (asOf || !bisects(r.newest)) return;
     const done = new Set();
     // Each run names every failed job of the red run (named), so a commit dispatched for one failure serves the others.
     const sent = new Set();
-    for (const x of r.results) {
+    for (const x of [...r.results].sort((p, q) => ms(p.first?.created_at ?? 0) - ms(q.first?.created_at ?? 0))) {
       // A range is scanned once per job: another failure's probe or open fix over the same range says nothing of this one.
       const key = `${x.base?.head_sha}|${x.first?.head_sha}|${(x.failure.jobs ?? [x.failure.job]).join(",")}`;
       if (x.blame || !x.confirmed || !x.base || (x.prs ?? 0) < 2 || done.has(key)) continue;
-      const fix = fixForFailure(openPrs, [x.failure]);
+      const fix = fixForFailure(openPrs, [x.failure]) ?? fixForRuns(openPrs, x.failedIn ?? []);
       if (fix) {
         log(`  not scanning: a fix is open (#${fix.number})`);
         continue;
@@ -2907,9 +2933,17 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const mine = runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest));
       const ran = new Set(mine.filter((y) => y.status !== "completed" || !unjudged({ judged: y.judged, judgedFiles: y.judgedFiles }, x.failure) || mine.filter((z) => z.head_sha === y.head_sha).length >= 2).map((y) => y.head_sha));
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
-      const at = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
+      const due = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
+      if (!due.length) continue;
+      const free = probeRoom(r.newest);
+      if (!free) {
+        log(`  not scanning yet: ${atCap(r.newest)}`);
+        continue;
+      }
+      const at = due.length > free ? scanAt([...due].reverse(), free) : due;
       at.forEach((c) => sent.add(c.sha));
-      if (at.length) await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)), files: namedFiles(cfg, r.results.map((y) => y.failure), r.newest.status === "completed") });
+      took(r.newest, at.length);
+      await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)), files: namedFiles(cfg, r.results.map((y) => y.failure), r.newest.status === "completed") });
     }
   }
 
@@ -2967,7 +3001,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
+      if (!probeRoom(redRun)) return { action: "wait", reason: `${why}; a cause check runs it ${at} once fewer probe runs are going: ${atCap(redRun)}` };
       try {
+        took(redRun, empty.length * (repeat ? 1 : n));
         await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
         empty.flatMap(branches).forEach((b) => keep.add(b));
       } catch (e) {
@@ -2986,7 +3022,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const listed = sides.map((side) => side.listed);
       if (listed.every((k, i) => k < 2 * expected[i])) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
+        if (!probeRoom(redRun)) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again once fewer probe runs are going: ${atCap(redRun)}` };
         try {
+          took(redRun, shas.length * (repeat ? 1 : n));
           await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
           shas.flatMap(branches).forEach((b) => keep.add(b));
         } catch (e) {
@@ -3008,6 +3046,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
   }
   async function judge() {
+    // Bisect runs go after every verify run and cause check (each nearer a verdict), the oldest red's first (scan).
+    const scans = [];
     for (const v of red) {
       try {
         const s = await getSrc();
@@ -3041,11 +3081,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         // Every failure's file, not only the unverified ones', so a confirmed failure in a named job runs too (one left out
         // would read as passing its verify run).
         const files = namedFiles(cfg, r.results.map((x) => x.failure), r.newest.status === "completed");
-        if ((pending && r.check.state === "none") || again) await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, sha: verifyShaOf(cfg, r.newest) });
+        if ((pending && r.check.state === "none") || again) {
+          if (!probeRoom(r.newest)) log(`  not verifying yet: ${atCap(r.newest)}`);
+          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, sha: verifyShaOf(cfg, r.newest) })) === true) took(r.newest, 1);
+        }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
         if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
         if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
-        await scan(r);
+        scans.push(r);
         const cs = culprits(r.results);
         if (!cs.length) {
           log(`  no culprit to revert; red-main wakes the owner`);
@@ -3150,6 +3193,17 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         // One workflow's error is its own: said with its stack, and the rest are still judged (2026-12-03: one undefined read
         // in a cause check stopped every check of a consuming app for six hours).
         log(`::error::${repo}: ${v.workflow} could not be judged: ${err.stack ?? err.message}`);
+        judgeFailed = true;
+        process.exitCode = 1;
+      }
+    }
+    const oldest = (r) => Math.min(...r.results.map((x) => ms(x.first?.created_at ?? 0)));
+    for (const r of scans.sort((p, q) => oldest(p) - oldest(q))) {
+      try {
+        await scan(r);
+      } catch (err) {
+        if (isRateLimit(err)) throw err;
+        log(`::error::${repo}: ${r.newest.name ?? "a workflow"} could not be scanned: ${err.stack ?? err.message}`);
         judgeFailed = true;
         process.exitCode = 1;
       }
