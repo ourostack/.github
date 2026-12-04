@@ -2837,8 +2837,9 @@ const scanSrc = () => src({
   order: async () => new Map([sha("g"), ...SCAN_MAIN.map((c) => c.sha)].map((s, i) => [s, i])),
 });
 const SCAN_CFG = { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0, rerun: false, revertOnlyNamed: true };
-// bisect: [commit, failed] for each ci run already dispatched on auto-revert/bisect-<sha> inside the range.
-function scanCase({ bisect = [], open = [] } = {}) {
+// bisect: [commit, failed] for each ci run already dispatched on auto-revert/bisect-<sha> inside the range; inflight: other
+// probe runs listed with them (maxProbes counts those queued or running).
+function scanCase({ bisect = [], open = [], inflight = [] } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const red = run({ head_sha: sha("n"), updated_at: at(20) });
   const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
@@ -2852,7 +2853,7 @@ function scanCase({ bisect = [], open = [] } = {}) {
     else jobsOf[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", steps: [] }];
     return r;
   });
-  return fakeGitHub([red, g], logs, { dispatched: [verify, ...runs], open, jobsOf });
+  return Object.assign(fakeGitHub([red, g], logs, { dispatched: [verify, ...runs, ...inflight], open, jobsOf }), { red });
 }
 const scanTick = async (gh) => {
   const lines = [];
@@ -2995,6 +2996,75 @@ test("scan: an open fixes-main pull request that names the failing test or job h
     await scanTick(gh);
     assert.ok(writes(gh).some((c) => /bisect-/.test(JSON.stringify(c))), JSON.stringify(other));
   }
+});
+
+// A consuming app's six bisect runs at once held 144 queued hosted jobs while its runners were short (2026-12-04).
+const probeRun = (status = "in_progress") => run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"z".repeat(12)}-cause-9-1-ci`, head_sha: sha("z"), status, conclusion: status === "completed" ? "success" : null });
+const dispatchedRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
+
+test("scan: with maxProbes, a tick at the cap dispatches no bisect run, and below it only as many as there is room for, spread over the range", async () => {
+  const sentFor = async (inflight) => {
+    const gh = scanCase({ inflight });
+    const lines = [];
+    await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
+    return { refs: dispatchedRefs(gh), lines };
+  };
+  const full = await sentFor([probeRun("queued"), probeRun()]);
+  assert.deepEqual(full.refs, [], full.lines.join("\n"));
+  assert.ok(full.lines.some((l) => /not scanning yet: 2 of its probe runs are queued or running, the cap \(maxProbes 2\)/.test(l)), full.lines.join("\n"));
+  assert.deepEqual((await sentFor([probeRun("queued"), probeRun("completed")])).refs, [`auto-revert/bisect-${"k".repeat(12)}`], "one free: the range's middle");
+  assert.deepEqual((await sentFor([])).refs, ["d", "e"].map((c) => `auto-revert/bisect-${c.repeat(12)}`), "two free: its thirds");
+});
+
+test("check: with maxProbes, a verify run and a cause check wait while the cap's probe runs go", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const verifyTick = async (dispatched) => {
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { dispatched });
+    const lines = [];
+    await check("o/r", { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0, rerun: false, maxProbes: 1 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return { refs: dispatchedRefs(gh), lines };
+  };
+  const held = await verifyTick([probeRun()]);
+  assert.deepEqual(held.refs, [], held.lines.join("\n"));
+  assert.ok(held.lines.some((l) => /not verifying yet: 1 of its probe runs are queued or running/.test(l)), held.lines.join("\n"));
+  assert.deepEqual((await verifyTick([])).refs, [`auto-revert/verify-${"n".repeat(12)}`]);
+  // The bisect runs found #3: its cause check waits for room too.
+  const gh = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]], inflight: [probeRun(), probeRun("queued")] });
+  const lines = [];
+  await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
+  assert.ok(lines.some((l) => /culprit #3 .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\) once fewer probe runs are going/.test(l)), lines.join("\n"));
+  assert.ok(!writes(gh).some((c) => /-cause-/.test(JSON.stringify(c))), "no cause run");
+});
+
+test("scan: below maxProbes the oldest failure's range is bisected first", async () => {
+  // e (#4) failed calls; n (#6) failed chats and calls, and so did its verify run. Calls began in #1..#4, chats in #5..#6.
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(90) });
+  const e = run({ head_sha: sha("e"), created_at: at(50), updated_at: at(40) });
+  const red = run({ head_sha: sha("n"), created_at: at(30), updated_at: at(20) });
+  const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
+  const chats = TAP("chats open in the real window", "test/chats.test.ts");
+  const calls = TAP("calls ring", "test/calls.test.ts");
+  const gh = fakeGitHub([red, e, g], { [red.id]: [...chats, ...calls], [e.id]: calls, [verify.id]: [...chats, ...calls] }, { dispatched: [verify] });
+  const files = new Set(["test/chats.test.ts", "test/calls.test.ts", "scripts/chats.ts", ...SCAN_MAIN.flatMap((c) => c.files)]);
+  const lines = [];
+  await check("o/r", { ...SCAN_CFG, maxProbes: 1 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => ({ ...scanSrc(), files: async () => files }) });
+  assert.deepEqual(dispatchedRefs(gh), [`auto-revert/bisect-${"d".repeat(12)}`], `calls, red since e, goes before chats, red since n\n${lines.join("\n")}`);
+});
+
+test("scan: an open fixes-main pull request linking a run the failure failed in holds its scan; one linking another run, or unlabelled, doesn't", async () => {
+  const tick = async (pr) => {
+    const open = [];
+    const gh = scanCase({ open });
+    open.push(pr(gh.red));
+    const lines = await scanTick(gh);
+    return { lines, scanned: writes(gh).some((c) => /bisect-/.test(JSON.stringify(c))) };
+  };
+  const fix = (labels, other = 0) => (red) => ({ number: 73, title: "Fixes main", body: `Main run: https://github.com/o/r/actions/runs/${red.id + other}/job/5`, head: { ref: "fixes-main/x" }, labels });
+  const held = await tick(fix([{ name: "fixes-main" }]));
+  assert.ok(held.lines.some((l) => /not scanning: a fix is open \(#73\)/.test(l)) && !held.scanned, held.lines.join("\n"));
+  assert.ok((await tick(fix([{ name: "fixes-main" }], 1000))).scanned, "another run");
+  assert.ok((await tick(fix([]))).scanned, "not labelled fixes-main");
 });
 
 // Tandem's cause check for #11033 ran all of ci 10 times (2026-12-03): its runs at a culprit and its parent, and a bisect's,
