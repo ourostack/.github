@@ -3106,7 +3106,10 @@ test("check: while a yieldTo workflow's job waits for a runner, the tick dispatc
   assert.deepEqual(waiting.refs, [], waiting.lines.join("\n"));
   assert.ok(waiting.lines.some((l) => /dispatching nothing this tick: release-main's job "build-and-sign \(macos-latest\)" \(run \d+\) waits for a runner/.test(l)), waiting.lines.join("\n"));
   assert.ok(waiting.lines.some((l) => /not verifying yet: release-main's job .* waits for a runner, and a release outranks a probe \(yieldTo\)/.test(l)), waiting.lines.join("\n"));
-  assert.deepEqual((await tick([], { status: "queued" })).refs, [], "a run queued whole waits too");
+  // A run that hasn't started waits whole, with no jobs listed yet (release-main run 47422734967 was pending so), as does a
+  // job waiting inside one in progress.
+  for (const status of ["queued", "pending", "requested", "waiting"]) assert.deepEqual((await tick([], { status })).refs, [], `a run ${status} with no jobs`);
+  assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "waiting", conclusion: null }])).refs, [], "a job waiting");
   assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }])).refs, [`auto-revert/verify-${"n".repeat(12)}`], "its jobs running: the verify run goes");
 });
 
