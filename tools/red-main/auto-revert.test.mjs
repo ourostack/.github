@@ -3075,7 +3075,7 @@ test("check: with maxProbes, a verify run and a cause check wait while the cap's
   const gh = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]], inflight: [probeRun(), probeRun("queued")] });
   const lines = [];
   await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
-  assert.ok(lines.some((l) => /culprit #3 .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\) once fewer probe runs are going/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /culprit #3 .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\) when there is room/.test(l)), lines.join("\n"));
   assert.ok(!writes(gh).some((c) => /-cause-/.test(JSON.stringify(c))), "no cause run");
   // Its ten runs (5 at each side) never fit a cap of 2: with one going it waits, and with none going it starts alone.
   const causeRuns = async (inflight, maxProbes = 2) => {
@@ -3086,6 +3086,28 @@ test("check: with maxProbes, a verify run and a cause check wait while the cap's
   assert.equal(await causeRuns([probeRun()]), 0, "1 going and 10 more: over the cap");
   assert.equal(await causeRuns([]), 10, "alone");
   assert.equal(await causeRuns([], 0), 0, "maxProbes 0 dispatches none");
+});
+
+// The lead's ruling (2026-12-04): a consuming app's proof run and two cause checks held 69 running jobs while its release's
+// plan and build-and-sign sat queued. While a release job waits for a runner, nothing is dispatched.
+test("check: while a yieldTo workflow's job waits for a runner, the tick dispatches nothing; once its jobs run, it dispatches again", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const release = run({ name: "release main", workflow_id: 9, path: ".github/workflows/release-main.yml", status: "in_progress", conclusion: null });
+  const tick = async (jobs, over = {}) => {
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [release.id]: jobs } });
+    const get = gh.get;
+    gh.get = async (p) => (p.includes("/workflows/release-main.yml/runs") ? { workflow_runs: [{ ...release, ...over }] } : get(p));
+    const lines = [];
+    await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, yieldTo: ["release-main"] }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return { refs: dispatchedRefs(gh), lines };
+  };
+  const waiting = await tick([{ id: 1, name: "plan", status: "completed", conclusion: "success" }, { id: 2, name: "build-and-sign (macos-latest)", status: "queued", conclusion: null }]);
+  assert.deepEqual(waiting.refs, [], waiting.lines.join("\n"));
+  assert.ok(waiting.lines.some((l) => /dispatching nothing this tick: release-main's job "build-and-sign \(macos-latest\)" \(run \d+\) waits for a runner/.test(l)), waiting.lines.join("\n"));
+  assert.ok(waiting.lines.some((l) => /not verifying yet: release-main's job .* waits for a runner, and a release outranks a probe \(yieldTo\)/.test(l)), waiting.lines.join("\n"));
+  assert.deepEqual((await tick([], { status: "queued" })).refs, [], "a run queued whole waits too");
+  assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }])).refs, [`auto-revert/verify-${"n".repeat(12)}`], "its jobs running: the verify run goes");
 });
 
 test("scan: below maxProbes the oldest failure's range is bisected first", async () => {
