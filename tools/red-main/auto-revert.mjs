@@ -2808,8 +2808,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`  not scanning: a fix is open (#${fix.number})`);
         continue;
       }
-      // A commit's bisect run counts for this failure only when it ran its job.
-      const ran = new Set(runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest) && !unjudged({ judged: y.judged }, x.failure)).map((y) => y.head_sha));
+      // A commit's bisect run counts for this failure while it runs, and once it ran its job; a commit with two that didn't
+      // gets no third (its workflow's plan there runs other jobs, and another would too).
+      const mine = runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest));
+      const ran = new Set(mine.filter((y) => y.status !== "completed" || !unjudged({ judged: y.judged }, x.failure) || mine.filter((z) => z.head_sha === y.head_sha).length >= 2).map((y) => y.head_sha));
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
       const at = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
       at.forEach((c) => sent.add(c.sha));

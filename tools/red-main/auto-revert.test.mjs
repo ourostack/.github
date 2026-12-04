@@ -2830,6 +2830,11 @@ test("scan: a bisect run named the red run's failed jobs judges only the jobs it
   const scans = lines.filter((l) => /would dispatch ci\.yml once at each of/.test(l));
   assert.deepEqual(scans.map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "2"], lines.join("\n"));
   assert.ok(scans.every((l) => /its failed jobs only \(npm test \(ubuntu-latest\); journeys \(ubuntu-latest\)\)/.test(l)), lines.join("\n"));
+  // A second run at d that skipped journeys too: d isn't sent a third.
+  const d2 = { ...d, id: d.id + 1000, run_number: d.id + 1000 };
+  const twice = [];
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d, d2], jobsOf: { ...jobsOf, [d2.id]: jobsOf[d.id] } }), now: NOW, apply: false, log: (l) => twice.push(l), source: async () => scanSrc() });
+  assert.deepEqual(twice.filter((l) => /would dispatch ci\.yml once at each of/.test(l)).map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "1"], twice.join("\n"));
 });
 
 test("scan: an open fixes-main pull request that names the failing test or job holds the scan, so a fix in flight isn't raced", async () => {
