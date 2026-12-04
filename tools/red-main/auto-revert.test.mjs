@@ -249,7 +249,9 @@ test("check: a bisect run narrows a red range by commit order, and a green one n
   const logs = { [n.id]: TAP("w works", "test/w.test.ts"), [u.id]: TAP("w works", "test/w.test.ts") };
   const order = new Map([sha("g"), sha("b"), sha("u"), sha("n")].map((x, i) => [x, i + 1]));
   const lines = [];
-  await check("o/r", { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0 }, { a: fakeGitHub([n, g], logs, { dispatched: [b, u] }), now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src({ order: async () => order }) });
+  // b passed the job that fails at u and n: a bisect run judges only the jobs it ran.
+  const jobsOf = { [b.id]: [{ id: b.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", steps: [] }] };
+  await check("o/r", { workflows: ["ci"], bisectRuns: ["ci"], minRedMinutes: 0 }, { a: fakeGitHub([n, g], logs, { dispatched: [b, u], jobsOf }), now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src({ order: async () => order }) });
   assert.ok(lines.some((l) => /failing since u+ \(run \d+\), passing at b+, 2 runs -> #12/.test(l)), lines.join("\n"));
   // Named by the bisect, yet nothing #12 changed reaches the test: its parent and it are run against each other first.
   assert.ok(lines.some((l) => /culprit #12 .*revert pending: #12 is blamed for `w works` \(.+?\) only as the range's one pull request: nothing it changed reaches it; a cause check runs it at #12's parent \(b{9}\) and at #12 \(u{9}\)/.test(l)), lines.join("\n"));
@@ -2773,12 +2775,15 @@ function scanCase({ bisect = [], open = [] } = {}) {
   const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
   const fail = TAP("chats open in the real window", "test/chats.test.ts");
   const logs = { [red.id]: fail, [verify.id]: fail };
+  const jobsOf = {};
   const runs = bisect.map(([c, failed]) => {
     const r = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${c.repeat(12)}`, head_sha: sha(c), conclusion: failed ? "failure" : "success", created_at: at(15), updated_at: at(5) });
     if (failed) logs[r.id] = fail;
+    // A passed bisect run ran the job that fails (a bisect run judges only the jobs it ran).
+    else jobsOf[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", steps: [] }];
     return r;
   });
-  return fakeGitHub([red, g], logs, { dispatched: [verify, ...runs], open });
+  return fakeGitHub([red, g], logs, { dispatched: [verify, ...runs], open, jobsOf });
 }
 const scanTick = async (gh) => {
   const lines = [];
@@ -2798,6 +2803,33 @@ test("scan: a reproduced failure nothing in its range of several reaches runs it
   const said = await scanTick(again);
   assert.ok(said.some((l) => /culprit #3 .*revert pending: .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\)/.test(l)), said.join("\n"));
   assert.ok(!writes(again).some((c) => /bisect-/.test(JSON.stringify(c))), "nothing dispatched again");
+});
+
+// #557's review: a bisect run given some jobs must not bound the range of a failure in a job it skipped, nor end main's red.
+test("scan: a bisect run named the red run's failed jobs judges only the jobs it ran", async () => {
+  // n (red) fails the chats test in npm test and journey j2 in its own job. A bisect run at d ran npm test only and passed it.
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n"), updated_at: at(20) });
+  const d = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"d".repeat(12)}`, head_sha: sha("d"), conclusion: "success", created_at: at(15), updated_at: at(5) });
+  // Both failures reproduced at n (its verify run), so each is scanned.
+  const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
+  const fail = TAP("chats open in the real window", "test/chats.test.ts");
+  const journey = TAP("j2 sends", "test/j2.test.ts");
+  const jobsOf = {
+    [red.id]: [{ id: 1, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }, { id: 2, name: "journeys (ubuntu-latest, 2/10)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "journeys", conclusion: "failure" }] }],
+    [d.id]: [{ id: 3, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", steps: [] }, { id: 4, name: "journeys (ubuntu-latest, ${{ matrix.group }})", status: "completed", conclusion: "skipped", steps: [] }],
+    [verify.id]: [{ id: 5, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }, { id: 6, name: "journeys (ubuntu-latest, 2/10)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "journeys", conclusion: "failure" }] }],
+  };
+  const gh = fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d], jobsOf });
+  const lines = [];
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => scanSrc() });
+  assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9}.*passing at d{9}/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /"j2 sends": failing since n{9}.*passing at g{9}/.test(l)), `d skipped journeys: g bounds j2's range\n${lines.join("\n")}`);
+  // j2's range still holds d: a scan for it runs there, given both failed jobs.
+  // Each run names both failed jobs, so the chats range's commits aren't sent again for j2's: d and the rest of j2's.
+  const scans = lines.filter((l) => /would dispatch ci\.yml once at each of/.test(l));
+  assert.deepEqual(scans.map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "2"], lines.join("\n"));
+  assert.ok(scans.every((l) => /its failed jobs only \(npm test \(ubuntu-latest\); journeys \(ubuntu-latest\)\)/.test(l)), lines.join("\n"));
 });
 
 test("scan: an open fixes-main pull request that names the failing test or job holds the scan, so a fix in flight isn't raced", async () => {
@@ -2822,7 +2854,7 @@ test("scan: an open fixes-main pull request that names the failing test or job h
 
 // Tandem's cause check for #11033 ran all of ci 10 times (2026-12-03): its runs at a culprit and its parent, and a bisect's,
 // had no red run at their commit for ci to read its failed jobs from, so they now name them through the repo's verifyInput.
-test("dispatchCause names the culprit's failed jobs through verifyInput, and a commit from before that input gets a whole run; a bisect run stays whole", async () => {
+test("dispatchCause and dispatchScan name the failed jobs through verifyInput, and a commit from before that input gets a whole run", async () => {
   const red = { path: ".github/workflows/ci.yml", name: "ci" };
   const cfg = { verifyInput: { ci: { input: "jobs" } } };
   const failures = [{ job: "npm test (windows-latest)" }, { job: "x", jobs: ["rich, rich menu (windows-latest)"] }, { job: "npm test (windows-latest)" }];
@@ -2851,10 +2883,13 @@ test("dispatchCause names the culprit's failed jobs through verifyInput, and a c
   ]);
   assert.ok(lines[0].includes("its failed jobs only (npm test (windows-latest); rich, rich menu (windows-latest))"), lines[0]);
   assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 1, "ci")} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
-  // A bisect run stays whole: by commit order its green bounds every failure's range (ourostack/.github#557's review).
+  // A bisect run takes them too, and the parent's, from before the input, runs whole.
+  posts.length = 0;
+  await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, named });
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}`, inputs: { jobs } }, { ref: `auto-revert/bisect-${parent.slice(0, 12)}`, inputs: { jobs } }, { ref: `auto-revert/bisect-${parent.slice(0, 12)}` }]);
   posts.length = 0;
   await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }], { apply: true, a, log() {} });
-  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}` }]);
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}` }], "no verifyInput: whole, as before");
   // Any refusal but "Unexpected inputs" is no fallback: it stays the dispatch's error, as before.
   const other = { post: async (p) => { if (p.endsWith("/dispatches")) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`); return {}; } };
   await assert.rejects(dispatchCause("o/r", red, [culprit], 11033, { n: 1, cfg, named, apply: true, a: other, log() {} }), /workflow_dispatch' trigger/);
