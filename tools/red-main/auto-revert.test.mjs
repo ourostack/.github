@@ -2895,16 +2895,22 @@ test("scan: a bisect run named the red run's failed jobs judges only the jobs it
   await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => scanSrc() });
   assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9}.*passing at d{9}/.test(l)), lines.join("\n"));
   assert.ok(lines.some((l) => /"j2 sends": failing since n{9}.*passing at g{9}/.test(l)), `d skipped journeys: g bounds j2's range\n${lines.join("\n")}`);
-  // j2's range still holds d: a scan for it runs there, given both failed jobs.
-  // Each run names both failed jobs, so the chats range's commits aren't sent again for j2's: d and the rest of j2's.
+  // j2's range still holds d: a scan for it runs there. Each range's runs name its own failure's job only: npm test for chats'
+  // three commits, journeys for j2's five, so a journey's bisect never runs every job the red run failed.
   const scans = lines.filter((l) => /would dispatch ci\.yml once at each of/.test(l));
-  assert.deepEqual(scans.map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "2"], lines.join("\n"));
-  assert.ok(scans.every((l) => /its failed jobs only \(npm test \(ubuntu-latest\); journeys \(ubuntu-latest\)\)/.test(l)), lines.join("\n"));
-  // A second run at d that skipped journeys too: d isn't sent a third.
+  assert.deepEqual(scans.map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "5"], lines.join("\n"));
+  assert.deepEqual(scans.map((l) => /its failed job only \(([^)]+\))\)/.exec(l)?.[1]), ["npm test (ubuntu-latest)", "journeys (ubuntu-latest)"], lines.join("\n"));
+  // With filesInput, j2's failure, which names no file, no longer keeps chats' runs whole: they run chats' file alone.
+  const filed = fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d], jobsOf });
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } }, filesInput: "tests" }, { a: filed, now: NOW, apply: true, log() {}, source: async () => scanSrc() });
+  const bisectRefs = writes(filed).filter((c) => /dispatches$/.test(c[1]) && c[2].ref.includes("bisect-")).map((c) => c[2].ref);
+  assert.deepEqual(bisectRefs.filter((ref) => branchFiles(ref)).map((ref) => [...branchFiles(ref)].join()), ["test/chats.test.ts", "test/chats.test.ts", "test/chats.test.ts"], bisectRefs.join("\n"));
+  assert.equal(bisectRefs.filter((ref) => !branchFiles(ref)).length, 5, `j2's five run its job whole\n${bisectRefs.join("\n")}`);
+  // A second run at d that skipped journeys too: d isn't sent a third, and the rest of j2's range is.
   const d2 = { ...d, id: d.id + 1000, run_number: d.id + 1000 };
   const twice = [];
   await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } } }, { a: fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d, d2], jobsOf: { ...jobsOf, [d2.id]: jobsOf[d.id] } }), now: NOW, apply: false, log: (l) => twice.push(l), source: async () => scanSrc() });
-  assert.deepEqual(twice.filter((l) => /would dispatch ci\.yml once at each of/.test(l)).map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "1"], twice.join("\n"));
+  assert.deepEqual(twice.filter((l) => /would dispatch ci\.yml once at each of/.test(l)).map((l) => /once at each of (\d+) commit/.exec(l)[1]), ["3", "4"], twice.join("\n"));
   // d still running: neither range sends it again, and nothing it has yet to finish counts as judged.
   const going = { ...d, status: "in_progress", conclusion: null };
   const running = fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, going], jobsOf: { ...jobsOf, [d.id]: [{ ...jobsOf[d.id][0], status: "in_progress", conclusion: null }, jobsOf[d.id][1]] } });
@@ -2944,7 +2950,8 @@ test("scan: a bisect run given a.test.ts never bounds b.test.ts, and its commit 
   assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9}.*passing at d{9}/.test(l)), lines.join("\n"));
   assert.ok(lines.some((l) => /"calls ring": failing since n{9}.*passing at g{9}/.test(l)), `d ran only chats: g bounds calls\n${lines.join("\n")}`);
   const refs = writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
-  assert.ok(refs.includes(bisectBranch(sha("d"), { input: "tests", files: ["test/calls.test.ts", "test/chats.test.ts"] }).ref), `d is run again, for both files\n${refs.join("\n")}`);
+  assert.ok(refs.includes(bisectBranch(sha("d"), { input: "tests", files: ["test/calls.test.ts"] }).ref), `d is run again, for calls' file\n${refs.join("\n")}`);
+  assert.ok(refs.every((ref) => [...branchFiles(ref)].length === 1), `each range's runs name its own failure's file only\n${refs.join("\n")}`);
 });
 
 test("verdicts: a passed bisect run below a red is a step of its walk, and with no red above it says nothing", () => {

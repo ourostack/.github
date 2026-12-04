@@ -2916,8 +2916,12 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   async function scan(r) {
     if (asOf || !bisects(r.newest)) return;
     const done = new Set();
-    // Each run names every failed job of the red run (named), so a commit dispatched for one failure serves the others.
+    // Each run names the failed jobs, and the failing tests' files (filesInput), of the failures whose range it bisects only,
+    // so a commit sent for one of them serves the others there. Named for every failure of the red run, a journey's bisect run
+    // ran every job the red run failed, and one failure with no file kept every bisect run whole: a consuming app's six held
+    // 89 hosted jobs each (2026-12-04).
     const sent = new Set();
+    const range = (y) => `${y.base?.head_sha}|${y.first?.head_sha}`;
     for (const x of [...r.results].sort((p, q) => ms(p.first?.created_at ?? 0) - ms(q.first?.created_at ?? 0))) {
       // A range is scanned once per job: another failure's probe or open fix over the same range says nothing of this one.
       const key = `${x.base?.head_sha}|${x.first?.head_sha}|${(x.failure.jobs ?? [x.failure.job]).join(",")}`;
@@ -2933,7 +2937,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const mine = runs.filter((y) => y.bisect && wfKey(y) === wfKey(r.newest));
       const ran = new Set(mine.filter((y) => y.status !== "completed" || !unjudged({ judged: y.judged, judgedFiles: y.judgedFiles }, x.failure) || mine.filter((z) => z.head_sha === y.head_sha).length >= 2).map((y) => y.head_sha));
       const inside = (await (await getSrc()).commits(x.base.head_sha, x.first.head_sha)).filter((c) => c.sha !== x.first.head_sha);
-      const due = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(c.sha));
+      const due = scanAt(inside).filter((c) => !ran.has(c.sha) && !sent.has(`${c.sha}|${range(x)}`));
       if (!due.length) continue;
       const free = probeRoom(r.newest);
       if (!free) {
@@ -2941,9 +2945,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         continue;
       }
       const at = due.length > free ? scanAt([...due].reverse(), free) : due;
-      at.forEach((c) => sent.add(c.sha));
+      at.forEach((c) => sent.add(`${c.sha}|${range(x)}`));
       took(r.newest, at.length);
-      await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, r.results.map((y) => y.failure)), files: namedFiles(cfg, r.results.map((y) => y.failure), r.newest.status === "completed") });
+      const group = r.results.filter((y) => range(y) === range(x) && !y.blame && y.confirmed).map((y) => y.failure);
+      await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, group), files: namedFiles(cfg, group, r.newest.status === "completed") });
     }
   }
 
