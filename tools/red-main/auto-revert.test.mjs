@@ -591,7 +591,8 @@ test("a failing job's failure annotation names a repository file: a pull request
     { path: "GatefoldTests/RecoveredWordTests.swift", start_line: 62, annotation_level: "failure", message: "Expectation failed: await mousedown(web, 40 + 12, 24 - 12) == (text withheld)" },
     { path: ".github", start_line: 216, annotation_level: "failure", message: "Process completed with exit code 65." },
   ];
-  const pr974 = { sha: sha("b"), subject: "Only a dropped press's own click, at its point and within 0.5 s, is kept off its word (#974)", pr: 974, files: ["Gatefold/Reader/ReaderJS.swift", "Gatefold/Reader/RecoveredPress.swift", "GatefoldTests/RecoveredWordTests.swift"] };
+  // Gatefold's main lands a pull request as a merge commit ("Merge pull request #974 from ..."), as git log reads it.
+  const pr974 = parseLog1e(`\x1e${sha("b")}\x1f${sha("g")} ${sha("p")}\x1f2026-12-03T21:32:39Z\x1fMerge pull request #974 from ourostack/fix/dropped-long-press-recovers\n\nM\tGatefold/Reader/ReaderJS.swift\nA\tGatefold/Reader/RecoveredPress.swift\nA\tGatefoldTests/RecoveredWordTests.swift\n`)[0];
   const replay = async (commits, at = notes) => {
     const g = run({ conclusion: "success", head_sha: sha("g"), path: ".github/workflows/app.yml" });
     const b = run({ head_sha: sha("b"), path: ".github/workflows/app.yml" });
@@ -606,8 +607,7 @@ test("a failing job's failure annotation names a repository file: a pull request
   assert.equal(r.blame.distance, 0);
   assert.match(r.why, /changed GatefoldTests\/RecoveredWordTests\.swift/);
   assert.equal(r.touched, true, "its pull request changed the failing test itself");
-  const other = { sha: sha("b"), subject: "Unrelated (#12)", pr: 12, files: ["src/z.ts"] };
-  const none = await replay([other]);
+  const none = await replay([{ sha: sha("b"), subject: "Unrelated (#12)", pr: 12, files: ["src/z.ts"] }, { sha: sha("c"), subject: "Also unrelated (#11)", pr: 11, files: ["src/y.ts"] }]);
   assert.equal(none.blame, null, "a range that changed neither the test nor what its step runs blames no one");
   assert.equal(none.why, "no pull request in the range touches what it reaches");
 });
@@ -1833,10 +1833,12 @@ test("analyse: a pull request whose revert's head still failed a failure is pass
   assert.equal(await blamed(new Set([`12|test/x.test.ts :: x works|${sha("e")}`])), 12, "cleared in another red stretch");
 });
 
-test("git log parsing: each first-parent commit's files, and its PR only when it is a squash", () => {
+test("git log parsing: each first-parent commit's files, and its PR when it is a squash or GitHub's merge of a pull request", () => {
   const out = `\x1e${sha("n")}\x1f${sha("u")}\x1f2026-11-19T23:00:00Z\x1fNewest (#3877) (#13)\n\nM\tREADME.md\nA\tsrc/x.ts\n\x1e${sha("m")}\x1f${sha("u")} ${sha("v")}\x1f2026-11-19T22:00:00Z\x1fMerge branch (#7)\n\nsrc/y.ts\n`;
   const cs = parseLog1e(out);
   assert.deepEqual(cs.map((c) => [c.pr, c.files, c.added]), [[13, ["README.md", "src/x.ts"], ["src/x.ts"]], [null, ["src/y.ts"], []]]);
+  const merged = parseLog1e(`\x1e${sha("q")}\x1f${sha("u")} ${sha("v")}\x1f2026-12-03T21:32:39Z\x1fMerge pull request #974 from ourostack/fix/dropped-long-press-recovers\n\nA\tsrc/w.ts\n`)[0];
+  assert.deepEqual([merged.pr, merged.parent, merged.added], [974, sha("u"), ["src/w.ts"]], "GitHub's merge commit for a pull request is that pull request, its first parent the main it landed on");
   const moved = parseLog1e(`\x1e${sha("r")}\x1f${sha("n")}\x1f2026-11-19T23:30:00Z\x1fMove a test (#14)\n\nR100\ttest/a.test.ts\ttest/b.test.ts\nD\ttest/c.test.ts\n`)[0];
   assert.deepEqual([moved.files, moved.added, moved.deleted], [["test/b.test.ts", "test/c.test.ts"], ["test/b.test.ts"], ["test/a.test.ts", "test/c.test.ts"]], "a rename adds its new path and removes its old one");
 });
