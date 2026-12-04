@@ -487,9 +487,11 @@ function fakeChecks(byRun) {
         calls.push(`detail ${v.ids.length}${v.notes ? " with notes" : ""}`);
         return { nodes: v.ids.map((id) => all.find((c) => c.id === id)).map((c) => c && { id: c.id, steps: { nodes: c.steps ?? [] }, ...(v.notes ? { annotations: { nodes: c.annotations ?? [] } } : {}) }) };
       }
-      if ("after" in v) {
-        calls.push("more");
-        return { node: { checkSuite: { checkRuns: page(byRun[v.id], v.after) } } };
+      // The next pages, one alias a run: r0: node(id: "...") { ... after: "..." }.
+      const more = [...q.matchAll(/r(\d+): node\(id: ("[^"]*")\).*?after: ("[^"]*")/g)];
+      if (more.length) {
+        calls.push(`more ${more.length}`);
+        return Object.fromEntries(more.map(([, k, id, after]) => [`r${k}`, { checkSuite: { checkRuns: page(byRun[JSON.parse(id)], JSON.parse(after)) } }]));
       }
       calls.push(`jobs ${v.ids.length}`);
       return { nodes: v.ids.map((id) => byRun[id] && { id, checkSuite: { checkRuns: page(byRun[id]) } }) };
@@ -519,9 +521,9 @@ test("jobs: a run's jobs are its check runs, read with GraphQL, runs a query at 
   const big = run({ status: "in_progress", conclusion: null, node_id: "WFR_4", updated_at: at(1) });
   const many = fakeChecks({ WFR_4: Array.from({ length: 150 }, (_, i) => graphCheck(1000 + i)) });
   assert.equal((await runJobs(many, cache, "o/r", big)).length, 100);
-  assert.deepEqual(many.calls, ["jobs 1", "more"]);
+  assert.deepEqual(many.calls, ["jobs 1", "more 1"]);
   assert.equal((await markPartial("o/r", [big], many, null, cache))[0].jobs.length, 150);
-  assert.deepEqual(many.calls, ["jobs 1", "more"], "both pages kept");
+  assert.deepEqual(many.calls, ["jobs 1", "more 1"], "both pages kept");
   // A token GraphQL refuses (one that can't read Checks): REST reads the jobs, as before.
   const refused = { ...fakeGitHub([], {}, { jobsOf: { [big.id]: [{ id: 7, name: "build", status: "completed", conclusion: "success", steps: [] }] } }), query: async () => { throw new Error("Resource not accessible by integration"); } };
   assert.deepEqual((await runJobs(refused, null, "o/r", big)).map((j) => j.id), [7]);
@@ -538,9 +540,29 @@ test("jobs: a run's jobs are its check runs, read with GraphQL, runs a query at 
   const cut = run({ conclusion: "success", node_id: "WFR_8" });
   const stops = fakeChecks({ WFR_8: Array.from({ length: 150 }, (_, i) => graphCheck(3000 + i)) });
   const query = stops.query;
-  stops.query = async (q, v) => ("after" in v ? (stops.calls.push("more"), { node: null }) : query(q, v));
+  stops.query = async (q, v) => (q.includes("after:") ? (stops.calls.push("more"), { r0: null }) : query(q, v));
   await assert.rejects(runJobs(stops, cache, "o/r", cut), /REST \/repos\/o\/r\/actions\/runs\/\d+\/jobs\?filter=latest/);
   assert.equal(cache.runJobs?.[`${cut.id}/1/1`], undefined);
+  // Three runs of 150 jobs: their second pages in one query, not one a run (2026-12-04: 678 GraphQL reads in a judging run).
+  const three = ["WFR_10", "WFR_11", "WFR_12"].map((node_id) => run({ status: "in_progress", conclusion: null, node_id, updated_at: at(1) }));
+  const wide = fakeChecks(Object.fromEntries(three.map((r, k) => [r.node_id, Array.from({ length: 150 }, (_, i) => graphCheck(5000 + k * 1000 + i))])));
+  await markPartial("o/r", three, wide, null, cache);
+  assert.deepEqual(wide.calls, ["jobs 3", "more 3"]);
+  assert.deepEqual(three.map((r) => r.jobs.length), [150, 150, 150]);
+  // A batch GitHub's gateway gives up on (HTTP 502) is read again in halves, not by REST.
+  const four = ["WFR_20", "WFR_21", "WFR_22", "WFR_23"].map((node_id) => run({ status: "in_progress", conclusion: null, node_id, updated_at: at(1) }));
+  const flaky = fakeChecks(Object.fromEntries(four.map((r, k) => [r.node_id, [graphCheck(9000 + k)]])));
+  const answer = flaky.query;
+  flaky.query = async (q, v) => {
+    if (v?.ids?.length > 2) {
+      flaky.calls.push(`502 ${v.ids.length}`);
+      throw new Error("QUERY /graphql: gh: HTTP 502");
+    }
+    return answer(q, v);
+  };
+  await markPartial("o/r", four, flaky, null, cache);
+  assert.deepEqual(flaky.calls, ["502 4", "jobs 2", "jobs 2"]);
+  assert.ok(four.every((r) => r.jobs.length === 1));
   // An earlier attempt has no GraphQL read of its own (LATEST check runs are the newest attempt's): REST, as before.
   await assert.rejects(runJobs(a, cache, "o/r", { ...green, run_attempt: 2 }, { attempt: 1 }), /REST \/repos\/o\/r\/actions\/runs\/\d+\/attempts\/1\/jobs/);
 });
