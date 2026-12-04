@@ -2834,10 +2834,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const bisects = (run) => (cfg.bisectRuns ?? []).includes(stem(run));
   // At most cfg.maxProbes of a bisect workflow's probe runs queued or running (readHistory counts them): a tick at the cap
   // dispatches none. A consuming app's six bisect runs at once held 144 queued hosted jobs, its biggest discretionary load
-  // while its runners were short (2026-12-04). A cause check starts below the cap and its runs count from then.
+  // while its runners were short (2026-12-04). A cause check starts only when all its runs fit (fits).
   const probing = runs.probing ?? new Map();
   const probeRoom = (red) => (cfg.maxProbes == null || !bisects(red) ? Infinity : Math.max(0, cfg.maxProbes - (probing.get(wfKey(red)) ?? 0)));
   const took = (red, k) => probing.set(wfKey(red), (probing.get(wfKey(red)) ?? 0) + k);
+  // A probe of `k` runs goes only within the cap, or alone: a cause check of more runs than the cap starts with none going.
+  // maxProbes 0 dispatches none.
+  const fits = (red, k) => probeRoom(red) > 0 && (probeRoom(red) >= k || !(probing.get(wfKey(red)) ?? 0));
   const atCap = (red) => `${probing.get(wfKey(red)) ?? 0} of its probe runs are queued or running, the cap (maxProbes ${cfg.maxProbes})`;
   let flakes = null;
   // This tool's closed reverts (closedReverts), read once a tick main is red.
@@ -3006,7 +3009,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     if (empty.length) {
       if (asOf) return { action: "wait", reason: `${why}; a cause check would run it ${at}` };
-      if (!probeRoom(redRun)) return { action: "wait", reason: `${why}; a cause check runs it ${at} once fewer probe runs are going: ${atCap(redRun)}` };
+      if (!fits(redRun, empty.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; a cause check runs it ${at} once fewer probe runs are going: ${atCap(redRun)}` };
       try {
         took(redRun, empty.length * (repeat ? 1 : n));
         await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
@@ -3027,7 +3030,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const listed = sides.map((side) => side.listed);
       if (listed.every((k, i) => k < 2 * expected[i])) {
         if (asOf) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, so it would run again` };
-        if (!probeRoom(redRun)) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again once fewer probe runs are going: ${atCap(redRun)}` };
+        if (!fits(redRun, shas.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again once fewer probe runs are going: ${atCap(redRun)}` };
         try {
           took(redRun, shas.length * (repeat ? 1 : n));
           await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
