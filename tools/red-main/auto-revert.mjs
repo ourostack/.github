@@ -282,7 +282,8 @@ function keepJobs(cache, run, attempt, page, jobs) {
   cache?.live?.set(key, jobs);
   if (cache && run.status !== "completed" && attempt === (run.run_attempt ?? 1) && run.updated_at) (cache.running ??= {})[key] = { at: run.updated_at, jobs: jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k)))) };
   // A run still going can list only finished jobs while later ones aren't created yet, so only a finished run's list is kept.
-  if (cache && jobs.length && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
+  // An empty page past the first is kept too: a run of exactly 100 jobs ends on one, and allJobs reads it.
+  if (cache && (jobs.length || page > 1) && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
     (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
   }
 }
@@ -332,7 +333,8 @@ export async function queryJobs(a, runs) {
         if (!page) break;
         jobs.push(...page.nodes.map(checkJob));
       }
-      out.set(r.id, jobs);
+      // Only a whole list: a run whose pages GraphQL stopped answering, or past ten, is read by REST (runJobs).
+      if (page && !page.pageInfo?.hasNextPage) out.set(r.id, jobs);
     }
   }
   await detail(a, [...out.values()].flat().filter((j) => RED_JOB.has(j.conclusion)), true);
@@ -2169,18 +2171,26 @@ export const api = {
   patch: (path, body) => http("PATCH", path, body ?? {}),
   del: (path) => http("DELETE", path),
   lines,
-  async graphql(query, variables) {
-    const r = await http("POST", "/graphql", { query, variables });
-    if (r.errors) throw new Error(r.errors.map((e) => e.message).join("; "));
-    return r.data;
-  },
+  graphql: (query, variables) => graphqlData(() => http("POST", "/graphql", { query, variables }), { retry: (e) => untilReset(e, quota("POST", "/graphql")) }),
   // A read: its data even beside errors (a node gone since its run was listed is null), but never past a rate limit.
-  async query(query, variables) {
-    const r = await http("QUERY", "/graphql", { query, variables });
-    if (r.errors && (!r.data || r.errors.some((e) => e.type === "RATE_LIMITED"))) throw new Error(r.errors.map((e) => e.message).join("; "));
-    return r.data;
-  },
+  query: (query, variables) => graphqlData(() => http("QUERY", "/graphql", { query, variables }), { partial: true, retry: (e) => untilReset(e, quota("QUERY", "/graphql")) }),
 };
+
+// A GraphQL answer's data. GraphQL's rate limit comes as HTTP 200 with a RATE_LIMITED error, past http()'s wait for the reset:
+// it waits here (`retry`, untilReset) and is tried once more, or throws a rate-limit error, so the tick stops and asks to run
+// after the reset (rerun_at). Any other error throws, or with `partial` (a read) only when there is no data.
+export async function graphqlData(send, { partial = false, retry }) {
+  for (let tried = 0; ; tried++) {
+    const r = await send();
+    if (!r.errors) return r.data;
+    const limited = r.errors.some((e) => e.type === "RATE_LIMITED");
+    const message = r.errors.map((e) => e.message).join("; ");
+    const err = new Error(limited && !RATE_LIMIT.test(message) ? `API rate limit exceeded: ${message}` : message);
+    if (limited && !tried && (await retry(err))) continue;
+    if (limited || !partial || !r.data) throw err;
+    return r.data;
+  }
+}
 
 // Counts every API call a run makes, by method.
 export function counted(a = api) {
