@@ -5,7 +5,7 @@ import {
   CONFIG, MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, knownOnMain, landReverts, landable, main, onlyKnown,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, revertProof, passedIn, verifyBranch, checkFailures, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revert, revertBody, revertData, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
+import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2895,6 +2895,35 @@ test("scan: a bisect run named the red run's failed jobs judges only the jobs it
   assert.ok(held.some((l) => /not scanning: a fix is open \(#71\)/.test(l)) && held.some((l) => /dispatch ci\.yml once at each of/.test(l)), held.join("\n"));
 });
 
+test("bisectBranch: a set of files names its branch, which reads back as the same set; one too long or odd runs whole jobs", () => {
+  const files = { input: "tests", files: ["test/a.test.ts", "test/sub/b.test.ts"] };
+  const { ref } = bisectBranch(sha("c"), files);
+  assert.equal(ref, `auto-revert/bisect-${"c".repeat(12)}-files-test+a.test.ts,test+sub+b.test.ts`);
+  assert.ok(!ref.slice("auto-revert/".length).includes("/"), "one path component: the caller's auto-revert/bisect-* filter matches it");
+  assert.deepEqual([...branchFiles(ref)], files.files);
+  assert.equal(branchFiles(`auto-revert/bisect-${"c".repeat(12)}`), null, "a plain branch: whole jobs");
+  assert.deepEqual(bisectBranch(sha("c"), { ...files, files: Array.from({ length: 12 }, (_, i) => `test/long-name-${i}.test.ts`) }), { ref: `auto-revert/bisect-${"c".repeat(12)}`, files: null });
+  assert.deepEqual(bisectBranch(sha("c"), { ...files, files: ["test/a b.test.ts"] }).files, null);
+});
+
+// #568's review: a bisect run at C5 for a.test.ts ran npm test, and a newer red's b.test.ts, in the same job, broke before C5.
+test("scan: a bisect run given a.test.ts never bounds b.test.ts, and its commit is scanned again for b", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n"), updated_at: at(20) });
+  const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
+  const d = run({ event: "workflow_dispatch", head_branch: bisectBranch(sha("d"), { input: "tests", files: ["test/chats.test.ts"] }).ref, head_sha: sha("d"), conclusion: "success", created_at: at(15), updated_at: at(5) });
+  const both = [...TAP("chats open in the real window", "test/chats.test.ts"), ...TAP("calls ring", "test/calls.test.ts")];
+  const shard = (id, conclusion) => ({ id, name: "npm test (ubuntu-latest, 1/1)", status: "completed", conclusion, runner_id: 1, steps: [{ name: "npm test", conclusion }] });
+  const gh = fakeGitHub([red, g], { "job:1": both, "job:2": both }, { dispatched: [verify, d], jobsOf: { [red.id]: [shard(1, "failure")], [verify.id]: [shard(2, "failure")], [d.id]: [shard(3, "success")] } });
+  const lines = [];
+  const files = new Set(["test/chats.test.ts", "test/calls.test.ts", "scripts/chats.ts", ...SCAN_MAIN.flatMap((c) => c.files)]);
+  await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } }, filesInput: "tests" }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => ({ ...scanSrc(), files: async () => files }) });
+  assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9}.*passing at d{9}/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /"calls ring": failing since n{9}.*passing at g{9}/.test(l)), `d ran only chats: g bounds calls\n${lines.join("\n")}`);
+  const refs = writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
+  assert.ok(refs.includes(bisectBranch(sha("d"), { input: "tests", files: ["test/calls.test.ts", "test/chats.test.ts"] }).ref), `d is run again, for both files\n${refs.join("\n")}`);
+});
+
 test("verdicts: a passed bisect run below a red is a step of its walk, and with no red above it says nothing", () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const b = run({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"b".repeat(12)}`, head_sha: sha("b"), conclusion: "success", bisect: true, judged: new Set(["npm test (ubuntu-latest)"]) });
@@ -2912,15 +2941,14 @@ test("markPartial: a bisect run still going has judged only the jobs it finished
   assert.deepEqual([...going.pending], ["npm test (ubuntu-latest)"]);
 });
 
-test("scan and verify: a verify run takes the failing tests' files through filesInput; a bisect run only the failed jobs", async () => {
-  // A bisect run given test/chats.test.ts would read as passing a later red's other test in npm test that broke before its
-  // commit (#568's review): it runs the named jobs whole.
+test("scan and verify: verify and bisect runs take the failing tests' files through filesInput, a bisect run on a branch that names them", async () => {
   const gh = scanCase();
   const lines = [];
   await check("o/r", { ...SCAN_CFG, verifyInput: { ci: { input: "jobs" } }, filesInput: "tests" }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   const bodies = writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]);
   assert.ok(bodies.length, lines.join("\n"));
-  assert.deepEqual([...new Set(bodies.map((b) => JSON.stringify(b.inputs)))], [JSON.stringify({ jobs: "npm test (ubuntu-latest)" })]);
+  assert.deepEqual([...new Set(bodies.map((b) => JSON.stringify(b.inputs)))], [JSON.stringify({ jobs: "npm test (ubuntu-latest)", tests: "test/chats.test.ts" })]);
+  assert.ok(bodies.every((b) => /^auto-revert\/bisect-[0-9a-z]{12}-files-test\+chats\.test\.ts$/.test(b.ref) && [...branchFiles(b.ref)].join() === "test/chats.test.ts"), JSON.stringify(bodies));
   const posts = [];
   const red = run({ head_sha: sha("n") });
   await dispatchVerify("o/r", red, { apply: true, a: { post: async (p, b) => posts.push([p, b]) }, log() {}, input: "jobs", jobs: ["npm test (ubuntu-latest)"], files: { input: "tests", files: ["test/chats.test.ts"] } });
