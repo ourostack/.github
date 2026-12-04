@@ -782,7 +782,12 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     }
     const runs = [...mentions(own.replace(/^\s*- name: .*$/m, ""), files), ...actionFiles(own, files)];
     const setup = block ? setupBefore(block, step, files) : [];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...runs])], setup, job: jobName, step });
+    // A repository file its failure annotations point at, as a test runner reports a failing test's file and line, is
+    // what it reaches, though its log names no file (gatefold main run 47209166097: a Swift test #974 added, annotated at
+    // GatefoldTests/RecoveredWordTests.swift line 62, its log only "Expectation failed: ... (text withheld)"). The
+    // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
+    const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], setup, job: jobName, step });
     return true;
   }
 }
@@ -801,14 +806,17 @@ function dedupe(fs) {
 }
 
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
+// `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
+// A kept read from before `paths` is read again.
 async function readNotes(a, repo, id, cache = null) {
   const kept = cache?.notes?.[id];
-  if (kept) return kept;
+  if (kept && Array.isArray(kept.paths)) return kept;
   try {
     const notes = await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`);
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n") };
+    const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {
@@ -2161,7 +2169,7 @@ export async function gitSource(repo, { dir = null, asOf = null } = {}) {
       if (!reads.has(k)) reads.set(k, batch(k));
       return reads.get(k);
     },
-    // First-parent commits in (base, head], newest first, with the files each changed and its squash-merged PR.
+    // First-parent commits in (base, head], newest first, with the files each changed and the PR it landed (squash or merge).
     async commits(base, head) {
       const out = await git(at, ["log", "--first-parent", "--no-renames", "--format=%x1e%H%x1f%P%x1f%cI%x1f%s", "--name-status", `${base}..${head}`]);
       return parseLog1e(out);
@@ -2201,7 +2209,11 @@ export function parseLog1e(out) {
   return out.split("\x1e").filter((s) => s.trim()).map((rec) => {
     const [head, ...rest] = rec.split("\n");
     const [sha, parents, at, subject] = head.split("\x1f");
-    const pr = parents.trim().split(" ").length === 1 ? Number(/\(#(\d+)\)\s*$/.exec(subject)?.[1]) || null : null;
+    // A squash ends "(#N)"; GitHub's merge commit for a pull request reads "Merge pull request #N from <owner>/<branch>".
+    // Gatefold lands its pull requests that way; reading only squashes left its ranges with no pull request at all
+    // (main run 47209166097, #974's 1029260f). Another merge ("Merge branch ... (#7)") is no pull request's.
+    const merge = parents.trim().split(" ").length > 1;
+    const pr = Number((merge ? /^Merge pull request #(\d+) from \S/ : /\(#(\d+)\)\s*$/).exec(subject)?.[1]) || null;
     const entries = rest.map((l) => l.trim()).filter(Boolean).map((l) => (/^[ACDMRTUX]\d*\t/.test(l) ? l.split("\t") : ["M", l]));
     // A rename adds its new path and removes its old one; a copy adds.
     return { sha, parent: parents.trim().split(" ")[0] || null, at, subject, pr, files: entries.map((e) => e.at(-1)), added: entries.filter((e) => /^[ACR]/.test(e[0])).map((e) => e.at(-1)), deleted: entries.filter((e) => /^[DR]/.test(e[0])).map((e) => e[1]) };
