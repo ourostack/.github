@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
-  CONFIG, REPORT_MARKER, reportLines, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -2667,6 +2667,45 @@ test("dispatchCause and dispatchScan name the failed jobs through verifyInput, a
   // Any refusal but "Unexpected inputs" is no fallback: it stays the dispatch's error, as before.
   const other = { post: async (p) => { if (p.endsWith("/dispatches")) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`); return {}; } };
   await assert.rejects(dispatchCause("o/r", red, [culprit], 11033, { n: 1, cfg, named, apply: true, a: other, log() {} }), /workflow_dispatch' trigger/);
+});
+
+// A consuming app's WebKit burst takes no jobs input: each probe of a red burst ran the whole burst, 38 jobs, and two held 75
+// of the repository's 245 running jobs (2026-12-05). A workflow in `filesOnly` is given the failing tests' files alone.
+test("a filesOnly workflow's verify, cause and bisect runs are given the failing tests' files alone; one from before the input runs whole", async () => {
+  const red = { path: ".github/workflows/webkit-burst.yml", name: "webkit burst", head_sha: "r".repeat(40) };
+  const cfg = { filesInput: "tests", filesOnly: ["webkit-burst"] };
+  const failures = [{ job: "webkit burst", test: "drag", file: "test/b-window.test.ts" }, { job: "webkit burst", test: "drop", file: "test/a-window.test.ts" }];
+  const files = namedFiles(cfg, failures);
+  assert.equal(namedJobs(cfg, red, failures), null, "no jobs input");
+  assert.ok(takesFiles(cfg, red) && !takesFiles(cfg, { path: ".github/workflows/ci.yml" }) && !takesFiles({ filesInput: "tests" }, red));
+  const parent = "p".repeat(40), culprit = "c".repeat(40);
+  const posts = [];
+  // The parent's webkit-burst.yml is from before it took `tests`: GitHub refuses the input there.
+  const a = {
+    post: async (p, b) => {
+      posts.push([p, b]);
+      if (p.endsWith("/dispatches") && b.inputs?.tests !== undefined && b.ref.includes(parent.slice(0, 12))) throw new Error(`POST ${p}: Unexpected inputs provided: ["tests"] (HTTP 422)`);
+      return {};
+    },
+  };
+  const sent = () => posts.filter(([p]) => p.endsWith("/webkit-burst.yml/dispatches")).map(([, b]) => b);
+  const tests = "test/a-window.test.ts test/b-window.test.ts";
+  const scanned = bisectBranch(culprit, files).ref;
+  await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, files, alone: takesFiles(cfg, red) });
+  assert.deepEqual(sent(), [{ ref: scanned, inputs: { tests } }, { ref: bisectBranch(parent, files).ref, inputs: { tests } }, { ref: bisectBranch(parent, files).ref }]);
+  assert.equal(scanned, `auto-revert/bisect-${culprit.slice(0, 12)}-files-test+a-window.test.ts,test+b-window.test.ts`, "its branch names its files, so it judges only those");
+  posts.length = 0;
+  await dispatchCause("o/r", red, [culprit], 7, { n: 1, cfg, files, apply: true, a, log() {} });
+  assert.deepEqual(sent(), [{ ref: causeBranch(culprit, 7, 1, causeWf(red, files)), inputs: { tests } }]);
+  posts.length = 0;
+  await dispatchVerify("o/r", red, { apply: true, a, log() {}, files, alone: true });
+  assert.deepEqual(sent(), [{ ref: verifyBranch(red.head_sha), inputs: { tests } }]);
+  // Not in filesOnly: whole runs, as before.
+  posts.length = 0;
+  await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }], { apply: true, a, log() {}, files });
+  await dispatchCause("o/r", red, [culprit], 7, { n: 1, cfg: { filesInput: "tests" }, files, apply: true, a, log() {} });
+  await dispatchVerify("o/r", red, { apply: true, a, log() {}, files });
+  assert.deepEqual(sent(), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}` }, { ref: causeBranch(culprit, 7, 1, "webkit-burst") }, { ref: verifyBranch(red.head_sha) }]);
 });
 
 // A cause check runs once at each commit with the failing files repeated only when every failure is a test in a file: a job's

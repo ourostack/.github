@@ -57,7 +57,8 @@
 //      "verifyInput" gives a workflow an input that takes the failed jobs, so that run runs only those (verifyOf), as do its cause
 //      check's and a bisect's runs (namedJobs; a bisect run judges only the jobs it ran), "filesInput" gives them the failing
 //      tests' files too when every failure is a test in a file and the red run has ended (namedFiles; a cause check's branches
-//      are named for its files, causeWf, and a bisect's name them, bisectBranch, so it judges only those), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
+//      are named for its files, causeWf, and a bisect's name them, bisectBranch, so it judges only those), a workflow in
+//      "filesOnly" is given those files with no jobs input (takesFiles), and a commit from before that input gets a whole run (dispatchAt); "verifySha"
 //      dispatches it on main with the commit as an input instead of on a branch, found by its title (verifyShaOf). Only
 //      confirmed culprits are reported, and only for a failure that itself reproduced: once main's own failures (5) are
 //      dropped, a culprit left with none that did is declined as a flake, each failure a line in the run's summary and in
@@ -1534,6 +1535,11 @@ export function namedFiles(cfg, failures, known = true) {
   return { input: cfg.filesInput, files: [...new Set(failures.map((f) => f.file))].sort() };
 }
 const filesOf = (files) => (files ? { [files.input]: files.files.join(" ") } : {});
+// A workflow in the row's `filesOnly` takes the failing tests' files (filesInput) with no jobs input: its verify, cause and
+// bisect runs run those files alone (a consuming app's WebKit burst: a whole run is 38 jobs, one of a red's files 4).
+export const takesFiles = (cfg, red) => (cfg?.filesOnly ?? []).includes(stem(red));
+// A probe run's inputs: the failed jobs (namedJobs) and the failing tests' files (namedFiles), each when given.
+const probeInputs = (named, files) => ({ ...(named ? { [named.input]: named.jobs.join("\n") } : {}), ...filesOf(files) });
 const filesSaid = (files) => (files ? `, its failing tests' files only (${files.files.join(" ")})` : "");
 
 // The failed jobs a cause check's run is given through the repo's verifyInput, or none (every job): none when
@@ -1551,7 +1557,8 @@ export function namedJobs(cfg, red, failures) {
 // With `input` (the repository's `verifyInput`), only `jobs`, the failed jobs' names one per line, are given to the workflow
 // through that input, and the workflow runs those alone. With `sha` (its `verifySha`), the workflow is dispatched on the
 // red run's branch with the commit in that input, and no branch is made.
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead" } = {}) {
+// With `alone` (filesOnly), the failing tests' files are given with no jobs.
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, alone = false, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead" } = {}) {
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
@@ -1559,9 +1566,10 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
   }
   const branch = sha ? run.head_branch ?? "main" : verifyBranch(run.head_sha);
   const file = String(run.path ?? "").split("@")[0].split("/").pop();
-  const only = input && jobs.length ? { inputs: { [input]: jobs.join("\n"), ...filesOf(files) } } : {};
+  const named = input && jobs.length ? { input, jobs } : null;
+  const only = named || (alone && files) ? { inputs: probeInputs(named, files) } : {};
   const inputs = sha ? { inputs: { ...only.inputs, [sha]: run.head_sha } } : only;
-  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} ${sha ? `for ${short(run.head_sha)} (${sha})` : `(${short(run.head_sha)})`}${only.inputs ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})${filesSaid(files)}` : ""} ${why}`);
+  log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} ${sha ? `for ${short(run.head_sha)} (${sha})` : `(${short(run.head_sha)})`}${named ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""}${only.inputs ? filesSaid(files) : ""} ${why}`);
   if (!apply) return true;
   try {
     if (!sha) await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
@@ -1614,9 +1622,10 @@ export function branchFiles(branch) {
 // It judges only the jobs it ran (markPartial's `judged`): a failure in a job it skipped is unjudged there, and one that
 // passed is never the workflow's green (verdicts), so it bounds only those failures' ranges (ourostack/.github#557's review).
 // A commit from before the input gets a whole run (dispatchAt).
-export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null, files = null }) {
+// With `alone` (filesOnly), it runs the failing tests' files with no jobs input, on a branch that names them.
+export async function dispatchScan(repo, red, commits, { apply, a = api, log = console.log, named = null, files = null, alone = false }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  files = named ? bisectBranch(commits[0].sha, files).files : null;
+  files = named || alone ? bisectBranch(commits[0].sha, files).files : null;
   log(`  ${apply ? "" : "would "}dispatch ${file} once at each of ${commits.length} commit${commits.length === 1 ? "" : "s"} from #${commits[0].pr ?? short(commits[0].sha)} to #${commits.at(-1).pr ?? short(commits.at(-1).sha)}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find where it began`);
   if (!apply) return;
   for (const c of commits) {
@@ -1625,7 +1634,7 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
       await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha: c.sha }).catch((e) => {
         if (!/Reference already exists|422/.test(e.message)) throw e;
       });
-      await dispatchAt(repo, file, ref, named ? { [named.input]: named.jobs.join("\n"), ...filesOf(files) } : {}, { a, log, optional: [files?.input, named?.input] });
+      await dispatchAt(repo, file, ref, probeInputs(named, files), { a, log, optional: [files?.input, named?.input] });
     } catch (e) {
       log(`  could not dispatch ${file} at ${short(c.sha)} (${e.message.slice(0, 120)}); the next tick tries again`);
     }
@@ -1695,8 +1704,8 @@ export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.len
 // (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`.
 export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, files = null, repeat = false, apply, a = api, log = console.log }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
-  files = named ? files : null;
-  const inputs = { ...(repeat ? { [cfg.repeatInput]: String(n) } : {}), ...(repeat && cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...(named ? { [named.input]: named.jobs.join("\n"), ...filesOf(files) } : {}) };
+  files = named || takesFiles(cfg, red) ? files : null;
+  const inputs = { ...(repeat ? { [cfg.repeatInput]: String(n) } : {}), ...(repeat && cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...probeInputs(named, files) };
   log(`  ${apply ? "" : "would "}dispatch ${file} ${repeat ? `once with ${n} repeats` : `${n} times`} at each of ${shas.map(short).join(" and ")}${repeat && inputs[cfg.testInput] ? ` (${inputs[cfg.testInput]})` : ""}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find the cause`);
   if (!apply) return;
   const at = async (sha, i, given, optional = [files?.input, named?.input]) => {
@@ -1707,7 +1716,7 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
     await dispatchAt(repo, file, ref, given, { a, log, optional });
   };
   // Without the repeats: the failed jobs alone (and their failing tests' files), `n` runs.
-  const whole = named ? { [named.input]: named.jobs.join("\n"), ...filesOf(files) } : {};
+  const whole = probeInputs(named, files);
   for (const sha of shas) {
     if (repeat) {
       try {
@@ -2684,7 +2693,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       at.forEach((c) => sent.add(`${c.sha}|${range(x)}`));
       took(r.newest, at.length);
       const group = r.results.filter((y) => range(y) === range(x) && !y.blame && y.confirmed).map((y) => y.failure);
-      await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, group), files: namedFiles(cfg, group, r.newest.status === "completed") });
+      await dispatchScan(repo, r.newest, at, { apply, a, log, named: namedJobs(cfg, r.newest, group), files: namedFiles(cfg, group, r.newest.status === "completed"), alone: takesFiles(cfg, r.newest) });
     }
   }
 
@@ -2717,7 +2726,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const shas = [c.parent, c.sha];
     const sides = [];
     const named = namedJobs(cfg, redRun, c.failures.map((x) => x.failure));
-    const probeFiles = named ? namedFiles(cfg, c.failures.map((x) => x.failure)) : null;
+    const probeFiles = named || takesFiles(cfg, redRun) ? namedFiles(cfg, c.failures.map((x) => x.failure)) : null;
     const wf = causeWf(redRun, probeFiles);
     for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf, wf }));
     const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
@@ -2821,7 +2830,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const files = namedFiles(cfg, r.results.map((x) => x.failure), r.newest.status === "completed");
         if ((pending && r.check.state === "none") || again) {
           if (!probeRoom(r.newest)) log(`  not verifying yet: ${atCap(r.newest)}`);
-          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, sha: verifyShaOf(cfg, r.newest) })) === true) took(r.newest, 1);
+          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest) })) === true) took(r.newest, 1);
         }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
         if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
