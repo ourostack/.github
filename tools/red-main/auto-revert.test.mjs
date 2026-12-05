@@ -1095,6 +1095,16 @@ test("a blame needs a code link: a comment-only change is set aside, and a windo
   diffs[`${sha("2")}:test/helpers/h.ts`] = "-export const h = 1; // one\n+export const h = 2; // one";
   assert.equal((await codeBlame(commits, (cs) => culprit(cs, dist), src)).pr, 2, "a code change in it keeps the blame");
   assert.ok(commentOnly("-  /** Old. */\n+  /** New. */\n-x(); // a\n+x(); // b\n+\n") && !commentOnly("-x(1);\n+x(2);"));
+  assert.ok(!commentOnly("-unlock();\n-write();\n+write();\n+unlock();"), "moving a statement is a change");
+  assert.ok(!commentOnly("-/* note */ return true;\n+/* note */ return false;"), "code after an inline block comment counts");
+  // A pull request tied through a comment-only file and also through real code at that distance stays tied (#581's review).
+  const near = new Map([["src/real.ts", 0], ["src/comment.ts", 0], ["src/also-real.ts", 0]]);
+  diffs[`${sha("6")}:src/comment.ts`] = "-// old\n+// new";
+  const tied = [
+    { sha: sha("7"), parent: sha("6"), subject: "Real (#11)", pr: 11, files: ["src/real.ts"] },
+    { sha: sha("6"), parent: sha("5"), subject: "Both (#10)", pr: 10, files: ["src/comment.ts", "src/also-real.ts"] },
+  ];
+  assert.deepEqual((await codeBlame(tied, (cs) => culprit(cs, near), src)).ties.map((t) => [t.pr, t.file]), [[11, "src/real.ts"], [10, "src/also-real.ts"]]);
 });
 
 // A consuming app's agents share one author login: an unlabelled pull request's report names the session its commits name.

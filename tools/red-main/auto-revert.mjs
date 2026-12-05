@@ -1188,15 +1188,17 @@ export function culprit(commits, dist, named = []) {
 
 // A change to code that touches only its comments and blank lines runs nothing new: #12227 was reported for two Tandem
 // failures through test/helpers/state-explorer.ts, where it had reworded one comment (2026-12-05). `diff`: its -/+ lines.
+// Its code lines are compared in order, so moving a statement is a change.
 export function commentOnly(diff) {
-  const norm = (l) => l.slice(1).replace(/(^|[^:"'`\\])\/\/.*$/, "$1").trim();
-  const code = (sign) => String(diff).split("\n").filter((l) => l.startsWith(sign)).map(norm).filter((l) => l && !/^(?:\/\*|\*)/.test(l)).sort();
+  const norm = (l) => l.slice(1).replace(/\/\*.*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/.*$/, "$1").trim();
+  const code = (sign) => String(diff).split("\n").filter((l) => l.startsWith(sign)).map(norm).filter((l) => l && !/^(?:\/\*|\*)/.test(l));
   const [gone, came] = [code("-"), code("+")];
   return gone.length === came.length && gone.every((l, i) => l === came[i]);
 }
 
 // The blame `find(commits)` gives, with a pull request's change to a code file set aside when it touched only comments
-// there: the blame is found again without it, and a tie through such a change is dropped.
+// there: the blame, or any pull request tied with it, through such a change is found again without it, so a tied pull
+// request that also changed real code at that distance stays tied (#581's review).
 export async function codeBlame(commits, find, src) {
   const mere = new Map();
   const isMere = (sha, file) => {
@@ -1208,14 +1210,11 @@ export async function codeBlame(commits, find, src) {
   let cs = commits;
   for (;;) {
     const b = find(cs);
-    if (b?.file && (await isMere(b.sha, b.file))) {
-      cs = cs.map((c) => (c.sha === b.sha ? { ...c, files: c.files.filter((f) => f !== b.file) } : c));
-      continue;
-    }
-    if (!b?.ties) return b;
-    const ties = [];
-    for (const t of b.ties) if (!(await isMere(t.sha, t.file))) ties.push(t);
-    return { ...b, ties };
+    if (!b) return b;
+    const drop = [];
+    for (const t of [b, ...(b.ties ?? [])]) if (t.file && (await isMere(t.sha, t.file))) drop.push(t);
+    if (!drop.length) return b;
+    cs = cs.map((c) => (drop.some((t) => t.sha === c.sha) ? { ...c, files: c.files.filter((f) => !drop.some((t) => t.sha === c.sha && t.file === f)) } : c));
   }
 }
 
