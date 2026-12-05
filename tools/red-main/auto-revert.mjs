@@ -12,7 +12,8 @@
 //   --as-of <ISO time>   replay: judge main as it stood then (runs created later are unseen, runs finishing later still running)
 //   --git <dir>          read commits and files from this clone of the repo (default: a blobless clone of its own)
 //   --cache <file>       keep each finished job's parsed failures, each completed run's jobs and each failed job's annotations, so a
-//                        later tick reads none of them again (they never change once the run is done)
+//                        later tick reads none of them again (they never change once the run is done), and each workflow's runs
+//                        list, so a later tick within LIST_FRESH_MS reads its page 1 and takes the older pages from there
 //
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
@@ -176,6 +177,11 @@ const stem = (run) => String(run.path ?? "").split("@")[0].split("/").pop().repl
 
 export const PAGE = 50;
 export const MAX_PAGES = 6;
+// How long a list's older pages are served from --cache before they are read again in full: a completed run doesn't change
+// but for a re-run, which this bounds.
+export const LIST_FRESH_MS = 30 * 60_000;
+// A run's fields no judgement reads, dropped from the cached lists to keep the cache small.
+const RUN_NOISE = ["repository", "head_repository", "head_commit", "actor", "triggering_actor"];
 
 // A release tag, vX.Y.Z: the ref a `tagRuns` workflow's main runs are dispatched on.
 export const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
@@ -191,7 +197,11 @@ export const BISECT = "auto-revert/bisect-";
 // only (a shared concurrency group: a burst of merges, one run), and bisects a red range itself: its workflow_dispatch runs
 // on a `BISECT` branch at a commit inside the range are read too, one page, marked `bisect`. They judge their commits like
 // push runs once runs are in commit order (check), so a red range narrows to the one commit that broke it.
-export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES } = {}) {
+// With `cache` (--cache), a list's page 1 is always read and its later pages come from the list a tick read within
+// LIST_FRESH_MS, when page 1 reaches into it and its older runs had all completed: a red main once sent every tick through
+// six pages of each workflow's runs, about 40 of a judgement's 67 calls (2026-12-05, 1,113 an hour on the installation's
+// 15,000).
+export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES, cache = null, now = Date.now() } = {}) {
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
   const lists = workflows?.length ? workflows.map((w) => ({ base: `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs`, tags: tagRuns.includes(stemOf(w)) })) : [{ base: `/repos/${repo}/actions/runs`, tags: false }];
@@ -208,8 +218,18 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     // This list's own runs: a workflow's list ends at its own newest green, whatever another workflow's list found. Judged
     // over every list read so far, one red workflow sent each list after it to maxPages, 5 pages of 50 runs each for nothing.
     let own = [];
+    const query = `${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}`;
+    const kept = !asOf && cache?.lists?.[query];
+    let raw = [], tail = null, at = now;
     for (let page = 1; page <= maxPages; page++) {
-      const body = await get(`${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}&page=${page}${created}`);
+      const served = tail?.slice((page - 2) * perPage, (page - 1) * perPage);
+      const body = served?.length === perPage ? { workflow_runs: served } : await get(`${query}&page=${page}${created}`);
+      raw.push(...(body.workflow_runs ?? []));
+      if (page === 1 && kept && now - kept.at < LIST_FRESH_MS && (body.workflow_runs ?? []).length === perPage) {
+        const from = kept.runs.findIndex((r) => r.id === body.workflow_runs.at(-1).id);
+        const older = from < 0 ? [] : kept.runs.slice(from + 1);
+        if (from >= 0 && older.every((r) => r.status === "completed")) [tail, at] = [older, kept.at];
+      }
       const got = (body.workflow_runs ?? []).filter((r) => !tags || RELEASE_TAG.test(String(r.head_branch ?? ""))).map((r) => replay(r, asOf)).filter((r) => r && !ignored(r, ignore) && !gone(r));
       all.push(...got);
       own.push(...got);
@@ -221,6 +241,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const done = own.length > 0 && greenAll(own);
       if (done || (body.workflow_runs ?? []).length < perPage) break;
     }
+    if (cache && !asOf) (cache.lists ??= {})[query] = { at, runs: raw.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
   }
   // Each bisect workflow's probe runs (this tool's verify, cause-check and bisect dispatches) queued or running, read from the
   // same list, and each `probed` one's (verifyInput's, whose bisect runs may be off): the repo's maxProbes caps them.
@@ -2586,7 +2607,7 @@ export async function waitingFor(repo, workflows, a = api) {
 // One repo, one tick.
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
-  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf });
+  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
   let red = vs.filter((v) => v.state === "red");
