@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
-  CONFIG, REPORT_MARKER, reportLines, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, reportLines, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -280,7 +280,8 @@ test("references: runtime imports and repository paths, never type-only imports"
 test("a test depends on what it reads as text: a path, path.join's pieces, a quoted name, a non-module's name anywhere (Tandem #4096's rule)", () => {
   const files = new Set(["src/app/shell.tsx", "src/app/other.tsx", "test/fixtures/day.json", "docs/a.md", "test/hui.test.ts", "src/index.ts"]);
   const t = `import fs from "node:fs";\nconst read = (p) => fs.readFileSync(p, "utf8");\nconst shell = read("src/app/shell.tsx");\nconst o = fs.readFileSync(path.join(ROOT, "src", "app", "other.tsx"));\nconst day = load(\"fixtures\" + "/day.json");\n// see docs/a.md; index.ts unquoted says too little\n`;
-  assert.deepEqual(references("test/hui.test.ts", t, files).sort(), ["docs/a.md", "src/app/other.tsx", "src/app/shell.tsx", "test/fixtures/day.json"]);
+  assert.deepEqual(references("test/hui.test.ts", t, files).sort(), ["src/app/other.tsx", "src/app/shell.tsx", "test/fixtures/day.json"], "a comment names docs/a.md, it doesn't read it");
+  assert.deepEqual(references("test/hui.test.ts", `/* docs/a.md */\nconst doc = read("docs/a.md");`, files), ["docs/a.md"], "code that names it reads it");
   assert.deepEqual(textNamed(`x "shell.tsx"`, files), ["src/app/shell.tsx"], "a source's name counts in quotes");
   assert.deepEqual(textNamed("shell.tsx day.json", files), ["test/fixtures/day.json"], "a non-module's name counts anywhere, a source's doesn't");
   assert.deepEqual(references("src/app/x.ts", `const a = "shell.tsx";`, files), [], "only a test reads by name");
@@ -664,7 +665,7 @@ test("a file the failure's message names by its bare name names the pull request
   // Two pull requests changed a windows-tray.yml: both are suspects, so a repository that reverts only one named alone opens an issue.
   const two = await blame([{ sha: sha("8"), parent: sha("7"), subject: "Tray docs (#38)", pr: 38, files: ["docs/ci/windows-tray.yml"] }, ...range]);
   assert.deepEqual(two.ties.map((t) => t.pr), [38, 34]);
-  const c = { pr: two.pr, sha: two.sha, confirmed: true, failures: [{ failure: {}, prs: 8, blame: two }] };
+  const c = { pr: two.pr, sha: two.sha, confirmed: true, failures: [{ failure: {}, prs: 8, blame: two, confirmed: true }] };
   assert.equal(decide(c, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "issue");
   // A fix to the named file on main since settles it.
   const fixed = { pr: 34, sha: sha("4"), confirmed: true, failures: [{ failure: { job: "npm test", roots: ["test/workflow-checkout.test.ts"] }, prs: 7, blame: one }] };
@@ -980,17 +981,18 @@ test("guards: a fix or revert that landed since, or a fix that is open, holds th
   assert.equal(fixPrOpen([{ number: 3, title: "Fix", body: `after ${sha("b").slice(0, 7)}`, head: { ref: "f" } }], { number: 11 }, sha("b")).number, 3);
   assert.equal(decide({ ...c, confirmed: false }, { minutes: 90, minRedMinutes: 0 }).action, "wait");
   // revertOnlyNamed: one picked from several pull requests in its range gets an issue; one named alone is reverted.
-  const several = { ...c, failures: [{ prs: 4, failure: {} }] };
+  const several = { ...c, failures: [{ prs: 4, failure: {}, confirmed: true }] };
   assert.equal(decide(several, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "issue");
   assert.match(decide(several, { minutes: 0, minRedMinutes: 0, namedOnly: true }).reason, /picked from 4 pull requests/);
-  assert.equal(decide({ ...c, failures: [{ prs: 1, failure: {} }] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "report");
+  assert.equal(decide({ ...c, failures: [{ prs: 1, failure: {}, confirmed: true }] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "report");
   assert.equal(decide(several, { minutes: 0, minRedMinutes: 0 }).action, "report", "off by default");
   // Named alone by the failure (Tandem, #5789, 2026-11-25): it names a file only this pull request in the range changed, so
   // it's reverted, the job that only adds the others up riding along; a file two changed, or one a reference away, isn't.
-  const names = (distance, ties = [{ pr: 11 }]) => ({ prs: 2, failure: {}, blame: { pr: 11, distance, ties } });
+  const names = (distance, ties = [{ pr: 11 }], confirmed = true) => ({ prs: 2, failure: {}, confirmed, blame: { pr: 11, distance, ties } });
   assert.equal(decide({ ...c, failures: [names(0), names(1)] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "report");
   assert.equal(decide({ ...c, failures: [names(1)] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "issue", "a reference away is a pick among several");
   assert.equal(decide({ ...c, failures: [names(0, [{ pr: 11 }, { pr: 12 }])] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "issue", "two changed a file it names");
+  assert.equal(decide({ ...c, failures: [names(0, undefined, false), names(1)] }, { minutes: 0, minRedMinutes: 0, namedOnly: true }).action, "issue", "a failure that failed once names no one alone");
   assert.match(decide(c, { minutes: 59, minRedMinutes: 60 }).reason, /under 60m/);
 });
 
@@ -1058,6 +1060,66 @@ test("reportLines: one range said once, reproduced first, each with its file and
   const many = reportLines({ pr: 7, failures: Array.from({ length: 23 }, (_, i) => at(`t${i}`)) });
   assert.equal(many.filter((l) => l.startsWith("- ")).length, 20);
   assert.equal(many.at(-1), "And 3 more, in the runs above.");
+});
+
+// A report costs its lane time, so it names only what it earned (the lead's ruling for a consuming app, 2026-12-05).
+test("earnedOf: a report names reproduced failures and the one its cause check found; a flake goes to the flake issue, a one-off nowhere", () => {
+  const f = (key, over = {}) => ({ failure: { key }, confirmed: false, flake: false, ...over });
+  const { earned, flaky, once } = earnedOf([f("twice", { confirmed: true }), f("caused"), f("flaky", { flake: true }), f("once")], "caused");
+  assert.deepEqual(earned.map((x) => [x.failure.key, Boolean(x.caused)]), [["twice", false], ["caused", true]]);
+  assert.deepEqual([flaky.map((x) => x.failure.key), once.map((x) => x.failure.key)], [["flaky"], ["once"]]);
+  assert.deepEqual(earnedOf([f("once")]).earned, []);
+});
+
+// #12227 was blamed for Tandem window tests through files their helpers named in comments, and through a helper where it
+// had reworded one comment (2026-12-05): neither is a change reaching the test through code.
+test("a blame needs a code link: a comment-only change is set aside, and a window test reaches the code it runs last", async () => {
+  const files = new Set(["test/w-window.test.ts", "test/helpers/h.ts", "src/app/a.ts", "src/app/b.ts", "docs/d.md"]);
+  const SRCS = { "test/w-window.test.ts": `import { h } from "./helpers/h.ts";\n// the window's look: docs/d.md\n`, "test/helpers/h.ts": `export const h = 1;\n` };
+  const read = async (p) => SRCS[p] ?? null;
+  const commits = [
+    { sha: sha("4"), parent: sha("3"), subject: "App (#4)", pr: 4, files: ["src/app/a.ts"] },
+    { sha: sha("3"), parent: sha("2"), subject: "Docs (#3)", pr: 3, files: ["docs/d.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Helper comment (#2)", pr: 2, files: ["test/helpers/h.ts"] },
+  ];
+  const diffs = { [`${sha("2")}:test/helpers/h.ts`]: "-// The old words\n+// The new words" };
+  const src = { diff: async (s, p) => diffs[`${s}:${p}`] ?? "-a\n+b" };
+  const exercises = [{ tests: "-window\\.test\\.ts$", dirs: ["src/app"] }];
+  const dist = await distances(["test/w-window.test.ts"], { read, files, exercises });
+  assert.equal(dist.get("docs/d.md"), undefined, "a comment names it, nothing reads it");
+  assert.equal(culprit(commits, dist).pr, 2, "the helper it imports is closer than the app it runs");
+  const b = await codeBlame(commits, (cs) => culprit(cs, dist), src);
+  assert.deepEqual([b.pr, b.how], [4, "changed src/app/a.ts, in src/app/, which the failing test runs"], "#2 only reworded a comment");
+  const plain = await distances(["test/w-window.test.ts"], { read, files });
+  assert.equal(await codeBlame(commits, (cs) => culprit(cs, plain), src), null, "without exercises, nothing it reaches changed in code");
+  diffs[`${sha("2")}:test/helpers/h.ts`] = "-export const h = 1; // one\n+export const h = 2; // one";
+  assert.equal((await codeBlame(commits, (cs) => culprit(cs, dist), src)).pr, 2, "a code change in it keeps the blame");
+  assert.ok(commentOnly("-  /** Old. */\n+  /** New. */\n-x(); // a\n+x(); // b\n+\n") && !commentOnly("-x(1);\n+x(2);"));
+  assert.ok(!commentOnly("-unlock();\n-write();\n+write();\n+unlock();"), "moving a statement is a change");
+  assert.ok(!commentOnly("-/* note */ return true;\n+/* note */ return false;"), "code after an inline block comment counts");
+  // A pull request tied through a comment-only file and also through real code at that distance stays tied (#581's review).
+  const near = new Map([["src/real.ts", 0], ["src/comment.ts", 0], ["src/also-real.ts", 0]]);
+  diffs[`${sha("6")}:src/comment.ts`] = "-// old\n+// new";
+  const tied = [
+    { sha: sha("7"), parent: sha("6"), subject: "Real (#11)", pr: 11, files: ["src/real.ts"] },
+    { sha: sha("6"), parent: sha("5"), subject: "Both (#10)", pr: 10, files: ["src/comment.ts", "src/also-real.ts"] },
+  ];
+  assert.deepEqual((await codeBlame(tied, (cs) => culprit(cs, near), src)).ties.map((t) => [t.pr, t.file]), [[11, "src/real.ts"], [10, "src/also-real.ts"]]);
+});
+
+// A consuming app's agents share one author login: an unlabelled pull request's report names the session its commits name.
+test("report: a pull request with no lane label gets its Session: trailer named in the issue; a labelled one doesn't", async () => {
+  const r = { name: "ci", html_url: "https://x/run/9" };
+  const fail = { failure: { key: "k", test: "t", file: "test/t.test.ts", job: "test" }, first: { id: 1, head_sha: sha("f"), html_url: "https://x/run/1" }, base: { id: 0, head_sha: sha("e"), html_url: "https://x/run/0" }, prs: 1, runs: 2, confirmed: true, blame: { how: "changed test/t.test.ts, which the failure names" } };
+  const posted = async (labels) => {
+    const calls = [];
+    const a = { get: async (p) => (/\/pulls\/7$/.test(p) ? { user: { login: "agents" }, labels } : []), post: async (p, body) => (calls.push([p, body]), { html_url: "https://x/issues/8" }) };
+    const src = { message: async (s) => (s === sha("7") ? "Fix it (#7)\n\nSession: 88931e48-aaaa\n\n* more\n\nSession: 88931e48-aaaa\n" : "") };
+    await report("o/r", { pr: 7, sha: sha("7"), failures: [fail] }, { run: r, minutes: 30, apply: true, a, log() {}, src });
+    return calls.find(([p]) => p === "/repos/o/r/issues")[1].body;
+  };
+  assert.match(await posted([]), /^Main's `ci` .*\n\n#7 has no `lane:` label; its commits name session `88931e48-aaaa`\.\n\nFirst failed/);
+  assert.doesNotMatch(await posted([{ name: "lane:window" }]), /Session|session/);
 });
 
 // No revert machinery runs at all: an old revert pull request this tool once opened gets no proof run, no merge and no close.
