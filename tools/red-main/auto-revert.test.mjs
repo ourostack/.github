@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
-  CONFIG, REPORT_MARKER, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, reportLines, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -1026,7 +1026,7 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   const [issue, comment] = w.map((c) => c[2]);
   assert.deepEqual([issue.title, issue.labels, issue.assignees], ["Main red: #11 broke main's ci", ["fixes-main", "lane:window"], ["dev1"]]);
   for (const body of [issue.body, comment.body]) {
-    assert.ok(body.includes("`x works` (test/x.test.ts): first failed in https://x/run/") && body.includes("fix it forward") && body.endsWith(REPORT_MARKER), body);
+    assert.ok(body.includes("- `x works` in `test/x.test.ts`, job `npm test (ubuntu-latest)`: failed in 2 main runs. #11 changed src/y.ts") && body.includes("fix it forward") && body.endsWith(`${REPORT_MARKER}.`), body);
   }
   assert.ok(comment.body.includes("Tracked in https://x/issues/500"), comment.body);
   // An open report for #11, whatever workflow it named, is never repeated.
@@ -1038,6 +1038,26 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   await check("o/r", cfg, { a: lane, now: NOW, apply: true, log() {}, source: async () => src() });
   const made = writes(lane).filter((c) => c[1] === "/repos/o/r/issues").at(-1)[2];
   assert.deepEqual([made.labels, made.assignees], [["fixes-main", "lane:window"], undefined]);
+});
+
+// A red's failures nearly always share one range: it's said once, the reproduced failures go first, each names its file and
+// job, and a file that failed whole (its own Windows path as its test) reads as that file.
+test("reportLines: one range said once, reproduced first, each with its file and job, at most 20", () => {
+  const first = { id: 2, head_sha: "f".repeat(40), html_url: "https://x/run/2" };
+  const base = { id: 1, head_sha: "e".repeat(40), html_url: "https://x/run/1" };
+  const at = (test, extra = {}) => ({ failure: { test, file: "test/a.test.ts", job: "npm test (window 3)" }, first, base, prs: 17, runs: 1, confirmed: false, blame: { how: "changed src/a.ts, 2 references from the failure" }, ...extra });
+  const lines = reportLines({ pr: 7, failures: [at("once"), at("test\\\\a.test.ts", { failure: { test: "test\\\\a.test.ts", file: "test/a.test.ts", jobs: ["npm test (windows 1)"] } }), at("twice", { runs: 2, confirmed: true })] });
+  assert.deepEqual(lines, [
+    "",
+    "First failed at [fffffffff](https://x/run/2), after passing at [eeeeeeeee](https://x/run/1). Of the 17 pull requests between, these failures point to #7:",
+    "",
+    "- `twice` in `test/a.test.ts`, job `npm test (window 3)`: failed in 2 main runs. #7 changed src/a.ts, 2 references from the failure.",
+    "- `once` in `test/a.test.ts`, job `npm test (window 3)`: failed once so far. #7 changed src/a.ts, 2 references from the failure.",
+    "- `test/a.test.ts` as a whole, job `npm test (windows 1)`: failed once so far. #7 changed src/a.ts, 2 references from the failure.",
+  ]);
+  const many = reportLines({ pr: 7, failures: Array.from({ length: 23 }, (_, i) => at(`t${i}`)) });
+  assert.equal(many.filter((l) => l.startsWith("- ")).length, 20);
+  assert.equal(many.at(-1), "And 3 more, in the runs above.");
 });
 
 // No revert machinery runs at all: an old revert pull request this tool once opened gets no proof run, no merge and no close.

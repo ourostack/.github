@@ -2420,9 +2420,38 @@ export function parseLog1e(out) {
 // assigned to its author (unassigned when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. The
 // lane labels go on either way: agents' pull requests can share one author, so the lane is what says whose it is. An open
 // report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again.
-export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ourostack/.github:";
+export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ourostack/.github";
 const LANE = /^lane[:/]/i;
 export const reportTitle = (pr, run) => `Main red: #${pr} broke main's ${run.name}`;
+const REPORT_MAX = 20;
+// A report's failures, under the range each began in (said once: one red's failures nearly always share it), the reproduced
+// ones first, each with its file and job, at most REPORT_MAX.
+export function reportLines(c) {
+  const at = (r) => `[${short(r.head_sha)}](${r.html_url})`;
+  const groups = new Map();
+  for (const r of [...c.failures].sort((x, y) => Number(Boolean(y.confirmed)) - Number(Boolean(x.confirmed))).slice(0, REPORT_MAX)) {
+    const k = `${r.first.id}|${r.base?.id ?? ""}`;
+    groups.set(k, [...(groups.get(k) ?? []), r]);
+  }
+  const out = [];
+  for (const rs of groups.values()) {
+    const { first, base, prs = 1 } = rs[0];
+    const these = rs.length === 1 ? "this failure points" : "these failures point";
+    const range = prs === 1 ? `, and #${c.pr} is the one pull request between:` : `. Of the ${prs} pull requests between, ${these} to #${c.pr}:`;
+    out.push("", base ? `First failed at ${at(first)}, after passing at ${at(base)}${range}` : `First failed at ${at(first)}:`, "");
+    for (const r of rs) {
+      const f = r.failure;
+      const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
+      // A file that failed as a whole (it never loaded, say on Windows) reports its own path, with backslashes, as its test.
+      const name = f.test && f.file && f.test.replace(/\\+/g, "/") === f.file ? `\`${f.file}\` as a whole` : f.test ? `\`${f.test}\`${f.file ? ` in \`${f.file}\`` : ""}` : null;
+      const what = name ? `${name}${jobs ? `, job ${jobs}` : ""}` : `job \`${f.job}\`${f.step ? `, step "${f.step}"` : ""}`;
+      const seen = r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
+      out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
+    }
+  }
+  if (c.failures.length > REPORT_MAX) out.push("", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
+  return out;
+}
 export async function report(repo, c, { run, minutes, apply, a = api, log = console.log }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
@@ -2431,9 +2460,9 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && String(i.title ?? "").startsWith(`Main red: #${c.pr} broke `));
   if (had) return log(`  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`);
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
-  const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? (r.failure.jobs ?? [r.failure.job]).join(", ")})` : `job \`${r.failure.job}\`${r.failure.step ? `, step "${r.failure.step}"` : ""}`}: first failed in ${r.first.html_url} (${short(r.first.head_sha)})${r.base ? `, passed in ${r.base.html_url} (${short(r.base.head_sha)})` : ""}; of the ${r.prs ?? 1} pull request${(r.prs ?? 1) === 1 ? "" : "s"} between, #${c.pr} ${r.blame?.how ?? "is the one"}.`);
+  const lines = reportLines(c);
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
-  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes (${run.html_url}), and #${c.pr} broke it:`, "", ...lines, "", fix, "", REPORT_MARKER].join("\n");
+  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   const author = pr.user?.login;
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   let made;
@@ -2445,7 +2474,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels });
   }
   log(`  opened ${made?.html_url ?? "the issue"}`);
-  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red (${run.html_url}), and this pull request broke it:`, "", ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", REPORT_MARKER].join("\n") });
+  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") });
   return made;
 }
 
@@ -2460,7 +2489,7 @@ function describe(r) {
 // The first job of a `yieldTo` workflow's active runs that waits for a runner, said as a reason, or null. A run that hasn't
 // started (queued, pending, requested or waiting: a pending run lists no jobs yet, as a consuming app's release did) waits
 // whole, and so does a job queued or waiting inside one in progress. A read that fails (not for the quota) counts as waiting:
-// shipping a fix outranks proving a revert.
+// shipping a fix outranks proving a culprit.
 export async function waitingFor(repo, workflows, a = api) {
   for (const w of workflows) {
     try {
