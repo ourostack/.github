@@ -1024,7 +1024,7 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   const w = writes(gh);
   assert.deepEqual(w.map((c) => `${c[0]} ${c[1]}`), ["post /repos/o/r/issues", "post /repos/o/r/issues/11/comments"], JSON.stringify(w));
   const [issue, comment] = w.map((c) => c[2]);
-  assert.deepEqual([issue.title, issue.labels, issue.assignees], ["Main red: #11 broke main's ci", ["fixes-main"], ["dev1"]]);
+  assert.deepEqual([issue.title, issue.labels, issue.assignees], ["Main red: #11 broke main's ci", ["fixes-main", "lane:window"], ["dev1"]]);
   for (const body of [issue.body, comment.body]) {
     assert.ok(body.includes("`x works` (test/x.test.ts): first failed in https://x/run/") && body.includes("fix it forward") && body.endsWith(REPORT_MARKER), body);
   }
@@ -1033,7 +1033,7 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   const again = live([{ number: 500, title: "Main red: #11 broke main's soaks", body: `x\n${REPORT_MARKER}` }]);
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.deepEqual(writes(again), []);
-  // Its author can't be assigned (HTTP 422): the issue is labelled with its lane instead.
+  // Its author can't be assigned (HTTP 422): the issue still goes to its lane, unassigned.
   const lane = live([], true);
   await check("o/r", cfg, { a: lane, now: NOW, apply: true, log() {}, source: async () => src() });
   const made = writes(lane).filter((c) => c[1] === "/repos/o/r/issues").at(-1)[2];

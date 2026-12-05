@@ -2416,8 +2416,9 @@ export function parseLog1e(out) {
 
 // --- Acting ----------------------------------------------------------------------------------------------------------
 
-// A confirmed culprit is reported, never reverted: one fixes-main issue for its lane, assigned to its author (or labelled with
-// its pull request's lane labels when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. An open
+// A confirmed culprit is reported, never reverted: one fixes-main issue labelled with its pull request's lane labels and
+// assigned to its author (unassigned when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. The
+// lane labels go on either way: agents' pull requests can share one author, so the lane is what says whose it is. An open
 // report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again.
 export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ourostack/.github:";
 const LANE = /^lane[:/]/i;
@@ -2434,14 +2435,14 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
   const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes (${run.html_url}), and #${c.pr} broke it:`, "", ...lines, "", fix, "", REPORT_MARKER].join("\n");
   const author = pr.user?.login;
+  const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   let made;
   try {
-    made = await a.post(`/repos/${repo}/issues`, { title, body, labels: ["fixes-main"], ...(author ? { assignees: [author] } : {}) });
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) });
   } catch (e) {
     if (!/HTTP 422\b/.test(e.message)) throw e;
-    const lanes = (pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n));
-    log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); labelled with its lane instead: ${lanes.join(", ") || "none"}`);
-    made = await a.post(`/repos/${repo}/issues`, { title, body, labels: ["fixes-main", ...lanes] });
+    log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); opened for its lane only: ${labels.slice(1).join(", ") || "none"}`);
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels });
   }
   log(`  opened ${made?.html_url ?? "the issue"}`);
   await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red (${run.html_url}), and this pull request broke it:`, "", ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", REPORT_MARKER].join("\n") });
