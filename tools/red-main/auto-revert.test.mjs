@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -167,6 +167,37 @@ test("readHistory: as of a past time, later runs are unseen and runs finishing l
   assert.equal(got[0].status, "in_progress");
   assert.equal(pages.length, 1, "a green run on the first page ends the read");
   assert.equal(ignored({ path: ".github/workflows/first-run-gate.yml@refs/heads/main" }, ["first-run-gate"]), true);
+});
+
+test("readHistory: with --cache, a red main's older pages come from the last tick's list, read in full again after LIST_FRESH_MS", async () => {
+  const live = [{ path: ".github/workflows/ci.yml", type: "file" }];
+  // Newest first: eight reds, then the green that ends the list, three runs a page.
+  const old = [...Array(8)].map(() => run()).concat(run({ conclusion: "success" }));
+  const list = (runs) => { const pages = []; return [pages, async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs.slice((Number(/&page=(\d+)/.exec(p)[1]) - 1) * 3, Number(/&page=(\d+)/.exec(p)[1]) * 3) })]; };
+  const ids = (rs) => rs.map((r) => r.id);
+  const cache = {}, opts = { workflows: ["ci"], perPage: 3, cache, now: 0 };
+  let [pages, get] = list(old);
+  const first = await readHistory("o/r", get, opts);
+  assert.equal(pages.filter((p) => p.includes("/runs?")).length, 3);
+  assert.deepEqual(ids(first), ids(old));
+  assert.equal(cache.lists["/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=3"].runs.length, 9);
+
+  // A new red run: page 1 is read and reaches into the kept list, so pages 2 and 3 are served from it.
+  const now = [run(), ...old];
+  [pages, get] = list(now);
+  const next = await readHistory("o/r", get, { ...opts, now: LIST_FRESH_MS - 1 });
+  assert.deepEqual(pages.filter((p) => p.includes("/runs?")).map((p) => /&page=\d+/.exec(p)[0]), ["&page=1", "&page=4"], "page 4 had only one kept run left, so it is read");
+  assert.deepEqual(ids(next), ids(now), "the same runs a full read gives");
+
+  // Past LIST_FRESH_MS from the last full read, or with a kept run still going, every page is read again.
+  for (const [over, at] of [[{}, LIST_FRESH_MS], [{ status: "in_progress", conclusion: null }, 1]]) {
+    const c = { lists: { ...cache.lists } };
+    const key = Object.keys(c.lists)[0];
+    c.lists[key] = { at: 0, runs: c.lists[key].runs.map((r, i) => (i === 5 ? { ...r, ...over } : r)) };
+    [pages, get] = list(now);
+    await readHistory("o/r", get, { ...opts, cache: c, now: at });
+    assert.equal(pages.filter((p) => p.includes("/runs?")).length, 4, JSON.stringify(over));
+  }
 });
 
 test("readHistory: a workflow whose file is gone from the default branch is not read, since it can never run on main again", async () => {
