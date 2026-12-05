@@ -36,8 +36,10 @@
 //      among the older reds down to the newest green run, a run read per halving, not "beyond the runs read".
 //   3. Attribution: from the failing test file and the files its failure names (distance 0), the code is followed through its
 //      runtime imports and the repository paths it names as strings (type-only imports don't count), and, from a test, what
-//      it reads as text (Tandem #4096's rule) and every file added under a directory it scans, at the commit that first failed.
-//      The squash-merged PR in the range whose files are closest is the culprit; a tie goes to the PR whose change touches
+//      it reads as text in its code, never its comments (Tandem #4096's rule) and every file added under a directory it scans,
+//      at the commit that first failed; and, last, the code a test runs without importing it (a row's `exercises`).
+//      The squash-merged PR in the range whose files are closest is the culprit, not counting a code file whose change
+//      touched only comments; a tie goes to the PR whose change touches
 //      the most code names the failing assertion uses, else the newest. With
 //      nothing reachable from a job's failing step, its setup is followed the same way. With
 //      nothing reachable, the range's only PR is the suspect: not blamed when it changed only CI-only paths or the repository's
@@ -75,10 +77,10 @@
 //      it. A parent that failed it too is a race on main, and no cause found is no report: either way the flake issue gets a
 //      line. A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each
 //      side, and is reported when it proves the cause; otherwise it gets a suspect issue.
-// Then it reports each culprit (report): one comment on its pull request naming each failure, its job and file, the runs it
-// failed and passed in, and how to fix it forward, and one open issue labelled fixes-main, assigned to its author, or
-// labelled with its lane labels when GitHub won't assign them. An open report for the culprit is never repeated. It opens
-// no revert, no revert branch and no proof run.
+// Then it reports each culprit (report): one comment on its pull request naming each failure it earned (reproduced, or
+// found by its cause check), its job and file, the runs it failed and passed in, and how to fix it forward, and one open
+// issue labelled fixes-main and with its lane labels, assigned to its author, naming its commits' sessions when it has no
+// lane label. An open report for the culprit is never repeated. It opens no revert, no revert branch and no proof run.
 // It prints the API calls it spent. Reads use READ_TOKEN when set (the caller's GITHUB_TOKEN, which can read Checks); a new issue
 // uses ISSUE_TOKEN when set (the caller's GITHUB_TOKEN with issues: write); other writes, comments on pull requests and the
 // dispatches among them, use GH_TOKEN (contents, pull-requests and actions write).
@@ -1015,9 +1017,11 @@ export function references(path, src, files) {
   }
   // A test (or a test helper) reads what it names as text, not only what it imports (test/hui-views.test.ts reads
   // src/app/shell.tsx): Tandem's PR test selection uses the same rule (scripts/affected-tests.ts, textReaders, #4096): a file's
-  // path anywhere, its name in quotes, or, for a file that isn't a module, its name anywhere.
-  // Import specifiers are left out: a type-only import still doesn't count.
-  if (isTestFile(path)) for (const f of textNamed(src.replace(/(?:^|[;\n}])\s*(?:import|export)\s+[^;'"`]*?\bfrom\s*["'][^"']+["']/g, "\n"), files)) out.add(f);
+  // path anywhere in its code, its name in quotes, or, for a file that isn't a module, its name anywhere in its code.
+  // Import specifiers are left out: a type-only import still doesn't count. So are comments: a comment names a file, it
+  // doesn't read it (#12227 was reported for a Tandem window test through docs/first-run.md and scripts/screenshots.ts,
+  // which helpers named only in comments, 2026-12-05).
+  if (isTestFile(path)) for (const f of textNamed(code.replace(/(?:^|[;\n}])\s*(?:import|export)\s+[^;'"`]*?\bfrom\s*["'][^"']+["']/g, "\n"), files)) out.add(f);
   out.delete(path);
   return [...out];
 }
@@ -1092,9 +1096,14 @@ function dirSet(files) {
 
 // Distance from the failure's roots to every file it reaches through references(), at one commit.
 // Directories a file scans are kept in `dist.dirs` (directory -> distance): a file added under one is that far.
-export async function distances(roots, { read, files, maxDepth = 12, maxFiles = 6000 }) {
+// `exercises` (a repository's config): [{ tests, dirs }], a root whose path matches the `tests` pattern runs the code under
+// `dirs` without importing it (a window test drives the built window), so a file there is reached too, but last: past
+// everything it imports (`dist.exercised`, directory -> maxDepth + 1), as anything there could be what it saw.
+export async function distances(roots, { read, files, exercises = [], maxDepth = 12, maxFiles = 6000 }) {
   const dist = new Map(roots.map((r) => [r, 0]));
   dist.dirs = new Map();
+  dist.exercised = new Map();
+  for (const { tests, dirs } of exercises) if (roots.some((r) => new RegExp(tests).test(r))) for (const d of dirs) dist.exercised.set(d.replace(/\/$/, ""), maxDepth + 1);
   let frontier = [...roots];
   for (let d = 1; d <= maxDepth && frontier.length && dist.size < maxFiles; d++) {
     const next = [];
@@ -1160,6 +1169,11 @@ export function culprit(commits, dist, named = []) {
         d = 0;
         how = `changed ${f} under ${under}/, which the failure names, in a directory a test it reaches scans`;
       }
+      const ran = [...(dist.exercised?.keys() ?? [])].find((dir) => f.startsWith(`${dir}/`));
+      if (ran && (d === undefined || dist.exercised.get(ran) < d)) {
+        d = dist.exercised.get(ran);
+        how = `changed ${f}, in ${ran}/, which the failing test runs`;
+      }
       if (d === undefined) continue;
       how ??= d === 0 ? `changed ${f}, which the failure names` : `changed ${file}, ${d} reference${d > 1 ? "s" : ""} from the failure`;
       if (!at.has(c.pr) || d < at.get(c.pr).distance) at.set(c.pr, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: d, file, how });
@@ -1170,6 +1184,39 @@ export function culprit(commits, dist, named = []) {
   const prs = commits.filter((c) => c.pr);
   if (prs.length === 1) return { pr: prs[0].pr, sha: prs[0].sha, parent: prs[0].parent, subject: prs[0].subject, distance: Infinity, file: null, how: "the only pull request in the range" };
   return null;
+}
+
+// A change to code that touches only its comments and blank lines runs nothing new: #12227 was reported for two Tandem
+// failures through test/helpers/state-explorer.ts, where it had reworded one comment (2026-12-05). `diff`: its -/+ lines.
+export function commentOnly(diff) {
+  const norm = (l) => l.slice(1).replace(/(^|[^:"'`\\])\/\/.*$/, "$1").trim();
+  const code = (sign) => String(diff).split("\n").filter((l) => l.startsWith(sign)).map(norm).filter((l) => l && !/^(?:\/\*|\*)/.test(l)).sort();
+  const [gone, came] = [code("-"), code("+")];
+  return gone.length === came.length && gone.every((l, i) => l === came[i]);
+}
+
+// The blame `find(commits)` gives, with a pull request's change to a code file set aside when it touched only comments
+// there: the blame is found again without it, and a tie through such a change is dropped.
+export async function codeBlame(commits, find, src) {
+  const mere = new Map();
+  const isMere = (sha, file) => {
+    if (!src?.diff || !CODE.test(file ?? "")) return false;
+    const k = `${sha}:${file}`;
+    if (!mere.has(k)) mere.set(k, src.diff(sha, file).then((d) => d != null && commentOnly(d)));
+    return mere.get(k);
+  };
+  let cs = commits;
+  for (;;) {
+    const b = find(cs);
+    if (b?.file && (await isMere(b.sha, b.file))) {
+      cs = cs.map((c) => (c.sha === b.sha ? { ...c, files: c.files.filter((f) => f !== b.file) } : c));
+      continue;
+    }
+    if (!b?.ties) return b;
+    const ties = [];
+    for (const t of b.ties) if (!(await isMere(t.sha, t.file))) ties.push(t);
+    return { ...b, ties };
+  }
 }
 
 // A failure's message: node:test's `error:` (or `message:`) with the lines indented under it, else its text's first line (a
@@ -1317,24 +1364,25 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const commits = inRange;
     const firstFiles = first.run.head_sha === v.reds[0].head_sha ? files : await src.files(first.run.head_sha);
     const read = (p) => src.read(first.run.head_sha, p);
-    const dist = await distances(f.roots.filter((x) => firstFiles.has(x)), { read, files: firstFiles });
+    const dist = await distances(f.roots.filter((x) => firstFiles.has(x)), { read, files: firstFiles, exercises: cfg.exercises });
     const named = namedDirs(`${f.test ?? ""}\n${f.text ?? ""}`, firstFiles);
-    const byName = messageNamed(commits, failureMessage(f.text));
-    let blame = byName ?? culprit(commits, dist, named);
+    const byName = await codeBlame(commits, (cs) => messageNamed(cs, failureMessage(f.text)), src);
+    let blame = byName ?? (await codeBlame(commits, (cs) => culprit(cs, dist, named), src));
     // A failing test file is blamed only on a pull request that changes something in its own import graph (the file, what
     // it imports, and what it reads or scans), not on a file merely named in its failure text (Tandem lead, 2026-11-26:
     // #6797 changed test/helpers/reply-box.ts, which arrive-at-end-window.test.ts doesn't import).
     let outside = null;
     if (!byName && blame && blame.distance !== Infinity && f.file && TEST_FILE.test(f.file) && firstFiles.has(f.file)) {
-      const own = await distances([f.file], { read, files: firstFiles });
-      const narrow = culprit(commits, own, named);
+      const own = await distances([f.file], { read, files: firstFiles, exercises: cfg.exercises });
+      const narrow = await codeBlame(commits, (cs) => culprit(cs, own, named), src);
       const wide = blame;
       blame = narrow && narrow.distance !== Infinity ? narrow : null;
       if (wide.pr !== blame?.pr) outside = `#${wide.pr} ${wide.file ? `changed ${wide.file}` : "was the range's only pull request"}, which ${f.file} does not import or read (its import graph is ${own.size} files), so it is cleared`;
     }
     // Nothing the failing step names or runs changed in the range: the job's setup before it (setupBefore) is read next.
     if ((!blame || blame.distance === Infinity) && f.setup?.length) {
-      const set = culprit(commits, await distances(f.setup.filter((x) => firstFiles.has(x)), { read, files: firstFiles }));
+      const setDist = await distances(f.setup.filter((x) => firstFiles.has(x)), { read, files: firstFiles });
+      const set = await codeBlame(commits, (cs) => culprit(cs, setDist), src);
       const how = (x) => ({ ...x, how: `changed ${x.file}, ${x.distance ? `${x.distance} reference${x.distance > 1 ? "s" : ""} from ` : ""}the setup the job ran before its failing step` });
       if (set && set.distance !== Infinity) blame = { ...how(set), ties: set.ties.map(how), setup: true };
     }
@@ -1916,9 +1964,11 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   // Named alone, too: a failure that names a file only this pull request in the range changed (coordinator ruling, Tandem,
   // 2026-11-25: #5789 added a product name to engine/crates/agents/tests/rules.rs, which test/product-names.test.ts names,
   // in a range of two, and got an issue rather than a revert).
+  // Only a reproduced failure counts here: one that failed once is no evidence yet, so it names no one alone.
   const alone = (x) => (x.prs ?? 1) <= 1 || (x.blame?.distance === 0 && x.blame?.pr === c.pr && (x.blame?.ties?.length ?? 1) === 1);
-  const shared = (c.failures ?? []).find((x) => (x.prs ?? 1) > 1);
-  if (namedOnly && shared && !(c.failures ?? []).some(alone)) return { action: "issue", reason: `#${c.pr} was picked from ${shared.prs} pull requests in the range (${shared.blame?.how ?? "by what it changed"}), not named alone` };
+  const sure = (c.failures ?? []).filter((x) => x.confirmed);
+  const shared = sure.find((x) => (x.prs ?? 1) > 1);
+  if (namedOnly && shared && !sure.some(alone)) return { action: "issue", reason: `#${c.pr} was picked from ${shared.prs} pull requests in the range (${shared.blame?.how ?? "by what it changed"}), not named alone` };
   return { action: "report", reason: "reproduced" };
 }
 
@@ -2373,6 +2423,10 @@ export async function gitSource(repo, { dir = null, asOf = null } = {}) {
       const shas = (await git(at, ["rev-list", "--first-parent", "--max-count=2000", ...until, "refs/remotes/origin/main"])).split("\n").filter(Boolean);
       return new Map(shas.map((sha, i) => [sha, shas.length - i]));
     },
+    // A commit's whole message (its trailers too).
+    async message(sha) {
+      return git(at, ["log", "-1", "--format=%B", sha]);
+    },
     // Commits on main after `sha` (up to asOf), with their messages, to see a fix or revert that already landed.
     async later(sha) {
       const out = await git(at, ["log", "--first-parent", ...until, "--format=%x1e%H%x1f%P%x1f%cI%x1f%s%x1f%b", `${sha}..refs/remotes/origin/main`]);
@@ -2424,6 +2478,14 @@ export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ouro
 const LANE = /^lane[:/]/i;
 export const reportTitle = (pr, run) => `Main red: #${pr} broke main's ${run.name}`;
 const REPORT_MAX = 20;
+// A report names only what it earned: a failure that failed again, in main's runs or a verify run, or the one its cause
+// check found failing at the culprit and passing before it (`caused`, its key). One that passed when run again is a flake,
+// for the flake issue; one that failed once is left out (#12361 listed 14 of those beside its 4 reproduced ones, 2026-12-05).
+export function earnedOf(failures, caused = null) {
+  const earned = failures.filter((x) => x.confirmed || (caused && x.failure.key === caused)).map((x) => (x.confirmed ? x : { ...x, caused: true }));
+  const rest = failures.filter((x) => !x.confirmed && !(caused && x.failure.key === caused));
+  return { earned, flaky: rest.filter((x) => x.flake), once: rest.filter((x) => !x.flake) };
+}
 // A report's failures, under the range each began in (said once: one red's failures nearly always share it), the reproduced
 // ones first, each with its file and job, at most REPORT_MAX.
 export function reportLines(c) {
@@ -2445,14 +2507,16 @@ export function reportLines(c) {
       // A file that failed as a whole (it never loaded, say on Windows) reports its own path, with backslashes, as its test.
       const name = f.test && f.file && f.test.replace(/\\+/g, "/") === f.file ? `\`${f.file}\` as a whole` : f.test ? `\`${f.test}\`${f.file ? ` in \`${f.file}\`` : ""}` : null;
       const what = name ? `${name}${jobs ? `, job ${jobs}` : ""}` : `job \`${f.job}\`${f.step ? `, step "${f.step}"` : ""}`;
-      const seen = r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
+      const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
       out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
     }
   }
   if (c.failures.length > REPORT_MAX) out.push("", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
   return out;
 }
-export async function report(repo, c, { run, minutes, apply, a = api, log = console.log }) {
+// `src`: the clone, to read the session its squash commit names (a Session: trailer) when its pull request has no lane label:
+// a consuming app's agents share one author login, so the session is what tells a lane its report.
+export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
@@ -2462,9 +2526,11 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
   const lines = reportLines(c);
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
-  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   const author = pr.user?.login;
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
+  const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
+  const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
+  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   let made;
   try {
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) });
@@ -2717,7 +2783,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const of = (k, i) => `${k} of ${v.runs[i]} run${v.runs[i] === 1 ? "" : "s"}${repeated[i] ? ` of ${n} repeats` : ""}`;
     const failed = [...v.parent, ...v.culprit].map((r) => r.html_url);
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
-    if (v.verdict === "caused") return { action: "report", reason: `${why}; ${found}, so #${c.pr} caused it` };
+    if (v.verdict === "caused") return { action: "report", reason: `${why}; ${found}, so #${c.pr} caused it`, caused: v.key };
     if (v.verdict === "race") return { action: "race", reason: `${why}; ${found}: a race on main, not #${c.pr}'s` };
     return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
   }
@@ -2839,7 +2905,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action !== "report") continue;
-            await report(repo, culpritNow, { run: r.newest, minutes, apply: apply && !asOf, a, log });
+            const { earned, flaky, once } = earnedOf(culpritNow.failures, d.caused);
+            for (const x of flaky) {
+              const line = flakeLine(c.pr, x, r.newest);
+              log(`  not in #${c.pr}'s report, a flake to fix: ${line}`);
+              declined.push(line);
+            }
+            for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
+            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s });
           } catch (err) {
             if (isRateLimit(err)) throw err;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
