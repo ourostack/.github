@@ -26,7 +26,8 @@
 // after a newer one's, and its red then says nothing about main. Runs are ordered by run number (push order) and, once main
 // looks red, by their commits' first-parent order in the clone. A verdict can cover several commits (runs that share a
 // concurrency group test only the newest of a burst), so the culprit is found over a range:
-//   1. Failures: the red run's failed jobs (latest attempt) are read from their logs: each failing test (TAP `not ok`, its
+//   1. Failures: the red run's failed jobs (latest attempt) are read from their own annotations when those name every failing
+//      test (parseNotes), else from their logs: each failing test (TAP `not ok`, its
 //      `location:` file and every repository file its failure text names), or, for a job with no test failure, the job and
 //      the files its error lines name and its failing step's `run:` names in the workflow file at that commit (a reusable
 //      workflow's job in the file its caller's job uses), with the local actions its earlier steps ran as its setup. A job with no test failure that is infrastructure (classifyFailure) is dropped, and so is a
@@ -612,6 +613,36 @@ export async function parseLog(lines) {
   return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail };
 }
 
+// --- Failures, from a job's annotations, before its log -----------------------------------------------------------------
+
+// The runner's own failure line for a step that exited non-zero, which names no test.
+const STEP_EXIT = /^Process completed with exit code \d+\.?$/;
+// A list judge's line (parseLog's), as its annotation's first line has it.
+const LISTED_NOTE = /^(\w+) failed (\S+?\.(?:test|spec)\.[cm]?[jt]sx?)(?::(.+?))?, which \S+ doesn't list: ?(.*)$/;
+/**
+ * A failed job's failing tests from its own annotations, in the order it wrote them, which the job's GraphQL read already
+ * carries, so its log isn't read:
+ * a log read was most of auto-revert's REST (55 of a tick's 88 on 2026-12-06, a red of 277 failures). A test is named by a
+ * list judge's line, as parseLog reads it from the log, or by an annotation titled `not ok` whose path is the test's file and
+ * whose message is the test's name, then its error. Null, so the log is read, when none names a test, or when some may be cut
+ * off: GitHub keeps at most 10 error annotations a step and 50 annotations a job, so 10 failures (the runner's exit line aside)
+ * or 50 annotations read as more than were kept. A failure annotation naming no test (a judge's other lines, a timeout's
+ * note) is passed over, as parseLog's tail is once a test is named.
+ */
+export function parseNotes(notes) {
+  if (!Array.isArray(notes) || notes.length >= 50) return null;
+  const failures = notes.filter((x) => x.annotation_level === "failure" && !STEP_EXIT.test(String(x.message ?? "").trim()));
+  if (failures.length >= 10) return null;
+  const tests = [];
+  for (const x of failures) {
+    const [first = "", ...rest] = String(x.message ?? "").split("\n");
+    const listed = LISTED_NOTE.exec(first);
+    if (listed) tests.push({ name: (listed[3] ?? listed[2]).trim(), location: listed[2], text: `${listed[1]}: ${listed[4]}`.slice(0, 1000) });
+    else if (String(x.title ?? "").trim() === "not ok" && x.path && first.trim()) tests.push({ name: first.trim(), location: String(x.path), text: rest.join("\n") });
+  }
+  return tests.length ? { tests, errors: [] } : null;
+}
+
 // Repository files a text names: each path-like token matched by its longest suffix that is a file of the tree.
 export function mentions(text, files) {
   const out = new Set();
@@ -895,7 +926,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     let parsed = cache?.jobs?.[j.id]?.v === PARSE_VERSION ? cache.jobs[j.id] : undefined;
     if (!parsed) {
       parsed = { tests: [], errors: [] };
-      if (!neverStarted(j) && j.conclusion === "failure") {
+      // GraphQL gives a job's annotations newest first: reversed, they are in the order the job wrote them, as its log is.
+      const named = j.conclusion === "failure" && Array.isArray(j.annotations) ? parseNotes([...j.annotations].reverse()) : null;
+      if (named) parsed = named;
+      else if (!neverStarted(j) && j.conclusion === "failure") {
         try {
           parsed = await parseLog(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`));
         } catch (e) {

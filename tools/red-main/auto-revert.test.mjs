@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -2880,4 +2880,51 @@ test("a run list is asked with its last ETag: unchanged, GitHub's free 304 stand
   assert.deepEqual(cache.etags, {}, "what no tick read for TAGS_KEPT_MS goes");
   const untagged = counted({ get: base.get });
   assert.equal(conditional(untagged, cache), untagged, "a reader with no ETag read: as it was");
+});
+
+// A recorded red tick: Tandem's ci run 47695872775 (2026-12-06), its WebKit shard 15/16 (job 146229804688). Its annotations as
+// GraphQL gave them (newest first), and its log's error lines (the shard prints no TAP, so parseLog reads only these).
+const RECORDED_NOTES = [ { "annotation_level": "failure", "title": "", "message": "Process completed with exit code 1.", "path": ".github" }, { "annotation_level": "failure", "title": "", "message": "webkit failed test/state-shot-window.test.ts:call controls stay visible for a slow picture without showing a tooltip, which test/webkit-known-failing.json doesn't list: locator.click: Timeout 30000ms exceeded. / Call log: /   - waiting for getByRole('button', { name: 'Join muted', exact: true })", "path": "test/state-shot-window.test.ts" }, { "annotation_level": "failure", "title": "", "message": "webkit failed test/state-ouro-reach-window.test.ts:the state explorer's Ouro pass: the first launches still reading, which test/webkit-known-failing.json doesn't list: 1 subtest failed", "path": "test/state-ouro-reach-window.test.ts" }, { "annotation_level": "failure", "title": "", "message": "webkit failed test/state-explorer-more-window.test.ts:the state explorer: the jump and find draws its first frame finished, which test/webkit-known-failing.json doesn't list: 2 subtests failed", "path": "test/state-explorer-more-window.test.ts" }, { "annotation_level": "failure", "title": "", "message": "webkit failed test/focus-ring-modality-window.test.ts:a meeting's sheet whose read lands while the jump is up leaves Esc's focus on the meeting pressed (#5805), which test/webkit-known-failing.json doesn't list: locator.waitFor: Timeout 30000ms exceeded. / Call log: /   - waiting for locator('[data-calendar-view][data-span=\\'week\\']') to be visible", "path": "test/focus-ring-modality-window.test.ts" }, { "annotation_level": "failure", "title": "", "message": "webkit failed test/first-row-network-window.test.ts:the cached Chat and Activity draw while a no-vault Mac signs in again, which test/webkit-known-failing.json doesn't list: Activity's cached item took 272 ms", "path": "test/first-row-network-window.test.ts" } ];
+const RECORDED_LOG = [ "2026-12-06T20:37:10.0452296Z ##[error]webkit failed test/first-row-network-window.test.ts:the cached Chat and Activity draw while a no-vault Mac signs in again, which test/webkit-known-failing.json doesn't list: Activity's cached item took 272 ms", "2026-12-06T20:37:10.0491382Z ##[error]webkit failed test/focus-ring-modality-window.test.ts:a meeting's sheet whose read lands while the jump is up leaves Esc's focus on the meeting pressed (#5805), which test/webkit-known-failing.json doesn't list: locator.waitFor: Timeout 30000ms exceeded. / Call log: /   - waiting for locator('[data-calendar-view][data-span=\\'week\\']') to be visible", "2026-12-06T20:37:10.0497204Z ##[error]webkit failed test/state-explorer-more-window.test.ts:the state explorer: the jump and find draws its first frame finished, which test/webkit-known-failing.json doesn't list: 2 subtests failed", "2026-12-06T20:37:10.0501194Z ##[error]webkit failed test/state-ouro-reach-window.test.ts:the state explorer's Ouro pass: the first launches still reading, which test/webkit-known-failing.json doesn't list: 1 subtest failed", "2026-12-06T20:37:10.0507328Z ##[error]webkit failed test/state-shot-window.test.ts:call controls stay visible for a slow picture without showing a tooltip, which test/webkit-known-failing.json doesn't list: locator.click: Timeout 30000ms exceeded. / Call log: /   - waiting for getByRole('button', { name: 'Join muted', exact: true })", "2026-12-06T20:37:10.0512285Z ##[error]Process completed with exit code 1." ];
+
+test("parseNotes: a recorded red tick's WebKit shard names the same failing tests from its annotations as parseLog from its log", async () => {
+  const fromLog = await parseLog(RECORDED_LOG);
+  assert.equal(fromLog.tests.length, 5);
+  assert.deepEqual(parseNotes([...RECORDED_NOTES].reverse())?.tests, fromLog.tests);
+});
+
+test("parseNotes: a `not ok` annotation names its test and error; none named, or as many as GitHub may have cut, reads the log", () => {
+  const fail = (message, title = "", path = ".github") => ({ annotation_level: "failure", title, message, path });
+  const exit = fail("Process completed with exit code 1.");
+  const nok = fail("migrates\nAssertionError: expected 1\n    at file:///w/r/src/y.ts:3:1", "not ok", "test/x.test.ts");
+  assert.deepEqual(parseNotes([nok, fail('"slow" (test/z.test.ts:4:3) timed out after 120000 ms (--test-timeout).', "Test timed out", "test/z.test.ts"), exit]),
+    { tests: [{ name: "migrates", location: "test/x.test.ts", text: "AssertionError: expected 1\n    at file:///w/r/src/y.ts:3:1" }], errors: [] }, "a timeout's own note names no test of its own");
+  assert.equal(parseNotes([fail("screenshots: a picture moved", "screenshots"), exit]), null, "no test named: the log says what failed");
+  assert.equal(parseNotes([...Array.from({ length: 10 }, () => nok), exit]), null, "10 failures: GitHub may have cut the rest");
+  assert.equal(parseNotes([nok, ...Array.from({ length: 49 }, () => ({ annotation_level: "notice", title: "feel", message: "x", path: ".github" }))]), null, "50 annotations: the job's cap");
+  assert.equal(parseNotes(undefined), null, "a job read without its annotations");
+});
+
+test("runFailures: a red job whose own annotations name its failing tests is judged from them, its log unread; one whose don't is read", async () => {
+  const red = run({ node_id: "WFR_8" });
+  const tick = (annotations) => {
+    const cache = {};
+    Object.defineProperty(cache, "live", { value: new Map() });
+    const a = fakeChecks({ WFR_8: [graphCheck(8, { name: "window tests (WebKit, 15/16)", conclusion: "FAILURE", steps: [{ name: "Judge", number: 5, status: "COMPLETED", conclusion: "FAILURE" }], annotations })] });
+    a.logs = 0;
+    a.lines = async function* () { a.logs++; yield* RECORDED_LOG; };
+    return { a, cache };
+  };
+  const failures = async (annotations) => {
+    const { a, cache } = tick(annotations);
+    await prefetchJobs(a, cache, [red]);
+    const got = await runFailures("o/r", red, { a, files: new Set(["test/state-shot-window.test.ts", "test/first-row-network-window.test.ts"]), cache });
+    return { logs: a.logs, tests: (got.failures ?? []).map((f) => f.test).sort() };
+  };
+  const named = await failures(RECORDED_NOTES.map((x) => ({ annotationLevel: x.annotation_level.toUpperCase(), title: x.title, message: x.message, path: x.path })));
+  const read = await failures([{ annotationLevel: "FAILURE", title: "", message: "Process completed with exit code 1.", path: ".github" }]);
+  assert.equal(named.logs, 0, "named by its annotations: no log read");
+  assert.equal(read.logs, 1, "no test named: its log is read");
+  assert.equal(named.tests.length, 5);
+  assert.deepEqual(named.tests, read.tests, "the same failing tests either way");
 });
