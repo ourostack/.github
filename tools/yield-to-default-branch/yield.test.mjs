@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allJobs, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
+import { repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
 
 const NOW = Date.parse("2026-11-22T20:00:00Z");
 const old = "2026-11-22T19:50:00Z";
@@ -54,7 +54,8 @@ test("merge_group and release runs count", () => {
     { id: 2, status: "in_progress", event: "release", head_branch: "v1" },
   ];
   const jobs = { 1: [{ name: "q", status: "queued", created_at: old }], 2: [{ name: "r", status: "queued", created_at: old }] };
-  assert.equal(waitingOn({ repos: ["o/b"], call: fake(base("o/b", runs, jobs)), now: NOW }).length, 2);
+  assert.equal(waitingOn({ repos: ["o/b"], call: fake(base("o/b", runs, { 1: jobs[1] })), now: NOW }).length, 1);
+  assert.equal(waitingOn({ repos: ["o/b"], call: fake(base("o/b", runs.slice(1), { 2: jobs[2] })), now: NOW }).length, 1);
 });
 
 test("run waits, then goes when the queue clears", async () => {
@@ -111,8 +112,11 @@ test("a merge group's queued jobs on page 3 of 260 still make the pull request w
     ...base("o/b", [{ id: 9, status: "in_progress", event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1" }]),
     ...Object.fromEntries([1, 2, 3].map((n) => [`repos/o/b/actions/runs/9/jobs?filter=latest&per_page=100&page=${n}`, { total_count: 260, jobs: page(n) }])),
   };
-  assert.equal(allJobs(fake(tree), "o/b", 9).length, 260);
-  assert.equal(waitingOn({ repos: ["o/b"], call: fake(tree), now: NOW }).length, 60);
+  const seen = [];
+  const call = (p) => (seen.push(p), fake(tree)(p));
+  assert.equal(waitingOn({ repos: ["o/b"], call, now: NOW }).length, 1);
+  assert.ok(seen.length < 10, `${seen.length} requests for one poll`);
+  assert.ok(!seen.some((p) => p.includes("event=release") || p.includes("event=push")), "a merge group that says wait spares the other listings");
 });
 
 test("many pull request runs cannot hide a merge group: runs are read per event", () => {
@@ -135,4 +139,16 @@ test("past the cap a main push's queued job does not hold the pull request", asy
   let t = NOW;
   const r = await run({ repo: "o/own", repos: [], call: fake(base("o/own", mainRun, queuedJob)), capMs: 5 * 60_000, hardCapMs: 12 * 60_000, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
   assert.ok(r.waitedMs <= 5 * 60_000);
+});
+
+test("past the first cap it polls every two minutes, and logs the API calls left", async () => {
+  let t = NOW;
+  const sleeps = [];
+  const logs = [];
+  const runs = [{ id: 1, status: "in_progress", event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1" }];
+  const call = fake(base("o/own", runs, { 1: [{ name: "q", status: "queued", created_at: old }] }));
+  await run({ repo: "o/own", repos: [], call, capMs: 3 * 60_000, hardCapMs: 9 * 60_000, rate: () => 812, sleep: async (ms) => (sleeps.push(ms), (t += ms)), clock: () => t, log: (m) => logs.push(m) });
+  assert.deepEqual(sleeps.slice(0, 3), [60_000, 60_000, 60_000]);
+  assert.ok(sleeps.slice(3).every((ms) => ms === 120_000));
+  assert.match(logs[0], /API calls left: 812/);
 });
