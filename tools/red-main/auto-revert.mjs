@@ -317,6 +317,9 @@ function keepJobs(cache, run, attempt, page, jobs) {
   // An empty page past the first is kept too: a run of exactly 100 jobs ends on one, and allJobs reads it.
   if (cache && (jobs.length || page > 1) && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
     (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
+    // The kept list leaves out a red job's annotations, read with its jobs (GraphQL): they are kept as readNotes keeps them,
+    // so judging the run, in this tick or a later one, reads none of them over REST (98 such reads in one tick of tandem's, 2026-12-06).
+    for (const j of jobs) if (Array.isArray(j.annotations) && !cache.notes?.[j.id]) (cache.notes ??= {})[j.id] = notesRead(j.annotations);
   }
 }
 
@@ -984,6 +987,11 @@ function dedupe(fs) {
   return [...m.values()];
 }
 
+function notesRead(notes) {
+  const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
+  const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
+  return { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
+}
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
 // A kept read from before `paths` is read again.
@@ -995,9 +1003,7 @@ async function readNotes(a, repo, j, cache = null) {
     // A job read with GraphQL carries its annotations (queryJobs).
     const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
-    const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
-    const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
+    const read = notesRead(notes);
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {

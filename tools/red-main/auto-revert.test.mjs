@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -611,6 +611,28 @@ test("graphqlData: GraphQL's rate limit (HTTP 200, RATE_LIMITED) waits for the r
   const gone = { data: { nodes: [null] }, errors: [{ type: "NOT_FOUND", message: "Could not resolve to a node" }] };
   assert.deepEqual(await graphqlData(answers(gone), { partial: true, retry: async () => true }), { nodes: [null] });
   await assert.rejects(graphqlData(answers(gone), { retry: async () => true }), /Could not resolve/, "a mutation's error throws");
+});
+
+test("jobs: a finished red job's annotations read with GraphQL are never read again over REST, in that tick or a later one", async () => {
+  const check = (n) => [graphCheck(n, { name: "build", conclusion: "FAILURE", steps: [{ name: "Build", number: 3, status: "COMPLETED", conclusion: "FAILURE" }], annotations: [{ annotationLevel: "FAILURE", title: "infra", message: "the runner lost its connection" }] })];
+  const now = run({ node_id: "WFR_7" }), later = run({ node_id: "WFR_8", head_sha: sha("n") });
+  const tick = (cache) => {
+    Object.defineProperty(cache, "live", { value: new Map() });
+    const a = fakeChecks({ WFR_7: check(7), WFR_8: check(8) });
+    a.lines = async function* () { yield "2026-12-04T10:00:00Z ##[error]Process completed with exit code 1."; };
+    return a;
+  };
+  const infra = (got) => assert.match(got.infra ?? got.dropped?.join(" ") ?? "", /the runner lost its connection/, "judged from the annotations its jobs were read with");
+  const cache = {};
+  const a = tick(cache);
+  await prefetchJobs(a, cache, [now, later]);
+  infra(await runFailures("o/r", now, { a, files: new Set(), cache }));
+  assert.deepEqual(a.calls, ["jobs 2", "detail 2 with notes"], "no REST annotations read in the tick that read its jobs");
+  // `later`'s jobs were read beside `now`'s, and it is judged on the next tick, from the kept cache.
+  const kept = JSON.parse(JSON.stringify(cache));
+  const b = tick(kept);
+  infra(await runFailures("o/r", later, { a: b, files: new Set(), cache: kept }));
+  assert.deepEqual(b.calls, [], "its jobs and annotations are kept: nothing read");
 });
 
 test("jobs: a red job read with GraphQL is judged from its own annotations, and a passing job's steps are read when a job's failure needs them", async () => {
