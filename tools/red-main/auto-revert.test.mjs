@@ -2067,6 +2067,24 @@ test("laterPass: a log that couldn't be read counts as nothing and is read again
   assert.equal((await laterPass("o/r", [later, red], red, f, { a: gh, cache }))?.id, later.id);
 });
 
+test("laterPass: the failures judged together read a passing job's log once, each answered as alone", async () => {
+  const red = run({ head_sha: sha("b") });
+  const later = run({ head_sha: sha("n") });
+  const job = "npm test (ubuntu-latest)";
+  const f = (n) => ({ key: `test/${n}.test.ts :: ${n} works`, test: `${n} works`, file: `test/${n}.test.ts`, job });
+  const [x, y, z] = [f("x"), f("y"), f("z")];
+  const gh = fakeGitHub([], { [later.id]: ["not ok 3 - x works", "ok 4 - y works", "ok 5 - z works # SKIP"] }, { jobsOf: { [later.id]: [{ id: later.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] } });
+  let reads = 0;
+  const lines = gh.lines;
+  gh.lines = (p) => (reads++, lines(p));
+  const cache = {};
+  const also = [x, y, z];
+  assert.equal(await laterPass("o/r", [later, red], red, x, { a: gh, cache, also }), null);
+  assert.equal((await laterPass("o/r", [later, red], red, y, { a: gh, cache, also }))?.id, later.id);
+  assert.equal(await laterPass("o/r", [later, red], red, z, { a: gh, cache, also }), null);
+  assert.equal(reads, 1, "one log read for three failures");
+});
+
 test("cause: still running, it reports nothing and dispatches nothing again", async () => {
   const { gh } = rowsCase({ cause: [...side("g", 1), ...side("p", 0, "in_progress")] });
   const lines = await tick(gh);

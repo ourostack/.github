@@ -1869,7 +1869,7 @@ export function culprits(results) {
 // order), that ran the failure and passed it: its job passed whole (skipped shards aside, one at least green) and, for a
 // test, a log of that job shows the test passing (passedIn). A skipped or cancelled job, or a run that didn't run the test,
 // counts as nothing. Reads up to `max` newer runs, newest first, running or done: a run still going counts for its finished jobs.
-export async function laterPass(repo, runs, red, f, { a, order = null, contains = null, max = 3, asOf = null, cache = null }) {
+export async function laterPass(repo, runs, red, f, { a, order = null, contains = null, max = 3, asOf = null, cache = null, also = [] }) {
   const pos = (sha) => order?.get(sha);
   const newer = runs
     .filter((r) => wfKey(r) === wfKey(red) && r.id !== red.id && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0)
@@ -1877,7 +1877,7 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
     .sort(newestFirst(order))
     .slice(0, max);
   await prefetchJobs(a, cache, newer);
-  for (const r of newer) if (await ranAndPassed(repo, r, f, { a, asOf, cache })) return r;
+  for (const r of newer) if (await ranAndPassed(repo, r, f, { a, asOf, cache, also })) return r;
   return null;
 }
 
@@ -1886,7 +1886,9 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
 // job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass.
 export const ranAndPassed = async (repo, r, f, opts) => (await passIn(repo, r, f, opts)) === "passed";
 // "passed", "skipped" (every job of its name skipped: one that runs only on push, in a dispatched run) or "missing".
-async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => n }) {
+// `also`: the other failures being judged against the same run, answered from the same log read and kept in cache.passes,
+// so a log streams once however many failures ask of it.
+async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => n, also = [] }) {
   // Always the latest attempt's jobs: markPartial may have left a run's previous attempt in r.jobs.
   let jobs = await allJobs(a, cache, repo, r);
   if (asOf) jobs = jobs.map((j) => (j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
@@ -1901,8 +1903,10 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
     let ran = cache?.passes?.[k];
     if (ran === undefined) {
       try {
-        ran = await passedIn(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`), f);
-        if (cache) (cache.passes ??= {})[k] = ran;
+        const asked = [f, ...also.filter((x) => x.test && x.key !== f.key && same(x.job) === same(f.job) && cache?.passes?.[`${j.id}/${x.key}`] === undefined)];
+        const got = await passedInAll(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`), asked);
+        ran = got[0];
+        if (cache) asked.forEach((x, i) => ((cache.passes ??= {})[`${j.id}/${x.key}`] = got[i]));
       } catch {
         ran = false;
       }
@@ -1918,40 +1922,52 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
 // says which file a passing case is in (a `# Subtest: <path>` around it, or a `location:` under it), it must be the
 // failure's file: another file's case of the same name is no pass.
 export async function passedIn(lines, f) {
-  let ok = false, tap = false, named = false, skipped = false, notRun = false, found = false, around = null;
-  // A Windows shard's paths use backslashes; a file matches whole, or after a "/" (subtest/x.test.ts isn't test/x.test.ts).
-  const test = String(f.test).replace(/\\/g, "/");
-  const file = f.file ? f.file.replace(/\\/g, "/") : null;
-  const isFile = (p) => Boolean(file) && (p === file || p.endsWith(`/${file}`));
-  const names = file ? new RegExp(`(?:^|[^\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`) : null;
+  return (await passedInAll(lines, [f]))[0];
+}
+
+// passedIn for several failures in one pass over the log: a log streams once however many failures it answers, as a red main
+// with 183 failures read the same passing job's log once a failure, 67 log reads in one tick (2026-12-06).
+export async function passedInAll(lines, fs) {
+  const states = fs.map((f) => {
+    // A Windows shard's paths use backslashes; a file matches whole, or after a "/" (subtest/x.test.ts isn't test/x.test.ts).
+    const test = String(f.test).replace(/\\/g, "/");
+    const file = f.file ? f.file.replace(/\\/g, "/") : null;
+    const isFile = (p) => Boolean(file) && (p === file || p.endsWith(`/${file}`));
+    const names = file ? new RegExp(`(?:^|[^\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`) : null;
+    return { test, file, isFile, names, ok: false, tap: false, named: false, skipped: false, notRun: false, found: false, around: null };
+  });
   for await (const raw of lines) {
     const line = String(raw).replace(STAMP, "").replace(ANSI, "").replace(/\r$/, "").replace(/\\/g, "/");
-    if (/^\s*Not run\b.*:/i.test(line)) {
-      notRun = true;
-      continue;
-    }
-    if (notRun && !/^\s{2,}\S/.test(line)) notRun = false;
-    if (notRun) {
-      if (line.includes(test) || names?.test(line)) skipped = true;
-      continue;
-    }
-    if (line.includes(test) && /#\s*(SKIP|TODO)\b/i.test(line)) skipped = true;
+    const notRunHead = /^\s*Not run\b.*:/i.test(line), indented = /^\s{2,}\S/.test(line);
     const sub = /^(\s*)# Subtest: (\S*\/\S+\.[cm]?[jt]sx?)\s*$/.exec(line);
-    if (sub) around = { indent: sub[1].length, file: sub[2] };
     const loc = /^\s*location: '(.+?)(?::\d+){0,2}'/.exec(line);
-    if (found && loc && file && !isFile(loc[1])) found = false;
     const t = /^(\s*)(?:not )?ok \d+ - (.+?)(\s+#\s.*)?$/.exec(line);
-    if (t || /^\s*\.\.\.\s*$/.test(line)) {
-      ok ||= found;
-      found = false;
+    const ends = Boolean(t) || /^\s*\.\.\.\s*$/.test(line), skip = /#\s*(SKIP|TODO)\b/i.test(line);
+    for (const s of states) {
+      if (notRunHead) {
+        s.notRun = true;
+        continue;
+      }
+      if (s.notRun && !indented) s.notRun = false;
+      if (s.notRun) {
+        if (line.includes(s.test) || s.names?.test(line)) s.skipped = true;
+        continue;
+      }
+      if (skip && line.includes(s.test)) s.skipped = true;
+      if (sub) s.around = { indent: sub[1].length, file: sub[2] };
+      if (s.found && loc && s.file && !s.isFile(loc[1])) s.found = false;
+      if (ends) {
+        s.ok ||= s.found;
+        s.found = false;
+      }
+      if (s.names?.test(line)) s.named = true;
+      if (!t) continue;
+      s.tap = true;
+      if (s.around && t[1].length <= s.around.indent) s.around = null;
+      s.found = !line.trimStart().startsWith("not") && t[2].trim() === s.test && !t[3] && (!s.around || !s.file || s.isFile(s.around.file));
     }
-    if (names?.test(line)) named = true;
-    if (!t) continue;
-    tap = true;
-    if (around && t[1].length <= around.indent) around = null;
-    found = !line.trimStart().startsWith("not") && t[2].trim() === test && !t[3] && (!around || !file || isFile(around.file));
   }
-  return !skipped && (ok || found || (!tap && named));
+  return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.named)));
 }
 
 // Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
@@ -2803,7 +2819,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       : lone ? `#${c.pr} is blamed for ${what(lone.failure)} only as the range's one pull request: nothing it changed reaches it`
       : null;
     for (const x of why ? [] : c.failures) {
-      const p = await laterPass(repo, runs, redRun, x.failure, { a, order, contains: c.sha, asOf, cache });
+      const p = await laterPass(repo, runs, redRun, x.failure, { a, order, contains: c.sha, asOf, cache, also: c.failures.map((y) => y.failure) });
       if (p) {
         why = `${what(x.failure)} passed in ${p.html_url} at ${short(p.head_sha)} on main since, which contains #${c.pr}`;
         break;
