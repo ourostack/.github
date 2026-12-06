@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
+import { allJobs, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
 
 const NOW = Date.parse("2026-11-22T20:00:00Z");
 const old = "2026-11-22T19:50:00Z";
@@ -10,9 +10,15 @@ const fake = (tree) => (path) => {
 };
 const base = (repo, runs = [], jobs = {}) => ({
   [`repos/${repo}`]: { default_branch: "main" },
-  [`repos/${repo}/actions/runs?status=queued&per_page=100`]: { workflow_runs: runs.filter((r) => r.status === "queued") },
-  [`repos/${repo}/actions/runs?status=in_progress&per_page=100`]: { workflow_runs: runs.filter((r) => r.status !== "queued") },
-  ...Object.fromEntries(Object.entries(jobs).map(([id, j]) => [`repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`, { jobs: j }])),
+  ...Object.fromEntries(
+    ["queued", "in_progress"].flatMap((status) =>
+      [["merge_group", "event=merge_group"], ["release", "event=release"], ["push", "event=push&branch=main"]].map(([event, filter]) => [
+        `repos/${repo}/actions/runs?status=${status}&${filter}&per_page=100`,
+        { workflow_runs: runs.filter((r) => (status === "queued") === (r.status === "queued") && r.event === event && (event !== "push" || r.head_branch === "main")) },
+      ]),
+    ),
+  ),
+  ...Object.fromEntries(Object.entries(jobs).map(([id, j]) => [`repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100&page=1`, { jobs: j }])),
 });
 const mainRun = [{ id: 1, status: "in_progress", event: "push", head_branch: "main" }];
 const queuedJob = { 1: [{ name: "build", status: "queued", created_at: old }] };
@@ -33,6 +39,7 @@ test("no queued default-branch job, a pull request run, a branch push and a fres
     { id: 2, status: "queued", event: "pull_request", head_branch: "feat" },
     { id: 3, status: "queued", event: "push", head_branch: "feat" },
   ];
+  // a pull request run or a branch push is never read: the fake tree has no jobs for them
   const jobs = {
     1: [{ name: "a", status: "in_progress", created_at: old }, { name: "fresh", status: "queued", created_at: "2026-11-22T19:59:50Z" }],
     2: [{ name: "b", status: "queued", created_at: old }],
@@ -96,4 +103,36 @@ test("a queued macOS or Windows main job does not make an ubuntu caller wait, an
   assert.equal(w(["ubuntu-24.04"]).length, 1);
   assert.equal(w(["macos-14"], "macos-latest").length, 1);
   assert.equal(runnerFamily("ubuntu-latest"), "linux");
+});
+
+test("a merge group's queued jobs on page 3 of 260 still make the pull request wait", () => {
+  const page = (n) => Array.from({ length: n === 3 ? 60 : 100 }, (_, i) => ({ name: `job ${n}-${i}`, status: n === 3 ? "queued" : "completed", created_at: old }));
+  const tree = {
+    ...base("o/b", [{ id: 9, status: "in_progress", event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1" }]),
+    ...Object.fromEntries([1, 2, 3].map((n) => [`repos/o/b/actions/runs/9/jobs?filter=latest&per_page=100&page=${n}`, { total_count: 260, jobs: page(n) }])),
+  };
+  assert.equal(allJobs(fake(tree), "o/b", 9).length, 260);
+  assert.equal(waitingOn({ repos: ["o/b"], call: fake(tree), now: NOW }).length, 60);
+});
+
+test("many pull request runs cannot hide a merge group: runs are read per event", () => {
+  const seen = [];
+  waitingOn({ repos: ["o/b"], call: (p) => (seen.push(p), p.endsWith("/o/b") || p === "repos/o/b" ? { default_branch: "main" } : { workflow_runs: [] }), now: NOW });
+  assert.ok(seen.some((p) => p.includes("status=queued&event=merge_group")));
+  assert.ok(!seen.some((p) => p.includes("event=pull_request")));
+});
+
+test("past the cap a merge-group job queued over 10 minutes keeps holding, up to the hard cap", async () => {
+  let t = NOW;
+  const runs = [{ id: 1, status: "in_progress", event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1" }];
+  const call = fake(base("o/own", runs, { 1: [{ name: "q", status: "queued", created_at: old }] }));
+  const r = await run({ repo: "o/own", repos: [], call, capMs: 5 * 60_000, hardCapMs: 12 * 60_000, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
+  assert.equal(r.outcome, "cap");
+  assert.ok(r.waitedMs > 5 * 60_000 && r.waitedMs <= 12 * 60_000);
+});
+
+test("past the cap a main push's queued job does not hold the pull request", async () => {
+  let t = NOW;
+  const r = await run({ repo: "o/own", repos: [], call: fake(base("o/own", mainRun, queuedJob)), capMs: 5 * 60_000, hardCapMs: 12 * 60_000, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
+  assert.ok(r.waitedMs <= 5 * 60_000);
 });
