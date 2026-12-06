@@ -2890,19 +2890,35 @@ const RECORDED_LOG = [ "2026-12-06T20:37:10.0452296Z ##[error]webkit failed test
 test("parseNotes: a recorded red tick's WebKit shard names the same failing tests from its annotations as parseLog from its log", async () => {
   const fromLog = await parseLog(RECORDED_LOG);
   assert.equal(fromLog.tests.length, 5);
-  assert.deepEqual(parseNotes([...RECORDED_NOTES].reverse())?.tests, fromLog.tests);
+  assert.deepEqual(parseNotes([...RECORDED_NOTES].reverse(), [{ name: "Judge", conclusion: "failure" }])?.tests, fromLog.tests);
 });
 
-test("parseNotes: a `not ok` annotation names its test and error; none named, or as many as GitHub may have cut, reads the log", () => {
+test("parseNotes: only notes that explain the whole failure stand in for the log: a `not ok` with TAP's lines, one failed step, nothing unnamed", async () => {
   const fail = (message, title = "", path = ".github") => ({ annotation_level: "failure", title, message, path });
   const exit = fail("Process completed with exit code 1.");
-  const nok = fail("migrates\nAssertionError: expected 1\n    at file:///w/r/src/y.ts:3:1", "not ok", "test/x.test.ts");
-  assert.deepEqual(parseNotes([nok, fail('"slow" (test/z.test.ts:4:3) timed out after 120000 ms (--test-timeout).', "Test timed out", "test/z.test.ts"), exit]),
-    { tests: [{ name: "migrates", location: "test/x.test.ts", text: "AssertionError: expected 1\n    at file:///w/r/src/y.ts:3:1" }], errors: [] }, "a timeout's own note names no test of its own");
-  assert.equal(parseNotes([fail("screenshots: a picture moved", "screenshots"), exit]), null, "no test named: the log says what failed");
-  assert.equal(parseNotes([...Array.from({ length: 10 }, () => nok), exit]), null, "10 failures: GitHub may have cut the rest");
-  assert.equal(parseNotes([nok, ...Array.from({ length: 49 }, () => ({ annotation_level: "notice", title: "feel", message: "x", path: ".github" }))]), null, "50 annotations: the job's cap");
-  assert.equal(parseNotes(undefined), null, "a job read without its annotations");
+  const one = [{ name: "npm test", conclusion: "failure" }];
+  // A `not ok` whose message is the test's name and the lines TAP prints under it reads as parseLog reads that TAP.
+  const tap = TAP("migrates", "test/x.test.ts", "see src/y.ts:3");
+  const yaml = tap.slice(3, 9).map((l) => l.replace(/^\S+ /, "")).filter((l) => !/^\s*location:/.test(l));
+  const nok = fail(["migrates", ...yaml].join("\n"), "not ok", "test/x.test.ts");
+  const fromLog = (await parseLog(tap)).tests[0];
+  assert.deepEqual(parseNotes([nok, exit], one), { tests: [{ ...fromLog, location: "test/x.test.ts" }], errors: [] }, "the same name and text, so failureMessage and evidence read it the same");
+  // e8ebd50b's three (ourostack/.github#592): each leaves the job to its log.
+  assert.equal(parseNotes([nok, exit, fail("Process completed with exit code 2.")], [...one, { name: "typecheck", conclusion: "failure" }]), null, "two failed steps: the other can fail with nothing annotated");
+  assert.equal(parseNotes([nok, exit], [...one, { name: "typecheck", conclusion: "failure" }]), null, "two failed steps, one exit line kept");
+  assert.equal(parseNotes([nok, fail('"slow" (test/z.test.ts:4:3) timed out after 120000 ms (--test-timeout).', "Test timed out", "test/z.test.ts"), exit], one), null, "a timeout's note names no test the notes explain");
+  assert.equal(parseNotes([...Array.from({ length: 9 }, () => nok), exit], one), null, "9 tests and the exit line fill a step's 10: more may be cut");
+  assert.equal(parseNotes(Array.from({ length: 9 }, () => nok), one), null, "no exit line: it was cut, or the step failed some other way");
+  // Nor a `not ok` that can't name its file, has no name, or may have lost its end; a job with nothing named, a cap, or no list.
+  assert.equal(parseNotes([fail("migrates\nerror: |-\n  boom", "not ok"), exit], one), null, "no file= given: GitHub's `.github`");
+  assert.equal(parseNotes([fail("\nerror: boom", "not ok", "test/x.test.ts"), exit], one), null);
+  assert.equal(parseNotes([fail(`migrates\nerror: ${"x".repeat(4096)}`, "not ok", "test/x.test.ts"), exit], one), null, "cut at 4,096");
+  assert.equal(parseNotes([fail("screenshots: a picture moved", "screenshots"), exit], one), null, "no test named");
+  assert.equal(parseNotes([nok, exit, ...Array.from({ length: 48 }, () => ({ annotation_level: "notice", title: "feel", message: "x", path: ".github" }))], one), null, "50 annotations: the job's cap");
+  assert.equal(parseNotes(undefined, one), null, "a job read without its annotations");
+  assert.equal(parseNotes([nok, exit], undefined), null, "or without its steps");
+  // Colour and Windows line ends come off, as parseLog takes them off.
+  assert.equal(parseNotes([fail("\u001b[31mwebkit failed test/x.test.ts:case, which l.json doesn't list: boom\u001b[39m\r\nmore"), exit], one)?.tests[0]?.text, "webkit: boom");
 });
 
 test("runFailures: a red job whose own annotations name its failing tests is judged from them, its log unread; one whose don't is read", async () => {
@@ -2918,13 +2934,14 @@ test("runFailures: a red job whose own annotations name its failing tests is jud
   const failures = async (annotations) => {
     const { a, cache } = tick(annotations);
     await prefetchJobs(a, cache, [red]);
-    const got = await runFailures("o/r", red, { a, files: new Set(["test/state-shot-window.test.ts", "test/first-row-network-window.test.ts"]), cache });
-    return { logs: a.logs, tests: (got.failures ?? []).map((f) => f.test).sort() };
+    const files = new Set(RECORDED_LOG.map((l) => / failed (\S+?\.test\.ts)/.exec(l)?.[1]).filter(Boolean));
+    const got = await runFailures("o/r", red, { a, files, cache });
+    return { logs: a.logs, failures: got.failures ?? [] };
   };
   const named = await failures(RECORDED_NOTES.map((x) => ({ annotationLevel: x.annotation_level.toUpperCase(), title: x.title, message: x.message, path: x.path })));
   const read = await failures([{ annotationLevel: "FAILURE", title: "", message: "Process completed with exit code 1.", path: ".github" }]);
   assert.equal(named.logs, 0, "named by its annotations: no log read");
   assert.equal(read.logs, 1, "no test named: its log is read");
-  assert.equal(named.tests.length, 5);
-  assert.deepEqual(named.tests, read.tests, "the same failing tests either way");
+  assert.equal(named.failures.length, 5);
+  assert.deepEqual(named.failures, read.failures, "the same failures, keys, roots, texts and order either way");
 });
