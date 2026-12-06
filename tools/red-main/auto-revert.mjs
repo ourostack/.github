@@ -303,7 +303,9 @@ const NOISE = ["url", "html_url", "node_id", "run_url", "check_run_url", "labels
 const jobKept = (cache, run, attempt, page) => {
   const key = `${run.id}/${attempt}/${page}`;
   const going = cache?.running?.[key];
-  return cache?.runJobs?.[key] ?? cache?.live?.get(key) ?? (going && run.updated_at && going.at === run.updated_at ? going.jobs : undefined);
+  // This tick's own read first: a finished run's kept list leaves out its red jobs' annotations, which GraphQL read with them,
+  // and readNotes would ask REST for each (98 reads in one tick of tandem's, 2026-12-06).
+  return cache?.live?.get(key) ?? cache?.runJobs?.[key] ?? (going && run.updated_at && going.at === run.updated_at ? going.jobs : undefined);
 };
 // Every job of a run's attempt, kept as REST's pages of 100 would be (an empty last page when it ends on a full one).
 const keepPages = (cache, run, attempt, jobs) => {
@@ -347,7 +349,8 @@ async function detail(a, jobs, notes) {
       const n = got.get(j.check_id);
       if (!n) throw new Error(`GraphQL has no check run ${j.check_id} (job ${j.id})`);
       j.steps = (n.steps?.nodes ?? []).map(stepOf);
-      if (notes) j.annotations = (n.annotations?.nodes ?? []).map((x) => ({ annotation_level: lower(x.annotationLevel), title: x.title, message: x.message, path: x.path }));
+      // A field GraphQL answered with an error (null) is unread, never "no annotations": readNotes reads it by REST.
+      if (notes && Array.isArray(n.annotations?.nodes)) j.annotations = n.annotations.nodes.filter(Boolean).map((x) => ({ annotation_level: lower(x.annotationLevel), title: x.title, message: x.message, path: x.path }));
     }
   }
 }
