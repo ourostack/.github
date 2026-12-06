@@ -303,7 +303,9 @@ const NOISE = ["url", "html_url", "node_id", "run_url", "check_run_url", "labels
 const jobKept = (cache, run, attempt, page) => {
   const key = `${run.id}/${attempt}/${page}`;
   const going = cache?.running?.[key];
-  return cache?.runJobs?.[key] ?? cache?.live?.get(key) ?? (going && run.updated_at && going.at === run.updated_at ? going.jobs : undefined);
+  // This tick's own read first: a finished run's kept list leaves out its red jobs' annotations, which GraphQL read with them,
+  // and readNotes would ask REST for each (98 reads in one tick of tandem's, 2026-12-06).
+  return cache?.live?.get(key) ?? cache?.runJobs?.[key] ?? (going && run.updated_at && going.at === run.updated_at ? going.jobs : undefined);
 };
 // Every job of a run's attempt, kept as REST's pages of 100 would be (an empty last page when it ends on a full one).
 const keepPages = (cache, run, attempt, jobs) => {
@@ -317,9 +319,6 @@ function keepJobs(cache, run, attempt, page, jobs) {
   // An empty page past the first is kept too: a run of exactly 100 jobs ends on one, and allJobs reads it.
   if (cache && (jobs.length || page > 1) && jobs.every((j) => j.status === "completed") && (run.status === "completed" || attempt < (run.run_attempt ?? 1))) {
     (cache.runJobs ??= {})[key] = jobs.map((j) => Object.fromEntries(Object.entries(j).filter(([k]) => !NOISE.includes(k))));
-    // The kept list leaves out a red job's annotations, read with its jobs (GraphQL): they are kept as readNotes keeps them,
-    // so judging the run, in this tick or a later one, reads none of them over REST (98 such reads in one tick of tandem's, 2026-12-06).
-    for (const j of jobs) if (Array.isArray(j.annotations) && !cache.notes?.[j.id]) (cache.notes ??= {})[j.id] = notesRead(j.annotations);
   }
 }
 
@@ -350,7 +349,8 @@ async function detail(a, jobs, notes) {
       const n = got.get(j.check_id);
       if (!n) throw new Error(`GraphQL has no check run ${j.check_id} (job ${j.id})`);
       j.steps = (n.steps?.nodes ?? []).map(stepOf);
-      if (notes) j.annotations = (n.annotations?.nodes ?? []).map((x) => ({ annotation_level: lower(x.annotationLevel), title: x.title, message: x.message, path: x.path }));
+      // A field GraphQL answered with an error (null) is unread, never "no annotations": readNotes reads it by REST.
+      if (notes && Array.isArray(n.annotations?.nodes)) j.annotations = n.annotations.nodes.filter(Boolean).map((x) => ({ annotation_level: lower(x.annotationLevel), title: x.title, message: x.message, path: x.path }));
     }
   }
 }
@@ -987,11 +987,6 @@ function dedupe(fs) {
   return [...m.values()];
 }
 
-function notesRead(notes) {
-  const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
-  const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-  return { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
-}
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
 // A kept read from before `paths` is read again.
@@ -1003,7 +998,9 @@ async function readNotes(a, repo, j, cache = null) {
     // A job read with GraphQL carries its annotations (queryJobs).
     const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
-    const read = notesRead(notes);
+    const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
+    const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {

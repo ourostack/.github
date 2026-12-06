@@ -500,7 +500,8 @@ test("cache: a run still going keeps its jobs list until the run's updated_at mo
 });
 
 // GitHub's GraphQL for runs' jobs: byRun[run node id] is its check runs, each { id, databaseId, name, status, conclusion,
-// steps, annotations } as GraphQL names them. Any REST read throws, so a test sees none was made.
+// steps, annotations } as GraphQL names them (annotations null: a field GraphQL answered with an error). Any REST read throws,
+// so a test sees none was made.
 function fakeChecks(byRun) {
   const calls = [];
   const all = Object.values(byRun).flat();
@@ -517,7 +518,7 @@ function fakeChecks(byRun) {
     query: async (q, v) => {
       if (q.includes("... on CheckRun")) {
         calls.push(`detail ${v.ids.length}${v.notes ? " with notes" : ""}`);
-        return { nodes: v.ids.map((id) => all.find((c) => c.id === id)).map((c) => c && { id: c.id, steps: { nodes: c.steps ?? [] }, ...(v.notes ? { annotations: { nodes: c.annotations ?? [] } } : {}) }) };
+        return { nodes: v.ids.map((id) => all.find((c) => c.id === id)).map((c) => c && { id: c.id, steps: { nodes: c.steps ?? [] }, ...(v.notes ? { annotations: c.annotations === null ? null : { nodes: c.annotations ?? [] } } : {}) }) };
       }
       // The next pages, one alias a run: r0: node(id: "...") { ... after: "..." }.
       const more = [...q.matchAll(/r(\d+): node\(id: ("[^"]*")\).*?after: ("[^"]*")/g)];
@@ -614,25 +615,28 @@ test("graphqlData: GraphQL's rate limit (HTTP 200, RATE_LIMITED) waits for the r
 });
 
 test("jobs: a finished red job's annotations read with GraphQL are never read again over REST, in that tick or a later one", async () => {
-  const check = (n) => [graphCheck(n, { name: "build", conclusion: "FAILURE", steps: [{ name: "Build", number: 3, status: "COMPLETED", conclusion: "FAILURE" }], annotations: [{ annotationLevel: "FAILURE", title: "infra", message: "the runner lost its connection" }] })];
-  const now = run({ node_id: "WFR_7" }), later = run({ node_id: "WFR_8", head_sha: sha("n") });
-  const tick = (cache) => {
+  const red = run({ node_id: "WFR_7" });
+  const tick = (cache, annotations = [{ annotationLevel: "FAILURE", title: "infra", message: "the runner lost its connection" }]) => {
     Object.defineProperty(cache, "live", { value: new Map() });
-    const a = fakeChecks({ WFR_7: check(7), WFR_8: check(8) });
+    const a = fakeChecks({ WFR_7: [graphCheck(7, { name: "build", conclusion: "FAILURE", steps: [{ name: "Build", number: 3, status: "COMPLETED", conclusion: "FAILURE" }], annotations })] });
     a.lines = async function* () { yield "2026-12-04T10:00:00Z ##[error]Process completed with exit code 1."; };
     return a;
   };
-  const infra = (got) => assert.match(got.infra ?? got.dropped?.join(" ") ?? "", /the runner lost its connection/, "judged from the annotations its jobs were read with");
   const cache = {};
   const a = tick(cache);
-  await prefetchJobs(a, cache, [now, later]);
-  infra(await runFailures("o/r", now, { a, files: new Set(), cache }));
-  assert.deepEqual(a.calls, ["jobs 2", "detail 2 with notes"], "no REST annotations read in the tick that read its jobs");
-  // `later`'s jobs were read beside `now`'s, and it is judged on the next tick, from the kept cache.
+  await prefetchJobs(a, cache, [red]);
+  const got = await runFailures("o/r", red, { a, files: new Set(), cache });
+  assert.match(got.infra ?? got.dropped?.join(" ") ?? "", /the runner lost its connection/, "judged from the annotations its jobs were read with");
+  assert.deepEqual(a.calls, ["jobs 1", "detail 1 with notes"], "no REST annotations read in the tick that read its jobs");
   const kept = JSON.parse(JSON.stringify(cache));
   const b = tick(kept);
-  infra(await runFailures("o/r", later, { a: b, files: new Set(), cache: kept }));
-  assert.deepEqual(b.calls, [], "its jobs and annotations are kept: nothing read");
+  assert.match((await runFailures("o/r", red, { a: b, files: new Set(), cache: kept })).infra ?? "", /the runner lost its connection/);
+  assert.deepEqual(b.calls, [], "a later tick reads nothing: its jobs and annotations are kept");
+  // A field GraphQL answered with an error (annotations: null) is unread, never "no annotations": REST is asked.
+  const c = tick({}, null);
+  const unread = await runFailures("o/r", red, { a: c, files: new Set(), cache: null });
+  assert.ok(c.calls.includes("REST /repos/o/r/check-runs/7/annotations?per_page=100"), c.calls.join(", "));
+  assert.match(unread.infra ?? unread.dropped?.join(" ") ?? "", /annotations unreadable/);
 });
 
 test("jobs: a red job read with GraphQL is judged from its own annotations, and a passing job's steps are read when a job's failure needs them", async () => {
