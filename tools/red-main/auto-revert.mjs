@@ -2211,23 +2211,25 @@ export const ghError = (stderr) => {
   return RATE_LIMIT.test(all) && !RATE_LIMIT.test(kept) ? `API rate limit exceeded: ${kept}` : kept;
 };
 // GitHub's own transient failures (5xx, a reset connection) are tried once more after a pause.
-async function http5(method, path, body) {
+// One call (`once`) tried again 5 s on after a server or connection fault, and once more after a rate limit's reset.
+async function retried(method, path, once) {
+  const five = async () => {
+    try {
+      return await once();
+    } catch (e) {
+      if (!/HTTP 5\d\d|ECONNRESET|ETIMEDOUT|EOF/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 5000));
+      return once();
+    }
+  };
   try {
-    return await http1(method, path, body);
-  } catch (e) {
-    if (!/HTTP 5\d\d|ECONNRESET|ETIMEDOUT|EOF/.test(e.message)) throw e;
-    await new Promise((r) => setTimeout(r, 5000));
-    return http1(method, path, body);
-  }
-}
-async function http(method, path, body) {
-  try {
-    return await http5(method, path, body);
+    return await five();
   } catch (e) {
     if (!(await untilReset(e, quota(method, path)))) throw e;
-    return http5(method, path, body);
+    return five();
   }
 }
+const http = (method, path, body) => retried(method, path, () => http1(method, path, body));
 
 // A call GitHub refused for its rate limit waits for the quota's reset and is tried once more, when the reset comes before
 // `deadline` (the caller's AUTO_REVERT_DEADLINE, epoch ms: its job's time limit); otherwise its error keeps the reset
@@ -2288,17 +2290,24 @@ async function* lines1(path) {
   if ((await done) !== 0) throw new Error(`GET ${path}: ${ghError(err)}`);
 }
 // A run list asked with the ETag it had (`gh api -i`, If-None-Match): GitHub answers 304, which its rate limit doesn't count,
-// while the list is unchanged. { notModified } then, else { etag, body }; any other failure reads it the ordinary way.
-export async function getTagged(path, etag, { gh = (args, env) => run("gh", args, { maxBuffer: 64 * 1024 * 1024, env }), get = (p) => http("GET", p) } = {}) {
-  let out;
-  try {
-    out = (await gh(["api", "-i", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), path], envFor("GET", path))).stdout;
-  } catch (err) {
-    if (etag && /HTTP 304\b/.test(String(err.stderr))) return { notModified: true };
-    return { etag: null, body: await get(path) };
-  }
-  const [head, ...rest] = String(out).split(/\r?\n\r?\n/);
-  return { etag: /^etag:\s*(.+?)\s*$/im.exec(head)?.[1] ?? null, body: JSON.parse(rest.join("\n\n")) };
+// while the list is unchanged. { notModified } then, else { etag, body }; a fault is tried again as any read is (retried).
+export async function getTagged(path, etag, { gh = (args, env) => run("gh", args, { maxBuffer: 64 * 1024 * 1024, env }), retry = (once) => retried("GET", path, once) } = {}) {
+  return retry(async () => {
+    let out;
+    try {
+      out = String((await gh(["api", "-i", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), path], envFor("GET", path))).stdout);
+    } catch (err) {
+      if (etag && /HTTP 304\b/.test(String(err.stderr))) return { notModified: true };
+      throw new Error(`GET ${path}: ${ghError(err.stderr) || String(err.message).trim().slice(0, 200)}`);
+    }
+    const [head, ...rest] = out.split(/\r?\n\r?\n/);
+    const text = rest.join("\n\n");
+    try {
+      return { etag: /^etag:[ \t]*(\S[^\r\n]*?)[ \t]*$/im.exec(head)?.[1] ?? null, body: JSON.parse(text) };
+    } catch {
+      return { etag: null, body: text };
+    }
+  });
 }
 export const api = {
   get: (path) => http("GET", path),
@@ -2355,6 +2364,8 @@ export function counted(a = api) {
 const RUN_LISTS = /\/actions\/(?:workflows\/[^/]+\/)?runs\?/;
 /** How long a run list's ETag and body are kept unread: the commits a tick judges are main's last few hours. */
 export const TAGS_KEPT_MS = 3 * 3600_000;
+/** The most run lists kept: a judged tick read 23. */
+export const TAGS_KEPT = 200;
 // What no reader here takes from a run (repository, head_repository, head_commit, actor, triggering_actor: 12.8 of a run's
 // 14 KB), left out of the cache.
 const HEAVY = ["repository", "head_repository", "head_commit", "actor", "triggering_actor"];
@@ -2363,14 +2374,15 @@ const slim = (body) => (Array.isArray(body?.workflow_runs) ? { ...body, workflow
 /**
  * `a` whose run-list reads go by ETag (cache.etags: path -> { etag, body, at }): a list GitHub hasn't changed since a tick read
  * it answers 304, free of the REST quota, and its kept body stands for it (`calls.free` counts them). A judged tick read 45
- * REST calls, 23 of them run lists, and none was free (2026-12-06). `prune` drops what no tick read for TAGS_KEPT_MS.
+ * REST calls, 23 of them run lists, and none was free (2026-12-06). `prune` drops what no tick read for TAGS_KEPT_MS, and the least recently read past TAGS_KEPT.
  */
 export function conditional(a, cache, now = Date.now()) {
   if (!cache || !a.getTagged) return a;
   const etags = (cache.etags ??= {});
   a.calls.free ??= 0;
   const get = async (p) => {
-    if (!RUN_LISTS.test(p)) return a.get(p);
+    // A list by `created=` names its time, so its URL is new each tick and never answers 304: read as ever, never kept.
+    if (!RUN_LISTS.test(p) || /[?&]created=/.test(p)) return a.get(p);
     const kept = etags[p];
     const r = await a.getTagged(p, kept?.etag);
     if (r.notModified && kept) {
@@ -2382,7 +2394,9 @@ export function conditional(a, cache, now = Date.now()) {
     else delete etags[p];
     return r.body;
   };
-  return { ...a, get, prune: () => Object.keys(etags).forEach((k) => now - (etags[k].at ?? 0) > TAGS_KEPT_MS && delete etags[k]) };
+  // What no tick read for TAGS_KEPT_MS goes, and past TAGS_KEPT the least recently read.
+  const prune = () => Object.entries(etags).sort((x, y) => (y[1].at ?? 0) - (x[1].at ?? 0)).forEach(([k, v], i) => (i >= TAGS_KEPT || now - (v.at ?? 0) > TAGS_KEPT_MS) && delete etags[k]);
+  return { ...a, get, prune };
 }
 
 // --- The repository's history, from git ------------------------------------------------------------------------------

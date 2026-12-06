@@ -2820,7 +2820,7 @@ test("a tick's REST reads tally by endpoint, ids, shas and the query left out, f
 });
 
 test("a run list is asked with its last ETag: unchanged, GitHub's free 304 stands in the kept body, without the runs' heavy parts", async () => {
-  const { counted, conditional, getTagged, TAGS_KEPT_MS } = await import("./auto-revert.mjs");
+  const { counted, conditional, getTagged, TAGS_KEPT, TAGS_KEPT_MS } = await import("./auto-revert.mjs");
   const run = { id: 1, head_sha: "s", conclusion: "failure", repository: { big: 1 }, head_commit: { message: "m" }, actor: {} };
   const lists = "/repos/o/r/actions/runs?head_sha=s&event=workflow_dispatch&per_page=20";
   // gh api -i: the status line, headers, a blank line, then the body; a 304 is gh's error.
@@ -2829,7 +2829,7 @@ test("a run list is asked with its last ETag: unchanged, GitHub's free 304 stand
     return { stdout: `HTTP/2.0 200 OK\nEtag: W/"1"\r\nX-Ratelimit-Used: 9\r\n\r\n${JSON.stringify({ total_count: 1, workflow_runs: [run] })}` };
   };
   const plain = [];
-  const base = { get: async (p) => (plain.push(p), { plain: p }), getTagged: (p, e) => getTagged(p, e, { gh, get: base.get }) };
+  const base = { get: async (p) => (plain.push(p), { plain: p }), getTagged: (p, e) => getTagged(p, e, { gh, retry: (once) => once() }) };
   const cache = {};
   const a = conditional(counted(base), cache, 1000);
   assert.deepEqual(await a.get(lists), { total_count: 1, workflow_runs: [run] }, "the first read is GitHub's whole answer");
@@ -2840,11 +2840,18 @@ test("a run list is asked with its last ETag: unchanged, GitHub's free 304 stand
   assert.equal(cache.etags[lists].body.workflow_runs[0].conclusion, "failure", "a reader's change never reaches the kept body");
   assert.deepEqual([a.calls.GET, a.calls.free], [2, 1], "two reads, the second free");
   assert.deepEqual(await a.get("/repos/o/r/actions/runs/1/jobs"), { plain: "/repos/o/r/actions/runs/1/jobs" }, "not a run list: read as ever");
-  const broken = async () => { throw Object.assign(new Error("exit 1"), { stderr: "gh: HTTP 502" }); };
-  assert.deepEqual(await getTagged(lists, null, { gh: broken, get: base.get }), { etag: null, body: { plain: lists } }, "any other failure reads it the ordinary way, with its retries");
-  conditional(counted(base), cache, 1000 + TAGS_KEPT_MS + 1).prune();
+  const span = "/repos/o/r/actions/workflows/7/runs?per_page=100&created=2026-12-06T01:00:00.123Z..2026-12-06T02:00:00.456Z";
+  await a.get(span);
+  assert.ok(plain.includes(span) && !(span in cache.etags), "a list by `created=` is new each tick: read as ever, never kept");
+  const failed = (stderr) => getTagged(lists, null, { gh: async () => { throw Object.assign(new Error("exit 1"), { stderr }); }, retry: (once) => once() });
+  await assert.rejects(failed("gh: Not Found (HTTP 404)"), /^Error: GET \/repos\/o\/r\/actions\/runs\?.*HTTP 404/, "a refusal is thrown once, for the retries every read has");
+  assert.deepEqual(await getTagged(lists, null, { gh: async () => ({ stdout: "HTTP/2.0 200 OK\nEtag: \r\nServer: github.com\r\n\r\n{}" }), retry: (once) => once() }), { etag: null, body: {} }, "an empty ETag header is none, not the next header");
+  for (let i = 0; i < TAGS_KEPT + 5; i++) cache.etags[`/repos/o/r/actions/runs?head_sha=${i}`] = { etag: "e", body: {}, at: 1000 + i };
+  conditional(counted(base), cache, 1000).prune();
+  assert.equal(Object.keys(cache.etags).length, TAGS_KEPT, "past TAGS_KEPT the least recently read goes");
+  assert.ok(!("/repos/o/r/actions/runs?head_sha=0" in cache.etags) && "/repos/o/r/actions/runs?head_sha=204" in cache.etags);
+  conditional(counted(base), cache, 1000 + TAGS_KEPT_MS + TAGS_KEPT + 10).prune();
   assert.deepEqual(cache.etags, {}, "what no tick read for TAGS_KEPT_MS goes");
   const untagged = counted({ get: base.get });
   assert.equal(conditional(untagged, cache), untagged, "a reader with no ETag read: as it was");
 });
-
