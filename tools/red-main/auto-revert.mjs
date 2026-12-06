@@ -2287,8 +2287,22 @@ async function* lines1(path) {
   yield* createInterface({ input: child.stdout, crlfDelay: Infinity });
   if ((await done) !== 0) throw new Error(`GET ${path}: ${ghError(err)}`);
 }
+// A run list asked with the ETag it had (`gh api -i`, If-None-Match): GitHub answers 304, which its rate limit doesn't count,
+// while the list is unchanged. { notModified } then, else { etag, body }; any other failure reads it the ordinary way.
+export async function getTagged(path, etag, { gh = (args, env) => run("gh", args, { maxBuffer: 64 * 1024 * 1024, env }), get = (p) => http("GET", p) } = {}) {
+  let out;
+  try {
+    out = (await gh(["api", "-i", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), path], envFor("GET", path))).stdout;
+  } catch (err) {
+    if (etag && /HTTP 304\b/.test(String(err.stderr))) return { notModified: true };
+    return { etag: null, body: await get(path) };
+  }
+  const [head, ...rest] = String(out).split(/\r?\n\r?\n/);
+  return { etag: /^etag:\s*(.+?)\s*$/im.exec(head)?.[1] ?? null, body: JSON.parse(rest.join("\n\n")) };
+}
 export const api = {
   get: (path) => http("GET", path),
+  getTagged: (path, etag) => getTagged(path, etag),
   post: (path, body) => http("POST", path, body ?? {}),
   put: (path, body) => http("PUT", path, body ?? {}),
   patch: (path, body) => http("PATCH", path, body ?? {}),
@@ -2326,6 +2340,7 @@ export function counted(a = api) {
   return {
     calls,
     get: (p) => (calls.GET++, tally(p), a.get(p)),
+    ...(a.getTagged ? { getTagged: (p, e) => (calls.GET++, tally(p), a.getTagged(p, e)) } : {}),
     lines: (p) => (calls.GET++, tally(p), a.lines(p)),
     post: (p, b) => (calls.POST++, a.post(p, b)),
     put: (p, b) => (calls.POST++, a.put(p, b)),
@@ -2334,6 +2349,40 @@ export function counted(a = api) {
     graphql: (q, v) => (calls.graphql++, a.graphql(q, v)),
     query: (q, v) => (calls.query++, a.query(q, v)),
   };
+}
+
+/** The run lists a tick reads (actions/runs?…, actions/workflows/<id>/runs?…), asked with their last ETag. */
+const RUN_LISTS = /\/actions\/(?:workflows\/[^/]+\/)?runs\?/;
+/** How long a run list's ETag and body are kept unread: the commits a tick judges are main's last few hours. */
+export const TAGS_KEPT_MS = 3 * 3600_000;
+// What no reader here takes from a run (repository, head_repository, head_commit, actor, triggering_actor: 12.8 of a run's
+// 14 KB), left out of the cache.
+const HEAVY = ["repository", "head_repository", "head_commit", "actor", "triggering_actor"];
+const slim = (body) => (Array.isArray(body?.workflow_runs) ? { ...body, workflow_runs: body.workflow_runs.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !HEAVY.includes(k)))) } : body);
+
+/**
+ * `a` whose run-list reads go by ETag (cache.etags: path -> { etag, body, at }): a list GitHub hasn't changed since a tick read
+ * it answers 304, free of the REST quota, and its kept body stands for it (`calls.free` counts them). A judged tick read 45
+ * REST calls, 23 of them run lists, and none was free (2026-12-06). `prune` drops what no tick read for TAGS_KEPT_MS.
+ */
+export function conditional(a, cache, now = Date.now()) {
+  if (!cache || !a.getTagged) return a;
+  const etags = (cache.etags ??= {});
+  a.calls.free ??= 0;
+  const get = async (p) => {
+    if (!RUN_LISTS.test(p)) return a.get(p);
+    const kept = etags[p];
+    const r = await a.getTagged(p, kept?.etag);
+    if (r.notModified && kept) {
+      a.calls.free++;
+      kept.at = now;
+      return structuredClone(kept.body);
+    }
+    if (r.etag) etags[p] = { etag: r.etag, body: slim(r.body), at: now };
+    else delete etags[p];
+    return r.body;
+  };
+  return { ...a, get, prune: () => Object.keys(etags).forEach((k) => now - (etags[k].at ?? 0) > TAGS_KEPT_MS && delete etags[k]) };
 }
 
 // --- The repository's history, from git ------------------------------------------------------------------------------
@@ -2989,7 +3038,7 @@ const unlessLimited = (fallback) => (e) => {
 const ghOutput = (k, v) => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
 
 export async function main(argv = process.argv.slice(2), now = Date.now(), base = api, { source = gitSource, output = ghOutput } = {}) {
-  const a = counted(base);
+  const counter = counted(base);
   const opt = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
   const apply = argv.includes("--apply");
   const asOf = opt("--as-of");
@@ -3000,6 +3049,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
   const cache = cachePath ? (existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, "utf8")) : {}) : null;
   // This run's own reads of a run still going, so none is sent twice (not saved: the run's jobs change).
   if (cache) Object.defineProperty(cache, "live", { value: new Map() });
+  const a = conditional(counter, cache, now);
   if (asOf && apply) throw new Error("--as-of replays the past: it never acts (drop --apply)");
   console.log(apply ? "auto-revert: applying" : `auto-revert: dry run${asOf ? ` as of ${asOf}` : ""} (pass --apply to act)`);
   const repos = self ? { [self]: { ...CONFIG.repos[self], enabled: true } } : CONFIG.repos;
@@ -3038,12 +3088,13 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.running, 20);
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
+    a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
   }
-  const { GET, POST, graphql, query, by } = a.calls;
+  const { GET, POST, graphql, query, by, free = 0 } = a.calls;
   const top = Object.entries(by).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([p, n]) => `${n} ${p}`).join(", ");
-  console.log(`auto-revert: ${GET + query + POST + graphql} API calls (${GET + query} read, ${POST + graphql} write)${query ? `; ${GET} REST reads, ${query} GraphQL` : ""}${top ? `; most read: ${top}` : ""}`);
+  console.log(`auto-revert: ${GET + query + POST + graphql} API calls (${GET + query} read, ${POST + graphql} write)${query ? `; ${GET} REST reads, ${query} GraphQL` : ""}${free ? `; ${free} REST reads free (304, unchanged)` : ""}${top ? `; most read: ${top}` : ""}`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();

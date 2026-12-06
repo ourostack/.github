@@ -2818,3 +2818,33 @@ test("a tick's REST reads tally by endpoint, ids, shas and the query left out, f
   assert.deepEqual(a.calls.by, { "actions/runs/N/jobs": 2, "actions/jobs/N/logs": 1 });
   assert.equal(a.calls.GET, 3);
 });
+
+test("a run list is asked with its last ETag: unchanged, GitHub's free 304 stands in the kept body, without the runs' heavy parts", async () => {
+  const { counted, conditional, getTagged, TAGS_KEPT_MS } = await import("./auto-revert.mjs");
+  const run = { id: 1, head_sha: "s", conclusion: "failure", repository: { big: 1 }, head_commit: { message: "m" }, actor: {} };
+  const lists = "/repos/o/r/actions/runs?head_sha=s&event=workflow_dispatch&per_page=20";
+  // gh api -i: the status line, headers, a blank line, then the body; a 304 is gh's error.
+  const gh = async (args) => {
+    if (args.includes("If-None-Match: W/\"1\"")) throw Object.assign(new Error("exit 1"), { stderr: "gh: HTTP 304" });
+    return { stdout: `HTTP/2.0 200 OK\nEtag: W/"1"\r\nX-Ratelimit-Used: 9\r\n\r\n${JSON.stringify({ total_count: 1, workflow_runs: [run] })}` };
+  };
+  const plain = [];
+  const base = { get: async (p) => (plain.push(p), { plain: p }), getTagged: (p, e) => getTagged(p, e, { gh, get: base.get }) };
+  const cache = {};
+  const a = conditional(counted(base), cache, 1000);
+  assert.deepEqual(await a.get(lists), { total_count: 1, workflow_runs: [run] }, "the first read is GitHub's whole answer");
+  assert.deepEqual(cache.etags[lists].body.workflow_runs, [{ id: 1, head_sha: "s", conclusion: "failure" }], "kept without the parts no reader takes");
+  const again = await a.get(lists);
+  assert.deepEqual(again.workflow_runs, [{ id: 1, head_sha: "s", conclusion: "failure" }]);
+  again.workflow_runs[0].conclusion = "changed";
+  assert.equal(cache.etags[lists].body.workflow_runs[0].conclusion, "failure", "a reader's change never reaches the kept body");
+  assert.deepEqual([a.calls.GET, a.calls.free], [2, 1], "two reads, the second free");
+  assert.deepEqual(await a.get("/repos/o/r/actions/runs/1/jobs"), { plain: "/repos/o/r/actions/runs/1/jobs" }, "not a run list: read as ever");
+  const broken = async () => { throw Object.assign(new Error("exit 1"), { stderr: "gh: HTTP 502" }); };
+  assert.deepEqual(await getTagged(lists, null, { gh: broken, get: base.get }), { etag: null, body: { plain: lists } }, "any other failure reads it the ordinary way, with its retries");
+  conditional(counted(base), cache, 1000 + TAGS_KEPT_MS + 1).prune();
+  assert.deepEqual(cache.etags, {}, "what no tick read for TAGS_KEPT_MS goes");
+  const untagged = counted({ get: base.get });
+  assert.equal(conditional(untagged, cache), untagged, "a reader with no ETag read: as it was");
+});
+
