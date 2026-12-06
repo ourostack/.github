@@ -2316,12 +2316,17 @@ export async function graphqlData(send, { partial = false, retry }) {
 }
 
 // Counts every API call a run makes, by method.
+/** A REST path as its kind of read: the repository, the query and every id or sha left out, so a tick's reads tally by endpoint. */
+export const endpointOf = (p) => String(p).replace(/^\/?repos\/[^/]+\/[^/]+\//, "").replace(/\?.*$/, "").replace(/\b[0-9a-f]{40}\b/g, "SHA").replace(/\/\d+(?=\/|$)/g, "/N");
+
 export function counted(a = api) {
-  const calls = { GET: 0, POST: 0, graphql: 0, query: 0 };
+  // `by`: each REST read's endpoint and how often, for the summary line: the Actions token's spend, by what spends it.
+  const calls = { GET: 0, POST: 0, graphql: 0, query: 0, by: {} };
+  const tally = (p) => (calls.by[endpointOf(p)] = (calls.by[endpointOf(p)] ?? 0) + 1);
   return {
     calls,
-    get: (p) => (calls.GET++, a.get(p)),
-    lines: (p) => (calls.GET++, a.lines(p)),
+    get: (p) => (calls.GET++, tally(p), a.get(p)),
+    lines: (p) => (calls.GET++, tally(p), a.lines(p)),
     post: (p, b) => (calls.POST++, a.post(p, b)),
     put: (p, b) => (calls.POST++, a.put(p, b)),
     patch: (p, b) => (calls.POST++, a.patch(p, b)),
@@ -3036,8 +3041,9 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
   }
-  const { GET, POST, graphql, query } = a.calls;
-  console.log(`auto-revert: ${GET + query + POST + graphql} API calls (${GET + query} read, ${POST + graphql} write)${query ? `; ${GET} REST reads, ${query} GraphQL` : ""}`);
+  const { GET, POST, graphql, query, by } = a.calls;
+  const top = Object.entries(by).sort((x, y) => y[1] - x[1]).slice(0, 6).map(([p, n]) => `${n} ${p}`).join(", ");
+  console.log(`auto-revert: ${GET + query + POST + graphql} API calls (${GET + query} read, ${POST + graphql} write)${query ? `; ${GET} REST reads, ${query} GraphQL` : ""}${top ? `; most read: ${top}` : ""}`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();

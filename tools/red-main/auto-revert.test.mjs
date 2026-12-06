@@ -1695,7 +1695,7 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   } finally {
     console.log = orig;
   }
-  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 2 API calls (2 read, 0 write)"]);
+  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 2 API calls (2 read, 0 write); most read: 1 actions/workflows/ci.yml/runs, 1 actions/workflows/mac-guards.yml/runs"]);
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
@@ -2804,4 +2804,17 @@ test("cause: with repeatInput, a side of n single tries needs all n, by its bran
   const repeated = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 1, p: 1 });
   const ok = await tick(repeated, cfg);
   assert.ok(ok.some((l) => /failed in 0 of 1 run of 5 repeats at #21's parent \(ggggggggg\) and in 1 of 1 run of 5 repeats at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), ok.join("\n"));
+});
+
+test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {
+  const { counted, endpointOf } = await import("./auto-revert.mjs");
+  assert.equal(endpointOf("/repos/o/r/actions/runs/47583044709/jobs?per_page=100"), "actions/runs/N/jobs");
+  assert.equal(endpointOf("repos/o/r/actions/jobs/145850988359/logs"), "actions/jobs/N/logs");
+  assert.equal(endpointOf("/repos/o/r/commits/0123456789abcdef0123456789abcdef01234567/pulls"), "commits/SHA/pulls");
+  const a = counted({ get: async () => ({}), lines: async () => [] });
+  await a.get("/repos/o/r/actions/runs/1/jobs");
+  await a.get("/repos/o/r/actions/runs/2/jobs?page=2");
+  await a.lines("/repos/o/r/actions/jobs/3/logs");
+  assert.deepEqual(a.calls.by, { "actions/runs/N/jobs": 2, "actions/jobs/N/logs": 1 });
+  assert.equal(a.calls.GET, 3);
 });
