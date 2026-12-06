@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Pull-request fan-out yields to the default branch: waits while a default-branch run (push to the default branch,
 // merge_group, release) in a busy repository has a job queued without a runner. It may delay, never skip or fail:
-// any API error, 403 or 429 proceeds at once, and the cap proceeds too.
+// any API error, 403 or 429 proceeds at once, and the cap proceeds too, except that a merge-group job queued over 10
+// minutes extends the wait up to a hard cap (YIELD_HARD_CAP_MINUTES, default 90).
 // Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [YIELD_REPOS="a,b"] [YIELD_CAP_MINUTES=20] [YIELD_RUNNER=ubuntu-latest] node yield.mjs
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 
 export const DEFAULT_REPOS = ["ouroboros", "ouro-ui", "desk", ".github", "ouroboros-website"];
 const MIN_QUEUED_AGE_MS = 30_000;
+const MAX_JOB_PAGES = 20;
+const STARVED_MS = 10 * 60_000;
 
 // Runner pools are separate (macOS and Windows have their own caps), so a job only waits on its own family.
 export function runnerFamily(label) {
@@ -23,6 +26,21 @@ export function repoList(own, owner, names) {
   return [...new Set([own, ...full])];
 }
 
+function firstWaiting(call, repo, r, { family, now }) {
+  for (let page = 1; page <= MAX_JOB_PAGES; page++) {
+    const body = call(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100&page=${page}`);
+    const got = body.jobs ?? [];
+    for (const j of got) {
+      const sharesPool = !j.labels?.length || j.labels.some((l) => runnerFamily(l) === family);
+      if (j.status === "queued" && sharesPool && now - Date.parse(j.created_at) >= MIN_QUEUED_AGE_MS) {
+        return { repo, run: r.id, job: j.name, event: r.event, since: j.created_at };
+      }
+    }
+    if (got.length < 100 || (body.total_count !== undefined && page * 100 >= body.total_count)) return null;
+  }
+  return null;
+}
+
 // Returns the jobs that make a pull request wait, [] when it may go. Throws on any API failure; the caller treats
 // a throw as "go".
 export function waitingOn({ repos, call, now = Date.now(), runner = "ubuntu-latest" }) {
@@ -30,16 +48,14 @@ export function waitingOn({ repos, call, now = Date.now(), runner = "ubuntu-late
   const found = [];
   for (const repo of repos) {
     const def = call(`repos/${repo}`).default_branch;
-    const runs = [
-      ...(call(`repos/${repo}/actions/runs?status=queued&per_page=100`).workflow_runs ?? []),
-      ...(call(`repos/${repo}/actions/runs?status=in_progress&per_page=100`).workflow_runs ?? []),
-    ].filter((r) => r.event === "merge_group" || r.event === "release" || (r.event === "push" && r.head_branch === def));
-    for (const r of runs) {
-      const jobs = call(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`).jobs ?? [];
-      for (const j of jobs) {
-        const sharesPool = !j.labels?.length || j.labels.some((l) => runnerFamily(l) === family);
-        if (j.status === "queued" && sharesPool && now - Date.parse(j.created_at) >= MIN_QUEUED_AGE_MS) {
-          found.push({ repo, run: r.id, job: j.name, event: r.event, since: j.created_at });
+    // One read per event, merge groups first, so a burst of pull_request runs cannot push a merge group off the first
+    // page and a merge group that already says wait spares the other listings. One waiting job is enough to hold.
+    for (const event of ["merge_group", "release", "push"]) {
+      const filter = event === "push" ? `event=push&branch=${encodeURIComponent(def)}` : `event=${event}`;
+      for (const status of ["queued", "in_progress"]) {
+        for (const r of call(`repos/${repo}/actions/runs?status=${status}&${filter}&per_page=100`).workflow_runs ?? []) {
+          const hit = firstWaiting(call, repo, r, { family, now });
+          if (hit) return [hit];
         }
       }
     }
@@ -52,7 +68,10 @@ export async function run({
   repos = DEFAULT_REPOS,
   runner = "ubuntu-latest",
   capMs = 20 * 60_000,
+  hardCapMs = 90 * 60_000,
   pollMs = 60_000,
+  slowPollMs = 120_000,
+  rate = () => "",
   call,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
   clock = Date.now,
@@ -70,18 +89,32 @@ export async function run({
       return { outcome: "api-error", waitedMs: clock() - start, polls };
     }
     const waited = clock() - start;
+    const remaining = rate();
+    const next = waited >= capMs ? slowPollMs : pollMs;
     if (found.length === 0) {
       log(polls === 0 ? "Go: no default-branch job is waiting for a runner." : `Go: the default branch's queue cleared after ${Math.round(waited / 1000)}s.`);
       return { outcome: "clear", waitedMs: waited, polls };
     }
     const top = found.slice(0, 5).map((f) => `${f.repo} run ${f.run} "${f.job}" (${f.event}, queued since ${f.since})`);
-    log(`Waiting ${Math.round(waited / 1000)}s: ${found.length} default-branch job(s) have no runner yet: ${top.join("; ")}`);
-    if (waited + pollMs > capMs) {
-      log(`Go: the ${Math.round(capMs / 60000)} minute cap is reached, so the pull request proceeds.`);
+    log(`Waiting ${Math.round(waited / 1000)}s: a default-branch job has no runner yet: ${top.join("; ")}${remaining ? ` (API calls left: ${remaining})` : ""}`);
+    // Past the cap, a merge-group job that has waited over 10 minutes for a runner still holds the pull request back,
+    // because releasing a whole fan-out into a starved queue is what makes the merge queue time out.
+    const starved = found.some((f) => f.event === "merge_group" && clock() - Date.parse(f.since) >= STARVED_MS);
+    if (waited + next > capMs && !(starved && waited + next <= hardCapMs)) {
+      if (waited + next > hardCapMs) log(`Go: the ${Math.round(hardCapMs / 60000)} minute hard cap is reached, so the pull request proceeds.`);
+      else log(`Go: the ${Math.round(capMs / 60000)} minute cap is reached and no merge-group job is starved, so the pull request proceeds.`);
       return { outcome: "cap", waitedMs: waited, polls };
     }
     polls++;
-    await sleep(pollMs);
+    await sleep(next);
+  }
+}
+
+function rateLeft() {
+  try {
+    return JSON.parse(execFileSync("gh", ["api", "rate_limit"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).resources?.core?.remaining ?? "";
+  } catch {
+    return "";
   }
 }
 
@@ -104,7 +137,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     repos: repos.length ? repos : DEFAULT_REPOS,
     runner: process.env.YIELD_RUNNER || "ubuntu-latest",
     capMs: Number(process.env.YIELD_CAP_MINUTES || 20) * 60_000,
+    hardCapMs: Number(process.env.YIELD_HARD_CAP_MINUTES || 90) * 60_000,
     call: gh,
+    rate: rateLeft,
     log,
   });
   if (process.env.GITHUB_STEP_SUMMARY) {

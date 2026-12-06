@@ -4,7 +4,7 @@ Pull-request bursts across the org can starve default-branch CI of runners (the 
 `.github/workflows/yield-to-default-branch.yml` is one cheap Linux job. Before a pull request's fan-out starts it checks
 the busy repositories (default: ouroboros, ouro-ui, desk, .github, ouroboros-website, plus the caller's own) for a job of a
 default-branch push, `merge_group` or `release` run that has been queued without a runner for 30 seconds or more. While
-there is one it waits, polling once a minute, for at most 20 minutes. It never skips or fails: any API error, 403 or 429
+there is one it waits, polling once a minute (every 2 minutes past the cap, logging the API calls left), for at most 20 minutes, and past that for as long as a `merge_group` job has been queued over 10 minutes, up to a 90 minute hard cap (`YIELD_HARD_CAP_MINUTES`), so a starved merge queue is not handed a whole fan-out. It reads merge groups first and stops at the first waiting job (merge groups, release and push runs are listed by event, and a run's jobs are paged only until one waits), so a 260-job merge group or a burst of pull request runs cannot hide queued jobs. It never skips or fails: any API error, 403 or 429
 proceeds at once, and what it waited for goes in the step summary. Only jobs in the caller's runner pool count (`YIELD_RUNNER`, default `ubuntu-latest`; ubuntu and linux labels are one pool, macOS and Windows are others), because the pools have separate caps and waiting on another pool gains nothing.
 
 Adopt it on pull requests only, so default-branch and merge-queue runs never wait, and make the fan-out `needs` it:
