@@ -48,15 +48,15 @@ A minimalist Mac Markdown editor for reading what your agents write.
 
 <a href="https://github.com/ourostack/ouroboros"><img align="left" width="360" src="https://raw.githubusercontent.com/ourostack/.github/main/brand/headers/ouroboros.webp" alt="On a bright early morning outside a modern beach house on the dunes, a small robot with a canvas bag sets off down the boardwalk toward the sea while its person watches from the open glass door, one hand raised in a wave and the other tucked in a cardigan pocket, and Ouro suns himself on the front step."></a>
 
-The agent harness where it all started: agents with memory and real tools.
+The agent harness where it all started, now with a Rust v2 engine: agents with durable memory, modular Agent Plugins 1.0 and co-equal pluggable senses (native AHP, Teams, iMessage, Telegram, Mail, Voice and signed A2A). Work with them through the Ouro AX CLI or native Apple SwiftUI and Windows WinUI 3 Ouro HX companions.
 
-**Start:** `npx ouro.bot@latest`
+**Start:** `npx ouro.bot@latest`, or explore the [Rust v2 engine](https://github.com/ourostack/ouroboros/tree/main/engine).
 
 <br clear="left">
 
 ## Every repo, by family
 
-- **Ouroboros**, agents that live with you: [ouroboros](https://github.com/ourostack/ouroboros) · [friends](https://github.com/ourostack/friends) · [friends-relay](https://github.com/ourostack/friends-relay) · [ouroboros-skills](https://github.com/ourostack/ouroboros-skills) · [ouro-work-substrate](https://github.com/ourostack/ouro-work-substrate)
+- **Ouroboros**, agents that live with you: [ouroboros](https://github.com/ourostack/ouroboros) · [friends](https://github.com/ourostack/friends) · [friends-relay](https://github.com/ourostack/friends-relay) · [ouro-work-substrate](https://github.com/ourostack/ouro-work-substrate) · [ouroboros-skills](https://github.com/ourostack/ouroboros-skills) (archived)
 - **Desk**, work that outlives the session: [desk](https://github.com/ourostack/desk) · [factory](https://github.com/ourostack/factory)
 - **Ouro UI**, screens for people (Ouro HX) and doors for agents (Ouro AX): [ouro-ui](https://github.com/ourostack/ouro-ui) · [ouro-ui-core](https://github.com/ourostack/ouro-ui-core) · [ouro-ui-apple](https://github.com/ourostack/ouro-ui-apple) · [ouro-ui-windows](https://github.com/ourostack/ouro-ui-windows) · [ouro-ui-android](https://github.com/ourostack/ouro-ui-android) · [hackamore](https://github.com/ourostack/hackamore)
 - **Apps**, for reading and writing: [ouro-md](https://github.com/ourostack/ouro-md) · [gatefold](https://github.com/ourostack/gatefold) (in TestFlight)
