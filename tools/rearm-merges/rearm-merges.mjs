@@ -129,6 +129,9 @@ export function settledAfterFailure(pr) {
   }
   if (!now) return false;
   if (now.state === "MERGED" || now.state === "CLOSED") return true;
+  // Armed when read and disarmed now: someone (or the queue) took auto-merge off, so there is nothing left to re-arm.
+  // GitHub then answers the disable with "Failed to remove PR" (ourostack/ouro-ui#5480, 2026-12-08).
+  if (pr.autoMergeRequest && !now.autoMergeRequest) return true;
   return Boolean(now.autoMergeRequest?.commitHeadline);
 }
 
@@ -208,10 +211,10 @@ export function processPrs(prs, args, opts = {}) {
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         if (!opts.dryRun) comment(pr, "This PR is behind its base and changes a workflow file, which this bot's token may not update. Merge the base branch into it (your token has the `workflow` scope); auto-merge then continues once green.", opts.log ?? console.log);
-      } else if (!opts.dryRun && settledAfterFailure(pr)) {
-        console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed or already armed, so nothing to do`);
       } else if (TRANSIENT.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
+      } else if (!opts.dryRun && settledAfterFailure(pr)) {
+        console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, already armed or disarmed by someone else, so nothing to do`);
       } else {
         console.log(`failed on ${label(pr)}: ${msg}`);
         failed++;

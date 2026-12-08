@@ -98,6 +98,15 @@ test("a write that lost a race with a merge counts as done", () => {
   }
 });
 
+test("a disable that fails because auto-merge was already taken off counts as done", () => {
+  withTransport({ node: { state: "OPEN", autoMergeRequest: null } });
+  try {
+    assert.equal(processPrs([racing], new Set()).failed, 0);
+  } finally {
+    setTransport(null);
+  }
+});
+
 test("a write that fails and persists on re-read fails the job", () => {
   withTransport({ node: { state: "OPEN", autoMergeRequest: { commitHeadline: null } } });
   try {
