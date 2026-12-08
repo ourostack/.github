@@ -2621,10 +2621,15 @@ test("check: while a yieldTo workflow's job waits for a runner, the tick dispatc
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ head_sha: sha("n") });
   const release = run({ name: "release main", workflow_id: 9, path: ".github/workflows/release-main.yml", status: "in_progress", conclusion: null });
-  const tick = async (jobs, over = {}, newer = []) => {
+  const tick = async (jobs, over = {}, newer = [], past20 = false) => {
     const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [release.id]: jobs } });
     const get = gh.get;
-    gh.get = async (p) => (p.includes("/workflows/release-main.yml/runs") ? { workflow_runs: [...newer, { ...release, ...over }] } : get(p));
+    const all = [...newer, { ...release, ...over }];
+    gh.get = async (p) => {
+      if (!p.includes("/workflows/release-main.yml/runs")) return get(p);
+      const status = /[?&]status=(\w+)/.exec(p)?.[1];
+      return { workflow_runs: status ? all.filter((r) => r.status === status) : past20 ? all.slice(0, 20) : all };
+    };
     const lines = [];
     await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, yieldTo: ["release-main"] }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
     return { refs: dispatchedRefs(gh), lines };
@@ -2642,6 +2647,11 @@ test("check: while a yieldTo workflow's job waits for a runner, the tick dispatc
   const behind = [{ ...release, id: release.id + 1, status: "pending" }];
   assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }], {}, behind)).refs, [`auto-revert/verify-${"n".repeat(12)}`], "a run pending behind one whose jobs run: the verify run goes");
   assert.deepEqual((await tick([], { status: "queued" }, behind)).refs, [], "behind one queued for a runner: nothing goes");
+  // 19 runs a newer push replaced push the running one off the newest 20: it's read by status.
+  const replaced = Array.from({ length: 19 }, (_, i) => ({ ...release, id: release.id + 100 + i, status: "completed", conclusion: "cancelled" }));
+  const past = [{ ...release, id: release.id + 200, status: "pending" }, ...replaced];
+  assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }], {}, past, true)).refs, [`auto-revert/verify-${"n".repeat(12)}`], "a running one past the newest 20 still counts");
+  assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "queued", conclusion: null }], {}, past, true)).refs, [], "and its queued job still holds them");
 });
 
 test("scan: below maxProbes the oldest failure's range is bisected first", async () => {
