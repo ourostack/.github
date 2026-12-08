@@ -2621,10 +2621,10 @@ test("check: while a yieldTo workflow's job waits for a runner, the tick dispatc
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ head_sha: sha("n") });
   const release = run({ name: "release main", workflow_id: 9, path: ".github/workflows/release-main.yml", status: "in_progress", conclusion: null });
-  const tick = async (jobs, over = {}) => {
+  const tick = async (jobs, over = {}, newer = []) => {
     const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [release.id]: jobs } });
     const get = gh.get;
-    gh.get = async (p) => (p.includes("/workflows/release-main.yml/runs") ? { workflow_runs: [{ ...release, ...over }] } : get(p));
+    gh.get = async (p) => (p.includes("/workflows/release-main.yml/runs") ? { workflow_runs: [...newer, { ...release, ...over }] } : get(p));
     const lines = [];
     await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, yieldTo: ["release-main"] }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
     return { refs: dispatchedRefs(gh), lines };
@@ -2638,6 +2638,10 @@ test("check: while a yieldTo workflow's job waits for a runner, the tick dispatc
   for (const status of ["queued", "pending", "requested", "waiting"]) assert.deepEqual((await tick([], { status })).refs, [], `a run ${status} with no jobs`);
   assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "waiting", conclusion: null }])).refs, [], "a job waiting");
   assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }])).refs, [`auto-revert/verify-${"n".repeat(12)}`], "its jobs running: the verify run goes");
+  // One release run at a time, the newest push's pending in its group behind it: that one waits for the group, not a runner.
+  const behind = [{ ...release, id: release.id + 1, status: "pending" }];
+  assert.deepEqual((await tick([{ id: 2, name: "build-and-sign (macos-latest)", status: "in_progress", conclusion: null }], {}, behind)).refs, [`auto-revert/verify-${"n".repeat(12)}`], "a run pending behind one whose jobs run: the verify run goes");
+  assert.deepEqual((await tick([], { status: "queued" }, behind)).refs, [], "behind one queued for a runner: nothing goes");
 });
 
 test("scan: below maxProbes the oldest failure's range is bisected first", async () => {

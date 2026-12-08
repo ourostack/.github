@@ -2720,14 +2720,16 @@ function describe(r) {
 
 // The first job of a `yieldTo` workflow's active runs that waits for a runner, said as a reason, or null. A run that hasn't
 // started (queued, pending, requested or waiting: a pending run lists no jobs yet, as a consuming app's release did) waits
-// whole, and so does a job queued or waiting inside one in progress. A read that fails (not for the quota) counts as waiting:
-// shipping a fix outranks proving a culprit.
+// whole, and so does a job queued or waiting inside one in progress. A pending run while another of the workflow's runs is in
+// progress or queued waits in the workflow's concurrency group (a consuming app's release keeps one run and the newest push's
+// waiting), not for a runner. A read that fails (not for the quota) counts as waiting: shipping a fix outranks proving a culprit.
 export async function waitingFor(repo, workflows, a = api) {
   for (const w of workflows) {
     try {
       const file = /\.ya?ml$/.test(w) ? w : `${w}.yml`;
       const active = ((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?per_page=20`))?.workflow_runs ?? []).filter((r) => r.status !== "completed");
-      for (const r of active) {
+      const started = active.some((r) => r.status === "in_progress" || r.status === "queued");
+      for (const r of active.filter((r) => !(r.status === "pending" && started))) {
         if (r.status !== "in_progress") return `${w} run ${r.id} (${r.status}) waits for a runner`;
         const jobs = (await a.get(`/repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`))?.jobs ?? [];
         const q = jobs.find((j) => ["queued", "waiting", "pending", "requested"].includes(j.status));
