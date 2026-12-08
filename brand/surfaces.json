@@ -2,7 +2,12 @@
   "$comment": "Every surface a branding update must reach. brand/AGENTS.md has the rule; node brand/tools/audit.mjs checks each one. Paths in header, image, icon and og are relative to brand/ and must be in brand/provenance.json.",
   "version": 1,
   "canonicalRaw": "https://raw.githubusercontent.com/ourostack/.github/main/brand/",
-  "autoSync": ["site:ouroboros.bot", "site:ui.ouroboros.bot", "social:"],
+  "autoSync": [
+    "site:ouroboros.bot",
+    "site:desk.ouroboros.bot",
+    "site:ui.ouroboros.bot",
+    "social:"
+  ],
   "org": "ourostack",
   "excluded": {
     "playwright": "Fork of microsoft/playwright. Its main mirrors upstream exactly as the base for upstream PR branches, so it keeps upstream's README; its About line (labs) says why we fork it.",
@@ -698,9 +703,6 @@
         "/brief/": {
           "hero": "friends"
         },
-        "/desk/": {
-          "hero": "desk"
-        },
         "/ouro-md/": {
           "hero": "ouro-md"
         },
@@ -775,6 +777,22 @@
         },
         "/lab/docs/skills-and-prompts/": {
           "hero": "ouroboros-skills"
+        }
+      }
+    },
+    {
+      "id": "site:desk.ouroboros.bot",
+      "kind": "website",
+      "repo": "ourostack/ouroboros-website",
+      "origin": "https://desk.ouroboros.bot",
+      "sitemap": "https://desk.ouroboros.bot/sitemap.xml",
+      "base": "https://ouroboros.bot/brand/storybook/",
+      "icon": "icons/ouro.svg",
+      "appleTouchIcon": "icons/ouro-180.png",
+      "og": "composed",
+      "pages": {
+        "/": {
+          "hero": "desk"
         }
       }
     },
