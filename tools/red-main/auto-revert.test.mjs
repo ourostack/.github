@@ -5,6 +5,7 @@ import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -637,6 +638,19 @@ test("jobs: a finished red job's annotations read with GraphQL are never read ag
   const unread = await runFailures("o/r", red, { a: c, files: new Set(), cache: null });
   assert.ok(c.calls.includes("REST /repos/o/r/check-runs/7/annotations?per_page=100"), c.calls.join(", "));
   assert.match(unread.infra ?? unread.dropped?.join(" ") ?? "", /annotations unreadable/);
+});
+
+test("jobs: GraphQL's quota refusal as gh gives it (HTTP 403, \"already exceeded\") stops the tick; no run's jobs are read by REST instead", async () => {
+  // 2026-12-09 13:46Z: a consuming app's judging run took this for a token that can't read Checks and read 222 runs' jobs by
+  // REST, 652 calls in one tick, while the installation's quota ran dry.
+  const refusal = new Error("QUERY /graphql: gh: API rate limit already exceeded for site ID installation.");
+  assert.ok(isRateLimit(refusal));
+  const red = run({ node_id: "WFR_8" });
+  const calls = [];
+  const a = { query: async () => (calls.push("graphql"), Promise.reject(refusal)), get: async (p) => (calls.push(`REST ${p}`), { jobs: [] }) };
+  await assert.rejects(prefetchJobs(a, {}, [red]), (e) => isRateLimit(e));
+  await assert.rejects(runJobs(a, {}, "o/r", red), (e) => isRateLimit(e));
+  assert.ok(!calls.some((c) => c.startsWith("REST")), calls.join(", "));
 });
 
 test("jobs: a red job read with GraphQL is judged from its own annotations, and a passing job's steps are read when a job's failure needs them", async () => {
@@ -1840,6 +1854,69 @@ test("check: Tandem, #5252: a failure main had on a run in the 24 hours before t
   // A red run more than 24 hours before the range, of another test, clears nothing: a new failure is still reported (the tests above).
   const reds = await earlierReds("o/r", n, g.created_at, { a: fakeGitHub([n, b, g, e, old], logs), files: FILES });
   assert.deepEqual(reds.map((x) => x.run.id), [e.id], "only the 24 hours before the range, and never the range's own runs");
+});
+
+test("probeRuns: a commit's probe runs, every one finished, are read once across ticks; one still going, this tool's dispatch there, or LIST_FRESH_MS reads them again", async () => {
+  const b = sha("b");
+  const done = run({ event: "workflow_dispatch", head_sha: b, head_branch: verifyBranch(b), conclusion: "failure" });
+  const going = run({ event: "workflow_dispatch", head_sha: b, head_branch: verifyBranch(b), status: "in_progress", conclusion: null });
+  // Another workflow's dispatched run at the commit, always going: not this tool's, so it never keeps the list from being kept.
+  const release = run({ event: "workflow_dispatch", head_sha: b, head_branch: "main", name: "release", status: "in_progress", conclusion: null });
+  let listed = [release, done];
+  const reads = [];
+  const a = { get: async (p) => (reads.push(p), { workflow_runs: listed }), post: async () => ({}) };
+  // Each tick saves the cache and the next restores it.
+  let cache = {};
+  const tick = async (now, o = {}) => {
+    cache = JSON.parse(JSON.stringify(cache));
+    return (await probeRuns(a, cache, "o/r", b, 20, { now, ...o })).map((r) => r.id);
+  };
+  assert.deepEqual(await tick(NOW), [done.id]);
+  assert.deepEqual(await tick(NOW + 5 * 60_000), [done.id]);
+  assert.equal(reads.length, 1, "every run finished: the next tick reads nothing");
+  assert.match(reads[0], /^\/repos\/o\/r\/actions\/runs\?head_sha=b{40}&event=workflow_dispatch&per_page=20$/);
+  await tick(NOW + 6 * 60_000, { asOf: at(1) });
+  assert.equal(reads.length, 2, "a replay of the past reads as ever");
+  // This tool dispatches a verify run there: the kept list goes, and the new run is read while it runs.
+  listed = [going, done];
+  await dispatchVerify("o/r", run({ head_sha: b, path: ".github/workflows/ci.yml" }), { apply: true, a, log() {}, cache });
+  assert.deepEqual(await tick(NOW + 7 * 60_000), [going.id, done.id]);
+  assert.deepEqual(await tick(NOW + 8 * 60_000), [going.id, done.id]);
+  assert.equal(reads.length, 4, "a run still going is read each tick");
+  listed = [{ ...going, status: "completed", conclusion: "success" }, done];
+  await tick(NOW + 9 * 60_000);
+  await tick(NOW + 10 * 60_000);
+  assert.equal(reads.length, 5, "finished: kept again");
+  await tick(NOW + 9 * 60_000 + LIST_FRESH_MS);
+  assert.equal(reads.length, 6, "LIST_FRESH_MS on, read again: a re-run of a finished run is seen");
+  forgetProbes(cache, b);
+  assert.deepEqual(cache.probes, {});
+});
+
+test("earlierReds: a tick reads a workflow's runs once for every range, and each range gets the runs a read of its own would", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(70) });
+  const n = run({ head_sha: sha("n"), created_at: at(5) });
+  const e1 = run({ head_sha: sha("e"), created_at: at(200) });
+  const e2 = run({ head_sha: sha("f"), created_at: at(400) });
+  const logs = { [n.id]: TAP("x works", "test/x.test.ts"), [e1.id]: TAP("x works", "test/x.test.ts"), [e2.id]: TAP("y works", "test/x.test.ts") };
+  const ask = (a, before) => earlierReds("o/r", n, before, { a, files: FILES, until: new Date(NOW).toISOString() });
+  // Newest first, as a tick asks; the last is past the first read's margin (24 hours further back than its range).
+  const ranges = [at(100), at(300), at(150), at(100 + 50 * 60)];
+  const gh = fakeGitHub([n, g, e1, e2], logs);
+  const together = [];
+  for (const before of ranges) together.push((await ask(gh, before)).map((x) => x.run.id));
+  const alone = [];
+  for (const before of ranges) alone.push((await ask(fakeGitHub([n, g, e1, e2], logs), before)).map((x) => x.run.id));
+  assert.deepEqual(together, alone);
+  assert.deepEqual(together, [[e1.id, e2.id], [e2.id], [e1.id, e2.id], []]);
+  const lists = gh.calls.filter((c) => c[0] === "get" && c[1].includes("created="));
+  assert.equal(lists.length, 2, "one list for the first three ranges, and one for the range past its margin");
+  // A list GitHub cut at 100 is every older range's newest 100 too: no read for a range past its margin.
+  const many = fakeGitHub([n, ...Array.from({ length: 99 }, (_, i) => run({ conclusion: "success", created_at: at(10 + i) }))], logs);
+  await ask(many, at(100));
+  await ask(many, at(100 + 50 * 60));
+  assert.equal(many.calls.filter((c) => c[0] === "get" && c[1].includes("created=")).length, 1);
+  assert.match(lists[0][1], /^\/repos\/o\/r\/actions\/workflows\/1\/runs\?per_page=100&created=[^&]+&branch=main&event=push$/);
 });
 
 test("check: a failure in a test the flake table names as an open known flake reports nothing", async () => {

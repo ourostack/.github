@@ -13,7 +13,9 @@
 //   --git <dir>          read commits and files from this clone of the repo (default: a blobless clone of its own)
 //   --cache <file>       keep each finished job's parsed failures, each completed run's jobs and each failed job's annotations, so a
 //                        later tick reads none of them again (they never change once the run is done), and each workflow's runs
-//                        list, so a later tick within LIST_FRESH_MS reads its page 1 and takes the older pages from there
+//                        list, so a later tick within LIST_FRESH_MS reads its page 1 and takes the older pages from there,
+//                        and each commit's probe runs (this tool's verify and cause-check runs), read again only while one
+//                        is going, after LIST_FRESH_MS, or once it dispatches another there
 //
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
@@ -1528,8 +1530,27 @@ export function verifyScope(cfg, run, failures) {
 }
 const sameJob = (vi, name) => (vi.same?.exec(name)?.[1] ? `same:${vi.same.exec(name)[1]}` : name);
 const sameKey = (vi, f) => (f.test ? f.key : `job ${sameJob(vi, f.job)} :: ${f.step ?? ""}`);
+// A commit's dispatched runs (this tool's verify and cause-check runs there), kept across ticks in cache.probes. A caller's
+// workflow reads with a new token each tick, and GitHub ties a list's ETag to the token that read it, so a kept ETag never
+// answered 304 there: these lists were 15 of a judged tick's 53 REST reads, the same lists every tick (2026-12-09). A list is
+// served unread while every run in it has completed, for LIST_FRESH_MS (a re-run of one, which this bounds), and this tool's
+// own dispatch at the commit forgets it (forgetProbes), so a probe it started is never missed.
+export async function probeRuns(a, cache, repo, sha, perPage, { asOf = null, now = Date.now() } = {}) {
+  const path = `/repos/${repo}/actions/runs?head_sha=${sha}&event=workflow_dispatch&per_page=${perPage}`;
+  const kept = !asOf && cache?.probes?.[path];
+  if (kept && now - kept.at < LIST_FRESH_MS && kept.runs.every((r) => r.status === "completed")) return structuredClone(kept.runs);
+  // Only this tool's runs (on its auto-revert/ branches): the readers judge no other, and main's commits carry dozens of
+  // other dispatched runs, some always going (a release's, a site's), which would keep the list from ever being kept.
+  const runs = ((await a.get(path)).workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith("auto-revert/"));
+  if (cache && !asOf) (cache.probes ??= {})[path] = { at: now, runs: runs.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
+  return runs;
+}
+export const forgetProbes = (cache, sha) => {
+  for (const k of Object.keys(cache?.probes ?? {})) if (k.includes(`head_sha=${sha}&`)) delete cache.probes[k];
+};
+
 export async function verification(repo, run, { a, files, cache = null, src = null, asOf = null, cfg = {}, vi = verifyOf(cfg, run) }) {
-  const list = (await a.get(`/repos/${repo}/actions/runs?head_sha=${run.head_sha}&event=workflow_dispatch&per_page=20`)).workflow_runs ?? [];
+  const list = await probeRuns(a, cache, repo, run.head_sha, 20, { asOf });
   // verifySha: the runs dispatched on main for this commit, read as runs at it (their own commit is main's head then). A
   // verify branch's run, from before the workflow took the input, still counts.
   const onMain = verifyShaOf(cfg, run) && run.workflow_id
@@ -1632,7 +1653,7 @@ export function namedJobs(cfg, red, failures) {
 // through that input, and the workflow runs those alone. With `sha` (its `verifySha`), the workflow is dispatched on the
 // red run's branch with the commit in that input, and no branch is made.
 // With `alone` (filesOnly), the failing tests' files are given with no jobs.
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, alone = false, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead" } = {}) {
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, alone = false, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead", cache = null } = {}) {
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
@@ -1645,6 +1666,7 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
   const inputs = sha ? { inputs: { ...only.inputs, [sha]: run.head_sha } } : only;
   log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} ${sha ? `for ${short(run.head_sha)} (${sha})` : `(${short(run.head_sha)})`}${named ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""}${only.inputs ? filesSaid(files) : ""} ${why}`);
   if (!apply) return true;
+  forgetProbes(cache, run.head_sha);
   try {
     if (!sha) await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
@@ -1735,7 +1757,7 @@ export const causeWf = (red, files) => `${stem(red)}${files ? `-f${createHash("s
 // { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
 // failed on infrastructure only, judged nothing.
 async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red) }) {
-  const list = (await a.get(`/repos/${repo}/actions/runs?head_sha=${sha}&event=workflow_dispatch&per_page=100`)).workflow_runs ?? [];
+  const list = await probeRuns(a, cache, repo, sha, 100, { asOf });
   const ours = (b) => b.startsWith(causePrefix(sha, pr)) && b.slice(causePrefix(sha, pr).length).replace(/^\d+-/, "") === wf;
   const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && ours(String(x.head_branch ?? "")));
   const out = [];
@@ -1776,7 +1798,7 @@ export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.len
 
 // Dispatches the red run's workflow at each commit: `n` runs, each on its own cause branch, or, with `repeat`
 // (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`.
-export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, files = null, repeat = false, apply, a = api, log = console.log }) {
+export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, files = null, repeat = false, apply, a = api, log = console.log, cache = null }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
   files = named || takesFiles(cfg, red) ? files : null;
   const inputs = { ...(repeat ? { [cfg.repeatInput]: String(n) } : {}), ...(repeat && cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...probeInputs(named, files) };
@@ -1784,6 +1806,7 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
   if (!apply) return;
   const at = async (sha, i, given, optional = [files?.input, named?.input]) => {
     const ref = causeBranch(sha, pr, i, causeWf(red, files));
+    forgetProbes(cache, sha);
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
     });
@@ -2152,6 +2175,28 @@ export const beforeTree = (order, parent, before) => (r) => {
   return r.event === "push" && ms(r.created_at) < ms(before);
 };
 
+// One read of a workflow's runs a tick (per API object `a`) serves every range. GitHub lists them newest first and cuts at
+// 100, and every range ends at the same `to`, so a range inside a list read is its runs from the range's `from` on, the same
+// as a read of its own; so is any range when the list read was cut (its newest 100 are the range's too). The first read
+// reaches `margin` further back, since a tick asks about its ranges newest first, each older than the last. A red main with
+// 15 ranges read its four workflows' lists 15 times a tick (2026-12-09).
+const tickLists = new WeakMap();
+async function runsFrom(a, path, from, to, margin) {
+  const lists = tickLists.get(a) ?? tickLists.set(a, new Map()).get(a);
+  const key = `${path}|${to}`;
+  let kept = lists.get(key);
+  if (kept && kept.from > from && !(await kept.list.catch(() => null))?.cut) kept = null;
+  if (!kept) {
+    const start = from - margin;
+    const range = encodeURIComponent(`${new Date(start).toISOString()}..${new Date(to).toISOString()}`);
+    const [base, query] = path.split("?");
+    kept = { from: start, list: a.get(`${base}?per_page=100&created=${range}&${query}`).then((b) => ({ runs: b.workflow_runs ?? [], cut: (b.workflow_runs ?? []).length >= 100 })) };
+    kept.list.catch(() => lists.delete(key));
+    lists.set(key, kept);
+  }
+  return (await kept.list).runs.filter((r) => ms(r.created_at) >= from);
+}
+
 // Main's red runs of the run's workflow from `hours` before `before` until `until`, newest first, that `keep` admits (by
 // default push runs created before `before`; beforeTree: at a commit before the suspect's tree), at most `max`, with their
 // failures: [{ run, keys, failures }]. With `bisect`, its runs on a bisect branch are read too. A bursting workflow bisects
@@ -2162,11 +2207,10 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
   const from = ms(before) - hours * 3600000;
   const to = Math.max(ms(until), ms(before));
   const admit = keep ?? ((r) => r.event === "push" && ms(r.created_at) < ms(before));
-  const range = encodeURIComponent(`${new Date(from).toISOString()}..${new Date(to).toISOString()}`);
-  const base = `/repos/${repo}/actions/workflows/${run.workflow_id}/runs?per_page=100&created=${range}`;
+  const base = `/repos/${repo}/actions/workflows/${run.workflow_id}/runs`;
   const list = [
-    ...((await a.get(`${base}&branch=main&event=push`)).workflow_runs ?? []),
-    ...(bisect ? ((await a.get(`${base}&event=workflow_dispatch`)).workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith(BISECT)) : []),
+    ...(await runsFrom(a, `${base}?branch=main&event=push`, from, to, hours * 3600000)),
+    ...(bisect ? (await runsFrom(a, `${base}?event=workflow_dispatch`, from, to, hours * 3600000)).filter((r) => String(r.head_branch ?? "").startsWith(BISECT)) : []),
   ];
   const reds = list
     .filter((r) => r.status === "completed" && ["failure", "cancelled"].includes(r.conclusion) && ms(r.created_at) >= from && ms(r.updated_at ?? r.created_at) <= to && r.id !== run.id && admit(r))
@@ -2924,7 +2968,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (!fits(redRun, empty.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; a cause check runs it ${at} when there is room: ${atCap(redRun)}` };
       try {
         took(redRun, empty.length * (repeat ? 1 : n));
-        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
+        await dispatchCause(repo, redRun, empty, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log, cache });
         empty.flatMap(branches).forEach((b) => keep.add(b));
       } catch (e) {
         log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -2945,7 +2989,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         if (!fits(redRun, shas.length * (repeat ? 1 : n))) return { action: "wait", reason: `${why}; its cause check ${at} judged nothing, and runs again when there is room: ${atCap(redRun)}` };
         try {
           took(redRun, shas.length * (repeat ? 1 : n));
-          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log });
+          await dispatchCause(repo, redRun, shas, c.pr, { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, repeat, apply, a, log, cache });
           shas.flatMap(branches).forEach((b) => keep.add(b));
         } catch (e) {
           log(`  could not dispatch the cause check (${e.message.slice(0, 120)}); the next tick tries again`);
@@ -3000,7 +3044,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const files = namedFiles(cfg, r.results.map((x) => x.failure), r.newest.status === "completed");
         if ((pending && r.check.state === "none") || again) {
           if (!probeRoom(r.newest)) log(`  not verifying yet: ${atCap(r.newest)}`);
-          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest) })) === true) took(r.newest, 1);
+          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest), cache })) === true) took(r.newest, 1);
         }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
         if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
@@ -3123,7 +3167,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
 }
 
 // GitHub's quota running out says nothing about main: a tick that hits it waits for the next one, with a warning, and never fails.
-const RATE_LIMIT = /rate limit exceeded|secondary rate limit/i;
+// GitHub says "rate limit exceeded", and for a quota already spent "rate limit already exceeded" (GraphQL's HTTP 403 as gh
+// gives it): missed, a consuming app's judging run read 222 runs' jobs by REST in its place (2026-12-09).
+const RATE_LIMIT = /rate limit (?:already )?exceeded|secondary rate limit/i;
 export const isRateLimit = (e) => RATE_LIMIT.test(e?.message ?? "");
 // A catch that stands in `fallback` for a failed read, but not for one the quota refused: that ends the tick (main).
 const unlessLimited = (fallback) => (e) => {
@@ -3183,6 +3229,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.running, 20);
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
+    for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
