@@ -1856,8 +1856,9 @@ test("check: Tandem, #5252: a failure main had on a run in the 24 hours before t
   assert.deepEqual(reds.map((x) => x.run.id), [e.id], "only the 24 hours before the range, and never the range's own runs");
 });
 
-test("probeRuns: a commit's probe runs, every one finished, are read once across ticks; one still going, this tool's dispatch there, or LIST_FRESH_MS reads them again", async () => {
+test("probeRuns: a commit's probe runs, every one finished, are read once across ticks; one still going, an empty list, a dispatch there within LIST_FRESH_MS, or LIST_FRESH_MS read them again", async () => {
   const b = sha("b");
+  const min = 60_000;
   const done = run({ event: "workflow_dispatch", head_sha: b, head_branch: verifyBranch(b), conclusion: "failure" });
   const going = run({ event: "workflow_dispatch", head_sha: b, head_branch: verifyBranch(b), status: "in_progress", conclusion: null });
   // Another workflow's dispatched run at the commit, always going: not this tool's, so it never keeps the list from being kept.
@@ -1872,24 +1873,33 @@ test("probeRuns: a commit's probe runs, every one finished, are read once across
     return (await probeRuns(a, cache, "o/r", b, 20, { now, ...o })).map((r) => r.id);
   };
   assert.deepEqual(await tick(NOW), [done.id]);
-  assert.deepEqual(await tick(NOW + 5 * 60_000), [done.id]);
+  assert.deepEqual(await tick(NOW + 5 * min), [done.id]);
   assert.equal(reads.length, 1, "every run finished: the next tick reads nothing");
   assert.match(reads[0], /^\/repos\/o\/r\/actions\/runs\?head_sha=b{40}&event=workflow_dispatch&per_page=20$/);
-  await tick(NOW + 6 * 60_000, { asOf: at(1) });
+  await tick(NOW + 6 * min, { asOf: at(1) });
   assert.equal(reads.length, 2, "a replay of the past reads as ever");
-  // This tool dispatches a verify run there: the kept list goes, and the new run is read while it runs.
+  // This tool dispatches a verify run there, and a read before GitHub has made it lists only the finished one: not kept, so
+  // the next tick sees the new run going rather than starting another.
+  await dispatchVerify("o/r", run({ head_sha: b, path: ".github/workflows/ci.yml" }), { apply: true, a, log() {}, cache, now: NOW + 7 * min });
+  assert.deepEqual(await tick(NOW + 7 * min), [done.id]);
   listed = [going, done];
-  await dispatchVerify("o/r", run({ head_sha: b, path: ".github/workflows/ci.yml" }), { apply: true, a, log() {}, cache });
-  assert.deepEqual(await tick(NOW + 7 * 60_000), [going.id, done.id]);
-  assert.deepEqual(await tick(NOW + 8 * 60_000), [going.id, done.id]);
-  assert.equal(reads.length, 4, "a run still going is read each tick");
+  assert.deepEqual(await tick(NOW + 8 * min), [going.id, done.id]);
+  assert.equal(reads.length, 4);
   listed = [{ ...going, status: "completed", conclusion: "success" }, done];
-  await tick(NOW + 9 * 60_000);
-  await tick(NOW + 10 * 60_000);
-  assert.equal(reads.length, 5, "finished: kept again");
-  await tick(NOW + 9 * 60_000 + LIST_FRESH_MS);
-  assert.equal(reads.length, 6, "LIST_FRESH_MS on, read again: a re-run of a finished run is seen");
-  forgetProbes(cache, b);
+  await tick(NOW + 20 * min);
+  await tick(NOW + 25 * min);
+  assert.equal(reads.length, 6, "finished, but within LIST_FRESH_MS of the dispatch: read each tick");
+  await tick(NOW + 7 * min + LIST_FRESH_MS);
+  await tick(NOW + 12 * min + LIST_FRESH_MS);
+  assert.equal(reads.length, 7, "past the dispatch's LIST_FRESH_MS: kept again");
+  await tick(NOW + 7 * min + 2 * LIST_FRESH_MS);
+  assert.equal(reads.length, 8, "LIST_FRESH_MS after it was read: read again, so a re-run of a finished run is seen");
+  // No probe run there at all: never kept, as a dispatched run GitHub hasn't made yet would read the same.
+  listed = [release];
+  await tick(NOW + 7 * min + 3 * LIST_FRESH_MS);
+  await tick(NOW + 8 * min + 3 * LIST_FRESH_MS);
+  assert.equal(reads.length, 10);
+  forgetProbes(cache, b, NOW);
   assert.deepEqual(cache.probes, {});
 });
 

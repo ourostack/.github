@@ -15,7 +15,7 @@
 //                        later tick reads none of them again (they never change once the run is done), and each workflow's runs
 //                        list, so a later tick within LIST_FRESH_MS reads its page 1 and takes the older pages from there,
 //                        and each commit's probe runs (this tool's verify and cause-check runs), read again only while one
-//                        is going, after LIST_FRESH_MS, or once it dispatches another there
+//                        is going, after LIST_FRESH_MS, and for LIST_FRESH_MS after it dispatches another there
 //
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
@@ -1542,11 +1542,16 @@ export async function probeRuns(a, cache, repo, sha, perPage, { asOf = null, now
   // Only this tool's runs (on its auto-revert/ branches): the readers judge no other, and main's commits carry dozens of
   // other dispatched runs, some always going (a release's, a site's), which would keep the list from ever being kept.
   const runs = ((await a.get(path)).workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith("auto-revert/"));
-  if (cache && !asOf) (cache.probes ??= {})[path] = { at: now, runs: runs.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
+  // Never an empty list, nor one read within LIST_FRESH_MS of this tool's dispatch there (cache.probeHold): GitHub may not have
+  // made the dispatched run yet, and a list kept without it would hide that probe and start another.
+  const held = now - (cache?.probeHold?.[sha] ?? -Infinity) < LIST_FRESH_MS;
+  if (cache && !asOf && runs.length && !held) (cache.probes ??= {})[path] = { at: now, runs: runs.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
   return runs;
 }
-export const forgetProbes = (cache, sha) => {
-  for (const k of Object.keys(cache?.probes ?? {})) if (k.includes(`head_sha=${sha}&`)) delete cache.probes[k];
+export const forgetProbes = (cache, sha, now = Date.now()) => {
+  if (!cache) return;
+  for (const k of Object.keys(cache.probes ?? {})) if (k.includes(`head_sha=${sha}&`)) delete cache.probes[k];
+  (cache.probeHold ??= {})[sha] = now;
 };
 
 export async function verification(repo, run, { a, files, cache = null, src = null, asOf = null, cfg = {}, vi = verifyOf(cfg, run) }) {
@@ -1653,7 +1658,7 @@ export function namedJobs(cfg, red, failures) {
 // through that input, and the workflow runs those alone. With `sha` (its `verifySha`), the workflow is dispatched on the
 // red run's branch with the commit in that input, and no branch is made.
 // With `alone` (filesOnly), the failing tests' files are given with no jobs.
-export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, alone = false, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead", cache = null } = {}) {
+export async function dispatchVerify(repo, run, { apply, a = api, log = console.log, runs = [], input = null, jobs = [], files = null, alone = false, sha = null, why = "to tell a flake from a break", otherwise = "two red runs in a row confirm instead", cache = null, now = Date.now() } = {}) {
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not verifying run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
@@ -1666,7 +1671,7 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
   const inputs = sha ? { inputs: { ...only.inputs, [sha]: run.head_sha } } : only;
   log(`  ${apply ? "" : "would "}dispatch ${file} on ${branch} ${sha ? `for ${short(run.head_sha)} (${sha})` : `(${short(run.head_sha)})`}${named ? ` for its failed job${jobs.length > 1 ? "s" : ""} only (${jobs.join(", ")})` : ""}${only.inputs ? filesSaid(files) : ""} ${why}`);
   if (!apply) return true;
-  forgetProbes(cache, run.head_sha);
+  forgetProbes(cache, run.head_sha, now);
   try {
     if (!sha) await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: run.head_sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
@@ -1798,7 +1803,7 @@ export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.len
 
 // Dispatches the red run's workflow at each commit: `n` runs, each on its own cause branch, or, with `repeat`
 // (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`.
-export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, files = null, repeat = false, apply, a = api, log = console.log, cache = null }) {
+export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = [], named = null, files = null, repeat = false, apply, a = api, log = console.log, cache = null, now = Date.now() }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
   files = named || takesFiles(cfg, red) ? files : null;
   const inputs = { ...(repeat ? { [cfg.repeatInput]: String(n) } : {}), ...(repeat && cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...probeInputs(named, files) };
@@ -1806,7 +1811,7 @@ export async function dispatchCause(repo, red, shas, pr, { n, cfg = {}, tests = 
   if (!apply) return;
   const at = async (sha, i, given, optional = [files?.input, named?.input]) => {
     const ref = causeBranch(sha, pr, i, causeWf(red, files));
-    forgetProbes(cache, sha);
+    forgetProbes(cache, sha, now);
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
     });
@@ -2190,9 +2195,9 @@ async function runsFrom(a, path, from, to, margin) {
     const start = from - margin;
     const range = encodeURIComponent(`${new Date(start).toISOString()}..${new Date(to).toISOString()}`);
     const [base, query] = path.split("?");
-    kept = { from: start, list: a.get(`${base}?per_page=100&created=${range}&${query}`).then((b) => ({ runs: b.workflow_runs ?? [], cut: (b.workflow_runs ?? []).length >= 100 })) };
-    kept.list.catch(() => lists.delete(key));
-    lists.set(key, kept);
+    const entry = { from: start, list: a.get(`${base}?per_page=100&created=${range}&${query}`).then((b) => ({ runs: b.workflow_runs ?? [], cut: (b.workflow_runs ?? []).length >= 100 })) };
+    entry.list.catch(() => lists.get(key) === entry && lists.delete(key));
+    lists.set(key, (kept = entry));
   }
   return (await kept.list).runs.filter((r) => ms(r.created_at) >= from);
 }
@@ -3230,6 +3235,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
+    for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
