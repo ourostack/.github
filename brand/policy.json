@@ -96,7 +96,7 @@
       "id": "agents/eng-system.md#10",
       "file": "agents/eng-system.md",
       "find": "10. **The release users get is never stuck.",
-      "reviewed": "2026-12-03",
+      "reviewed": "2026-12-11",
       "everyDays": 45,
       "truth": [
         {
@@ -107,6 +107,43 @@
           "threshold": 3
         }
       ]
+    },
+    {
+      "id": "agents/eng-system.md#11",
+      "file": "agents/eng-system.md",
+      "find": "11. **Compare against Latest, never an unmeasured ideal.",
+      "reviewed": "2026-12-11",
+      "everyDays": 45,
+      "truth": [
+        {
+          "repo": "ourostack/ouroboros",
+          "paths": [
+            ".github/workflows/"
+          ],
+          "threshold": 3
+        }
+      ]
+    },
+    {
+      "id": "agents/eng-system.md#12",
+      "file": "agents/eng-system.md",
+      "find": "12. **Prove every meter and run closed-loop synthetic probes.",
+      "reviewed": "2026-12-11",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#13",
+      "file": "agents/eng-system.md",
+      "find": "13. **Keep loop telemetry live and route every flake to a fix.",
+      "reviewed": "2026-12-11",
+      "everyDays": 45
+    },
+    {
+      "id": "agents/eng-system.md#14",
+      "file": "agents/eng-system.md",
+      "find": "14. **Hold every cutover with an anti-drift ratchet.",
+      "reviewed": "2026-12-11",
+      "everyDays": 45
     }
   ],
   "default": {
