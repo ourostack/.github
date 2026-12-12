@@ -504,6 +504,7 @@ function masters() {
   // second source, the copy must be recorded, and a night is built one way only. A night with nightFigureCorrection
   // must also have a figure registry in brand/figures/<day>.json and record it under figuresFrom. A night with a
   // night-light mask (nightLights, on nightFromFlatDay or nightFromDay) must have been built with that mask and mode.
+  // A scene's own master must have been built with the esrganMix crops.json sets (default 1, Real-ESRGAN alone).
   const crops = JSON.parse(readFileSync(join(BRAND, "tools", "crops.json"), "utf8"));
   for (const [day, c] of Object.entries(crops)) {
     if (day.startsWith("_") || !c || typeof c !== "object") continue;
@@ -526,6 +527,11 @@ function masters() {
     } else if (m?.figuresFrom) {
       problems.push(`brand/${night} was built with nightFigureCorrection, which crops.json does not set for ${day}`);
       fixes.add(`master:${day}-dark`);
+    }
+    const master = `upscaled/${day}.webp`;
+    if (provenance.get(master) && (provenance.get(master).esrganMix ?? 1) !== (c.esrganMix ?? 1)) {
+      problems.push(`brand/${master} was not built with esrganMix ${c.esrganMix ?? 1} (crops.json for ${day})`);
+      fixes.add(`master:${day}`);
     }
     if (!c.nightFromFlatDay && !(c.nightFromDay && c.nightLights)) continue;
     const flat = c.nightFromFlatDay;
