@@ -253,7 +253,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (!fromCache && pageRuns.length < perPage) complete = true;
       if (done || pageRuns.length < perPage) break;
     }
-    if (!asOf && !tags && raw.length && raw[0].workflow_id != null) {
+    if (!asOf && workflows?.length && !tags && raw.length && raw[0].workflow_id != null) {
       rawByWf.set(`${raw[0].workflow_id}|push`, { runs: raw, complete });
     }
     if (cache && !asOf) (cache.lists ??= {})[query] = { at, runs: raw.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
@@ -2280,8 +2280,9 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
   const fromHistory = (event) => {
     const h = history?.rawByWf?.get(`${run.workflow_id}|${event}`);
     if (!h) return null;
-    const inRange = h.runs.filter((r) => ms(r.created_at) <= to);
-    const covers = h.complete || (h.runs.length > 0 && ms(h.runs.at(-1).created_at) <= from) || inRange.length >= 100;
+    const same = h.runs.filter((r) => r.workflow_id === run.workflow_id);
+    const inRange = same.filter((r) => ms(r.created_at) <= to);
+    const covers = h.complete || (same.length > 0 && ms(same.at(-1).created_at) <= from) || inRange.length >= 100;
     return covers ? inRange.filter((r) => ms(r.created_at) >= from) : null;
   };
   const list = [
