@@ -199,5 +199,102 @@ class SmallParts(unittest.TestCase):
         self.assertTrue(any("small part changed size" in f for f in r["fails"]), r["fails"])
 
 
+class ParallelExecution(unittest.TestCase):
+    def _write_scene(self, scenes_dir, figs_dir, name, n_figs, dy=0):
+        from PIL import Image
+        import json
+        Image.fromarray(day()).save(scenes_dir / f"{name}-3072.webp")
+        night_img = picture(30, (110, 100, 120), figure_mask(dy=dy), noise=2.0, seed=2)
+        Image.fromarray(night_img).save(scenes_dir / f"{name}-dark-3072.webp")
+        figs = [{**FIG, "name": f"fig-{i}"} for i in range(n_figs)]
+        (figs_dir / f"{name}.json").write_text(json.dumps({"scene": name, "figures": figs}))
+
+    def test_parallel_main_matches_serial_order_and_exit_code(self):
+        import contextlib, io, json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sdir, fdir = root / "scenes", root / "figures"
+            sdir.mkdir(); fdir.mkdir()
+            # Different figure counts force LPT scheduling to submit out of alphabetical order (b, c, a).
+            self._write_scene(sdir, fdir, "alpha", 1, dy=0)
+            self._write_scene(sdir, fdir, "beta", 3, dy=3)
+            self._write_scene(sdir, fdir, "gamma", 2, dy=0)
+            outputs, codes = [], []
+            for jobs in ("1", "2"):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = op.main(["--scenes", str(sdir), "--figures", str(fdir), "--jobs", jobs, "--json"])
+                outputs.append(buf.getvalue())
+                codes.append(rc)
+            self.assertEqual(codes, [1, 1])
+            self.assertEqual(outputs[0], outputs[1])
+            rows = json.loads(outputs[1])
+            self.assertEqual([r["scene"] for r in rows], ["alpha", "beta", "beta", "beta", "gamma", "gamma"])
+
+    def test_worker_error_propagates_in_parallel_mode(self):
+        import json, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sdir, fdir = root / "scenes", root / "figures"
+            sdir.mkdir(); fdir.mkdir()
+            self._write_scene(sdir, fdir, "alpha", 1, dy=0)
+            (sdir / "broken-3072.webp").write_bytes(b"not a webp")
+            (sdir / "broken-dark-3072.webp").write_bytes(b"not a webp")
+            (fdir / "broken.json").write_text(json.dumps({"scene": "broken", "figures": [FIG]}))
+            with self.assertRaises(Exception):
+                op.main(["--scenes", str(sdir), "--figures", str(fdir), "--jobs", "2"])
+
+    def test_init_worker_caps_opencv_threads(self):
+        prev = cv2.getNumThreads()
+        try:
+            op._init_worker()
+            self.assertEqual(cv2.getNumThreads(), 1)
+        finally:
+            cv2.setNumThreads(prev)
+
+    def test_precomputed_scene_cache_matches_uncached(self):
+        d_img = day()
+        n_img = picture(30, (110, 100, 120), figure_mask(dx=1), noise=2.0, seed=2)
+        uncached = op.check_figure(d_img, n_img, FIG)
+        cached = op.check_figure(
+            d_img, n_img, FIG,
+            gd=op.log_gradient(d_img), gn=op.log_gradient(n_img),
+            blur_day=op._blur_rgb(d_img), blur_night=op._blur_rgb(n_img),
+        )
+        for k in ("name", "shift", "worst", "min_edge", "min_contrast", "min_at", "points", "fails"):
+            self.assertEqual(uncached[k], cached[k], k)
+        self.assertTrue((uncached["mask"] == cached["mask"]).all())
+
+
+class OnePool(unittest.TestCase):
+    def test_a_second_run_waits_for_the_first_and_says_so(self):
+        import io, subprocess, tempfile, time
+        with tempfile.TemporaryDirectory() as td:
+            lock = Path(td) / "pool.lock"
+            holder = subprocess.Popen([sys.executable, "-c", f"""
+import sys; sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})
+import time, outline_parity as OP
+from pathlib import Path
+with OP.one_pool(Path({str(lock)!r})):
+    print("held", flush=True); time.sleep(1.5)
+"""], stdout=subprocess.PIPE, text=True)
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            said, t0 = io.StringIO(), time.monotonic()
+            with op.one_pool(lock, out=said):
+                waited = time.monotonic() - t0
+            holder.wait()
+            holder.stdout.close()
+            self.assertGreater(waited, 0.8, "it ran beside the other pool")
+            self.assertIn(f"waiting for another run on this machine to finish (pid {holder.pid})", said.getvalue())
+
+    def test_a_lone_run_does_not_wait(self):
+        import io, tempfile
+        with tempfile.TemporaryDirectory() as td:
+            said = io.StringIO()
+            with op.one_pool(Path(td) / "pool.lock", out=said):
+                pass
+            self.assertEqual(said.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()
