@@ -30,6 +30,15 @@ faint floor reflections): factory's day went from SSIM 0.930 to 0.951
 (2026-12-11). The operation records it. Use it when a scene is refused for SSIM,
 before changing anything else; never lower the floor.
 
+A scene may set "esrganMix": m in crops.json (0.5 to 1): its master is then m
+of Real-ESRGAN's 4x and 1 - m of the same source's Lanczos 4x, recorded in the
+operation and as esrganMix in its provenance entry (audit.mjs checks the two agree).
+Use it only after --tta, for a scene whose soft, out-of-focus backdrop Real-ESRGAN
+redraws with crisp lines and grain the picture lacks: m365crawl's catalogue-drawer
+wall came out at SSIM 0.9347 with --tta (0.83 to 0.88 on the wall itself), and 0.8
+of it took the scene to 0.9522 (2026-12-12). The floor still applies to the mix;
+never lower it. A night built from its day's master inherits the day's mix.
+
 A night scene (<scene>-dark) whose day twin sets "nightFromDay": true in
 crops.json is not upscaled on its own. Real-ESRGAN invents fine texture and
 glyph-like specks differently in a day and its night, so two separate upscales
@@ -76,7 +85,16 @@ point of light. A nightFromDay night needs it where a figure glows against a sky
 it matched by day: friends' frosted heads are nearly the overcast sky's colour by
 day and glow warm against a navy sky at night, a contrast the transfer's gain cap
 (MAX_GAIN) can't make, so its 4x took the crowns down to the sky's blue
-(2026-12-11). nightFigureCorrection runs first and the mask after it.
+(2026-12-11). "nightLightsMode": "ratio-joint" is the same gain, upsampled by joint
+bilateral upsampling on the day master instead (Kopf et al., 2007): each 4x pixel
+takes the gain of the header pixels round it, weighted by distance and by how close
+each one's day colour is to the day master's own colour there, so a pixel on one
+side of an outline takes only that side's light. The guided filter leaves a band
+of the other side's light a few pixels wide along an outline wherever Real-ESRGAN
+drew the day master's edge sharper than the header's: over app-shell's Ouro, whose
+emerald head shares the navy night sky's red, it spread his head-top edge over 6 px
+at 3072 wide and the WebP 3072 night kept 20% of the day's edge there (floor 25%);
+ratio-joint keeps 31% (2026-12-12). nightFigureCorrection runs first and the mask after it.
 
 A scene with a figure registry (brand/figures/<day>.json, the one outline_parity.py checks) gets two more things, and a
 scene without one is built exactly as before. (1) The night header's light sources under "nightLights" come from
@@ -200,7 +218,31 @@ def esrgan(src: Image.Image, scratch: Path) -> Image.Image:
     return Image.open(out).convert("RGB")
 
 
-LIGHTS_MODES = ("header", "ratio")
+MIX_MIN = 0.5  # esrganMix: the master stays at least this much Real-ESRGAN
+
+
+def esrgan_mix(scene: str) -> float:
+    """The share of Real-ESRGAN's 4x in the scene's master (crops.json esrganMix, default 1)."""
+    return float(CROPS.get(scene, {}).get("esrganMix", 1.0))
+
+
+def mix_with_lanczos(up: Image.Image, src: Image.Image, mix: float) -> Image.Image:
+    """mix of Real-ESRGAN's 4x `up` and 1 - mix of `src`'s Lanczos 4x, so a soft backdrop keeps its source's softness."""
+    if mix >= 1:
+        return up
+    lz = np.asarray(src.resize(up.size, Image.LANCZOS), np.float32)
+    return Image.fromarray((mix * np.asarray(up, np.float32) + (1 - mix) * lz).round().clip(0, 255).astype(np.uint8))
+
+
+def mix_operation(mix: float) -> str:
+    """The esrganMix step's words for a master's provenance "operation", or "" without one."""
+    if mix >= 1:
+        return ""
+    return (f"; mixed as {mix:g} of that 4x and {1 - mix:g} of the same source's Lanczos 4x (esrganMix in crops.json), "
+            f"so a soft, out-of-focus backdrop keeps its source's softness instead of the crisp grain Real-ESRGAN draws on it")
+
+
+LIGHTS_MODES = ("header", "ratio", "ratio-joint")
 FALLOFF_SIGMA = 4  # light_falloff: the night header gives the light coarser than this, in px at 1536 wide
 RATIO_RADIUS, RATIO_EPS = 4, 1e-4  # nightLightsMode "ratio": the gain's guided filter, 9 px windows at 4x
 
@@ -226,6 +268,42 @@ def ratio_lit(day_up, day, night, r=RATIO_RADIUS, eps=RATIO_EPS):
     guide = np.log(day_up.mean(2) + e)
     gain = np.stack([guided(guide, gain[..., c], r, eps) for c in range(3)], -1)
     return (day_up + e) * np.exp(gain) - e
+
+
+JOINT_SIGMA_S, JOINT_SIGMA_R, JOINT_TAPS = 1.0, 0.08, 2  # "ratio-joint": header px, log colour, header px each side
+JOINT_FLOOR = 1e-9  # "ratio-joint": colour weight added to every tap, so a pixel no header pixel resembles falls back to distance
+
+
+def joint_ratio_lit(day_up, day, night, sigma_s=JOINT_SIGMA_S, sigma_r=JOINT_SIGMA_R, taps=JOINT_TAPS):
+    """ratio_lit with the night/day header gain upsampled by joint bilateral upsampling on the day master (Kopf et al.,
+    2007) instead of bilinear and a guided filter: each pixel of day_up takes the gain of the 2 * taps by 2 * taps header
+    pixels round it, weighted by distance (Gaussian, sigma_s header px) and by how close each one's day colour is to
+    day_up's own colour there (Gaussian on log colour, sigma_r), so a pixel on one side of an outline takes that side's
+    light only. A pixel no header pixel resembles (colour weight under JOINT_FLOOR everywhere) falls back to the distance
+    weights alone."""
+    e = 4.0
+    d = np.asarray(day, np.float32)
+    gain = np.log((np.asarray(night, np.float32) + e) / (d + e))
+    guide_lo = np.log(d + e)
+    guide = np.log(np.asarray(day_up, np.float32) + e)
+    h, w = guide.shape[:2]
+    k = w / d.shape[1]
+    ys = (np.arange(h, dtype=np.float32) + 0.5) / k - 0.5
+    xs = (np.arange(w, dtype=np.float32) + 0.5) / k - 0.5
+    y0, x0 = np.floor(ys).astype(int), np.floor(xs).astype(int)
+    num = np.zeros((h, w, 3), np.float32)
+    den = np.zeros((h, w, 1), np.float32)
+    for dy in range(1 - taps, taps + 1):
+        yy = np.clip(y0 + dy, 0, d.shape[0] - 1)
+        wy = np.exp(-(ys - yy) ** 2 / (2 * sigma_s ** 2))
+        for dx in range(1 - taps, taps + 1):
+            xx = np.clip(x0 + dx, 0, d.shape[1] - 1)
+            ws = wy[:, None] * np.exp(-(xs - xx) ** 2 / (2 * sigma_s ** 2))[None, :]
+            wr = np.exp(-((guide - guide_lo[yy][:, xx]) ** 2).sum(-1) / (2 * sigma_r ** 2))
+            wgt = (ws * (wr + JOINT_FLOOR))[..., None]
+            num += wgt * gain[yy][:, xx]
+            den += wgt
+    return (np.asarray(day_up, np.float32) + e) * np.exp(num / den) - e
 
 
 EDGE_GROW, EDGE_FEATHER = 6, 8  # px at 4x: the figures' region grows by the first and fades out over the second
@@ -474,10 +552,10 @@ def night_lights(scene, day, header, header_up, up, day_up, day_im, by_file, reu
     from scipy.ndimage import gaussian_filter
     m = gaussian_filter(np.asarray(mask.resize(up.size, Image.LANCZOS), np.float32) / 255, 4)[..., None]
     lights_mode = CROPS[day].get("nightLightsMode", "header")
-    if lights_mode == "ratio":
+    if lights_mode in ("ratio", "ratio-joint"):
         if day_im.size != header.size:
             sys.exit(f"{scene}: headers/{day}.webp is {day_im.size}, not the night header's {header.size}")
-        lit = ratio_lit(day_up, day_im, header)
+        lit = (joint_ratio_lit if lights_mode == "ratio-joint" else ratio_lit)(day_up, day_im, header)
     else:
         lit = header_up
         if (BRAND / "figures" / f"{day}.json").exists():
@@ -503,6 +581,13 @@ def lights_operation(lights_rel, lights_mode, day_rel, day_up_rel):
              f"on the day master's log luminance ({2 * RATIO_RADIUS + 1} px windows at 4x), so lit outlines are "
              f"the day master's (nightLightsMode ratio)"
              if lights_mode == "ratio" else
+             f"; inside the night-light mask {lights_rel} (lit shapes) it is the day's 4x master {day_up_rel} "
+             f"times the night header's per-channel gain over {day_rel}, upsampled by joint bilateral upsampling on "
+             f"the day master (each pixel takes the gain of the {2 * JOINT_TAPS}x{2 * JOINT_TAPS} header pixels round it, "
+             f"weighted by distance, sigma {JOINT_SIGMA_S:g} header px, and by how close each one's day colour is to "
+             f"the day master's own there, sigma {JOINT_SIGMA_R:g} in log colour), so lit outlines are the day "
+             f"master's with no band of the other side's light along them (nightLightsMode ratio-joint)"
+             if lights_mode == "ratio-joint" else
              f"; inside the night-light mask {lights_rel} (lit lamps, glowing eyes) it is the night header itself, "
              f"Lanczos 4x")
             + f"; within {RADIUS} px (at 1536 wide) of that mask, fading out by {3 * RADIUS} px, its log light "
@@ -558,6 +643,10 @@ def main():
             sys.exit(f"{day}: crops.json nightLightsMode is {CROPS[day]['nightLightsMode']!r}; use one of {', '.join(LIGHTS_MODES)}")
         if not CROPS[day].get("nightLights"):
             sys.exit(f"{day}: crops.json sets nightLightsMode without nightLights")
+    for scene in [s for s in scenes if "esrganMix" in CROPS.get(s, {})]:
+        val = CROPS[scene]["esrganMix"]
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not MIX_MIN <= val <= 1:
+            sys.exit(f"{scene}: crops.json esrganMix is {val!r}; use a number from {MIX_MIN} to 1")
     for day in sorted({s.removesuffix("-dark") for s in scenes if "nightFigureCorrection" in CROPS.get(s.removesuffix("-dark"), {})}):
         val = CROPS[day]["nightFigureCorrection"]
         if not isinstance(val, bool):
@@ -698,16 +787,20 @@ def main():
             up_full = Image.open(reuse / f"{scene}-master-4x.png").convert("RGB") if reuse and (reuse / f"{scene}-master-4x.png").exists() else esrgan(master, scratch)
             if up_full.size != (master.width * 4, master.height * 4):
                 sys.exit(f"{scene}: Real-ESRGAN gave {up_full.size}, not 4x the master")
-            up = up_full.crop(tuple(v * 4 for v in box))
+            mix = esrgan_mix(scene)
+            up = mix_with_lanczos(up_full, master, mix).crop(tuple(v * 4 for v in box))
             origin = {"master": gen.get("master", path.stem), "master_sha256": sha(master_bytes), "crop": list(box)}
             op = (f"upscaled 4x with {esrgan_desc()} from the lossless "
-                  f"{master.width}x{master.height} master {origin['master']} (sha256 {origin['master_sha256']}), "
-                  f"then cut to the header's box {list(box)} at 4x {[v * 4 for v in box]}")
+                  f"{master.width}x{master.height} master {origin['master']} (sha256 {origin['master_sha256']})"
+                  f"{mix_operation(mix)}, then cut to the header's box {list(box)} at 4x {[v * 4 for v in box]}")
         else:
             up = Image.open(reuse / f"{scene}.png").convert("RGB") if reuse else esrgan(header, scratch)
+            mix = esrgan_mix(scene)
+            if up.size == (header.width * 4, header.height * 4):
+                up = mix_with_lanczos(up, header, mix)
             origin = None
             op = (f"upscaled 4x with {esrgan_desc()} from {header_rel} "
-                  f"(sha256 {source['sha256']}); the header is the best source kept, its lossless master is not")
+                  f"(sha256 {source['sha256']}){mix_operation(mix)}; the header is the best source kept, its lossless master is not")
         if up.size != (header.width * 4, header.height * 4):
             sys.exit(f"{scene}: upscale is {up.size}, not 4x the header {header.size}")
         score = luma_ssim(header, up.resize(header.size, Image.LANCZOS))
@@ -724,6 +817,8 @@ def main():
             entry["alsoFrom"] = also
         if figures:
             entry["figuresFrom"] = figures
+        if not (flat or day) and esrgan_mix(scene) < 1:
+            entry["esrganMix"] = esrgan_mix(scene)
         if lights_rel:
             entry["lightsFrom"] = {"file": lights_rel, "sha256": sha(lights_bytes)}
             if lights_mode != "header":

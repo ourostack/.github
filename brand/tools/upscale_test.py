@@ -157,6 +157,19 @@ class NightFromFlatDay(Scratch):
         self.assertLess(np.abs(row[384 - 40:384 - 8] - 40).max(), 4)
         self.assertLess(np.abs(row[384 + 8:384 + 40] - 90).max(), 4)
 
+    def test_ratio_joint_lights_keep_the_edge_and_are_recorded(self):
+        self.edge_scene()
+        self.add_lights("ratio-joint")
+        r = self.run_upscale("x", "x-dark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        entry = next(e for e in json.loads((self.root / "brand/provenance.json").read_text()) if e["file"] == "upscaled/x-dark.webp")
+        self.assertIn("nightLightsMode ratio-joint", entry["operation"])
+        self.assertEqual(entry["lightsFrom"]["mode"], "ratio-joint")
+        row = np.asarray(Image.open(self.root / "brand/upscaled/x-dark.webp").convert("L"), float)[144]
+        self.assertGreater(np.abs(np.diff(row[370:400])).max(), 0.4 * (90 - 40))
+        self.assertLess(np.abs(row[384 - 40:384 - 4] - 40).max(), 4)
+        self.assertLess(np.abs(row[384 + 4:384 + 40] - 90).max(), 4)
+
     def test_default_lights_mode_is_unchanged(self):
         self.add_lights()
         r = self.run_upscale("x", "x-dark")
@@ -267,6 +280,36 @@ class KeepFigureEdges(unittest.TestCase):
         lit = res > (res[104] + res[95]) / 2
         self.assertEqual(np.flatnonzero(lit[90:120]).tolist(), list(range(10, 20)))
         self.assertLess(np.abs(np.diff(res))[96:114].max() / (res[104] - res[95]), 1.01)
+
+
+class JointRatio(unittest.TestCase):
+    """upscale.joint_ratio_lit: each side of an outline takes its own side's night light, with no band of the other's."""
+
+    def setUp(self):
+        sys.path.insert(0, str(TOOLS))
+        import upscale
+        self.up = upscale
+
+    def tearDown(self):
+        sys.path.remove(str(TOOLS))
+
+    def test_no_band_of_the_other_sides_light_beside_a_sharper_day_master_edge(self):
+        w, h = 32, 16
+        fig_d, sky_d = np.array([40, 120, 90.]), np.array([205, 205, 225.])
+        fig_n, sky_n = np.array([30, 115, 100.]), np.array([30, 62, 112.])  # contrast inverts: the figure is brighter at night
+
+        def header(f, s):  # the outline falls inside header column 16: a 50/50 mix there
+            a = np.zeros((h, w, 3))
+            a[:, :16], a[:, 16], a[:, 17:] = f, 0.5 * f + 0.5 * s, s
+            return Image.fromarray(a.round().astype(np.uint8))
+        day, night = header(fig_d, sky_d), header(fig_n, sky_n)
+        day_up = np.zeros((h * 4, w * 4, 3), np.float32)  # Real-ESRGAN draws the outline as a hard step mid-pixel
+        day_up[:, :66], day_up[:, 66:] = fig_d, sky_d
+        row = self.up.joint_ratio_lit(day_up, day, night)[32]
+        self.assertLess(np.abs(row[66:80] - sky_n).max(), 2)
+        self.assertLess(np.abs(row[52:66] - fig_n).max(), 2)
+        # the guided-filter ratio leaves a band of the figure's light over the sky beside it, which this mode is for
+        self.assertGreater(np.abs(self.up.ratio_lit(day_up, day, night)[32][66:70, 1] - sky_n[1]).max(), 6)
 
 
 class NightFromDayLights(Scratch):
@@ -394,6 +437,45 @@ class TestTimeAugmentation(Scratch):
             self.assertNotIn("-x", args)
         self.assertNotIn("test-time augmentation", day_op)
         self.assertNotIn("test-time augmentation", night_op)
+
+
+class EsrganMix(Scratch):
+    """esrganMix: the master is that share of Real-ESRGAN's 4x and the rest the source's Lanczos 4x, and says so."""
+
+    def run_fake_esrgan(self):
+        fake = self.root / "fake-esrgan"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\nimport numpy as np\nfrom PIL import Image\n"
+            "a = sys.argv\nsrc = Image.open(a[a.index('-i') + 1]).convert('RGB')\n"
+            "up = np.asarray(src.resize((src.width * 4, src.height * 4), Image.LANCZOS), np.float32) + 12\n"
+            "Image.fromarray(up.clip(0, 255).astype(np.uint8)).save(a[a.index('-o') + 1])\n")
+        fake.chmod(0o755)
+        return subprocess.run([sys.executable, str(self.root / "brand/tools/upscale.py"), "x"], capture_output=True, text=True,
+                              env={**os.environ, "REALESRGAN": str(fake)})
+
+    def test_mix_takes_its_share_of_the_lanczos_4x_and_is_recorded(self):
+        self.crops["x"]["esrganMix"] = 0.75
+        self.write()
+        r = self.run_fake_esrgan()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        header = Image.open(self.root / "brand/headers/x.webp").convert("RGB")
+        lanczos = np.asarray(header.resize((W * 4, H * 4), Image.LANCZOS), np.float32)
+        master = np.asarray(Image.open(self.root / "brand/upscaled/x.webp").convert("RGB"), np.float32)
+        lift = float((master - lanczos)[(lanczos > 20) & (lanczos < 230)].mean())
+        self.assertAlmostEqual(lift, 0.75 * 12, delta=1.5)
+        prov = {e["file"]: e for e in json.loads((self.root / "brand/provenance.json").read_text())}
+        self.assertEqual(prov["upscaled/x.webp"]["esrganMix"], 0.75)
+        self.assertIn("esrganMix", prov["upscaled/x.webp"]["operation"])
+        self.assertNotIn("esrganMix", prov["upscaled/x-dark.webp"])
+
+    def test_mix_out_of_range_is_refused(self):
+        for bad in (0.3, 1.5, True, "0.8"):
+            self.crops["x"]["esrganMix"] = bad
+            self.write()
+            r = self.run_fake_esrgan()
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("esrganMix", r.stderr)
 
 
 def inverted_contrast_scene():
