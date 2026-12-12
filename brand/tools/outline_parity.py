@@ -5,6 +5,7 @@
     python3 brand/tools/outline_parity.py workshop ...     # just these scenes (day names)
     python3 brand/tools/outline_parity.py --scenes DIR     # read <scene>-3072.webp and <scene>-dark-3072.webp from DIR
     python3 brand/tools/outline_parity.py --overlay DIR    # also write DIR/<scene>-{day,night}.png, each figure's snapped edge drawn on it
+    python3 brand/tools/outline_parity.py --jobs N         # scenes checked at once (default: one per core)
     python3 brand/tools/outline_parity.py --json           # one JSON document per run
 
 A night made from its day has the day's figures: the same outline under other light. Two things have
@@ -69,8 +70,13 @@ the sky), never by loosening these numbers. Needs Pillow, numpy, scipy and openc
 Exit 0 when clean, 1 when any figure fails, 2 when a registry file is unusable.
 """
 import argparse
+import contextlib
+import fcntl
 import json
+import os
 import sys
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
@@ -218,7 +224,11 @@ def peaks(row, floor):
     return np.nonzero((mid > row[:-2]) & (mid >= row[2:]) & (mid >= floor))[0] + 1
 
 
-def match(day_img, night_img, mask):
+def _blur_rgb(img):
+    return np.stack([gaussian_filter(img[..., c].astype(np.float32), 0.7) for c in range(3)], 2)
+
+
+def match(day_img, night_img, mask, gd=None, gn=None, contour=None):
     """For each contour point of the day's figure: where its edge went in the night, how well, how much of it is left.
 
     The shift is the one at which the night's edge profile best matches the day's (normalised correlation of
@@ -226,35 +236,44 @@ def match(day_img, night_img, mask):
     on the day's edge, at least PEAK of its strongest ridge in reach, has not moved the edge, whatever
     neighbouring edge it also shows; that settles the point at that ridge.
     """
-    pts, nrm, ids = contour_points(mask)
+    pts, nrm, ids = contour_points(mask) if contour is None else contour
     if len(pts) == 0:
         return None
-    pd, pn = profiles(log_gradient(day_img), pts, nrm), profiles(log_gradient(night_img), pts, nrm)
+    if gd is None:
+        gd = log_gradient(day_img)
+    if gn is None:
+        gn = log_gradient(night_img)
+    pd, pn = profiles(gd, pts, nrm), profiles(gn, pts, nrm)
     c, w, near = pd.shape[1] // 2, int(WIN * 2), int(NEAR * 2)
-    shift = np.zeros(len(pts))
-    corr = np.full(len(pts), -1.0)
-    day_edge = np.zeros(len(pts))
-    night_edge = np.zeros(len(pts))
     reach = int(REACH * 2) - w - near
-    for i in range(len(pts)):
-        td = c - near + int(np.argmax(pd[i, c - near:c + near + 1]))
-        ref = pd[i, td - w:td + w + 1]
-        r = ref - ref.mean()
-        score = -9.0
-        for s in range(-reach, reach + 1):
-            q = pn[i, td - w + s:td + w + 1 + s]
-            q = q - q.mean()
-            d = np.linalg.norm(r) * np.linalg.norm(q)
-            cc = float(r @ q / d) if d > 1e-9 else 0.0
-            if cc - PRIOR * abs(s) / 2.0 > score:
-                score, corr[i], shift[i] = cc - PRIOR * abs(s) / 2.0, cc, s / 2.0
-        day_edge[i] = pd[i, td]
+    n_pts = len(pts)
+    idx = np.arange(n_pts)
+    td = c - near + np.argmax(pd[:, c - near:c + near + 1], axis=1)
+    w_off = np.arange(-w, w + 1)
+    s_vals = np.arange(-reach, reach + 1)
+    ref = pd[idx[:, None], td[:, None] + w_off[None, :]]
+    r = ref - ref.mean(axis=1, keepdims=True)
+    r_norm = np.linalg.norm(r, axis=1)
+    q = pn[idx[:, None, None], td[:, None, None] + s_vals[None, :, None] + w_off[None, None, :]]
+    q = q - q.mean(axis=2, keepdims=True)
+    d = r_norm[:, None] * np.linalg.norm(q, axis=2)
+    dot = np.einsum("ij,isj->is", r, q)
+    cc = np.where(d > 1e-9, dot / np.where(d > 1e-9, d, 1.0), 0.0).astype(np.float64)
+    scores = cc - PRIOR * np.abs(s_vals)[None, :] / 2.0
+    best_k = np.argmax(scores, axis=1)
+    corr = cc[idx, best_k].copy()
+    shift = (s_vals[best_k] / 2.0).astype(np.float64)
+    day_edge = pd[idx, td].astype(np.float64)
+    night_edge = np.zeros(n_pts)
+    for i in range(n_pts):
+        td_i = int(td[i])
         found = peaks(pn[i], PEAK * pn[i].max())
         if len(found):
-            tn = found[np.argmin(np.abs(found - td))]
-            if abs(tn - td) <= 2:
-                shift[i], corr[i] = (tn - td) / 2.0, 1.0
-        night_edge[i] = pn[i, td + int(round(shift[i] * 2)) - 1:td + int(round(shift[i] * 2)) + 2].max()
+            tn = found[np.argmin(np.abs(found - td_i))]
+            if abs(tn - td_i) <= 2:
+                shift[i], corr[i] = (tn - td_i) / 2.0, 1.0
+        ti = td_i + int(round(shift[i] * 2))
+        night_edge[i] = pn[i, ti - 1:ti + 2].max()
     return {"pts": pts, "nrm": nrm, "ids": ids, "shift": shift, "corr": corr, "day_edge": day_edge, "night_edge": night_edge}
 
 
@@ -271,17 +290,20 @@ def ridge(row, lo, hi):
     return best + (0.5 * (a - c) / den if den < -1e-9 else 0.0), float(b)
 
 
-def locate(day_img, night_img, mask):
+def locate(day_img, night_img, mask, gd=None, gn=None, contour=None):
     """Where the figure's edge went, to a fraction of a pixel, at each contour point: the shift (along the outward
     normal, SEARCH px either side) at which the night's gradient profile best matches the day's, refined by a
     parabola through the best score and its neighbours. Unlike match(), a night ridge that sits on the day's edge
     does not settle the point: the whole profile has to line up. nan where nothing in reach resembles the day's edge.
     """
-    pts, nrm, ids = contour_points(mask)
+    pts, nrm, ids = contour_points(mask) if contour is None else contour
     if len(pts) == 0:
         return None
     t = np.arange(-(SEARCH + WIN + NEAR) - 1, SEARCH + WIN + NEAR + 1.01, 0.5)
-    gd, gn = log_gradient(day_img), log_gradient(night_img)
+    if gd is None:
+        gd = log_gradient(day_img)
+    if gn is None:
+        gn = log_gradient(night_img)
 
     def prof(g):
         x = pts[:, 0:1] + nrm[:, 0:1] * t[None]
@@ -291,30 +313,40 @@ def locate(day_img, night_img, mask):
     pd, pn = prof(gd), prof(gn)
     c, w, near, reach = len(t) // 2, int(WIN * 2), int(NEAR * 2), int(SEARCH * 2)
     sh = np.full(len(pts), np.nan)
-    for i in range(len(pts)):
-        td = c - near + int(np.argmax(pd[i, c - near:c + near + 1]))
-        if pd[i, td] < EDGE_LOC:
-            continue
-        r = pd[i, td - w:td + w + 1]
-        r = r - r.mean()
-        sc = np.full(2 * reach + 1, -9.0)
-        for k, s_ in enumerate(range(-reach, reach + 1)):
-            q = pn[i, td - w + s_:td + w + 1 + s_]
-            q = q - q.mean()
-            d = np.linalg.norm(r) * np.linalg.norm(q)
-            sc[k] = float(r @ q / d) if d > 1e-9 else 0.0
-        k = int(np.argmax(sc))
-        if sc[k] < CORR_MIN:
-            continue
-        off = 0.0
-        if 0 < k < len(sc) - 1:
-            den = sc[k - 1] - 2 * sc[k] + sc[k + 1]
-            off = 0.5 * (sc[k - 1] - sc[k + 1]) / den if den < -1e-9 else 0.0
-        sh[i] = (k - reach + off) / 2.0
+    idx_all = np.arange(len(pts))
+    td_all = c - near + np.argmax(pd[:, c - near:c + near + 1], axis=1)
+    valid = np.nonzero(pd[idx_all, td_all] >= EDGE_LOC)[0]
+    if len(valid):
+        td = td_all[valid]
+        w_off = np.arange(-w, w + 1)
+        s_vals = np.arange(-reach, reach + 1)
+        ref = pd[valid[:, None], td[:, None] + w_off[None, :]]
+        r = ref - ref.mean(axis=1, keepdims=True)
+        r_norm = np.linalg.norm(r, axis=1)
+        q = pn[valid[:, None, None], td[:, None, None] + s_vals[None, :, None] + w_off[None, None, :]]
+        q = q - q.mean(axis=2, keepdims=True)
+        d = r_norm[:, None] * np.linalg.norm(q, axis=2)
+        dot = np.einsum("ij,isj->is", r, q)
+        sc = np.where(d > 1e-9, dot / np.where(d > 1e-9, d, 1.0), 0.0).astype(np.float64)
+        best_k = np.argmax(sc, axis=1)
+        rows = np.arange(len(valid))
+        best_sc = sc[rows, best_k]
+        ok = best_sc >= CORR_MIN
+        if ok.any():
+            r_ok = rows[ok]
+            k_ok = best_k[ok]
+            off = np.zeros(len(k_ok), dtype=np.float64)
+            interior = (k_ok > 0) & (k_ok < sc.shape[1] - 1)
+            if interior.any():
+                ri, ki = r_ok[interior], k_ok[interior]
+                a, b, cv = sc[ri, ki - 1], sc[ri, ki], sc[ri, ki + 1]
+                den = a - 2 * b + cv
+                off[interior] = np.where(den < -1e-9, 0.5 * (a - cv) / np.where(den < -1e-9, den, -1.0), 0.0)
+            sh[valid[ok]] = (k_ok - reach + off) / 2.0
     return {"pts": pts, "nrm": nrm, "ids": ids, "shift": sh}
 
 
-def crossing(day_img, night_img, pts, nrm):
+def crossing(day_img, night_img, pts, nrm, blur_day=None, blur_night=None):
     """A second, independent reading of the shift at each contour point: where the picture crosses half way between the
     figure's colour (6 to 9 px inside) and its neighbour's (6 to 9 px outside), measured along the colour axis between
     them, within 8 px of the edge, in the day and in the night. A rim highlight or glow on the night's edge moves a
@@ -323,9 +355,8 @@ def crossing(day_img, night_img, pts, nrm):
     x = pts[:, 0:1] + nrm[:, 0:1] * t[None]
     y = pts[:, 1:2] + nrm[:, 1:2] * t[None]
 
-    def cross(img):
-        p = np.stack([map_coordinates(gaussian_filter(img[..., c].astype(np.float32), 0.7), [y, x], order=1, mode="nearest")
-                      for c in range(3)], 2)
+    def cross(blurred):
+        p = np.stack([map_coordinates(blurred[..., c], [y, x], order=1, mode="nearest") for c in range(3)], 2)
         ins, out = p[:, (t >= -9) & (t <= -6)].mean(1), p[:, (t >= 6) & (t <= 9)].mean(1)
         ax = out - ins
         nn = (ax ** 2).sum(1)
@@ -340,7 +371,9 @@ def crossing(day_img, night_img, pts, nrm):
                 res[i] = t[j] + (0.5 - f[i, j]) / (f[i, j + 1] - f[i, j] + 1e-9) * 0.25
         return res
 
-    return cross(night_img) - cross(day_img)
+    bd = _blur_rgb(day_img) if blur_day is None else blur_day
+    bn = _blur_rgb(night_img) if blur_night is None else blur_night
+    return cross(bn) - cross(bd)
 
 
 def agreed(a, b):
@@ -390,10 +423,13 @@ def radius(grad, cx, cy, lo, hi):
     return float(np.median(out)) if len(out) >= 36 else None
 
 
-def part_checks(day_img, night_img, mask):
+def part_checks(day_img, night_img, mask, gd=None, gn=None):
     """Each small part's size in the night against the day's: the radius of its edge's strongest ridge along rays from its centre."""
     out = []
-    gd, gn = log_gradient(day_img), log_gradient(night_img)
+    if gd is None:
+        gd = log_gradient(day_img)
+    if gn is None:
+        gn = log_gradient(night_img)
     for part, d in small_parts(mask):
         cy, cx = (float(v) for v in np.argwhere(part).mean(0))
         rd = radius(gd, cx, cy, 0.5 * d / 2, 1.5 * d / 2)
@@ -447,9 +483,15 @@ def sunk_regions(day_img, night_img, mask, pts, nrm):
         return
     _, (iy, ix) = distance_transform_edt(~sky, return_indices=True)
     far = []
+    r_med = REGION_MED // 2
     for img in (day_img, night_img):
-        c = img[y0:y1, x0:x1].astype(np.float32)
-        c = np.stack([median_filter(c[..., k], size=REGION_MED) for k in range(3)], 2)
+        crop = img[y0:y1, x0:x1]
+        if crop.dtype == np.uint8:
+            pad = np.pad(crop, ((r_med, r_med), (r_med, r_med), (0, 0)), mode="symmetric")
+            c = cv2.medianBlur(pad, REGION_MED)[r_med:-r_med, r_med:-r_med].astype(np.float32)
+        else:
+            c = crop.astype(np.float32)
+            c = np.stack([median_filter(c[..., k], size=REGION_MED) for k in range(3)], 2)
         far.append(np.linalg.norm(c - c[iy, ix], axis=2))
     day_far, night_far = far
     sunk = m & (inside >= REGION_IN[0]) & (inside <= REGION_IN[1]) & (day_far >= DAY_MIN) & (night_far < REGION_N)
@@ -478,10 +520,15 @@ def runs_of(flag):
     return np.split(idx, np.nonzero(np.diff(idx) > 1)[0] + 1) if len(idx) else []
 
 
-def check_figure(day_img, night_img, fig):
+def check_figure(day_img, night_img, fig, gd=None, gn=None, blur_day=None, blur_night=None):
     poly, seeds, band = fig["polygon"], fig.get("seeds", []), fig.get("band", BAND)
     md = snap(day_img, poly, seeds, band)
-    m = match(day_img, night_img, md)
+    if gd is None:
+        gd = log_gradient(day_img)
+    if gn is None:
+        gn = log_gradient(night_img)
+    contour = contour_points(md)
+    m = match(day_img, night_img, md, gd=gd, gn=gn, contour=contour)
     fails = []
     if m is None:
         return {"name": fig["name"], "shift": float("inf"), "worst": None, "min_edge": None, "min_contrast": None, "min_at": None, "points": 0,
@@ -502,16 +549,18 @@ def check_figure(day_img, night_img, fig):
         x, y = (int(v) for v in m["pts"][i])
         fails.append("edge lost at (%d,%d), %d px of outline: the night keeps %.0f%% of the day's edge; night %s, day %s" % (
             x, y, len(run) * STEP, 100 * ratio[i], tuple(night_img[y, x].tolist()), tuple(day_img[y, x].tolist())))
-    loc = locate(day_img, night_img, md)
     if fig.get("glass") and len(m["pts"]):
         # a glass figure's day edge is too soft for a gradient locator (EDGE_LOC): hold it to the half-way crossing alone
         loc = {"pts": m["pts"], "nrm": m["nrm"], "ids": m["ids"], "shift": None}
+    else:
+        loc = locate(day_img, night_img, md, gd=gd, gn=gn, contour=contour)
     if loc is not None:
+        cr = crossing(day_img, night_img, loc["pts"], loc["nrm"], blur_day=blur_day, blur_night=blur_night)
         if loc["shift"] is None:
-            both = np.nan_to_num(crossing(day_img, night_img, loc["pts"], loc["nrm"]), nan=0.0)
+            both = np.nan_to_num(cr, nan=0.0)
             both = np.where(np.abs(both) > SHIFT_MAX, both, 0.0)
         else:
-            both = agreed(loc["shift"], crossing(day_img, night_img, loc["pts"], loc["nrm"]))
+            both = agreed(loc["shift"], cr)
         near_s = local_median(both, loc["ids"])
         far = np.nan_to_num(np.abs(near_s), nan=0.0) > SHIFT_MAX
         for run in runs_of(far):
@@ -522,7 +571,7 @@ def check_figure(day_img, night_img, fig):
             sig = float(np.median(near_s[run]))
             fails.append("edge moved %.1f px (limit %g) along %d px of outline at (%d,%d); median %.1f px along the outward normal" % (
                 abs(near_s[i]), SHIFT_MAX, len(run) * STEP, x, y, sig))
-        for x, y, d, change, tol in part_checks(day_img, night_img, md):
+        for x, y, d, change, tol in part_checks(day_img, night_img, md, gd=gd, gn=gn):
             if abs(change) > tol:
                 fails.append("small part changed size at (%d,%d): diameter %.1f px in the day, %.1f px %s in the night (limit %.1f px)" % (
                     x, y, d, abs(change), "smaller" if change > 0 else "larger", tol))
@@ -567,6 +616,45 @@ def draw(img, results):
     return out
 
 
+LOCK = Path(tempfile.gettempdir()) / "ourostack-outline-parity.lock"
+
+
+@contextlib.contextmanager
+def one_pool(path=LOCK, out=sys.stderr):
+    """One worker pool per machine so parallel runs do not multiply processes by cores and exhaust memory."""
+    with open(path, "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            f.seek(0)
+            print(f"outline_parity: waiting for another run on this machine to finish (pid {f.read().strip() or '?'})", file=out, flush=True)
+            fcntl.flock(f, fcntl.LOCK_EX)
+        f.seek(0)
+        f.truncate()
+        f.write(str(os.getpid()))
+        f.flush()
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
+def _init_worker():
+    # Disable OpenCV's internal thread pool inside each worker (setNumThreads(0) brings getNumThreads() to 1 on GCD and Linux).
+    cv2.setNumThreads(0)
+
+
+def check_scene(scene, reg, day_path, night_path, overlay=None):
+    day, night = load(day_path), load(night_path)
+    gd, gn = log_gradient(day), log_gradient(night)
+    blur_day, blur_night = _blur_rgb(day), _blur_rgb(night)
+    res = [check_figure(day, night, f, gd=gd, gn=gn, blur_day=blur_day, blur_night=blur_night) for f in reg["figures"]]
+    if overlay:
+        cv2.imwrite(str(Path(overlay) / (scene + "-day.png")), draw(day, res))
+        cv2.imwrite(str(Path(overlay) / (scene + "-night.png")), draw(night, res))
+    return scene, [{k: v for k, v in r.items() if k != "mask"} for r in res]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("scenes", nargs="*")
@@ -574,26 +662,38 @@ def main(argv=None):
     ap.add_argument("--figures", default=str(BRAND / "figures"))
     ap.add_argument("--overlay")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1,
+                    help="scenes checked at once (default: one per core; one run at a time per machine)")
     a = ap.parse_args(argv)
+    if a.jobs < 1:
+        ap.error("--jobs must be at least 1")
     names = a.scenes or sorted(p.stem for p in Path(a.figures).glob("*.json"))
-    rows, failed = [], False
+    work = []
     for s in names:
         reg = load_registry(Path(a.figures) / (s + ".json"))
         dp, np_ = Path(a.dir) / (s + "-3072.webp"), Path(a.dir) / (s + "-dark-3072.webp")
         if not dp.exists() or not np_.exists():
             print("outline_parity: %s has no night or no day 3072 scene; skipped" % s)
             continue
-        day, night = load(dp), load(np_)
-        res = [check_figure(day, night, f) for f in reg["figures"]]
+        work.append((s, reg, str(dp), str(np_), a.overlay))
+    if a.overlay and work:
+        Path(a.overlay).mkdir(parents=True, exist_ok=True)
+    workers = max(1, min(a.jobs, len(work))) if work else 1
+    if workers == 1:
+        scene_results = [check_scene(*item) for item in work]
+    else:
+        # Submit figure-heavy scenes first so workers finish together, then read back in input order.
+        order = sorted(range(len(work)), key=lambda i: len(work[i][1]["figures"]), reverse=True)
+        with one_pool(), ProcessPoolExecutor(workers, initializer=_init_worker) as pool:
+            futs = {i: pool.submit(check_scene, *work[i]) for i in order}
+            scene_results = [futs[i].result() for i in range(len(work))]
+    rows, failed = [], False
+    for s, res in scene_results:
         for r in res:
             rows.append((s, r))
             failed |= bool(r["fails"])
-        if a.overlay:
-            Path(a.overlay).mkdir(parents=True, exist_ok=True)
-            cv2.imwrite(str(Path(a.overlay) / (s + "-day.png")), draw(day, res))
-            cv2.imwrite(str(Path(a.overlay) / (s + "-night.png")), draw(night, res))
     if a.json:
-        print(json.dumps([{k: v for k, v in r.items() if k != "mask"} | {"scene": s} for s, r in rows], indent=1))
+        print(json.dumps([r | {"scene": s} for s, r in rows], indent=1))
     else:
         print("%-26s %-24s %8s %10s %12s  %s" % ("scene", "figure", "shift px", "edge kept", "contrast", "verdict"))
         for s, r in rows:

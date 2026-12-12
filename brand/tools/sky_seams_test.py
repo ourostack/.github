@@ -80,6 +80,18 @@ class SkySeams(unittest.TestCase):
         self.assertTrue(sky[:140].all())
         self.assertFalse(sky[160:].any())
 
+    def test_seam_detected_without_day_reference_and_near_top_edge(self):
+        day = day_sky()
+        night = night_of(day)
+        night[0:60, 120:260] += 9
+        sky = np.ones((H, W), bool)
+        n_log = S.rgb(Image.fromarray(night.round().astype(np.uint8)))
+        d_log = S.rgb(Image.fromarray(day.round().astype(np.uint8)))
+        found_no_day = S.find(n_log, sky, day=None)
+        found_with_day = S.find(n_log, sky, day=d_log)
+        self.assertTrue(any(f["orientation"] == "vertical" and abs(f["x"] - 120 / W) < 0.01 for f in found_no_day), found_no_day)
+        self.assertTrue(any(f["orientation"] == "vertical" and abs(f["x"] - 120 / W) < 0.01 for f in found_with_day), found_with_day)
+
 
 class Rings(unittest.TestCase):
     def moon(self, ring):

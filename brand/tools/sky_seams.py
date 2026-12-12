@@ -69,7 +69,7 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_closing, find_objects, gaussian_filter, label, maximum_filter, minimum_filter, uniform_filter, uniform_filter1d
+from scipy.ndimage import binary_closing, find_objects, gaussian_filter, label, maximum_filter, uniform_filter, uniform_filter1d
 
 BRAND = Path(__file__).resolve().parent.parent
 STEP, LEVELS, SHARP, PLATEAU, DAY, GLOW, CUT, LIGHT, RUN = 0.12, 6, 2.0, 0.6, 0.33, 0.5, 0.25, 200, 40
@@ -96,26 +96,70 @@ def sky_mask(im, grad=GRAD):
     return np.isin(lab, top)
 
 
+def _prefix(a):
+    s = uniform_filter1d(a, ALONG, axis=0)
+    c = np.empty((a.shape[0], a.shape[1] + 1) + a.shape[2:], dtype=s.dtype)
+    c[:, 0] = 0
+    np.cumsum(s, axis=1, out=c[:, 1:])
+    return c
+
+
+def _steps_from(c, shape, gap):
+    out = np.zeros(shape, dtype=c.dtype)
+    w = shape[1]
+    if w > 2 * gap:
+        mid = c[:, gap + 1:w - gap + 1]
+        out[:, gap:w - gap] = ((c[:, 2 * gap + 1:w + 1] - mid) - (mid - c[:, 1:w - 2 * gap + 1])) / gap
+    return out
+
+
+def _plateau_from(c, shape, gap):
+    out = np.zeros(shape, dtype=c.dtype)
+    w = shape[1]
+    if w > 6 * gap + 1:
+        out[:, 3 * gap:w - 3 * gap - 1] = (
+            (c[:, 6 * gap + 1:w] - c[:, 4 * gap + 1:w - 2 * gap])
+            - (c[:, 2 * gap + 1:w - 4 * gap] - c[:, 1:w - 6 * gap])
+        ) / (2 * gap)
+    return out
+
+
+def _step_at(c, w, gap, y, x, ch):
+    if w <= 2 * gap:
+        return np.zeros(np.broadcast_shapes(np.shape(y), np.shape(x), np.shape(ch)), dtype=c.dtype)
+    ok = (x >= gap) & (x < w - gap)
+    xc = np.clip(x, gap, w - gap - 1)
+    mid = c[y, xc + 1, ch]
+    val = ((c[y, xc + gap + 1, ch] - mid) - (mid - c[y, xc - gap + 1, ch])) / gap
+    return np.where(ok, val, 0.0)
+
+
+def _plateau_at(c, w, gap, y, x, ch):
+    if w <= 6 * gap + 1:
+        return np.zeros(np.shape(x), dtype=c.dtype)
+    ok = (x >= 3 * gap) & (x < w - 3 * gap - 1)
+    xc = np.clip(x, 3 * gap, w - 3 * gap - 2)
+    val = ((c[y, xc + 3 * gap + 1, ch] - c[y, xc + gap + 1, ch])
+           - (c[y, xc - gap + 1, ch] - c[y, xc - 3 * gap + 1, ch])) / (2 * gap)
+    return np.where(ok, val, 0.0)
+
+
+def _reflect_idx(i, n):
+    if n == 1:
+        return np.zeros_like(i)
+    p = 2 * n
+    r = np.mod(i, p)
+    return np.where(r < n, r, p - 1 - r)
+
+
 def steps(a, gap):
     """Step across columns (right mean minus left mean over gap px), smoothed ALONG px down each column."""
-    s = uniform_filter1d(a, ALONG, axis=0)
-    c = np.cumsum(np.pad(s, ((0, 0), (1, 0)) + ((0, 0),) * (a.ndim - 2)), axis=1)
-    out = np.zeros_like(a)
-    w = a.shape[1]
-    x = np.arange(gap, w - gap)
-    out[:, gap:w - gap] = ((c[:, x + gap + 1] - c[:, x + 1]) - (c[:, x + 1] - c[:, x - gap + 1])) / gap
-    return out
+    return _steps_from(_prefix(a), a.shape, gap)
 
 
 def plateau(a, gap):
     """Mean over the 2 gap px beyond each side of the step's own window, right minus left."""
-    s = uniform_filter1d(a, ALONG, axis=0)
-    c = np.cumsum(np.pad(s, ((0, 0), (1, 0)) + ((0, 0),) * (a.ndim - 2)), axis=1)
-    out = np.zeros_like(a)
-    w = a.shape[1]
-    x = np.arange(3 * gap, w - 3 * gap - 1)
-    out[:, x] = ((c[:, x + 3 * gap + 1] - c[:, x + gap + 1]) - (c[:, x - gap + 1] - c[:, x - 3 * gap + 1])) / (2 * gap)
-    return out
+    return _plateau_from(_prefix(a), a.shape, gap)
 
 
 def local_std(a, size=49):
@@ -134,55 +178,118 @@ def shift(a, d):
 
 def runs_in(mask, minlen):
     """(column, start, end) for each vertical run of at least minlen px, gaps of up to 4 px closed."""
-    m = binary_closing(mask, structure=np.ones((5, 1), bool)) | mask
+    cols = np.nonzero(mask.any(0))[0]
+    if len(cols) == 0:
+        return []
+    sub = mask[:, cols]
+    m = binary_closing(sub, structure=np.ones((5, 1), bool)) | sub
     found = []
-    for x in np.nonzero(m.sum(0) >= minlen)[0]:
-        d = np.diff(np.r_[0, m[:, x].astype(np.int8), 0])
+    for idx in np.nonzero(m.sum(0) >= minlen)[0]:
+        d = np.diff(np.r_[0, m[:, idx].astype(np.int8), 0])
+        x = int(cols[idx])
         for s, e in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
             if e - s >= minlen:
-                found.append((int(x), int(s), int(e)))
+                found.append((x, int(s), int(e)))
     return found
 
 
 def find(night, sky, day=None, step=STEP, levels=LEVELS, sharp=SHARP, dayfrac=DAY, run=RUN):
     """Straight seams in a night (log RGB array) whose both sides lie in `sky` (bool array, same size)."""
+    if not sky.any():
+        return []
     out = []
+    lin_all = np.exp(night) - OFFSET
+    gain_all = None
+    rmax = 3 * max(GAPS)
+    dy_near = np.arange(-8, 9)[None, :, None]
+    dx_near = np.arange(-2, 3)[None, None, :]
+    log_light = np.log(LIGHT + OFFSET)
     for orient in ("vertical", "horizontal"):
-        tr = (lambda a: a) if orient == "vertical" else (lambda a: a.swapaxes(0, 1))
-        n, sk = tr(night), tr(sky)
+        tr = (lambda a: a) if orient == "vertical" else (lambda a: np.ascontiguousarray(a.swapaxes(0, 1)))
+        n, sk, lin = tr(night), tr(sky), tr(lin_all)
         d = tr(day) if day is not None else None
-        if d is not None:  # the transfer gives the night the day's shapes at the night's local contrast
-            gain = np.clip(local_std(n) / np.maximum(local_std(d), 1e-3), 0.25, 8)
         h, w = n.shape[:2]
-        lin = np.exp(n) - OFFSET
+        cn = _prefix(n)
+        cl = None
+        cd = None
+        gain = None
+        sk_pad = np.pad(sk, ((0, 0), (rmax, rmax)), mode="symmetric")
+        sk_cs = np.empty((h, sk_pad.shape[1] + 1), dtype=np.int32)
+        sk_cs[:, 0] = 0
+        np.cumsum(sk_pad, axis=1, dtype=np.int32, out=sk_cs[:, 1:])
         cand = np.zeros(n.shape, bool)
         best = np.zeros(n.shape, np.float32)
         for gap in GAPS:
-            sn, sl = steps(n, gap), steps(lin, gap)
-            side = np.maximum(np.abs(shift(sn, 2 * gap)), np.abs(shift(sn, -2 * gap)))
+            r = 3 * gap
+            both = (sk_cs[:, rmax + r + 1:rmax + r + 1 + w] - sk_cs[:, rmax - r:rmax - r + w]) == (2 * r + 1)
+            if not both.any():
+                continue
+            sn = _steps_from(cn, n.shape, gap)
+            asn = np.abs(sn)
+            ys, xs, cs = np.nonzero((asn >= step) & both[..., None])
+            if len(ys) == 0:
+                continue
+            if cl is None:
+                cl = _prefix(lin)
+            d2 = 2 * gap
+            sn_k = sn[ys, xs, cs]
+            asn_k = asn[ys, xs, cs]
+            sl_k = _step_at(cl, w, gap, ys, xs, cs)
+            side_l = np.where(xs >= d2, asn[ys, np.maximum(xs - d2, 0), cs], 0.0)
+            side_r = np.where(xs + d2 < w, asn[ys, np.minimum(xs + d2, w - 1), cs], 0.0)
+            side_k = np.maximum(side_l, side_r)
             # a step, not a thin line: the far sides (gap+1 to 3 gap px out) differ the same way
-            far = plateau(n, gap)
-            both = minimum_filter(sk, size=(1, 6 * gap + 1))  # sky on both sides, out to the far samples
-            c = ((np.abs(sn) >= step) & (np.abs(sl) >= levels) & (np.abs(sn) >= sharp * side)
-                 & (far * np.sign(sn) >= PLATEAU * np.abs(sn)) & both[..., None])
+            far_k = _plateau_at(cn, w, gap, ys, xs, cs)
+            ok = ((np.abs(sl_k) >= levels) & (asn_k >= sharp * side_k)
+                  & (far_k * np.sign(sn_k) >= PLATEAU * asn_k))
+            if not ok.any():
+                continue
+            ys, xs, cs = ys[ok], xs[ok], cs[ok]
+            sn_k, asn_k = sn_k[ok], asn_k[ok]
             if d is not None:
                 # fail an edge the day does not draw (a pasted box), or one the day draws only as part of a glow that
                 # keeps rising toward a light source on its bright side, where the night stops flat (a sun cut short)
-                sd = steps(d, gap)
-                near_d = maximum_filter(np.abs(sd), size=(17, 5, 1))  # the day's edge anywhere close by
-                nightonly = near_d * gain < dayfrac * np.abs(sn)
-                sg = np.sign(sn)
-                far_d = np.where(sn < 0, shift(sd, 2 * gap), shift(sd, -2 * gap)) * sg
-                far_n = np.where(sn < 0, shift(sn, 2 * gap), shift(sn, -2 * gap)) * sg
-                lit = np.where(sn < 0, shift(d, 3 * gap), shift(d, -3 * gap)) >= np.log(LIGHT + OFFSET)
-                cut = (far_d >= GLOW * np.abs(sd)) & (far_n <= CUT * np.abs(sn)) & lit
-                c &= nightonly | cut
-            upd = c & (np.abs(sn) > np.abs(best))
-            best[upd] = sn[upd]
-            cand |= c
+                if gain_all is None:
+                    gain_all = np.clip(local_std(night) / np.maximum(local_std(day), 1e-3), 0.25, 8)
+                if gain is None:
+                    gain = gain_all if orient == "vertical" else gain_all.swapaxes(0, 1)
+                if cd is None:
+                    cd = _prefix(d)
+                sg_k = np.sign(sn_k)
+                sd_k = _step_at(cd, w, gap, ys, xs, cs)
+                if len(ys) <= 200_000:
+                    ny = _reflect_idx(ys[:, None, None] + dy_near, h)
+                    nx = _reflect_idx(xs[:, None, None] + dx_near, w)
+                    near_d_k = np.abs(_step_at(cd, w, gap, ny, nx, cs[:, None, None])).max(axis=(1, 2))
+                else:
+                    near_d_k = maximum_filter(np.abs(_steps_from(cd, d.shape, gap)), size=(17, 5, 1))[ys, xs, cs]
+                nightonly = near_d_k * gain[ys, xs, cs] < dayfrac * asn_k
+                x_2g = np.where(sn_k < 0, xs - d2, xs + d2)
+                ok_2g = (x_2g >= 0) & (x_2g < w)
+                x_2g_c = np.clip(x_2g, 0, w - 1)
+                far_d_k = np.where(ok_2g, _step_at(cd, w, gap, ys, x_2g_c, cs), 0.0) * sg_k
+                far_n_k = np.where(ok_2g, sn[ys, x_2g_c, cs], 0.0) * sg_k
+                x_3g = np.where(sn_k < 0, xs - 3 * gap, xs + 3 * gap)
+                ok_3g = (x_3g >= 0) & (x_3g < w)
+                x_3g_c = np.clip(x_3g, 0, w - 1)
+                lit_k = np.where(ok_3g, d[ys, x_3g_c, cs], 0.0) >= log_light
+                cut = (far_d_k >= GLOW * np.abs(sd_k)) & (far_n_k <= CUT * asn_k) & lit_k
+                keep = nightonly | cut
+                if not keep.any():
+                    continue
+                ys, xs, cs = ys[keep], xs[keep], cs[keep]
+                sn_k, asn_k = sn_k[keep], asn_k[keep]
+            cand[ys, xs, cs] = True
+            upd = asn_k > np.abs(best[ys, xs, cs])
+            if upd.any():
+                best[ys[upd], xs[upd], cs[upd]] = sn_k[upd]
         for ci in range(3):
+            if not cand[..., ci].any():
+                continue
             for sign in (1, -1):
                 m = cand[..., ci] & (np.sign(best[..., ci]) == sign)
+                if not m.any():
+                    continue
                 m = m | shift(m, 1) | shift(m, -1) | shift(m, 2) | shift(m, -2)  # a straight edge may wander by 2 px
                 seen = []
                 for x, s, en in sorted(runs_in(m, run), key=lambda r: r[1] - r[2]):
@@ -328,7 +435,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("scenes", nargs="*", help="day scene names; default every nightFromDay or nightFromFlatDay scene")
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--jobs", type=int, default=os.cpu_count(), help="scenes checked at once (default: one per core; one run at a time per machine)")
+    ap.add_argument("--jobs", type=int, default=os.cpu_count() or 1, help="scenes checked at once (default: one per core; one run at a time per machine)")
     ap.add_argument("--step", type=float, default=STEP)
     ap.add_argument("--levels", type=float, default=LEVELS)
     ap.add_argument("--sky", type=float, default=SKY)
@@ -337,6 +444,8 @@ def main():
     ap.add_argument("--day", type=float, default=DAY)
     ap.add_argument("--run", type=int, default=RUN)
     a = ap.parse_args()
+    if a.jobs < 1:
+        ap.error("--jobs must be at least 1")
     crops = json.loads((BRAND / "tools/crops.json").read_text())
     scenes = a.scenes or sorted(k for k, v in crops.items() if isinstance(v, dict) and (v.get("nightFromDay") or v.get("nightFromFlatDay")))
     opts = dict(step=a.step, levels=a.levels, sharp=a.sharp, dayfrac=a.day, run=a.run, sky=a.sky, grad=a.grad)
@@ -344,8 +453,12 @@ def main():
         if not (BRAND / f"scenes/{s}-dark-3072.webp").exists():
             sys.exit(f"{s}: brand/scenes/{s}-dark-3072.webp is missing")
     # One scene per core (CI runs all of them on every pull request), and one pool per machine.
-    with one_pool(), ProcessPoolExecutor(max(1, min(a.jobs, len(scenes)))) as pool:
-        results = list(pool.map(check_scene, scenes, [crops] * len(scenes), [opts] * len(scenes)))
+    workers = max(1, min(a.jobs, len(scenes))) if scenes else 1
+    if workers == 1:
+        results = [check_scene(s, crops, opts) for s in scenes]
+    else:
+        with one_pool(), ProcessPoolExecutor(workers) as pool:
+            results = list(pool.map(check_scene, scenes, [crops] * len(scenes), [opts] * len(scenes)))
     report, bad = {}, 0
     for s, found in zip(scenes, results):
         report[s] = found
