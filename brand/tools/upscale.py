@@ -56,7 +56,7 @@ and a separate Real-ESRGAN run on the dark night header invents detail the day
 lacks. The flat day's own 4x is checked against it with the same SSIM floor,
 and the master records the flat day as its second source (alsoFrom), so the
 audit marks it stale when the flat day changes. The two options exclude each
-other. A day with nightFromFlatDay may also set "nightLights": "flat/<scene>-lights.png",
+other. A day with nightFromDay or nightFromFlatDay may also set "nightLights": "flat/<scene>-lights.png",
 a greyscale mask at header size over the night's small light sources (lit lamp
 shades, glowing eyes): they are smaller than the transfer's window, so inside
 the mask the night master takes the night header itself (Lanczos 4x, feathered).
@@ -72,7 +72,11 @@ per-channel gain over the day header, upsampled and smoothed without
 crossing the day master's edges (a guided filter, 9 px windows at 4x). A lit
 shape keeps the day master's sharp outline instead of the night header's soft
 Lanczos 4x, for a mask that covers a lit figure or a lit edge rather than a
-point of light.
+point of light. A nightFromDay night needs it where a figure glows against a sky
+it matched by day: friends' frosted heads are nearly the overcast sky's colour by
+day and glow warm against a navy sky at night, a contrast the transfer's gain cap
+(MAX_GAIN) can't make, so its 4x took the crowns down to the sky's blue
+(2026-12-11). nightFigureCorrection runs first and the mask after it.
 
 A scene with a figure registry (brand/figures/<day>.json, the one outline_parity.py checks) gets two more things, and a
 scene without one is built exactly as before. (1) The night header's light sources under "nightLights" come from
@@ -448,6 +452,64 @@ def light_falloff(up, header_up, mask, radius, sigma, where=1.0):
     return np.exp(lu + w * corr) - 1
 
 
+def night_lights(scene, day, header, header_up, up, day_up, day_im, by_file, reuse, scratch):
+    """`up` with the night's own light under the day's "nightLights" mask in crops.json, for a night built from its
+    day's master (nightFromDay) or its flattened copy (nightFromFlatDay): (up, mask file, mask bytes, mode), or `up` and
+    three Nones when the day sets no mask. `day_up` is the 4x the transfer started from (float array), `day_im` the day
+    header and `header_up` the night header's Lanczos 4x."""
+    lights_rel = CROPS[day].get("nightLights")
+    if not lights_rel:
+        return up, None, None, None
+    # small night-only light sources (lit lamps, glowing eyes) are below the transfer's window, so inside this
+    # mask the night master takes the night header itself (Lanczos 4x), feathered; nothing else does
+    header_rel = f"headers/{scene}.webp"
+    if not (BRAND / lights_rel).exists():
+        sys.exit(f"{scene}: crops.json names {lights_rel} as {day}'s night lights, but brand/{lights_rel} is missing")
+    lights_bytes = (BRAND / lights_rel).read_bytes()
+    if by_file.get(lights_rel, {}).get("sha256") != sha(lights_bytes):
+        sys.exit(f"{scene}: brand/{lights_rel} has no matching provenance.json entry")
+    mask = Image.open(io.BytesIO(lights_bytes)).convert("L")
+    if mask.size != header.size:
+        sys.exit(f"{scene}: {lights_rel} is {mask.size}, not the header's {header.size}")
+    from scipy.ndimage import gaussian_filter
+    m = gaussian_filter(np.asarray(mask.resize(up.size, Image.LANCZOS), np.float32) / 255, 4)[..., None]
+    lights_mode = CROPS[day].get("nightLightsMode", "header")
+    if lights_mode == "ratio":
+        if day_im.size != header.size:
+            sys.exit(f"{scene}: headers/{day}.webp is {day_im.size}, not the night header's {header.size}")
+        lit = ratio_lit(day_up, day_im, header)
+    else:
+        lit = header_up
+        if (BRAND / "figures" / f"{day}.json").exists():
+            # a scene with a figure registry gets the night header's own light sources from Real-ESRGAN too,
+            # not a smooth Lanczos 4x, so a lit edge is as sharp as the day's
+            lit = np.asarray(Image.open(reuse / f"{scene}-header.png").convert("RGB") if reuse and (reuse / f"{scene}-header.png").exists()
+                             else esrgan(header, scratch), np.float32)
+            if lit.shape[:2] != (up.height, up.width):
+                sys.exit(f"{scene}: Real-ESRGAN gave {lit.shape[1]}x{lit.shape[0]} for {header_rel}, not 4x")
+    k = up.width / 1536
+    around = light_falloff(np.asarray(up, np.float32), header_up, m[..., 0], RADIUS * k, FALLOFF_SIGMA * k,
+                           smooth_sky(day_im, up.size))
+    up = Image.fromarray((around * (1 - m) + lit * m).round().clip(0, 255).astype(np.uint8))
+    return up, lights_rel, lights_bytes, lights_mode
+
+
+def lights_operation(lights_rel, lights_mode, day_rel, day_up_rel):
+    """The night-light step's words for a master's provenance "operation", or "" without a mask."""
+    if not lights_rel:
+        return ""
+    return ((f"; inside the night-light mask {lights_rel} (lit shapes) it is the day's 4x master {day_up_rel} "
+             f"times the night header's per-channel gain over {day_rel}, upsampled and smoothed by a guided filter "
+             f"on the day master's log luminance ({2 * RATIO_RADIUS + 1} px windows at 4x), so lit outlines are "
+             f"the day master's (nightLightsMode ratio)"
+             if lights_mode == "ratio" else
+             f"; inside the night-light mask {lights_rel} (lit lamps, glowing eyes) it is the night header itself, "
+             f"Lanczos 4x")
+            + f"; within {RADIUS} px (at 1536 wide) of that mask, fading out by {3 * RADIUS} px, its log light "
+              f"coarser than {FALLOFF_SIGMA} px is the night header's wherever the day is featureless (light_falloff), "
+              f"so the switch at the mask's edge leaves no ring in the sky")
+
+
 def night_from_day(scene):
     """The day twin of a night scene built from its day's master, or None."""
     day = scene.removesuffix("-dark")
@@ -521,7 +583,7 @@ def main():
         header_bytes = (BRAND / header_rel).read_bytes()
         header = Image.open(io.BytesIO(header_bytes)).convert("RGB")
         source = {"file": header_rel, "sha256": sha(header_bytes)}
-        also = None
+        also = lights_rel = None
         figures = None
         day = night_from_day(scene)
         flat = night_from_flat_day(scene)
@@ -573,37 +635,7 @@ def main():
                 figures = {"file": reg_rel, "sha256": sha((BRAND / reg_rel).read_bytes())}
                 up = Image.fromarray(figure_correct(np.asarray(up, np.float32), base_arr, header_up, np.logical_or.reduce(all_masks))
                                      .round().clip(0, 255).astype(np.uint8))
-            if lights_rel:
-                # small night-only light sources (lit lamps, glowing eyes) are below the transfer's window, so inside this
-                # mask the night master takes the night header itself (Lanczos 4x), feathered; nothing else does
-                if not (BRAND / lights_rel).exists():
-                    sys.exit(f"{scene}: crops.json names {lights_rel} as {day}'s night lights, but brand/{lights_rel} is missing")
-                lights_bytes = (BRAND / lights_rel).read_bytes()
-                if by_file.get(lights_rel, {}).get("sha256") != sha(lights_bytes):
-                    sys.exit(f"{scene}: brand/{lights_rel} has no matching provenance.json entry")
-                mask = Image.open(io.BytesIO(lights_bytes)).convert("L")
-                if mask.size != header.size:
-                    sys.exit(f"{scene}: {lights_rel} is {mask.size}, not the header's {header.size}")
-                from scipy.ndimage import gaussian_filter
-                m = gaussian_filter(np.asarray(mask.resize(up.size, Image.LANCZOS), np.float32) / 255, 4)[..., None]
-                lights_mode = CROPS[day].get("nightLightsMode", "header")
-                if lights_mode == "ratio":
-                    if day_im.size != header.size:
-                        sys.exit(f"{scene}: {day_rel} is {day_im.size}, not the night header's {header.size}")
-                    lit = ratio_lit(day_up, day_im, header)
-                else:
-                    lit = header_up
-                    if (BRAND / "figures" / f"{day}.json").exists():
-                        # a scene with a figure registry gets the night header's own light sources from Real-ESRGAN too,
-                        # not a smooth Lanczos 4x, so a lit edge is as sharp as the day's
-                        lit = np.asarray(Image.open(reuse / f"{scene}-header.png").convert("RGB") if reuse and (reuse / f"{scene}-header.png").exists()
-                                         else esrgan(header, scratch), np.float32)
-                        if lit.shape[:2] != (up.height, up.width):
-                            sys.exit(f"{scene}: Real-ESRGAN gave {lit.shape[1]}x{lit.shape[0]} for {header_rel}, not 4x")
-                k = up.width / 1536
-                around = light_falloff(np.asarray(up, np.float32), header_up, m[..., 0], RADIUS * k, FALLOFF_SIGMA * k,
-                                       smooth_sky(day_im, up.size))
-                up = Image.fromarray((around * (1 - m) + lit * m).round().clip(0, 255).astype(np.uint8))
+            up, lights_rel, lights_bytes, lights_mode = night_lights(scene, day, header, header_up, up, day_up, day_im, by_file, reuse, scratch)
             if fm is not None:
                 up = Image.fromarray(keep_figure_edges(np.asarray(up, np.float32), base_arr, fm)
                                      .round().clip(0, 255).astype(np.uint8))
@@ -619,16 +651,7 @@ def main():
                   f"contrast of log colour in {2 * r + 1} px windows, radius {RADIUS} at 1536 px wide); every shape "
                   f"is the day master's or the flat day's, so each night size has the day's structure without its sun pattern "
                   f"(nightFromFlatDay in crops.json){fig_corr_op}"
-                  + ((f"; inside the night-light mask {lights_rel} (lit shapes) it is the day's 4x master {day_up_rel} "
-                      f"times the night header's per-channel gain over {day_rel}, upsampled and smoothed by a guided filter "
-                      f"on the day master's log luminance ({2 * RATIO_RADIUS + 1} px windows at 4x), so lit outlines are "
-                      f"the day master's (nightLightsMode ratio)"
-                      if lights_mode == "ratio" else
-                      f"; inside the night-light mask {lights_rel} (lit lamps, glowing eyes) it is the night header itself, "
-                      f"Lanczos 4x")
-                    + (f"; within {RADIUS} px (at 1536 wide) of that mask, fading out by {3 * RADIUS} px, its log light "
-                       f"coarser than {FALLOFF_SIGMA} px is the night header's wherever the day is featureless (light_falloff), "
-                       f"so the switch at the mask's edge leaves no ring in the sky" if lights_rel else "") if lights_rel else ""))
+                  + lights_operation(lights_rel, lights_mode, day_rel, day_up_rel))
         elif day:
             if scene in masters:
                 sys.exit(f"{scene}: built from the day's master (nightFromDay in crops.json); --master does not apply")
@@ -645,16 +668,16 @@ def main():
             all_masks = snap_figures(day, day_arr)
             fm = thin_figure_masks(all_masks)
             fig_corr = bool(CROPS[day].get("nightFigureCorrection"))
-            if fig_corr or fm is not None:
-                up_arr = np.asarray(up, np.float32)
-                if fig_corr:
-                    reg_rel = f"figures/{day}.json"
-                    figures = {"file": reg_rel, "sha256": sha((BRAND / reg_rel).read_bytes())}
-                    header_up = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32)
-                    up_arr = figure_correct(up_arr, day_arr, header_up, np.logical_or.reduce(all_masks))
-                if fm is not None:
-                    up_arr = keep_figure_edges(up_arr, day_arr, fm)
-                up = Image.fromarray(up_arr.round().clip(0, 255).astype(np.uint8))
+            header_up = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32) if (fig_corr or CROPS[day].get("nightLights")) else None
+            if fig_corr:
+                reg_rel = f"figures/{day}.json"
+                figures = {"file": reg_rel, "sha256": sha((BRAND / reg_rel).read_bytes())}
+                up = Image.fromarray(figure_correct(np.asarray(up, np.float32), day_arr, header_up, np.logical_or.reduce(all_masks))
+                                     .round().clip(0, 255).astype(np.uint8))
+            up, lights_rel, lights_bytes, lights_mode = night_lights(scene, day, header, header_up, up, day_arr,
+                                                                     Image.open(BRAND / day_rel).convert("RGB"), by_file, reuse, scratch)
+            if fm is not None:
+                up = Image.fromarray(keep_figure_edges(np.asarray(up, np.float32), day_arr, fm).round().clip(0, 255).astype(np.uint8))
             origin = None
             also = {"file": day_up_rel, "sha256": sha(day_up_bytes)}
             r = max(1, round(RADIUS * day_up.width / 1536))
@@ -662,7 +685,8 @@ def main():
             op = (f"the day's 4x master {day_up_rel} (sha256 {also['sha256']}) given the light and colour of "
                   f"{header_rel} (sha256 {source['sha256']}) by brand/tools/relight_transfer.py (local mean and "
                   f"contrast of log colour in {2 * r + 1} px windows, radius {RADIUS} at 1536 px wide); every shape "
-                  f"is the day master's, so each night size has the day's exact structure (nightFromDay in crops.json){fig_corr_op}")
+                  f"is the day master's, so each night size has the day's exact structure (nightFromDay in crops.json){fig_corr_op}"
+                  + lights_operation(lights_rel, lights_mode, day_rel, day_up_rel))
         elif scene in masters:
             path, top = masters[scene]
             master_bytes = path.read_bytes()
@@ -700,10 +724,10 @@ def main():
             entry["alsoFrom"] = also
         if figures:
             entry["figuresFrom"] = figures
-        if flat and CROPS[flat[0]].get("nightLights"):
+        if lights_rel:
             entry["lightsFrom"] = {"file": lights_rel, "sha256": sha(lights_bytes)}
-            if CROPS[flat[0]].get("nightLightsMode", "header") != "header":
-                entry["lightsFrom"]["mode"] = CROPS[flat[0]]["nightLightsMode"]
+            if lights_mode != "header":
+                entry["lightsFrom"]["mode"] = lights_mode
         entry.update({
             "use": "4x master for site heroes wider than the 1536 px header",
             "operation": op,

@@ -502,7 +502,8 @@ function masters() {
   }
   // A night built from its day's flattened copy (nightFromFlatDay in crops.json) must name that copy as its master's
   // second source, the copy must be recorded, and a night is built one way only. A night with nightFigureCorrection
-  // must also have a figure registry in brand/figures/<day>.json and record it under figuresFrom.
+  // must also have a figure registry in brand/figures/<day>.json and record it under figuresFrom. A night with a
+  // night-light mask (nightLights, on nightFromFlatDay or nightFromDay) must have been built with that mask and mode.
   const crops = JSON.parse(readFileSync(join(BRAND, "tools", "crops.json"), "utf8"));
   for (const [day, c] of Object.entries(crops)) {
     if (day.startsWith("_") || !c || typeof c !== "object") continue;
@@ -526,10 +527,10 @@ function masters() {
       problems.push(`brand/${night} was built with nightFigureCorrection, which crops.json does not set for ${day}`);
       fixes.add(`master:${day}-dark`);
     }
-    if (!c.nightFromFlatDay) continue;
+    if (!c.nightFromFlatDay && !(c.nightFromDay && c.nightLights)) continue;
     const flat = c.nightFromFlatDay;
-    if (c.nightFromDay) problems.push(`brand/tools/crops.json sets both nightFromDay and nightFromFlatDay for ${day}`);
-    if (!provenance.has(flat)) problems.push(`brand/${flat} (${day}'s flattened day, nightFromFlatDay) has no provenance entry`);
+    if (flat && c.nightFromDay) problems.push(`brand/tools/crops.json sets both nightFromDay and nightFromFlatDay for ${day}`);
+    if (flat && !provenance.has(flat)) problems.push(`brand/${flat} (${day}'s flattened day, nightFromFlatDay) has no provenance entry`);
     if (c.nightLights && !provenance.has(c.nightLights)) problems.push(`brand/${c.nightLights} (${day}'s night-light mask) has no provenance entry`);
     if (c.nightLights && provenance.get(night) && provenance.get(night).lightsFrom?.file !== c.nightLights) {
       problems.push(`brand/${night} was not built with brand/${c.nightLights} (nightLights for ${day})`);
@@ -539,7 +540,7 @@ function masters() {
       problems.push(`brand/${night} was not built with nightLightsMode ${c.nightLightsMode ?? "header"} (crops.json for ${day})`);
       fixes.add(`master:${day}-dark`);
     }
-    if (m && m.alsoFrom?.file !== flat) {
+    if (flat && m && m.alsoFrom?.file !== flat) {
       problems.push(`brand/${night} was not built from brand/${flat} (nightFromFlatDay for ${day}); it names ${m.alsoFrom?.file ? `brand/${m.alsoFrom.file}` : "no second source"}`);
       fixes.add(`master:${day}-dark`);
     }
