@@ -4178,130 +4178,244 @@
  },
  {
   "file": "headers/ouro-workbench.webp",
-  "for": "https://github.com/ourostack/ouro-workbench",
-  "model": "GitHub Copilot CLI built-in image_generation tool, 1536x1024, quality high",
-  "generated": "2026-11-05/06 overnight, for Ari (\"make every header beautiful and fitting to each product\")",
-  "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\"",
-  "crop": "1536x576 from the 1536x1024 master, WebP q86",
-  "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c",
+  "for": "ourostack/ouro-workbench (README header and social preview), and https://ouroboros.bot/blog/designing-with-your-agent/, /lab/how-desk-started/ and /lab/docs/bundles-and-psyche/ (hero)",
+  "model": "GitHub Copilot app image_generation, 1536x1024, quality high",
+  "generated": "2026-12-11, a full redraw in the one-universe glass, brass and oak style: at golden evening in an open-sided timber shed, a lilac-glass agent in a roomy oatmeal knit jumper gently closes an old laptop for the last time, while Ouro, cat-sized emerald glass in an open C, watches from a moss cushion; a brass lantern on the bench and cypress hills beyond; at night the lantern's candle is lit and the glass figures glow",
+  "approval": "Ari, 2026-12-11, the go to replace the old storybook scenes that still carry glowing light paths: \"do it all!!!!!! there's also still old graphics with the old storybook style + the light paths we got rid of ... will want you to surprise and delight me!!\" Redrawn as crisp frosted-glass, brass and oak scenes in the one universe (agents/art-one-universe.md), each with a night twin, with no glowing path.",
+  "prompt_file": "brand/art/prompts/ouro-workbench.prompt.md",
+  "prompt_note": "the picked candidate's prompt is kept verbatim in its generation entry below; the committed prompt file is that prompt with Ouro's body reworded to today's open-C rule (brand/tools/prompt-lint.mjs, #451: never a ring or a round O) after generation. The drawn Ouro is already an open C with a gap at the upper right (blind hunt).",
+  "crop": "1536x576, rows 203-779 of the lossless 1536x1024 picture (no resize), retouched (below), WebP q90 (Pillow)",
+  "checked": "blind defect hunt, round 2 (a fresh reviewer given only the day and night headers, 3-10x crops of every figure, brand/ouro.png and brand/art/PRINCIPLES.md; day/night phase correlation on 18 tiles: 0 px shift): day PASS, no blockers. Ouro traced beside brand/ouro.png: head at the top left of the curl, resting on his own body, round the bottom on the moss cushion and up the right side to the short tail tip; a gap of plank wall between his snout and the tail tip at the upper right (day and night). Round 1's hunt failed every scene; round 2 fixed each blocker (provenance-log in the art workspace). Author checks: every limb counted, every mitten with one thumb and a job, two solid oval eyes and no mouth on each agent, no text, no glowing path.",
   "generation": [
    {
-    "master": "workbench-a",
-    "master_sha256": "f5363c3cb2e7024ee685fa0bff272a56bff9a776c1e1af30b271fe1036987791",
-    "prompt": "Wide storybook banner in \"Ouro's world\", the same world and rendering as the LAST reference image (premium Pixar-like 3D, misty hills, dewy meadow, a glowing braided trail of green and amber light), but at a quiet late-evening blue hour with a soft violet sky, the first stars and a warm lantern glow.\n\nOuro (reference image 1): exactly the same glossy green cartoon snake, pale-green segmented belly, big friendly black-and-white eyes, gentle smile, body curled into a round \"O\" with the short tail tip curling up beside its head. One head, one tail, no limbs, never biting its tail.\n\nScene for Ouro Workbench, \"a native Mac workbench for terminal agents, now resting as prior art\": a long sturdy wooden workbench in an open-sided garden shed, slightly left of centre, with a neat row of six small old-fashioned rounded monitors on it, their screens softly dark navy with only a faint blinking teal cursor block. Tools hang tidily on a pegboard; a dust sheet is half-drawn over one end of the bench and a warm lantern hangs from the beam. Ouro, large, is curled on a cushion beside the bench on the right, smiling contentedly, a little sleepy, as if the day's work is done and kept safe. A small potted plant and a mug sit on the bench.\n\nComposition: a very wide banner. Keep the bench, shed, Ouro and props inside the middle horizontal band between 30% and 72% of the image height; the top quarter is open sky, the bottom quarter is soft meadow foreground. Nothing important touches the left or right edge.\n\nNo text, letters, numbers, logos or symbols anywhere; screens show no characters.",
+    "step": "candidate",
+    "batch": "ouro-workbench-v1-2026-12-11",
+    "candidate": "A",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro dozes on a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, Ouro's whole body, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's curl on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass lit from within by a soft warm light, satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's curl.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond tiredness: two soft glowing amber eye ovals lowered into calm half-closed crescents, held level and never slanted, looking down at the lid; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Both mittens rest closed side by side on the top edge of the MacBook's lid, gently pressing it down.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image.\n- Material: smooth, seamless translucent emerald glass with a gentle inner glow and a pale jade belly; eyes of glass and gems in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole curl is about four fifths of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: drowsy and content: his big glass eyes heavy-lidded and half closed, a small sleepy closed smile, head resting a little lower than usual.\n- Body: an open \"C\" curl, never a closed ring, donut or torus. The head and the short tail tip are the two ends of one body, with a visible gap between them where the body never meets itself.\n- Pose: curled on a small round moss-green cushion on the bench just right of the MacBook, in the same open C as the first reference image: his body runs from his head at the upper left of the curl, down round the bottom on the cushion and up the right side to his short tail tip, which rises just right of his head. A clear gap of evening light, about as wide as one of his eyes, shows between his chin and his tail tip. Belly on the inner curve, his body pressing a soft dip into the cushion.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the open side of his curl faces the camera; head in three-quarter view toward the agent and the MacBook (left of frame), so the camera sees both eyes and the curve of his smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nLow golden evening sun from the right, through the open side of the shed, is the key light: warm and soft, with long, soft shadows reaching left across the bench and a soft contact shadow under the agent's feet, the MacBook, the cushion and the lantern. The garden behind is bright but calm; the sun itself is out of frame and draws no beams or rays. The agent's warm inner light shows softly through its glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No closed ring, donut or torus for Ouro's body, and no head or tail tip growing out of a ring: his chin and his tail tip never touch.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No emoji faces on the visor: no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, sunbeams, lens flare or god rays.\n- No giant Ouro: his curl is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, cool moonlight over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, colour and open C curl, with the gap between his head and his tail tip.\n2. `brand/headers/airship.webp`, for the world's render, light and materials (smooth glass lit from within, satin brass, warm oak) and for the agent's build (glass body, brass joints, dark rounded visor, brass ear disc and antenna). Its airship, clouds, people, agents' colours and outfits and composition are not to be copied.\n",
     "input_images": [
      "brand/ouro.png",
-     "master:hero-c (sha256 062445636216ed5d8a1756fa2afb44daa57401900b23c29993f70fc62e9aa45d)"
-    ]
+     "brand/headers/airship.webp"
+    ],
+    "sha256": "2bb2730247c9f38abba5876caa7911a8772711d87ce0902f94ffda0ff9002c47",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected (off-model): Ouro's eyes are fully shut with drawn lids, unlike brand/ouro.png's big round glass eyes."
+     ],
+     "polish": [],
+     "note": "rejected (off-model): Ouro's eyes are fully shut with drawn lids, unlike brand/ouro.png's big round glass eyes."
+    }
    },
    {
-    "master": "hero-c",
-    "master_sha256": "062445636216ed5d8a1756fa2afb44daa57401900b23c29993f70fc62e9aa45d",
-    "prompt": "Edit the first image. Keep it exactly the same: same Ouro (the green snake, identical face, same \"O\" curl with the tail tip beside its head), same light, sky, trail, desk, factory, lectern, green card easel and picnic group, same rendering.\n\nChanges only:\n1. On the hillside just above and behind the picnic group, at the far right but not touching the right edge, add three or four small round fluffy white sheep with tiny friendly robot faces grazing, and the wooden shepherd's crook from the third reference image leaning on a short wooden fence beside them.\n2. Shift the toy factory a little to the right so its left wall has a small gap of meadow before the left edge of the image.\n3. Give the picnic group a little more breathing room from the right edge.\n\nNo text, letters, numbers, logos or symbols anywhere.",
+    "step": "candidate",
+    "batch": "ouro-workbench-v1-2026-12-11",
+    "candidate": "B",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro dozes on a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, Ouro's whole body, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's curl on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass lit from within by a soft warm light, satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's curl.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond tiredness: two soft glowing amber eye ovals lowered into calm half-closed crescents, held level and never slanted, looking down at the lid; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Both mittens rest closed side by side on the top edge of the MacBook's lid, gently pressing it down.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image.\n- Material: smooth, seamless translucent emerald glass with a gentle inner glow and a pale jade belly; eyes of glass and gems in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole curl is about four fifths of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: drowsy and content: his big glass eyes heavy-lidded and half closed, a small sleepy closed smile, head resting a little lower than usual.\n- Body: an open \"C\" curl, never a closed ring, donut or torus. The head and the short tail tip are the two ends of one body, with a visible gap between them where the body never meets itself.\n- Pose: curled on a small round moss-green cushion on the bench just right of the MacBook, in the same open C as the first reference image: his body runs from his head at the upper left of the curl, down round the bottom on the cushion and up the right side to his short tail tip, which rises just right of his head. A clear gap of evening light, about as wide as one of his eyes, shows between his chin and his tail tip. Belly on the inner curve, his body pressing a soft dip into the cushion.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the open side of his curl faces the camera; head in three-quarter view toward the agent and the MacBook (left of frame), so the camera sees both eyes and the curve of his smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nLow golden evening sun from the right, through the open side of the shed, is the key light: warm and soft, with long, soft shadows reaching left across the bench and a soft contact shadow under the agent's feet, the MacBook, the cushion and the lantern. The garden behind is bright but calm; the sun itself is out of frame and draws no beams or rays. The agent's warm inner light shows softly through its glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No closed ring, donut or torus for Ouro's body, and no head or tail tip growing out of a ring: his chin and his tail tip never touch.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No emoji faces on the visor: no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, sunbeams, lens flare or god rays.\n- No giant Ouro: his curl is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, cool moonlight over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, colour and open C curl, with the gap between his head and his tail tip.\n2. `brand/headers/airship.webp`, for the world's render, light and materials (smooth glass lit from within, satin brass, warm oak) and for the agent's build (glass body, brass joints, dark rounded visor, brass ear disc and antenna). Its airship, clouds, people, agents' colours and outfits and composition are not to be copied.\n",
     "input_images": [
-     "master:hero-b (sha256 c6e1638ca88c888f89c1ff67f44b40ba98939bdef0cb372d21bd64f68a498cab)",
      "brand/ouro.png",
-     "brand/shepherd.png"
-    ]
+     "brand/headers/airship.webp"
+    ],
+    "sha256": "f064cf2c75e458b6018717622d3523381547dfea5cc025dc2a8ebc7d112b4ee8",
+    "picked": false,
+    "hunt": {
+     "blind": true,
+     "blockers": [
+      "the agent's visor eyes are closed downward crescents, not two simple ovals",
+      "Ouro's eyes under heavy half-shut lids and brows, off-model",
+      "glitter specks in the agent's glass"
+     ],
+     "polish": [],
+     "note": "round-1 pick; failed the round-1 blind hunt, so round 2 regenerated from a fixed prompt"
+    }
    },
    {
-    "master": "hero-b",
-    "master_sha256": "c6e1638ca88c888f89c1ff67f44b40ba98939bdef0cb372d21bd64f68a498cab",
-    "prompt": "Wide storybook panorama of \"Ouro's world\" at dawn, the same world, light and rendering as the LAST reference image: premium Pixar-like 3D, warm golden sunrise from the right, pastel peach-and-blue sky with small soft clouds, misty valleys, dewy green meadows with tiny warm glints, and a glowing braided trail of green and warm amber light winding through the meadow and looping into a big circle.\n\nOuro (reference image 1) is the hero: exactly the same glossy green cartoon snake, pale-green segmented belly, big friendly black-and-white eyes, gentle smile, its body curled into a round \"O\" with the short tail tip curling up beside its head. One head, one tail, no limbs, never biting its tail. Ouro sits large in the exact centre on the glowing trail, smiling at the viewer.\n\nOuro's places, spread along the trail on the same middle band, each small and charming:\n- the warm walnut wooden table from reference image 2 under a blossom tree, with a neat stack of papers and a small brass lamp;\n- the cosy cream-and-charcoal toy factory from reference image 4 on a hill, a wisp of steam from its chimney;\n- a wooden reading lectern holding one large clean white page covered only in soft grey lines;\n- a glossy green card with rounded pale buttons and a toggle (from reference image 5) standing on a little easel;\n- the two people and the white and slate-blue robots from reference image 3 sitting on a checked picnic blanket, waving.\n\nComposition: a very wide banner. Keep ALL characters and places inside the middle horizontal band between 33% and 72% of the image height; the top third is open sky, the bottom quarter is soft meadow foreground. Ouro is the largest figure. Nothing touches the left or right edge. Balanced and uncluttered.\n\nNo text, letters, numbers, logos or symbols anywhere.",
+    "step": "candidate",
+    "batch": "ouro-workbench-v1-2026-12-11",
+    "candidate": "C",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro dozes on a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, Ouro's whole body, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's curl on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass lit from within by a soft warm light, satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's curl.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond tiredness: two soft glowing amber eye ovals lowered into calm half-closed crescents, held level and never slanted, looking down at the lid; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Both mittens rest closed side by side on the top edge of the MacBook's lid, gently pressing it down.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image.\n- Material: smooth, seamless translucent emerald glass with a gentle inner glow and a pale jade belly; eyes of glass and gems in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole curl is about four fifths of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: drowsy and content: his big glass eyes heavy-lidded and half closed, a small sleepy closed smile, head resting a little lower than usual.\n- Body: an open \"C\" curl, never a closed ring, donut or torus. The head and the short tail tip are the two ends of one body, with a visible gap between them where the body never meets itself.\n- Pose: curled on a small round moss-green cushion on the bench just right of the MacBook, in the same open C as the first reference image: his body runs from his head at the upper left of the curl, down round the bottom on the cushion and up the right side to his short tail tip, which rises just right of his head. A clear gap of evening light, about as wide as one of his eyes, shows between his chin and his tail tip. Belly on the inner curve, his body pressing a soft dip into the cushion.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the open side of his curl faces the camera; head in three-quarter view toward the agent and the MacBook (left of frame), so the camera sees both eyes and the curve of his smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nLow golden evening sun from the right, through the open side of the shed, is the key light: warm and soft, with long, soft shadows reaching left across the bench and a soft contact shadow under the agent's feet, the MacBook, the cushion and the lantern. The garden behind is bright but calm; the sun itself is out of frame and draws no beams or rays. The agent's warm inner light shows softly through its glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No closed ring, donut or torus for Ouro's body, and no head or tail tip growing out of a ring: his chin and his tail tip never touch.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No emoji faces on the visor: no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, sunbeams, lens flare or god rays.\n- No giant Ouro: his curl is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, cool moonlight over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, colour and open C curl, with the gap between his head and his tail tip.\n2. `brand/headers/airship.webp`, for the world's render, light and materials (smooth glass lit from within, satin brass, warm oak) and for the agent's build (glass body, brass joints, dark rounded visor, brass ear disc and antenna). Its airship, clouds, people, agents' colours and outfits and composition are not to be copied.\n",
     "input_images": [
      "brand/ouro.png",
-     "brand/desk.png",
-     "brand/friends.png",
-     "brand/factory.png",
-     "brand/ouro-hx.png",
-     "master:hero-a (sha256 bdaf810e6226ba32a2761e13c0c516faf8864e6fec716ecbdff4dcb7df160901)"
-    ]
+     "brand/headers/airship.webp"
+    ],
+    "sha256": "f3d788b0e9e9b2a6fd46e169b9b32f79c5ae9e892a24bbbb2072f69c2101ad81",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected (blocker): the far mitten splits into two finger-like lobes at 4x; Ouro wide awake (brief asked drowsy)."
+     ],
+     "polish": [],
+     "note": "rejected (blocker): the far mitten splits into two finger-like lobes at 4x; Ouro wide awake (brief asked drowsy)."
+    }
    },
    {
-    "master": "hero-a",
-    "master_sha256": "bdaf810e6226ba32a2761e13c0c516faf8864e6fec716ecbdff4dcb7df160901",
-    "prompt": "Wide storybook panorama of \"Ouro's world\" at dawn. Premium Pixar-like 3D rendering, warm golden sunrise light from the right, pastel peach-and-blue sky with small soft clouds, misty valleys, rolling green meadows sparkling with dew and tiny warm glints. Use the LAST reference image only for light, palette and storybook mood: do NOT include its glass characters or its bicycle.\n\nOuro (reference image 1) is the hero: exactly the same glossy green cartoon snake, pale-green segmented belly, big friendly black-and-white eyes, gentle smile, the body curled into a round \"O\" with the short tail tip curling up beside its head. One head, one tail, no limbs, never biting its tail. Ouro sits large in the exact centre of the frame on a gentle grassy knoll, on a glowing braided trail of green and warm amber light that winds across the valley and loops into a great circle around the knoll.\n\nAround Ouro, its friends and places, all in the same warm 3D style and all on the same middle horizontal band:\n- Left of centre: the warm walnut wooden table from reference image 2, standing in the meadow under a small blossom tree, with a tidy stack of paper and a little lamp on it.\n- Far left, on a hill: the cosy cream-and-charcoal toy factory with a chimney and a warm glowing window from reference image 4, a wisp of white steam from the chimney.\n- Right of centre: the two people and two small robots from reference image 3 (the woman in a rust sweater, the man in a navy sweater, the white robot and the slate-blue robot) sitting together on a checked picnic blanket, waving at Ouro.\n- Far right in the distant hills: a few small round white robots grazing like sheep beside a wooden shepherd's crook leaning on a fence.\n\nComposition: a very wide banner. Keep ALL characters and landmarks inside the middle horizontal band between 33% and 72% of the image height; the top third is open sky, the bottom quarter is soft meadow foreground. Ouro is the largest figure. Nothing touches the left or right edge.\n\nNo text, letters, numbers, logos or symbols anywhere.",
+    "step": "candidate",
+    "batch": "ouro-workbench-v2-2026-12-11",
+    "candidate": "A",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: resting closed over the top edge of the MacBook's lid, gently pressing it down, its one small thumb clearly showing as a short rounded nub laid along the lid's silver back. Far (frame-right) mitten: the same, resting closed over the lid's top edge just beyond the near one, its one small thumb also laid along the lid's back.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
     "input_images": [
      "brand/ouro.png",
-     "brand/desk.png",
-     "brand/friends.png",
-     "brand/factory.png",
-     "0-hero-C-dawn.png"
-    ]
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "7b303879266c5e2c983d23cbe60e113fd24a2ff4cf78ee2d70aa768b1216e381",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected (blocker): the near mitten shows no thumb (a round bulb), the round-1 minor this round had to fix."
+     ],
+     "polish": [],
+     "note": "rejected (blocker): the near mitten shows no thumb (a round bulb), the round-1 minor this round had to fix."
+    }
+   },
+   {
+    "step": "candidate",
+    "batch": "ouro-workbench-v2-2026-12-11",
+    "candidate": "B",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: resting closed over the top edge of the MacBook's lid, gently pressing it down, its one small thumb clearly showing as a short rounded nub laid along the lid's silver back. Far (frame-right) mitten: the same, resting closed over the lid's top edge just beyond the near one, its one small thumb also laid along the lid's back.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
+    "input_images": [
+     "brand/ouro.png",
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "38386f1185103b7937fa158a0e0b2626cc955d36623e041ab3013f7459f8bfa5",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected: thumbs better but not clear on both mittens at 8x; superseded by prompt v3, which named the two-part mitten silhouette."
+     ],
+     "polish": [],
+     "note": "rejected: thumbs better but not clear on both mittens at 8x; superseded by prompt v3, which named the two-part mitten silhouette."
+    }
+   },
+   {
+    "step": "candidate",
+    "batch": "ouro-workbench-v2-2026-12-11",
+    "candidate": "C",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: round mittens like winter mittens, each with exactly one small thumb, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: resting closed over the top edge of the MacBook's lid, gently pressing it down, its one small thumb clearly showing as a short rounded nub laid along the lid's silver back. Far (frame-right) mitten: the same, resting closed over the lid's top edge just beyond the near one, its one small thumb also laid along the lid's back.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
+    "input_images": [
+     "brand/ouro.png",
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "6cb288426b4909da49262cfdc1e3841aa01adc3ad3c31088be82b811ee680627",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected: cast drawn smaller than v2-B and the mittens still read as bulbs; superseded by prompt v3."
+     ],
+     "polish": [],
+     "note": "rejected: cast drawn smaller than v2-B and the mittens still read as bulbs; superseded by prompt v3."
+    }
+   },
+   {
+    "step": "candidate",
+    "batch": "ouro-workbench-v3-2026-12-11",
+    "candidate": "A",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: smooth padded glass mittens, each shaped like a padded oven mitt: one smooth rounded pouch for the hand and one small separate rounded thumb that stands apart from the pouch with a clear notch between them, so each mitten reads in silhouette as the classic two-part mitten shape, with no creases, knuckles, ridges or finger segments on the pouch, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: lying flat on the lid's silver back just below its top edge, gently pressing the lid down, the smooth pouch reaching up toward the hinge and the one thumb sticking out sideways toward the camera, clearly visible against the lid. Far (frame-right) mitten: the same, lying flat on the lid's back a little beyond the near one, its one thumb also sticking out sideways and clearly visible.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No round ball or bulb hands: every mitten shows its one thumb apart from its pouch.\n- No creases, knuckles, ridges or finger segments on any mitten.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
+    "input_images": [
+     "brand/ouro.png",
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "38695ab3fffcacaf517f6c1176a3d53fdfdf83a6fe112f52ed314bab77e143aa",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected (blocker): the near mitten has no thumb that reads at 6x."
+     ],
+     "polish": [],
+     "note": "rejected (blocker): the near mitten has no thumb that reads at 6x."
+    }
+   },
+   {
+    "step": "candidate",
+    "batch": "ouro-workbench-v3-2026-12-11",
+    "candidate": "B",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: smooth padded glass mittens, each shaped like a padded oven mitt: one smooth rounded pouch for the hand and one small separate rounded thumb that stands apart from the pouch with a clear notch between them, so each mitten reads in silhouette as the classic two-part mitten shape, with no creases, knuckles, ridges or finger segments on the pouch, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: lying flat on the lid's silver back just below its top edge, gently pressing the lid down, the smooth pouch reaching up toward the hinge and the one thumb sticking out sideways toward the camera, clearly visible against the lid. Far (frame-right) mitten: the same, lying flat on the lid's back a little beyond the near one, its one thumb also sticking out sideways and clearly visible.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No round ball or bulb hands: every mitten shows its one thumb apart from its pouch.\n- No creases, knuckles, ridges or finger segments on any mitten.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
+    "input_images": [
+     "brand/ouro.png",
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "f6ea43ae7650b9e506517de3414c10490d9221fdd71daf2f18401c0227dbe011",
+    "picked": true,
+    "hunt": {
+     "blind": true,
+     "blockers": [],
+     "polish": [
+      "a faint ~20 px bright dash on the laptop lid (x 670-690, y 388-400) that could read as a logo at 4x: removed in round 3",
+      "the fourth tool on the board, a brass bracket with an oak knob, is not a tool anyone would name (harmless)",
+      "no brass joints at the knees or ankles",
+      "Ouro's body sits heavier at the bottom than brand/ouro.png, like a seated figurine (shared by all three scenes)"
+     ],
+     "ouroTrace": "head at the top left of the curl, resting on his own body, round the bottom on the moss cushion and up the right side to the short tail tip; a gap of plank wall between his snout and the tail tip at the upper right (day and night)"
+    },
+    "master": "ouro-workbench-v3-B.png",
+    "master_sha256": "f6ea43ae7650b9e506517de3414c10490d9221fdd71daf2f18401c0227dbe011"
+   },
+   {
+    "step": "candidate",
+    "batch": "ouro-workbench-v3-2026-12-11",
+    "candidate": "C",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "# Ouro Workbench: putting the old workbench to rest\n\n## Story\nAt golden evening in an open-sided garden shed, a small lilac-glass agent in a roomy knit jumper gently closes the MacBook on the old oak workbench for the last time, while Ouro watches quietly from a cushion beside it.\n\n## Camera\n35 mm lens, premium animated-film render, calm natural film colour with soft, true-to-life saturation, crisp focus from the figures to the shed's back wall. Eye level: the agent's head height, just above the bench top, as if we stand a few steps in front of the workbench in the garden. We look straight across the bench toward the shed's back wall, with the open right side of the shed showing the garden. One vanishing point, at the centre of the back wall just above the bench, a little right of the frame's centre, where the bench's side edges, the shed's roof beams and the floor planks all converge.\n\n## Composition\nGenerated at 1536x1024 and shipped as an 8:3 strip, so the crop band is rows 232 to 808: the agent's antenna bead, both of its feet, the MacBook, the whole of Ouro, his cushion and the lantern all sit inside it. The bench's front edge runs straight across the frame at about 63% down the image (row 645). Every figure is small and whole: the standing agent is no taller than about 27% of the image height (about 280 px) from antenna bead to feet, the MacBook's half-closed lid reaches its chest, and Ouro's round coil on his cushion is a little shorter than the agent. The agent, the MacBook and Ouro sit close together as one small group in the middle of the frame, from about column 500 to 1060: the agent stands at the MacBook's left, and Ouro's cushion sits a short hand's width to the MacBook's right. The safe area is that middle group from column 500 to 1060, with calm bench and shed on both sides of it, so a 4:3 phone crop 768 px wide centred on column 780 keeps everyone whole with room to spare. The lantern stands well apart at the bench's far left end and the folded dust sheet lies well apart at the far right end. The top fifth of the frame is the calm shed roof and beam, and the bottom fifth is the calm oak front of the bench; nothing important sits in either.\n\n## Cast\n\n### The agent\n- What: a small robot agent who kept the old workbench running, now putting it to rest.\n- Material: smooth, seamless frosted soft lilac glass, lit softly and evenly from within by a warm light, brighter at the middle of its head and legs and softer toward the edges: perfectly clean glass with a satin surface and gentle glossy highlights, never opaque or plastic-looking. Satin brass joints, a dark rounded visor, a round brass ear disc on each side of its head and a tiny brass antenna with an amber bead.\n- Build: small, chubby and toy-like: a big round glass head about a third of its whole height, a round body, short stubby arms and legs; never tall, thin or adult-sized.\n- Height: the tallest figure, and still small: standing on the bench top, its chest is level with the top edge of the MacBook's half-closed lid, and its head is a little higher than the top of Ouro's coil.\n- Outfit: a roomy oatmeal knitted jumper a little big for it, with ribbed cuffs pushed up to its brass wrist rings and a neat ribbed hem at its hips.\n- Expression: gentle, fond farewell, shown by its body: its head bowed a little toward the lid and its slow, careful lean over it. Its eyes on the dark visor are two simple solid upright amber ovals, wide open, evenly lit and the same as each other, exactly like the eyes in the second reference image; no mouth.\n- Pose: standing on the bench top with both feet flat on the oak, at the MacBook's front edge, leaning a little forward over the keyboard side.\n- Limbs: exactly two arms, each from its own shoulder, and two legs.\n- Hands: smooth padded glass mittens, each shaped like a padded oven mitt: one smooth rounded pouch for the hand and one small separate rounded thumb that stands apart from the pouch with a clear notch between them, so each mitten reads in silhouette as the classic two-part mitten shape, with no creases, knuckles, ridges or finger segments on the pouch, never separate fingers, each no wider than its brass wrist ring. Near (frame-left) mitten: lying flat on the lid's silver back just below its top edge, gently pressing the lid down, the smooth pouch reaching up toward the hinge and the one thumb sticking out sideways toward the camera, clearly visible against the lid. Far (frame-right) mitten: the same, lying flat on the lid's back a little beyond the near one, its one thumb also sticking out sideways and clearly visible.\n- Facing: body side-on to the camera, facing the MacBook (right of frame); head turned three-quarters toward the camera, so its visor and both eyes read to the camera.\n\n### Ouro\n- What: Ouro, the shed's pet snake, exactly as in the first reference image, brand/ouro.png.\n- Material: smooth, seamless translucent emerald glass with a gentle, even inner glow and a pale jade belly with soft faint bands; eyes of glass in the same material as his body; the face, eyes and smile of brand/ouro.png.\n- Height: about the size of a curled-up house cat; his whole round coil is about two thirds of the agent's standing height.\n- Outfit: none; he is the pet, not a mascot.\n- Expression: quiet, fond and content, exactly the reference face: two big, wide-open round eyes, white with large dark pupils and a bright white highlight, with no eyelids or brows over them, and a gentle closed smile, as he watches the lid come down.\n- Body: one tight, round \"O\" coil standing upright on its edge, exactly as in brand/ouro.png: his body bends round in a near-full circle as round as the letter O, with a round hole in its middle, his pale belly on the inside of the ring. His head rests on top of the ring at its upper left, his jaw lying on his own body, with no neck rising above the ring. His short, tapered tail tip curls up at the top right of the ring, just right of his snout, with a small gap, about as wide as one of his eyes, between his snout and his tail tip.\n- Pose: the bottom of his ring rests in a soft dip on a small round moss-green cushion on the bench just right of the MacBook.\n- Limbs: none: one head, one continuous body, one short tail tip.\n- Hands: none.\n- Facing: the round face of his ring faces the camera, as in the reference; his head is turned a little toward the agent and the MacBook (left of frame), so the camera sees both eyes and the whole smile.\n\n## Props\n- The MacBook: a current-generation silver MacBook Pro, thin and flat with softly rounded corners, standing on the bench in the middle of the frame and seen exactly side-on from its left side, so the camera sees its base and lid in profile as a thin wedge: the base lies flat on the oak with its hinge at the right, and the lid is tilted about halfway closed, leaning toward the agent. Its display faces the agent and is dark and off, seen almost edge-on; its keys are plain and blank. Plain and unmarked.\n- The workbench: a long, solid, well-worn warm-oak workbench standing across the shed, its top one smooth surface and its front edge straight and square to the camera.\n- The cushion: a small round moss-green cushion, flattened a little under Ouro.\n- The lantern: a small satin-brass candle lantern with glass sides standing on the bench's far left end, unlit by day.\n- The dust sheet: a neatly folded square of cream linen with a stitched hem lying flat on the bench's far right end, ready for the MacBook.\n- The tool board: one plain oak board on the shed's back wall behind the bench, with five brass-and-oak hand tools hung neatly from pegs, well spaced.\n\n## Setting\nAn open-sided garden shed at golden evening: a timber frame of warm oak posts and beams, a plank back wall, and an open right side looking out onto a clipped green hedge, a few tall cypress trees and soft blue hills under a peach and lilac evening sky veiled by high, thin cloud. The shed is tidy and still. Still evening air with no wind, so the jumper hangs soft and the hedge leaves are still.\n\n## Light\nSoft, warm, even evening light from the glowing sky beyond the open right side of the shed is the only light: diffuse and gentle under the high cloud, with only soft contact shadows under the agent's feet, the MacBook, the cushion and the lantern, and no direct sun at all. The plank back wall, the tool board and the bench are evenly lit, with no sun shafts, beams, stripes or bright patches of light on them. The agent's warm inner light glows softly and evenly through its lilac glass; Ouro's inner glow spills faint green onto the cushion under him. The lantern is unlit.\n\n## Palette\nWarm oak, satin brass, cream linen and brushed silver aluminium; soft lilac glass and oatmeal knit for the agent; emerald and pale jade for Ouro on a moss-green cushion; hedge green, cypress green, soft blue hills and a peach and lilac evening sky.\n\n## Must not\n- No text, letters, numbers, logos or symbols anywhere: no Apple logo, label or mark on the MacBook, and no lit display.\n- No glowing path, road, trail, ribbon or line of light anywhere, and no glow running between any two things.\n- No crescent, arc, curved, half-moon, downturned, closed, sleepy or squinting eyes on the agent: its eyes are two simple solid upright ovals.\n- No emoji faces on the visor: no \"^\" eyes, no \">\" or \"<\" eyes, no tongues, no winks, no mouths.\n- No glitter, sparkles, specks, flecks, stars or bubbles in or on any glass: the lilac glass is perfectly smooth and clean.\n- No eyelids, brows, half-closed, heavy-lidded, sleepy or sly eyes on Ouro: his eyes are wide open and round, exactly as in the reference.\n- No wide U shape for Ouro: his head never rises above his ring on a neck, and his body never lies along the cushion as a flat U.\n- No flat donut lying on the cushion: his ring stands upright on its edge, and his snout and tail tip never touch.\n- No sun shafts, sunbeams, light stripes or bright patches of light on the back wall, the tool board, the bench or the floor.\n- No third arm, no extra or missing limbs and no fused legs.\n- No separate fingers on any hand: mitten hands with exactly one thumb; no pointing, no waving and no thumbs-up.\n- No round ball or bulb hands: every mitten shows its one thumb apart from its pouch.\n- No creases, knuckles, ridges or finger segments on any mitten.\n- No person anywhere, and no second agent.\n- No other computers, monitors, keyboards or cables, and no old beige computer.\n- No wide spacing: the agent, the MacBook and Ouro never spread wider than the middle two fifths of the frame.\n- No tiles, cells or facets on any glass body.\n- No cartoon meadow, flower beds, cottage, round door or storybook styling: a calm, modern, real-looking garden shed.\n- No sun disc, lens flare or god rays.\n- No giant Ouro: his coil is never taller than the agent.\n- No figure facing the camera full on.\n- No image fades or vignettes.\n\n## Output\nThree candidates, each generated whole at 1536x1024, quality high. The chosen one ships as a 1536x576 header cut from rows 232 to 808 (the exact 576-row window is picked by measuring the topmost antenna bead and the lowest foot or cushion), a 4x master upscaled from that header, a 4:3 phone crop centred on the cast, a 2:1 social card and a 1.9:1 Open Graph card. The night twin is a relight of the chosen candidate (the brass lantern lit with a warm candle flame on the bench, dark moonlit night over the garden, the agent's inner light glowing softly), whose light is then transferred onto the day's drawing.\n\n## References\n1. `brand/ouro.png`, for Ouro's exact face, wide-open round eyes, colour and tight round O coil, with the small gap between his snout and his tail tip at the top right.\n2. `brand/headers/desk.webp`, for the world's render and materials and the agent's build: smooth glossy translucent glass lit from within, a dark rounded visor with two simple solid oval eyes, satin brass, soft even daylight with no sun shafts, and Ouro as a round upright O in a scene. Its room, furniture, window view, agent colour and outfit and composition are not to be copied.\n",
+    "input_images": [
+     "brand/ouro.png",
+     "brand/headers/desk.webp"
+    ],
+    "sha256": "0e483aa7c30f76da8ff6e40bb601a9dc09a11669737cc064c1aac92637d3f2d7",
+    "picked": false,
+    "hunt": {
+     "blind": false,
+     "blockers": [
+      "rejected (composition): cleanest mittens of the batch, but the cast spans about 765 px, leaving no margin in a 768 px 4:3 phone crop."
+     ],
+     "polish": [],
+     "note": "rejected (composition): cleanest mittens of the batch, but the cast spans about 765 px, leaving no margin in a 768 px 4:3 phone crop."
+    }
+   },
+   {
+    "step": "targeted fix",
+    "what": "build/despeckle.py with SPECK_GLASS=lilac SPECK_DELTA=10 SPECK_MAXA=12 SPECK_SMOOTH=8: glitter specks (1-12 px dots >= 10 grey levels over their 7x7 median, on a surface whose median-picture std over 9x9 is under 8, with a lilac-glass median colour, not within 2 px of a Canny 50/120 line of 10 px or more) replaced by the 7x7 median colour. Boxes: head 490,300,670,500; body 410,440,720,600; legs 420,580,560,680; mits 530,520,690,600. 18 specks, 474 px changed. No geometry moves.",
+    "self_check": "PICKED day: v3-B with 18 glitter specks (474 px) on the lilac glass replaced by their 7x7 median colour (lilac glass only, so knit, wood and highlights on the feet are untouched); no geometry moved.",
+    "master": "ouro-workbench-v3-B-clean.png",
+    "sha256": "e2bcc86a3efe989f7ff5013c61eac2f579a35e5bf34b81d60d0fc9efe0151f42"
+   },
+   {
+    "step": "retouch",
+    "round": 3,
+    "what": "the faint bright dash, with its darker tail, on the laptop lid (the blind hunt's note that it could read as a logo): pixels more than 3 levels off the lid's smooth shading (a quadratic surface, refitted 4 times without the pixels that stand off it) in day or night, grown by 1 px, refilled from that surface; the same pixels in day and night (build/r3/polish.py)",
+    "pixels": 169,
+    "box": [
+     665,
+     389,
+     703,
+     406
+    ],
+    "master": "ouro-workbench-master.png",
+    "master_sha256": "7ae76fdf79c0c0a77cada0ff5aa2c12ca71528147489c6535f3c7fc74f7907bc",
+    "note": "the lossless 1536x1024 picture with the retouched header rows pasted back, the source of the 4x master"
    }
   ],
-  "edits": [
-   {
-    "what": [
-     "the glowing trail that ran through the meadow, meaning nothing here, is gone; the grass, flowers and sparkle continue",
-     "the six monitors are current 16:9 screens with thin bezels"
-    ],
-    "method": "the 1536 px header, letterboxed into a 1536x1024 grey canvas, was edited by the GitHub Copilot CLI image_generation tool; each output was registered back onto the header (ORB features, similarity transform, scale within 0.1%) and only the changed region was pasted back, feathered (the trail's own pixels for trail removal, a named box for a fix); a few marks of a few pixels were inpainted (OpenCV Telea) or patched from the neighbouring surface; everything else keeps the previous header's pixels",
-    "generated_sha256": [
-     "b09f0270727f704ce61fa25f507374564dee399abe6aaf1b2d50756db82c58d4",
-     "c4125087d08784e6f60b3d256ca2d2038603ed32487b28395e97af7c9601a7ab",
-     "bb81edafaa73bed6105c44ade698c0eae9c1b01fc8f31b01b3708dcdc6807b5a"
-    ],
-    "date": "2026-11-15",
-    "why": [
-     "Ari, 2026-11-15: \"use either very modern devices, or vintage ones … make all art greenfield!\" (agents/art-one-universe.md, devices rule)",
-     "blind defect hunt (agents/art-one-universe.md, rule 4): fresh reviewers given only the picture and its 4x crops; every blocker they named is fixed",
-     "Ari, 2026-11-15, on the glowing trail pasted through every scene: \"that trail doesnt do anything at all\" and, at 10:17, \"i dont have something against glowing paths and such, it just became this weird thing that was in all the images even when it didnt make sense\" / \"dont overcorrect!\" (agents/art-one-universe.md, .github#113): a trail stays where it is part of the scene and goes where it means nothing; the sparkle stays (\"keep the sparkle! keep it all beautiful\")"
-    ]
-   },
-   {
-    "date": "2026-11-17",
-    "what": "re-hunt fixes: the mug has one handle; every pegboard tool hangs on a drawn peg or hook; the brace that ended in the air removed and the lantern seen from below on an eye plate; one straight middle bench leg; the far fog valley (two eye levels) hidden behind a garden hedge with cypresses (stop rule); a clean crate planter.",
-    "steps": [
-     {
-      "step": "edit w1: the mug: one handle",
-      "crop": "364,210,492,338",
-      "sha256": "c11da7db02513fd189be232dbe06b7aedb8f27b56896eb7a8dc0e9d46c374758"
-     },
-     {
-      "step": "edit w2: the pegboard (the parent's call: every tool on a drawn peg): steel hooks for every tool, the two-stub mallet made one mallet on two pegs, the empty frame made a hacksaw, the cable coil on a hook",
-      "crop": "300,20,912,428",
-      "sha256": "d6a228a1ea5735313596b01b6f8d0da5f6fcc940ce46d635e81ff54501fc6192"
-     },
-     {
-      "step": "edit w3: the lantern and brace: the brace that ended in the air removed; the lantern seen from below, its chain on an eye plate",
-      "crop": "872,0,1128,256",
-      "sha256": "efe09bc9d461b5d5e9f9fefb85e080b398eb73ddcb0e1bb58e6f6fc40dd923ef"
-     },
-     {
-      "step": "edit w4: the middle bench leg: one straight leg into the apron, not grown from the drawer, with no offset block",
-      "crop": "736,290,960,514",
-      "sha256": "1976507480b8cdccafc9bbd1561d69ee78084d23124ad658ae92d9377f144587"
-     },
-     {
-      "step": "edit w5: the orange-handled file: a steel J-hook",
-      "crop": "630,80,758,208",
-      "sha256": "1c55e942bb0c74f1e1aad599f33ffce944fd8fa4eb81b61ba7da4c0606f34a10"
-     },
-     {
-      "step": "edit w8: the far valley hidden (stop rule): two rounds of redrawing the fog sea at eye level (w6, w7) did not fully pass, so the misty valley and villages right of the post are now hidden behind a dense garden hedge with cypresses. Above it are only the sky, the sun and the far ridge tops",
-      "crop": "1056,0,1536,320",
-      "sha256": "7eed3365918cd842b49ac48bd6a89467a17b459e1b9cd8199481bfb64a5acf03"
-     },
-     {
-      "step": "edit w9: the mist strip below the hedge, by the snake's neck and around its head, filled with hedge leaves",
-      "crop": "1176,176,1536,416",
-      "sha256": "04a3ab59a2631eef2d318fb2c1cd90d9aa8d52fc4ba9ceed90e897d30d4aa749"
-     },
-     {
-      "step": "edit w10: the melted planter by the right bench leg: a clean wooden crate planter with a plant, the stray twig gone",
-      "crop": "930,320,1100,490",
-      "sha256": "0418236edae03c574179095e20a36959924b672ce54c0a654cad5bb50a7955f2"
-     }
-    ],
-    "previous_sha256": "e67f9249efded36223895262ef24177903b54a3b6647d80a1aa0cfa928f412a8"
-   }
-  ],
-  "bytes": 214460,
+  "master_sha256": "7ae76fdf79c0c0a77cada0ff5aa2c12ca71528147489c6535f3c7fc74f7907bc",
   "width": 1536,
   "height": 576,
-  "master_sha256": "dcfcc6159a95f1e976fdbe6202e0fa8c8e0499c75f393702978a05b9f6352fac",
-  "checked": "re-hunt blind r5 and r6 (hunt/ouro-workbench-blindr5, -blindr6, Opus 5.5 with 4-10x crops, the shipped 3072 scenes): BLIND clean day and night in both; STRUCT r5 clean; STRUCT r6 flagged three tools as hookless and the rafters' vanishing points, which a 10x look (rhaw/look/adj2.md) ruled polish (a drawn pin or peg at each tool tip; angled rafters)."
+  "bytes": 111892,
+  "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005",
+  "previous": {
+   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c",
+   "generated": "2026-11-05/06 overnight, for Ari (\"make every header beautiful and fitting to each product\")",
+   "what": "the 2026-11 storybook scene with a glowing light path, replaced"
+  }
  },
  {
   "file": "headers/friends-relay.webp",
@@ -8661,7 +8775,7 @@
   "file": "scenes/ouro-workbench-640.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 640x240 (Lanczos)",
@@ -8669,14 +8783,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 640,
   "height": 240,
-  "bytes": 45810,
-  "sha256": "8e66dd7387e32cd5f9b2c5cdb4d7a53d3d8c02acd5b8204816ec8b998cd724b0"
+  "bytes": 18416,
+  "sha256": "e4f87f6743cf93d5930b5d09f9f9638b0cda654f42e08652150a853453fe7753"
  },
  {
   "file": "scenes/ouro-workbench-640.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 640x240 (Lanczos)",
@@ -8684,14 +8798,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 640,
   "height": 240,
-  "bytes": 37995,
-  "sha256": "19db5619654e91cb43921f16e121e935855abb5dfbf4d9583c6da3cbb2aa4796"
+  "bytes": 13823,
+  "sha256": "6c8f7f9fda79618e64cb3ba9dfba038bc1f6721ab770c3e694c771ac38653f17"
  },
  {
   "file": "scenes/ouro-workbench-960.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 960x360 (Lanczos)",
@@ -8699,14 +8813,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 960,
   "height": 360,
-  "bytes": 89808,
-  "sha256": "7a7ccc567298fcdd3c61349926b8a3b0ca6431a1400fbfa2a3f22ed3e0ced0b8"
+  "bytes": 34562,
+  "sha256": "51477f3f698b91fc0b82b53309ba6ef9907e8a7e717dc395b0677fa5293f1825"
  },
  {
   "file": "scenes/ouro-workbench-960.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 960x360 (Lanczos)",
@@ -8714,14 +8828,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 960,
   "height": 360,
-  "bytes": 72786,
-  "sha256": "1a73ee9891af787dd1b21684c1843511f5a397cdc1d6d3cb65036ed66e219214"
+  "bytes": 25326,
+  "sha256": "d737b2c56ea4bbd6dfc20eca94462aebf2f72ed03aa9d705924671c92735cf3b"
  },
  {
   "file": "scenes/ouro-workbench-1536.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene",
@@ -8729,98 +8843,98 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1536,
   "height": 576,
-  "bytes": 145669,
-  "sha256": "456d29d54046d4acdcf1544d700ceb7fd6f35371b9b7ebad0412fad4d7debcc4"
+  "bytes": 50311,
+  "sha256": "598da810f9783d5b55e8787f82694b5de9a2fa08b56bb6c660ad6c269e733027"
  },
  {
   "file": "phone/ouro-workbench-384.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [624, 0, 1392, 576] then resize to 384x288 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 384x288 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 384,
   "height": 288,
-  "bytes": 31170,
-  "sha256": "4a6a937b8a80d42ae63542b0da76c6d15d1570e17d4b582f3115424a07cf6e4d"
+  "bytes": 12896,
+  "sha256": "9a80d4d7cacf5029208f075c6366c042e25fd271a753e3c2d5bf0c4874df7cac"
  },
  {
   "file": "phone/ouro-workbench-384.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [624, 0, 1392, 576] then resize to 384x288 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 384x288 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 384,
   "height": 288,
-  "bytes": 26484,
-  "sha256": "870300af54e618c2a6b8caedbc7cb18018881eb96134d96815052a9f1ba461e6"
+  "bytes": 9535,
+  "sha256": "3ac27baeab4fc1ab38f501f69452490951ec9998e4c03f2316e66996d3704a82"
  },
  {
   "file": "phone/ouro-workbench-768.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [624, 0, 1392, 576] then resize to 768x576 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 768x576 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 768,
   "height": 576,
-  "bytes": 92842,
-  "sha256": "86705730cb1f42c426d571144f3a77a2c49e9c0c0a152657657c5aee62e0d447"
+  "bytes": 37918,
+  "sha256": "86f4464177133ae875466bec0f7b0fb43cbe103177528b51e42b02bfd755a017"
  },
  {
   "file": "phone/ouro-workbench-768.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [624, 0, 1392, 576] then resize to 768x576 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 768x576 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 768,
   "height": 576,
-  "bytes": 74156,
-  "sha256": "97d6413424ee754a75855aee1e40201129911805e978eca01fb7a5962f3d8dee"
+  "bytes": 27762,
+  "sha256": "2efed74c21819d5e39ce8b4fe9354dc3621ea158732da197482d3ecc37970972"
  },
  {
   "file": "social/ouro-workbench.jpg",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "GitHub social preview (1280x640)",
-  "operation": "crop box [184, 0, 1336, 576] then resize to 1280x640 (Lanczos)",
+  "operation": "crop box [355, 0, 1507, 576] then resize to 1280x640 (Lanczos)",
   "encoder": "Pillow JPEG quality 88, 4:4:4, optimized",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1280,
   "height": 640,
-  "bytes": 291287,
-  "sha256": "68ab422e7023027c5c84cfc27fc8510c92ab21889f0619c336700e66cec47c01"
+  "bytes": 164900,
+  "sha256": "1d11716ea667963b52a7d16899738c2eda3851e5e7499ab804bdf99deb3111d9"
  },
  {
   "file": "og/ouro-workbench.jpg",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
   },
   "use": "Open Graph and Twitter card (1200x630)",
-  "operation": "crop box [212, 0, 1309, 576] then resize to 1200x630 (Lanczos)",
+  "operation": "crop box [24, 0, 1121, 576] then resize to 1200x630 (Lanczos)",
   "encoder": "Pillow JPEG quality 88, 4:4:4, optimized",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1200,
   "height": 630,
-  "bytes": 271359,
-  "sha256": "d6b1bd8129608ff470559e9dc721f82e3866f29ab7d08f463e635238375ef3f9"
+  "bytes": 141279,
+  "sha256": "d499d233ff1ed0c95e86ecf5733f533506731ca3163238468f8b668b0dc78254"
  },
  {
   "file": "scenes/ouroboros-640.webp",
@@ -12305,18 +12419,26 @@
   "file": "upscaled/ouro-workbench.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench.webp",
-   "sha256": "9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005",
+   "master": "ouro-workbench-master",
+   "master_sha256": "7ae76fdf79c0c0a77cada0ff5aa2c12ca71528147489c6535f3c7fc74f7907bc",
+   "crop": [
+    0,
+    203,
+    1536,
+    779
+   ]
   },
   "use": "4x master for site heroes wider than the 1536 px header",
-  "operation": "upscaled 4x with Real-ESRGAN (realesrgan-x4plus, realesrgan-ncnn-vulkan) from headers/ouro-workbench.webp (sha256 9503f776e152978be2f6ab43d35f84c63eb2e7127f40816301b5c27d54fa187c); the header is the best source kept, its lossless master is not",
-  "checked": "Lanczos-downsized to 1536x576, it matches headers/ouro-workbench.webp with a luma SSIM (Gaussian, sigma 1.5) of 0.9701 (floor 0.95); same crop, subject and aspect",
-  "upscaled": "2026-11-17",
+  "operation": "upscaled 4x with Real-ESRGAN (realesrgan-x4plus, realesrgan-ncnn-vulkan, with test-time augmentation: the mean of its runs on 8 flips and rotations of the input) from the lossless 1536x1024 master ouro-workbench-master (sha256 7ae76fdf79c0c0a77cada0ff5aa2c12ca71528147489c6535f3c7fc74f7907bc), then cut to the header's box [0, 203, 1536, 779] at 4x [0, 812, 6144, 3116]",
+  "checked": "Lanczos-downsized to 1536x576, it matches headers/ouro-workbench.webp with a luma SSIM (Gaussian, sigma 1.5) of 0.9590 (floor 0.95); same crop, subject and aspect",
+  "upscaled": "2026-12-11",
   "encoder": "Pillow WebP quality 90 method 6",
   "approval": "Ari asked for every undersized piece of art on ouroboros.bot and the Ouro UI site to be AI-upscaled, 2026-11-12 (relayed in the art-upscale brief): \"upscale all the art, and make it impossible to use too-small imagery\". Upscaled 4x with Real-ESRGAN only; checked to keep the same crop, subject and aspect as its source.",
   "width": 6144,
   "height": 2304,
-  "bytes": 1497930,
-  "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+  "bytes": 665960,
+  "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
  },
  {
   "file": "upscaled/ouroboros.webp",
@@ -14645,7 +14767,7 @@
   "file": "scenes/ouro-workbench-2304.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 2304x864 (Lanczos)",
@@ -14653,14 +14775,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 2304,
   "height": 864,
-  "bytes": 227205,
-  "sha256": "59a0c437b8626eaf331036786b9f0a06a61a056d3ca143469cd1664dfec2f2a2"
+  "bytes": 93242,
+  "sha256": "ed35e1c01fdf9e2eb02b57ae619d0c47b19cc1e527e436c70b0c3921b6bc99ad"
  },
  {
   "file": "scenes/ouro-workbench-3072.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3072x1152 (Lanczos)",
@@ -14668,14 +14790,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3072,
   "height": 1152,
-  "bytes": 301399,
-  "sha256": "ca2ea70bb292775e9101601a635851f7956d3be4c673cd051804b8f2921a3588"
+  "bytes": 131103,
+  "sha256": "d826faa3543c5ed8285a1408c2e82ee7c3ec53c3d386a90add5a202b13cd9692"
  },
  {
   "file": "scenes/ouro-workbench-3072.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3072x1152 (Lanczos)",
@@ -14683,14 +14805,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3072,
   "height": 1152,
-  "bytes": 419132,
-  "sha256": "aafb90c56183b75f973bf1f885cd2916ce636a858be620b3cf2df67b5c9563b8"
+  "bytes": 176090,
+  "sha256": "e395d7861219fa27ad18c7615de3ee6e8993725a27bbcb6c98491c7b039a6e5a"
  },
  {
   "file": "scenes/ouro-workbench-3840.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3840x1440 (Lanczos)",
@@ -14698,14 +14820,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3840,
   "height": 1440,
-  "bytes": 374409,
-  "sha256": "b6b3407e60da189dfbac672f38a5c03962c30cd5ee2b02f4a4595a0a551378fc"
+  "bytes": 168070,
+  "sha256": "4f5b0a29a087aae3d857fa34e66e8aabb8e0f2840bffac348f46b8b35ea3e0ec"
  },
  {
   "file": "scenes/ouro-workbench-5120.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 5120x1920 (Lanczos)",
@@ -14713,14 +14835,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 5120,
   "height": 1920,
-  "bytes": 487605,
-  "sha256": "08d23dc0c173a61735ecec598ea57fffcaaf408c6c04093f78fd49dc67ee9eaa"
+  "bytes": 231461,
+  "sha256": "ff0998eac6c64bcf19b1b09781f7edbb2e9571f28af641df1df305c13b59296a"
  },
  {
   "file": "scenes/ouro-workbench-7680.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 7680x2880 (Lanczos), 1.25x up from the 6144 px master; no new detail is drawn",
@@ -14728,14 +14850,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 7680,
   "height": 2880,
-  "bytes": 695534,
-  "sha256": "e404dd8c429021b2c5a082cd6d5acb38852f50a9563b1f9ff780e0c91b2a780f"
+  "bytes": 370960,
+  "sha256": "6592ce14f6ed1067ecb6a47a28100946775e9fbef419790419986ba02de4b470"
  },
  {
   "file": "scenes/ouro-workbench-7680.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 7680x2880 (Lanczos), 1.25x up from the 6144 px master; no new detail is drawn",
@@ -14743,8 +14865,8 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 7680,
   "height": 2880,
-  "bytes": 1170604,
-  "sha256": "b25ddef5774725dc7dcde3847d58b895b5bcfb9464d1b811e340d0831934e258"
+  "bytes": 527554,
+  "sha256": "d3c8b04d5abb31f69ae40239aa23ac27a5243ba8bbfba49b64010d9641d5dbe1"
  },
  {
   "file": "scenes/ouroboros-2304.avif",
@@ -16954,61 +17076,61 @@
   "file": "phone/ouro-workbench-1152.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2496, 0, 5568, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1152,
   "height": 864,
-  "bytes": 158238,
-  "sha256": "b2ee4b00e4ce2e27bdb151ccbd6617856586238b6365289663ae6f22bb4a84ec"
+  "bytes": 71296,
+  "sha256": "418d70a30c9bd5517641988cca32ee412318bbc223abb1006ca7542c91740654"
  },
  {
   "file": "phone/ouro-workbench-1152.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2496, 0, 5568, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1152,
   "height": 864,
-  "bytes": 117654,
-  "sha256": "90f8ab6c88e79cdc51829fbd045938806575d72552267119ee5694d15744c8cc"
+  "bytes": 51708,
+  "sha256": "ad609c5fe8ed8dbae4b56ce3825db23cbfb0bb252fa9b2e55242815cfd3cfdaa"
  },
  {
   "file": "phone/ouro-workbench-1536.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2496, 0, 5568, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1536,
   "height": 1152,
-  "bytes": 218198,
-  "sha256": "455ef1f04171b38c14d1f59255e827ae3426affeca066fe8a26d3f3ddafee3ff"
+  "bytes": 100406,
+  "sha256": "bffe7b9199e3eb4e7071bca3d69d804d582adfff73105fd36f5d7ad28679e1b9"
  },
  {
   "file": "phone/ouro-workbench-1536.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench.webp",
-   "sha256": "0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c"
+   "sha256": "6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2496, 0, 5568, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1536,
   "height": 1152,
-  "bytes": 155766,
-  "sha256": "0f35a7ca30599f409fff8083c87b8f7d75b828a80db55207c36bfbef4858fc89"
+  "bytes": 72820,
+  "sha256": "7a26f7f4f1d8c1862e3327ac6d14ada8942e31c221de03bc8b34b87494cda7ae"
  },
  {
   "file": "phone/ouroboros-1152.webp",
@@ -18288,60 +18410,60 @@
  },
  {
   "file": "headers/ouro-workbench-dark.webp",
-  "for": "https://ouroboros.bot/blog/designing-with-your-agent/",
-  "model": "GitHub Copilot CLI built-in image_generation tool, 1536x1024, quality high",
-  "generated": "Dark master, 2026-11-13, edited from the light ouro-workbench header",
-  "approval": "Ari asked for a night version of the workbench hero for /blog/designing-with-your-agent/, 2026-11-13: the same covered workbench, pegboard, monitors and Ouro on his cushion, at night.",
-  "crop": "1536x576 from the 1536x1024 master (rows 272–848), WebP q86",
-  "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf",
+  "for": "ourostack/ouro-workbench (README header and social preview), and https://ouroboros.bot/blog/designing-with-your-agent/, /lab/how-desk-started/ and /lab/docs/bundles-and-psyche/ (hero), in dark mode",
+  "model": "GitHub Copilot app image_generation, 1536x1024, quality high; a relight of the day, then its light transferred onto the day's drawing",
+  "generated": "2026-12-11, the night twin of the redrawn day: the same drawing on a dark night, the lantern's candle lit, the lilac glass and Ouro glowing softly from within, a navy sky over the hedge and cypresses",
+  "approval": "Ari, 2026-12-11, the go to replace the old storybook scenes that still carry glowing light paths: \"do it all!!!!!! there's also still old graphics with the old storybook style + the light paths we got rid of ... will want you to surprise and delight me!!\" Redrawn as crisp frosted-glass, brass and oak scenes in the one universe (agents/art-one-universe.md), each with a night twin, with no glowing path.",
+  "crop": "1536x576, rows 203-779 of the 1536x1024 night, retouched as the day, lossless WebP method 6 (Pillow): its 4x master takes each lit figure's light from it pixel by pixel (nightLightsMode ratio), and at q90 its dark, low-contrast figure edges come out too soft for outline_parity.py",
   "generation": [
    {
-    "master": "ouro-workbench-dark-master",
-    "master_sha256": "41f96de74ce3443841fd3b1f0d5a09a008bf2c003cb2ffbdf905e789ed9e3803",
-    "prompt": "(Summary of the prompt.) The light ouro-workbench scene edited to night: the same covered workbench, pegboard of tools, row of little monitors and Ouro curled on his cushion, under a deep blue starry sky with a full moon; the lantern, the monitors and the trail glow warm in the dark. No text, letters, numbers, logos or symbols anywhere.",
+    "step": "relight",
+    "tool": "GitHub Copilot app image_generation, 1536x1024, quality high",
+    "prompt": "Relight this picture as the same moment deep at night. Keep the same frame, composition, camera, every figure, pose, object and its position exactly as they are, with every shape, edge and detail unchanged: the same small lilac glass robot in its oatmeal knitted jumper with both mittens on the back of the half-closed silver MacBook's lid; the MacBook; the green snake coiled upright in its round O on the moss-green cushion with the same small gap between its snout and its tail tip; the brass candle lantern at the bench's left end, the folded linen at the right end, the tool board and its five tools, the plank back wall, the shed's posts and beams, the hedge, the cypress trees and the hills. Only the light changes. It is a dark, quiet night: the shed is mostly in deep shadow, the plank back wall, the tool board, the beams and the front of the bench fall into deep dark brown, nearly black toward the top and the edges of the frame, and the back wall carries no stripes, shafts or patches of light at all. Through the open right side, a deep navy night sky with a few tiny faint natural stars over the dark blue-black hedge, cypresses and hills under a little cool silver moonlight; the moon itself is out of frame. The candle in the brass lantern at the bench's left end is lit with one small warm flame and casts a soft warm glow along the bench top toward the robot, the MacBook and the snake. The robot's lilac glass glows softly and evenly from within, its eyes glow warm amber, and the snake's emerald glass glows gently from within. The MacBook's display stays dark and off. The figures' outlines stay exactly as sharp as before, with no rim light, no bright outline, no glow and no halo round any figure's edge. No new objects, no text, no moon disc, no sunbeams, no shafts or stripes of light, no glitter or sparkles, no glowing path, trail or line of light anywhere, no haze.",
     "input_images": [
-     "ouro-workbench.png (the light scene)"
-    ]
-   }
-  ],
-  "edits": [
-   {
-    "what": [
-     "the glowing trail that ran through the meadow, meaning nothing here, is gone; the grass, flowers and sparkle continue",
-     "the six monitors are current 16:9 screens with thin bezels",
-     "the night version of the same edits"
+     "ouro-workbench-v3-B-clean.png (the day's lossless picture)"
     ],
-    "method": "the 1536 px header, letterboxed into a 1536x1024 grey canvas, was edited by the GitHub Copilot CLI image_generation tool; each output was registered back onto the header (ORB features, similarity transform, scale within 0.1%) and only the changed region was pasted back, feathered (the trail's own pixels for trail removal, a named box for a fix); a few marks of a few pixels were inpainted (OpenCV Telea) or patched from the neighbouring surface; everything else keeps the previous header's pixels",
-    "generated_sha256": [
-     "6e65bff22d31fcbf9ab6d440082c51eae5e0f992c5314fa56dbc4d2459470902",
-     "f47ab30bda8b1b73c6511fe0e6981c6b5d79761a26359648d06fe9079c8802ca",
-     "41e3cf46b8549ad50545d1f76fa6c355c1bb9d53ed5432265391597401bfbeec",
-     "fc3a6cb26abf5b7246e44ecdccfceea63453e02c54172f3ce8754daf5524385b"
-    ],
-    "date": "2026-11-15",
-    "why": [
-     "Ari, 2026-11-15: \"use either very modern devices, or vintage ones … make all art greenfield!\" (agents/art-one-universe.md, devices rule)",
-     "blind defect hunt (agents/art-one-universe.md, rule 4): fresh reviewers given only the picture and its 4x crops; every blocker they named is fixed",
-     "Ari, 2026-11-15, on the glowing trail pasted through every scene: \"that trail doesnt do anything at all\" and, at 10:17, \"i dont have something against glowing paths and such, it just became this weird thing that was in all the images even when it didnt make sense\" / \"dont overcorrect!\" (agents/art-one-universe.md, .github#113): a trail stays where it is part of the scene and goes where it means nothing; the sparkle stays (\"keep the sparkle! keep it all beautiful\")"
-    ]
+    "sha256": "14fee6d3ba41442a1a61a11ae1bbda8f7f2781bb5e4f4c48ec3695704d06abc6"
    },
    {
-    "date": "2026-11-17",
-    "what": "night rebuilt as light only with nightFromFlatDay (flat 5128c89bb4861cf0477ca066bf5a5c8b84e60006003c8e66035c5c4a9f1d582c: the sun disc inpainted, sunset glints clamped) and nightLights (8a0f01b15f23e88b992bb53375fb54ed99152e2254d4292fd32636a506cf4fec: the lantern glass and the crescent moon); relight f1ccc97a0fd463773a5c88e5f70e01c9e43b1e853618d5a485b6c5909f78ead9.",
-    "previous_sha256": "b4c1e343b3a238513b311f6085239e47b4b28696917901d40de6a4d26348884b"
+    "step": "align",
+    "what": "ORB on CLAHE greys, RANSAC partial affine fit of the relight to the day: scale 1.00002, rotation -0.0064 degrees, shift (-0.16, -0.05) px, 1152 of 1500 matches inliers; header-band residual median 0.209 px, p95 1.633 px; Lanczos warp"
+   },
+   {
+    "step": "light transfer",
+    "what": "night := brand/tools/relight_transfer.py(day, aligned relight), so every shape is the day's; within 36 px of the figures (feathered, sigma 10) a colour guided filter of the aligned relight with the day as guide (radius 2, eps 1e-4), each night channel a local linear function of the day's colour, so a figure's edge pixel lands between its and the backdrop's night colours with no rim or halo; inside a soft ellipse round the candle flame the relight's own pixels (nightLights)",
+    "sha256": "b2508af3509cdc47953a8eaab50773402c028d26648d7d2efd1a382ad1a29e23"
+   },
+   {
+    "step": "retouch",
+    "round": 3,
+    "what": "the faint bright dash, with its darker tail, on the laptop lid (as the day; the blind hunt's note that it could read as a logo): pixels more than 3 levels off the lid's smooth shading (a quadratic surface, refitted 4 times without the pixels that stand off it) in day or night, grown by 1 px, refilled from that surface; the same pixels in day and night (build/r3/polish.py)",
+    "pixels": 169,
+    "box": [
+     665,
+     389,
+     703,
+     406
+    ]
    }
   ],
-  "bytes": 149340,
+  "checked": "blind defect hunt, round 2, with the day (fresh reviewer): PASS, no shape, figure, pose or object differs from the day. Real night: navy sky, no sun shafts, stripes or glowing path; its lights are the lamps and the glass figures. brand/tools/outline_parity.py on the shipped 3072 scenes: every registered figure passes.",
+  "master_sha256": "b2508af3509cdc47953a8eaab50773402c028d26648d7d2efd1a382ad1a29e23",
   "width": 1536,
   "height": 576,
-  "master_sha256": "92253c0c6f5d08fce73eba1f925eeebcd0a7ab12f38875c4488693eb3ef35f0d",
-  "checked": "re-hunt blind r5 and r6 (hunt/ouro-workbench-blindr5, -blindr6, Opus 5.5 with 4-10x crops, the shipped 3072 scenes): BLIND clean day and night in both; STRUCT r5 clean; STRUCT r6 flagged three tools as hookless and the rafters' vanishing points, which a 10x look (rhaw/look/adj2.md) ruled polish (a drawn pin or peg at each tool tip; angled rafters)."
+  "bytes": 650578,
+  "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b",
+  "previous": {
+   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf",
+   "generated": "Dark master, 2026-11-13, edited from the light ouro-workbench header",
+   "what": "the 2026-11 storybook night with a glowing light path, replaced"
+  }
  },
  {
   "file": "scenes/ouro-workbench-dark-640.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 640x240 (Lanczos)",
@@ -18349,14 +18471,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 640,
   "height": 240,
-  "bytes": 30644,
-  "sha256": "55f4b2156b635df93a83707ad4942f14eb815c21335cc5bf0499d88a528fa8f5"
+  "bytes": 11904,
+  "sha256": "b2c4b1aeae8375cb511385aefff83dd380b7cbad0e29805155cdfd16655dd7d6"
  },
  {
   "file": "scenes/ouro-workbench-dark-640.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 640x240 (Lanczos)",
@@ -18364,14 +18486,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 640,
   "height": 240,
-  "bytes": 24520,
-  "sha256": "e2af7f80f0416e016bf299400191c012112be736baa786b515ac451978f3a906"
+  "bytes": 9746,
+  "sha256": "237c14ea9b2d67c43492c7da9caedcfa01b3c07e30334d299768d3e41a6e6e99"
  },
  {
   "file": "scenes/ouro-workbench-dark-960.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 960x360 (Lanczos)",
@@ -18379,14 +18501,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 960,
   "height": 360,
-  "bytes": 59086,
-  "sha256": "016fa79634363e0b98bbe3ad78213216a930b5ceccb9e95e6df4318c3dfec0d6"
+  "bytes": 22020,
+  "sha256": "f8a50d93a00145cf2e649ef1ad33a07b2ad4657fa85c56c5a7c7009c86fc2436"
  },
  {
   "file": "scenes/ouro-workbench-dark-960.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene resized to 960x360 (Lanczos)",
@@ -18394,14 +18516,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 960,
   "height": 360,
-  "bytes": 46340,
-  "sha256": "536cc4dc4e3fcb58e39d1aae95054059164b7278024f186e98b517b9251bee39"
+  "bytes": 17331,
+  "sha256": "f378eecaba5bba3db7035a1cf628a3b73698d61e10731482288696eef22dc6d7"
  },
  {
   "file": "scenes/ouro-workbench-dark-1536.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "site hero, responsive width",
   "operation": "whole scene",
@@ -18409,14 +18531,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1536,
   "height": 576,
-  "bytes": 93008,
-  "sha256": "d76bed199b2c5af3602c729fa32b61b276c115019a393e6a1285e8e14bb32830"
+  "bytes": 34131,
+  "sha256": "ca7b2964540a01ffbde5ebc61b96d917f7b280b1989ef65da5c3ac4b2ce495aa"
  },
  {
   "file": "scenes/ouro-workbench-dark-2304.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 2304x864 (Lanczos)",
@@ -18424,14 +18546,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 2304,
   "height": 864,
-  "bytes": 229341,
-  "sha256": "5a04f48e93a2f80e1052009a0ab9dc998f29cf696a41b36ae9d3247d84a3f47f"
+  "bytes": 82159,
+  "sha256": "a6215e072a062b282d46729bdb6d7b6feba065ae43a7057cd54dfc08ad0e8471"
  },
  {
   "file": "scenes/ouro-workbench-dark-3072.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3072x1152 (Lanczos)",
@@ -18439,14 +18561,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3072,
   "height": 1152,
-  "bytes": 325513,
-  "sha256": "d6eac3d3e3e08382e7f9176926127e27c582da545e5ebd93d6402c98960d8b23"
+  "bytes": 117176,
+  "sha256": "3d79cea0aed8130eb5e0c33984e5806d12f667181f0411f30b488cfeebf3ea60"
  },
  {
   "file": "scenes/ouro-workbench-dark-3840.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3840x1440 (Lanczos)",
@@ -18454,14 +18576,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3840,
   "height": 1440,
-  "bytes": 426059,
-  "sha256": "7f3100e67beccba8314f0149242f7d05b5b0b88548b8220a9b9b2acdb1e65467"
+  "bytes": 151339,
+  "sha256": "5c4181304b35959c45e55956af622504497db9b3cf493dcf54af43aa1d07457a"
  },
  {
   "file": "scenes/ouro-workbench-dark-5120.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 5120x1920 (Lanczos)",
@@ -18469,14 +18591,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 5120,
   "height": 1920,
-  "bytes": 598553,
-  "sha256": "027f56028d52b29e010b48b951207721f7af7b47891dfb63b732422e889f88fc"
+  "bytes": 211634,
+  "sha256": "7dda9961919d12ba0cf9cf0332cbe225deeef428d869719c9031e6ab72cd34d4"
  },
  {
   "file": "scenes/ouro-workbench-dark-7680.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 7680x2880 (Lanczos), 1.25x up from the 6144 px master; no new detail is drawn",
@@ -18484,14 +18606,14 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 7680,
   "height": 2880,
-  "bytes": 968200,
-  "sha256": "ca14e754581b558e7cc2ad603c6c69e2381dbff45c2e81c86734c5f59a0836eb"
+  "bytes": 352139,
+  "sha256": "52185987d8c69b0a0ba238b0f84a7abc415edd549e472a1fefc8244d79d3b78e"
  },
  {
   "file": "scenes/ouro-workbench-dark-3072.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 3072x1152 (Lanczos)",
@@ -18499,83 +18621,83 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 3072,
   "height": 1152,
-  "bytes": 444820,
-  "sha256": "3d05bfea2c11dec69850c7104fd87d06da2f50a81b52f72e30fe055699e2ce76"
+  "bytes": 188374,
+  "sha256": "47d74564f8ac09146edb42b0595875f0c556cf3abde412f488085a69b0ecf622"
  },
  {
   "file": "phone/ouro-workbench-dark-384.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [720, 0, 1488, 576] then resize to 384x288 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 384x288 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 384,
   "height": 288,
-  "bytes": 24136,
-  "sha256": "6575adbd8299ed4970c18f38a6f97850196346b5aac7b06523cd7a7d6efe1dfb"
+  "bytes": 9390,
+  "sha256": "b7cfd310aa9c31506ccc16b242f218dd2e130b65c1fdcad53945a64df5267a52"
  },
  {
   "file": "phone/ouro-workbench-dark-384.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [720, 0, 1488, 576] then resize to 384x288 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 384x288 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 384,
   "height": 288,
-  "bytes": 19843,
-  "sha256": "02c7c87360099c99d1a9a62fb20818a3d49f08777f8f988a2b57f21b7a1c8eca"
+  "bytes": 7225,
+  "sha256": "cd58b2dc48fc1b8fb2978fc011f57bc48a82d3868fb943f28e5694b5c84efe36"
  },
  {
   "file": "phone/ouro-workbench-dark-768.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [720, 0, 1488, 576] then resize to 768x576 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 768x576 (Lanczos)",
   "encoder": "Pillow WebP quality 82 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 768,
   "height": 576,
-  "bytes": 71790,
-  "sha256": "89187dd639fbd877afb6cdd82bd37bb2ccd68f31b1ab02542306dd5dda83a318"
+  "bytes": 25046,
+  "sha256": "7a04efb6b20af5e0fc52907761c9f76a196e81fe1a097d4e18ae900aa0a7d04b"
  },
  {
   "file": "phone/ouro-workbench-dark-768.avif",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [720, 0, 1488, 576] then resize to 768x576 (Lanczos)",
+  "operation": "crop box [360, 0, 1128, 576] then resize to 768x576 (Lanczos)",
   "encoder": "Pillow AVIF quality 60 speed 4",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 768,
   "height": 576,
-  "bytes": 55956,
-  "sha256": "d34a6edcbfc943a02f2d8911a202b3623862346d5e465772cdfdbbb978b674cd"
+  "bytes": 19920,
+  "sha256": "67db5aa66de3bd1d3e7e9b4dd3aa1d23fa15dc2fa71de6f280afe9edf7effea4"
  },
  {
   "file": "og/ouro-workbench-dark.jpg",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "Open Graph and Twitter card (1200x630)",
-  "operation": "crop box [320, 0, 1417, 576] then resize to 1200x630 (Lanczos)",
+  "operation": "crop box [24, 0, 1121, 576] then resize to 1200x630 (Lanczos)",
   "encoder": "Pillow JPEG quality 88, 4:4:4, optimized",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1200,
   "height": 630,
-  "bytes": 220941,
-  "sha256": "fac400c77f25dc50b3b5d487cdcedd87a184da3b3d04b542163805a35ed70688"
+  "bytes": 122184,
+  "sha256": "c55f768caa9f7e4b5b0e93956e30a11e91ad760b16237ff5ada5dfb5e72c4e3b"
  },
  {
   "file": "headers/gatefold-dark.webp",
@@ -25788,26 +25910,31 @@
   "file": "upscaled/ouro-workbench-dark.webp",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "alsoFrom": {
    "file": "flat/ouro-workbench.webp",
-   "sha256": "5551272ccea144f8d1f1dee3750a24d4b1ecf154ba2357f22cd2471aa509f915"
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
+  },
+  "figuresFrom": {
+   "file": "figures/ouro-workbench.json",
+   "sha256": "2052fcc604ce39d470bb5b039f310c71a6e6291bc1f6cdc9ca42da3785f5390e"
   },
   "lightsFrom": {
    "file": "flat/ouro-workbench-lights.png",
-   "sha256": "817467c349de90cc56386c3897ad14217390448ddad77597e988d8d1fb66cf37"
+   "sha256": "9eda010bb40a0732f60f50e4a48674ed7b9759029b62237939342a36714e2dca",
+   "mode": "ratio"
   },
   "use": "4x master for site heroes wider than the 1536 px header",
-  "operation": "the day's 4x master upscaled/ouro-workbench.webp (sha256 0e44d5c7456271fd055337c0e8110752e5f63ad6d5581675afd7073a4786d93c) wherever the flattened copy flat/ouro-workbench.webp (sha256 5551272ccea144f8d1f1dee3750a24d4b1ecf154ba2357f22cd2471aa509f915) equals the day (61.1% of the header), and Real-ESRGAN (realesrgan-x4plus, realesrgan-ncnn-vulkan)'s 4x of flat/ouro-workbench.webp (SSIM 0.9691 against it) where its sun pattern was removed, given the light and colour of headers/ouro-workbench-dark.webp (sha256 befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf) by brand/tools/relight_transfer.py (local mean and contrast of log colour in 193 px windows, radius 24 at 1536 px wide); every shape is the day master's or the flat day's, so each night size has the day's structure without its sun pattern (nightFromFlatDay in crops.json); inside the night-light mask flat/ouro-workbench-lights.png (lit lamps, glowing eyes) it is the night header itself, Lanczos 4x",
-  "checked": "Lanczos-downsized to 1536x576, it matches headers/ouro-workbench-dark.webp with a luma SSIM (Gaussian, sigma 1.5) of 0.9600 (floor 0.95); same crop, subject and aspect",
-  "upscaled": "2026-11-17",
+  "operation": "the day's 4x master upscaled/ouro-workbench.webp (sha256 6a3f27a34451be1ac090af74f4c76e601d802a04c88c469fc1157c9624a04bb9) wherever the flattened copy flat/ouro-workbench.webp (sha256 19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005) equals the day (100.0% of the header), and Real-ESRGAN (realesrgan-x4plus, realesrgan-ncnn-vulkan, with test-time augmentation: the mean of its runs on 8 flips and rotations of the input)'s 4x of flat/ouro-workbench.webp (SSIM 0.9771 against it) where its sun pattern was removed, given the light and colour of headers/ouro-workbench-dark.webp (sha256 2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b) by brand/tools/relight_transfer.py (local mean and contrast of log colour in 193 px windows, radius 24 at 1536 px wide); every shape is the day master's or the flat day's, so each night size has the day's structure without its sun pattern (nightFromFlatDay in crops.json); inside the registered figures in figures/ouro-workbench.json (sha256 2052fcc604ce39d470bb5b039f310c71a6e6291bc1f6cdc9ca42da3785f5390e) and within 36 px outside them (at 1536 wide, fading out over 12 px), multiplied by a per-side log light gain to match headers/ouro-workbench-dark.webp that is smooth inside the figures and smooth outside them, stepping only at the day master's edges, with corrected backdrop extended across the 3 px outer margin (sigma 2 px) and edge-zone pixels (2 px inside to 3 px outside) on the day figure-backdrop line (residual <= 0.5, distance >= 60) unmixed by projection (nightFigureCorrection in crops.json); inside the night-light mask flat/ouro-workbench-lights.png (lit shapes) it is the day's 4x master upscaled/ouro-workbench.webp times the night header's per-channel gain over headers/ouro-workbench.webp, upsampled and smoothed by a guided filter on the day master's log luminance (9 px windows at 4x), so lit outlines are the day master's (nightLightsMode ratio); within 24 px (at 1536 wide) of that mask, fading out by 72 px, its log light coarser than 4 px is the night header's wherever the day is featureless (light_falloff), so the switch at the mask's edge leaves no ring in the sky",
+  "checked": "Lanczos-downsized to 1536x576, it matches headers/ouro-workbench-dark.webp with a luma SSIM (Gaussian, sigma 1.5) of 0.9833 (floor 0.95); same crop, subject and aspect",
+  "upscaled": "2026-12-11",
   "encoder": "Pillow WebP quality 100 method 6",
   "approval": "Ari asked for every undersized piece of art on ouroboros.bot and the Ouro UI site to be AI-upscaled, 2026-11-12 (relayed in the art-upscale brief): \"upscale all the art, and make it impossible to use too-small imagery\". Real-ESRGAN's 4x of the day's flattened copy (its sun pattern removed) given only this night's light and colour, so the night has the day's shapes without the day's sunlight; checked to keep the same crop, subject and aspect as its source.",
   "width": 6144,
   "height": 2304,
-  "bytes": 2416524,
-  "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+  "bytes": 1058744,
+  "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
  },
  {
   "file": "upscaled/playwright-focus-proof-dark.webp",
@@ -26734,61 +26861,61 @@
   "file": "phone/ouro-workbench-dark-1152.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2880, 0, 5952, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
   "encoder": "Pillow WebP quality 90 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1152,
   "height": 864,
-  "bytes": 177286,
-  "sha256": "ccd9a67c50674b4027cfb8e4dfdea93a3ff50617428b8357af5f5d1422f19b2d"
+  "bytes": 78770,
+  "sha256": "589831622975ff47b92411814fda02ba4134bdb912fb59e000a70c63d4c4611a"
  },
  {
   "file": "phone/ouro-workbench-dark-1152.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2880, 0, 5952, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1152x864 (Lanczos)",
   "encoder": "Pillow AVIF quality 70 speed 4, libaom tune=iq",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1152,
   "height": 864,
-  "bytes": 129863,
-  "sha256": "79352bef701f4caaa27637aab3fd3a34e8b9bd2ef86b1997be36baa03f374717"
+  "bytes": 50218,
+  "sha256": "c3f545cdad25d4748e634ad2f796218f20ad492d787c4c48124c7ba64089e9ff"
  },
  {
   "file": "phone/ouro-workbench-dark-1536.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2880, 0, 5952, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
   "encoder": "Pillow WebP quality 90 method 6",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1536,
   "height": 1152,
-  "bytes": 260210,
-  "sha256": "24570e5243436d38076c3ab3dc9ba7d61acdca74c601f2cf876a3584c131909b"
+  "bytes": 111872,
+  "sha256": "4ba2f341f80203db61728dbaed8fbba6a3616ebb7c55f0b0696dbf4fb2632a5c"
  },
  {
   "file": "phone/ouro-workbench-dark-1536.avif",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "phone hero (4:3)",
-  "operation": "crop box [2880, 0, 5952, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
+  "operation": "crop box [1440, 0, 4512, 2304] of the 4x master then resize to 1536x1152 (Lanczos)",
   "encoder": "Pillow AVIF quality 70 speed 4, libaom tune=iq",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 1536,
   "height": 1152,
-  "bytes": 184106,
-  "sha256": "fd89b6ce7e1c95ba023b3f5aaf85cfb0e977fa8c8ab98a64354c370d2e4211c5"
+  "bytes": 71423,
+  "sha256": "894700e1486082573dc96cff720366141ca3dd872c90da9e0df54019de1df65d"
  },
  {
   "file": "phone/ouroboros-dark-1152.webp",
@@ -30109,7 +30236,7 @@
   "file": "scenes/ouro-workbench-dark-7680.webp",
   "derivedFrom": {
    "file": "upscaled/ouro-workbench-dark.webp",
-   "sha256": "3ac2976452abefebe1e05a005fd7bda4cfc078fab61dc86ef6e97a0aa8065e0d"
+   "sha256": "a0d561274a01e3caf6dd9893caebe01e3729bf5643d15f1e5ee3fb1f7e25b211"
   },
   "use": "site hero, responsive width",
   "operation": "4x master resized to 7680x2880 (Lanczos), 1.25x up from the 6144 px master; no new detail is drawn",
@@ -30117,23 +30244,23 @@
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn. Ari asked for every undersized piece of art to be AI-upscaled, 2026-11-12: \"upscale all the art, and make it impossible to use too-small imagery\". Cut from the scene's 4x Real-ESRGAN master.",
   "width": 7680,
   "height": 2880,
-  "bytes": 1298442,
-  "sha256": "d595a6b196b722c665b973e7aeae084754420d8d823f7d38a60d3e72502b600f"
+  "bytes": 593196,
+  "sha256": "fdfb002e00bd609ee10f2fe59ac734870cbe274ca3c821c2d92dbe5d08a0baa9"
  },
  {
   "file": "social/ouro-workbench-dark.jpg",
   "derivedFrom": {
    "file": "headers/ouro-workbench-dark.webp",
-   "sha256": "befbe46b2ab02b9030891ed87001c66d0bff034aaa2ea8cae223cd04b3287edf"
+   "sha256": "2c61f569f3ccf4e87faface74b8289de268338555a9c2bd8eb3ecfced054ae5b"
   },
   "use": "GitHub social preview (1280x640)",
-  "operation": "crop box [292, 0, 1444, 576] then resize to 1280x640 (Lanczos)",
+  "operation": "crop box [355, 0, 1507, 576] then resize to 1280x640 (Lanczos)",
   "encoder": "Pillow JPEG quality 88, 4:4:4, optimized",
   "approval": "Ari made the storybook headers and asked us to build on them, 2026-11-06: \"you'll also see i made new brand assets for the github surfaces - let's build on those further and bring em to the site etc :)\" Derived by crop, resize or recomposition only; nothing new is drawn.",
   "width": 1280,
   "height": 640,
-  "bytes": 234492,
-  "sha256": "ca9edbb41487da8c50bf521f3801d0cb2a3f273a9a2d11456a08df61170152ae"
+  "bytes": 122630,
+  "sha256": "7bb7a88cc744f90d39124cfba5b0413a3005f7bebfa775646c4ead4ab89eb79a"
  },
  {
   "file": "skies/playwright-focus-proof.webp",
@@ -41018,16 +41145,25 @@
  },
  {
   "file": "flat/ouro-workbench-lights.png",
-  "use": "ouro-workbench's night-only light sources (nightLights)",
-  "sha256": "817467c349de90cc56386c3897ad14217390448ddad77597e988d8d1fb66cf37"
+  "use": "ouro-workbench's night light sources (nightLights, nightLightsMode ratio): its lit glass figures (each agent, its antenna and Ouro, glowing at night) and the lantern and candle",
+  "operation": "greyscale mask at header size: every figure in brand/figures/ouro-workbench.json grown by 6 header px and feathered (Gaussian sigma 2 px), so the 4x master is the day master given the night header's own light across each lit figure and its edge (no halo, no lost contact shadow), maxed with the lantern and candle (lit in the night header: its pixels in box [44, 266, 154, 468] brighter than luminance 60, closed and filled, 12469 px) grown by 3 header px and feathered alike (build/r3/lit_masks_w3a.py)",
+  "width": 1536,
+  "height": 576,
+  "bytes": 22017,
+  "sha256": "9eda010bb40a0732f60f50e4a48674ed7b9759029b62237939342a36714e2dca"
  },
  {
   "file": "flat/ouro-workbench.webp",
-  "use": "ouro-workbench's day with its sun pattern removed, the base of its night's 4x master (nightFromFlatDay)",
+  "use": "ouro-workbench's day, which has no sun pattern to remove (soft, even light): the flattened copy is the day header's exact bytes, so the night's 4x master is the day's 4x master given the night's light everywhere (nightFromFlatDay, kept for its night-light mask)",
+  "derivedFrom": {
+   "file": "headers/ouro-workbench.webp",
+   "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
+  },
+  "operation": "a byte copy of headers/ouro-workbench.webp",
   "width": 1536,
   "height": 576,
-  "bytes": 261244,
-  "sha256": "5551272ccea144f8d1f1dee3750a24d4b1ecf154ba2357f22cd2471aa509f915"
+  "bytes": 111892,
+  "sha256": "19575c555f7b656fe7a3aea6550904b7f8b3e417ad4d409d1edd106db951b005"
  },
  {
   "file": "flat/chart-room-lights.png",

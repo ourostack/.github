@@ -174,14 +174,13 @@
     "nightFigureCorrection": true
   },
   "ouro-workbench": {
-    "wide": 760,
-    "phone": 1008,
+    "wide": 931,
+    "phone": 744,
+    "og": 572,
     "nightFromFlatDay": "flat/ouro-workbench.webp",
-    "nightLights": "flat/ouro-workbench-lights.png"
-  },
-  "ouro-workbench-dark": {
-    "wide": 868,
-    "phone": 1104
+    "nightLights": "flat/ouro-workbench-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "ouroboros-skills": {
     "wide": 788,
