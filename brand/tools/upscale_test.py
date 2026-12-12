@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for upscale.py's nightFromFlatDay path: python3 brand/tools/upscale_test.py
+"""Tests for upscale.py's nightFromFlatDay and nightFromDay paths: python3 brand/tools/upscale_test.py
 
 Each test copies upscale.py and relight_transfer.py into a scratch brand/ tree with a tiny synthetic scene and runs
 upscale.py with --reuse (no Real-ESRGAN), so it needs only Pillow, numpy, scipy and scikit-image."""
@@ -270,6 +270,40 @@ class KeepFigureEdges(unittest.TestCase):
 
 
 @unittest.skipUnless(importlib.util.find_spec("cv2"), "figure registries are snapped with OpenCV")
+class NightFromDayLights(Scratch):
+    """nightLights on a nightFromDay night: a pale head nearly the colour of a pale day sky glows against a dark night
+    sky, more contrast than the transfer's gain cap can make (without the mask its master is refused, SSIM 0.9457), so
+    only the mask keeps it lit."""
+
+    def setUp(self):
+        super().setUp()
+        yy, xx = np.mgrid[0:H, 0:W]
+        head = np.hypot(xx - 96, yy - 36) < 14
+        day = np.where(head[..., None], (215, 200, 190), (205, 210, 220)).astype(np.uint8)
+        night = np.where(head[..., None], (235, 190, 140), (15, 25, 65)).astype(np.uint8)
+        mask = (np.hypot(xx - 96, yy - 36) < 18).astype(np.uint8) * 255
+        files = {"headers/x.webp": webp(Image.fromarray(day)), "headers/x-dark.webp": webp(Image.fromarray(night)),
+                 "flat/x-lights.webp": webp(Image.fromarray(mask))}
+        for rel, data in files.items():
+            (self.root / "brand" / rel).write_bytes(data)
+        self.prov = [{"file": r, "sha256": sha(b)} for r, b in files.items()]
+        self.crops = {"x": {"wide": 96, "phone": 96, "nightFromDay": True, "nightLights": "flat/x-lights.webp", "nightLightsMode": "ratio"}}
+        self.write()
+        Image.fromarray(day).resize((W * 4, H * 4), Image.NEAREST).save(self.reuse / "x.png")
+        self.head4 = np.hypot(*(np.mgrid[0:H * 4, 0:W * 4] - np.array([144, 384])[:, None, None])) < 48
+
+    def test_lit_figure_keeps_its_night_glow(self):
+        r = self.run_upscale("x", "x-dark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        entry = next(e for e in json.loads((self.root / "brand/provenance.json").read_text()) if e["file"] == "upscaled/x-dark.webp")
+        self.assertEqual(entry["lightsFrom"], {"file": "flat/x-lights.webp", "sha256": self.prov[2]["sha256"], "mode": "ratio"})
+        self.assertIn("nightFromDay", entry["operation"])
+        self.assertIn("nightLightsMode ratio", entry["operation"])
+        self.assertEqual(entry["alsoFrom"]["file"], "upscaled/x.webp")
+        head = np.asarray(Image.open(self.root / "brand/upscaled/x-dark.webp").convert("RGB"), float)[self.head4].mean(0)
+        self.assertLess(np.abs(head - (235, 190, 140)).max(), 6, head)
+
+
 class FigureRegistry(Scratch):
     """A scene with brand/figures/<scene>.json gets the night header's light sources from Real-ESRGAN, like its day."""
 
