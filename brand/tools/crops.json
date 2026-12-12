@@ -66,15 +66,17 @@
     "nightLightsMode": "ratio"
   },
   "factory": {
-    "wide": 780,
-    "phone": 850,
+    "wide": 720,
+    "phone": 720,
     "phoneAspect": [
       2,
       1
     ],
-    "og": 810,
+    "og": 690,
     "nightFromFlatDay": "flat/factory.webp",
-    "nightLights": "flat/factory-lights.png"
+    "nightLights": "flat/factory-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "flow-review": {
     "wide": 713,
@@ -232,14 +234,13 @@
     "nightFromDay": true
   },
   "agent-workbench": {
-    "wide": 768,
-    "phone": 834,
+    "wide": 940,
+    "phone": 790,
+    "og": 962,
     "nightFromFlatDay": "flat/agent-workbench.webp",
-    "nightLights": "flat/agent-workbench-lights.png"
-  },
-  "agent-workbench-dark": {
-    "wide": 768,
-    "phone": 834
+    "nightLights": "flat/agent-workbench-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "ouro-ui-apple-dark": {
     "wide": 742,
