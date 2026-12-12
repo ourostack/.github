@@ -47,10 +47,9 @@
     "nightLights": "flat/ouroboros-lights.png"
   },
   "ouroboros-website": {
-    "wide": 700,
-    "phone": 872,
-    "nightFromFlatDay": "flat/ouroboros-website.webp",
-    "nightLights": "flat/ouroboros-website-lights.png"
+    "wide": 672,
+    "phone": 630,
+    "nightFromDay": true
   },
   "apple-distribution-kit": {
     "wide": 800,
@@ -197,14 +196,14 @@
     "nightFromDay": true
   },
   "shepherd": {
-    "wide": 640,
-    "phone": 845,
+    "wide": 821,
+    "phone": 821,
     "phoneAspect": [
       12,
       5
     ],
-    "nightFromFlatDay": "flat/shepherd.webp",
-    "nightLights": "flat/shepherd-lights.png"
+    "wideFit": "whole",
+    "nightFromDay": true
   },
   "labs": {
     "wide": 730,
@@ -265,9 +264,12 @@
   },
   "ax-trail-map": {
     "wide": 660,
-    "phone": 660,
-    "nightFromFlatDay": "flat/ax-trail-map.webp",
-    "nightLights": "flat/ax-trail-map-lights.png"
+    "phone": 742,
+    "phoneAspect": [
+      5,
+      3
+    ],
+    "nightFromDay": true
   },
   "glue-unstuck": {
     "wide": 770,
