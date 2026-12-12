@@ -5,7 +5,7 @@ import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -103,6 +103,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
     post: async (p, b) => calls.push(["post", p, b]),
     put: async (p, b) => calls.push(["put", p, b]),
     patch: async (p, b) => calls.push(["patch", p, b]),
+    del: async (p) => calls.push(["del", p]),
     // A query is a read ("query"); "gql" is a mutation.
     graphql: async (q, v) => (calls.push([q.startsWith("query") ? "query" : "gql", q.slice(0, 40), v]), graphql(q, v)),
   };
@@ -2196,11 +2197,12 @@ test("cause: a check whose runs were all cancelled judged nothing: it runs once 
 });
 
 test("an error judging one culprit or one workflow is said with its stack, and the rest are still judged", async () => {
-  const { gh } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
+  const { gh, causeRuns } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
   const get = gh.get;
   const live = `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`;
+  const pFailed = causeRuns.find((r) => r.head_sha === sha("p") && r.conclusion === "failure");
   gh.get = async (p) => {
-    if (p.includes(`head_sha=${sha("g")}`)) throw new TypeError("Cannot read properties of undefined (reading 'failure')");
+    if (p.includes(`/actions/runs/${pFailed.id}/jobs`)) throw new TypeError("Cannot read properties of undefined (reading 'failure')");
     if (p.includes("/git/matching-refs/heads/auto-revert/verify-")) return [{ ref: `refs/heads/${live}` }];
     return get(p);
   };
@@ -2938,6 +2940,9 @@ test("causeVerdict: each side needs its own count of runs, so one passing try of
 test("cause: with repeatInput, a side of n single tries needs all n, by its branches; a side of one run of repeats needs one", async () => {
   const cfg = { ...CAUSE_CFG, repeatInput: "repeat", testInput: "tests" };
   const withRefs = (gh, counts) => Object.assign(gh, { get: ((get) => async (p) => {
+    if (p.endsWith("/git/matching-refs/heads/auto-revert/verify-")) {
+      return Object.entries(counts).flatMap(([k, n]) => Array.from({ length: n }, (_, i) => ({ ref: `refs/heads/auto-revert/verify-${k.repeat(12)}-cause-21-${i + 1}-burst` })));
+    }
     const m = /\/git\/matching-refs\/heads\/auto-revert\/verify-(\w)\w{11}-cause-21-$/.exec(p);
     if (m) return Array.from({ length: counts[m[1]] ?? 0 }, (_, i) => ({ ref: `refs/heads/auto-revert/verify-${m[1].repeat(12)}-cause-21-${i + 1}-burst` }));
     return get(p);
@@ -3063,4 +3068,82 @@ test("runFailures: a red job whose own annotations name its failing tests is jud
   assert.equal(read.logs, 1, "no test named: its log is read");
   assert.equal(named.failures.length, 5);
   assert.deepEqual(named.failures, read.failures, "the same failures, keys, roots, texts and order either way");
+});
+
+test("yieldTo (waitingFor) is lazy: a red tick that dispatches nothing or is already at maxProbes reads no yieldTo workflow runs or jobs", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const vGoing = run({ event: "workflow_dispatch", head_sha: sha("n"), head_branch: verifyBranch(sha("n")), status: "in_progress", conclusion: null });
+  const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { dispatched: [vGoing] });
+  const yieldReads = [];
+  const origGet = gh.get;
+  gh.get = async (p) => {
+    if (p.includes("release-main")) yieldReads.push(p);
+    return origGet(p);
+  };
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], verifyInput: { ci: { input: "jobs" } }, maxProbes: 1, minRedMinutes: 0, rerun: false, yieldTo: ["release-main"] }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.deepEqual(yieldReads, [], "no yieldTo runs or jobs read when no probe is dispatched");
+  assert.ok(!lines.some((l) => /dispatching nothing this tick/.test(l)), lines.join("\n"));
+});
+
+test("earlierReds reuses readHistory's rawByWf when it covers the window, and falls back to runsFrom when truncated short of from", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(70) });
+  const n = run({ head_sha: sha("n"), created_at: at(5) });
+  const e1 = run({ head_sha: sha("e"), created_at: at(200) });
+  const logs = { [n.id]: TAP("x works", "test/x.test.ts"), [e1.id]: TAP("x works", "test/x.test.ts") };
+  const gh = fakeGitHub([n, g, e1], logs);
+  const hist = await readHistory("o/r", gh.get, { workflows: ["ci"], now: NOW });
+  const beforeCalls = gh.calls.filter((c) => c[1].includes("created=")).length;
+  const reds = await earlierReds("o/r", n, g.created_at, { a: gh, files: FILES, until: new Date(NOW).toISOString(), history: hist });
+  assert.deepEqual(reds.map((x) => x.run.id), [e1.id]);
+  assert.equal(gh.calls.filter((c) => c[1].includes("created=")).length, beforeCalls, "zero created= REST reads when readHistory already holds the complete workflow list");
+
+  // Truncated history (incomplete and oldest run newer than `from`): must fall back to runsFrom.
+  const truncated = [];
+  truncated.rawByWf = new Map([["1|push", { runs: [n, g], complete: false }]]);
+  const gh2 = fakeGitHub([n, g, e1], logs);
+  const reds2 = await earlierReds("o/r", n, g.created_at, { a: gh2, files: FILES, until: new Date(NOW).toISOString(), history: truncated });
+  assert.deepEqual(reds2.map((x) => x.run.id), [e1.id]);
+  assert.equal(gh2.calls.filter((c) => c[1].includes("created=")).length, 1, "falls back to runsFrom when readHistory did not reach `from`");
+});
+
+test("verifyRefs memoizes matching-refs/heads/auto-revert/verify- once per tick and invalidates on forgetVerifyRefs; workflowFiles caches across ticks", async () => {
+  const reads = [];
+  const a = {
+    get: async (p) => {
+      reads.push(p);
+      if (p.includes("/git/matching-refs/heads/auto-revert/verify-")) return [{ ref: "refs/heads/auto-revert/verify-aaaaaaaaaaaa-cause-7-1-ci" }];
+      if (p.endsWith("/contents/.github/workflows")) return [{ type: "file", path: ".github/workflows/ci.yml" }];
+      return { workflow_runs: [run({ head_sha: sha("a"), conclusion: "failure" })] };
+    },
+  };
+  assert.deepEqual(await verifyRefs(a, "o/r"), ["auto-revert/verify-aaaaaaaaaaaa-cause-7-1-ci"]);
+  assert.deepEqual(await verifyRefs(a, "o/r"), ["auto-revert/verify-aaaaaaaaaaaa-cause-7-1-ci"]);
+  assert.equal(reads.filter((p) => p.includes("matching-refs")).length, 1, "verifyRefs reads matching-refs once per tick");
+  forgetVerifyRefs(a, "o/r");
+  await verifyRefs(a, "o/r");
+  assert.equal(reads.filter((p) => p.includes("matching-refs")).length, 2, "forgetVerifyRefs invalidates the memoized list");
+
+  const cache = {};
+  await readHistory("o/r", a.get, { workflows: ["ci"], cache, now: NOW });
+  await readHistory("o/r", a.get, { workflows: ["ci"], cache, now: NOW + 60_000 });
+  assert.equal(reads.filter((p) => p.endsWith("/contents/.github/workflows")).length, 1, "workflowFiles cached for LIST_FRESH_MS");
+  await readHistory("o/r", a.get, { workflows: ["ci"], cache, now: NOW + LIST_FRESH_MS + 1 });
+  assert.equal(reads.filter((p) => p.endsWith("/contents/.github/workflows")).length, 2, "workflowFiles refreshes after LIST_FRESH_MS");
+});
+
+test("probeRuns deduplicates within a tick and reuses larger per_page cache entries", async () => {
+  const b = sha("b");
+  const done = run({ event: "workflow_dispatch", head_sha: b, head_branch: verifyBranch(b), conclusion: "failure" });
+  const reads = [];
+  const a = { get: async (p) => (reads.push(p), { workflow_runs: [done] }) };
+  const cache = {};
+  // Within-tick memoization: 100 satisfies both 100 and 20 in the same tick.
+  assert.deepEqual((await probeRuns(a, cache, "o/r", b, 100, { now: NOW })).map((r) => r.id), [done.id]);
+  assert.deepEqual((await probeRuns(a, cache, "o/r", b, 20, { now: NOW })).map((r) => r.id), [done.id]);
+  assert.equal(reads.length, 1);
+  // Across ticks: cached per_page=100 entry also satisfies per_page=20.
+  assert.deepEqual((await probeRuns(a, JSON.parse(JSON.stringify(cache)), "o/r", b, 20, { now: NOW + 60_000 })).map((r) => r.id), [done.id]);
+  assert.equal(reads.length, 1);
 });
