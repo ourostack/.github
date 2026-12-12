@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -321,6 +322,243 @@ class FigureRegistry(Scratch):
             self.assertIsNone(upscale.figure_masks("no-such-scene", np.zeros((8, 8, 3), np.float32)))
         finally:
             sys.path.remove(str(TOOLS))
+
+
+class TestTimeAugmentation(Scratch):
+    """--tta: Real-ESRGAN runs with -x, and the master's operation says so."""
+
+    def run_fake_esrgan(self, *flags):
+        fake = self.root / "fake-esrgan"
+        args_log = self.root / "esrgan-args.json"
+        args_log.write_text("[]")
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\nfrom PIL import Image\n"
+            f"p = {str(args_log)!r}\n"
+            "calls = json.loads(open(p).read()); calls.append(sys.argv[1:]); json.dump(calls, open(p, 'w'))\n"
+            "a = sys.argv\nsrc = Image.open(a[a.index('-i') + 1])\n"
+            "src.resize((src.width * 4, src.height * 4), Image.LANCZOS).save(a[a.index('-o') + 1])\n")
+        fake.chmod(0o755)
+        r = subprocess.run([sys.executable, str(self.root / "brand/tools/upscale.py"), *flags, "x"], capture_output=True, text=True,
+                           env={**os.environ, "REALESRGAN": str(fake)})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        prov = {e["file"]: e for e in json.loads((self.root / "brand/provenance.json").read_text())}
+        return json.loads(args_log.read_text()), prov["upscaled/x.webp"]["operation"], prov["upscaled/x-dark.webp"]["operation"]
+
+    def test_tta_passes_x_and_is_recorded(self):
+        calls, day_op, night_op = self.run_fake_esrgan("--tta")
+        self.assertGreaterEqual(len(calls), 2)
+        for args in calls:
+            self.assertIn("-x", args)
+        self.assertIn("test-time augmentation", day_op)
+        self.assertIn("test-time augmentation", night_op)
+
+    def test_default_run_has_no_tta(self):
+        calls, day_op, night_op = self.run_fake_esrgan()
+        self.assertGreaterEqual(len(calls), 2)
+        for args in calls:
+            self.assertNotIn("-x", args)
+        self.assertNotIn("test-time augmentation", day_op)
+        self.assertNotIn("test-time augmentation", night_op)
+
+
+def inverted_contrast_scene():
+    """A figure darker than its bright day sky, brighter than its dark night sky (the case that halos under plain transfer),
+    at production header width 1536x192 (4x master 6144x768) so transfer and figure_gain operate at real scale."""
+    w, h = 1536, 192
+    y4, x4 = np.mgrid[0:h * 4, 0:w * 4]
+    mask4 = (x4 >= 2000) & (x4 < 4144) & (y4 >= 192) & (y4 < 576)
+    tex = 14.0 * np.sin(x4 / 4.0) * np.cos(y4 / 4.0)
+    sky_day = np.stack([215 + 6 * np.sin(x4 / 80.0), 220 + 4 * np.cos(y4 / 60.0), 225 + 4 * np.sin(x4 / 90.0)], -1)
+    fig_day = np.stack([72 + tex, 96 + tex, 72 + tex], -1)
+    day_up = np.where(mask4[..., None], fig_day, sky_day).clip(0, 255).astype(np.uint8)
+    sky_night = np.stack([14 + 2 * np.sin(x4 / 80.0), 20 + 2 * np.cos(y4 / 60.0), 42 + 3 * np.sin(x4 / 90.0)], -1)
+    fig_night = np.stack([135 + 1.5 * tex, 180 + 1.5 * tex, 135 + 1.5 * tex], -1)
+    night_up = np.where(mask4[..., None], fig_night, sky_night).clip(0, 255).astype(np.uint8)
+    day_im = Image.fromarray(day_up)
+    night_hdr = Image.fromarray(night_up).resize((w, h), Image.LANCZOS)
+    return day_im, day_im.resize((w, h), Image.LANCZOS), night_hdr, mask4
+
+
+class FigureCorrection(unittest.TestCase):
+    """upscale.figure_correct on a contrast-inverted figure: needs only numpy and scipy, not OpenCV."""
+
+    def setUp(self):
+        sys.path.insert(0, str(TOOLS))
+        import relight_transfer
+        import upscale
+        self.up = upscale
+        self.rt = relight_transfer
+
+    def tearDown(self):
+        sys.path.remove(str(TOOLS))
+
+    def test_halo_suppressed_across_contrast_inverted_figure_boundary(self):
+        day_up, _, night_hdr, mask4 = inverted_contrast_scene()
+        day_arr = np.asarray(day_up, np.float32)
+        header_up = np.asarray(night_hdr.resize(day_up.size, Image.LANCZOS), np.float32)
+        plain = np.asarray(self.rt.transfer(day_up, night_hdr), np.float32)
+        corr = self.up.figure_correct(plain, day_arr, header_up, mask4)
+
+        # Halo band just outside the figure's vertical edges (16..64 px outside at 4x): plain transfer glows, corrected stays dark
+        outside_band = np.zeros(mask4.shape, bool)
+        outside_band[240:528, 2000 - 64:2000 - 16] = True
+        outside_band[240:528, 4144 + 16:4144 + 64] = True
+        plain_halo = np.abs(plain[outside_band] - header_up[outside_band]).mean()
+        corr_halo = np.abs(corr[outside_band] - header_up[outside_band]).mean()
+        self.assertGreater(plain_halo, 25.0)
+        self.assertLess(corr_halo, 4.0)
+        self.assertLess(corr_halo, 0.1 * plain_halo)
+
+        # Inner rim just inside the figure (16..64 px inside at 4x): plain transfer dulls, corrected restores the glow
+        inside_band = np.zeros(mask4.shape, bool)
+        inside_band[240:528, 2000 + 16:2000 + 64] = True
+        inside_band[240:528, 4144 - 64:4144 - 16] = True
+        plain_rim = np.abs(plain[inside_band] - header_up[inside_band]).mean()
+        corr_rim = np.abs(corr[inside_band] - header_up[inside_band]).mean()
+        self.assertGreater(plain_rim, 50.0)
+        self.assertLess(corr_rim, 12.0)
+
+        # Sharp positive step sits right on the day master's exact edge (1999 -> 2000), un-inverting plain transfer's negative step
+        plain_step = plain[384, 2000, 1] - plain[384, 1999, 1]
+        corr_diffs = np.diff(corr[384, 1996:2004, 1])
+        self.assertLess(plain_step, -50.0)
+        self.assertEqual(int(np.argmax(corr_diffs)), 3)  # transition 1999 -> 2000
+        self.assertGreater(corr_diffs[3], 40.0)
+
+        # Beyond FIGURE_BAND + FIGURE_FADE (48 px at 1536 wide = 192 px at 4x), output stays identical to plain transfer
+        self.assertTrue(np.allclose(corr[:, :1800], plain[:, :1800], atol=1e-4))
+
+        # SSIM against the night header rises substantially and clears the 0.95 floor
+        plain_im = Image.fromarray(plain.round().clip(0, 255).astype(np.uint8))
+        corr_im = Image.fromarray(corr.round().clip(0, 255).astype(np.uint8))
+        plain_ssim = self.up.luma_ssim(night_hdr, plain_im.resize(night_hdr.size, Image.LANCZOS))
+        corr_ssim = self.up.luma_ssim(night_hdr, corr_im.resize(night_hdr.size, Image.LANCZOS))
+        self.assertLess(plain_ssim, self.up.FLOOR)
+        self.assertGreaterEqual(corr_ssim, self.up.FLOOR)
+
+    def test_empty_union_returns_transfer_unchanged(self):
+        a = np.full((64, 64, 3), 50.0, np.float32)
+        b = np.full((64, 64, 3), 120.0, np.float32)
+        res = self.up.figure_correct(a, b, b, np.zeros((64, 64), bool))
+        self.assertTrue(np.array_equal(res, a))
+
+
+class NightFigureCorrectionConfig(Scratch):
+    """CLI validation and default nightFromDay backwards compatibility (needs no OpenCV)."""
+
+    def test_missing_registry_is_refused(self):
+        self.crops["x"] = {"wide": 96, "phone": 96, "nightFromDay": True, "nightFigureCorrection": True}
+        self.write()
+        r = self.run_upscale("x-dark")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("figures/x.json", r.stdout + r.stderr)
+        self.assertIn("missing", r.stdout + r.stderr)
+
+    def test_empty_registry_is_refused(self):
+        self.crops["x"] = {"wide": 96, "phone": 96, "nightFromDay": True, "nightFigureCorrection": True}
+        (self.root / "brand/figures").mkdir()
+        (self.root / "brand/figures/x.json").write_text(json.dumps({"figures": []}))
+        self.write()
+        r = self.run_upscale("x-dark")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no figures", r.stdout + r.stderr)
+
+    def test_figure_correction_without_built_night_is_refused(self):
+        self.crops["x"] = {"wide": 96, "phone": 96, "nightFigureCorrection": True}
+        self.write()
+        r = self.run_upscale("x")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nightFigureCorrection", r.stdout + r.stderr)
+
+    def test_non_boolean_figure_correction_is_refused(self):
+        self.crops["x"] = {"wide": 96, "phone": 96, "nightFromDay": True, "nightFigureCorrection": "yes"}
+        self.write()
+        r = self.run_upscale("x-dark")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nightFigureCorrection", r.stdout + r.stderr)
+
+    def test_default_night_from_day_is_unchanged(self):
+        # Use the unstriped base as the day header so nightFromDay's transfer matches the night header
+        _, flat, _ = scene_images()
+        data = webp(flat)
+        (self.root / "brand/headers/x.webp").write_bytes(data)
+        self.prov = [e if e["file"] != "headers/x.webp" else {"file": "headers/x.webp", "sha256": sha(data)} for e in self.prov]
+        flat.resize((W * 4, H * 4), Image.LANCZOS).save(self.reuse / "x.png")
+        self.crops["x"] = {"wide": 96, "phone": 96, "nightFromDay": True}
+        self.write()
+        r = self.run_upscale("x", "x-dark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        entry = next(e for e in json.loads((self.root / "brand/provenance.json").read_text()) if e["file"] == "upscaled/x-dark.webp")
+        self.assertNotIn("figuresFrom", entry)
+        self.assertNotIn("nightFigureCorrection", entry["operation"])
+        sys.path.insert(0, str(TOOLS))
+        try:
+            from relight_transfer import transfer
+            day_up = Image.open(self.root / "brand/upscaled/x.webp").convert("RGB")
+            night = Image.open(self.root / "brand/headers/x-dark.webp").convert("RGB")
+            expected = np.asarray(transfer(day_up, night), float)
+            actual = np.asarray(Image.open(self.root / "brand/upscaled/x-dark.webp").convert("RGB"), float)
+            self.assertLess(np.abs(actual - expected).mean(), 1.0)
+        finally:
+            sys.path.remove(str(TOOLS))
+
+
+@unittest.skipUnless(importlib.util.find_spec("cv2"), "figure registries are snapped with OpenCV")
+class NightFigureCorrectionEndToEnd(Scratch):
+    """End-to-end nightFigureCorrection with brand/figures/<scene>.json and outline_parity.snap."""
+
+    def setUp(self):
+        super().setUp()
+        day_up, day_hdr, night_hdr, self.mask4 = inverted_contrast_scene()
+        self.night_hdr = night_hdr
+        files = {"headers/x.webp": webp(day_hdr), "headers/x-dark.webp": webp(night_hdr), "flat/x.webp": webp(day_hdr)}
+        for rel, data in files.items():
+            (self.root / "brand" / rel).write_bytes(data)
+        self.prov = [e for e in self.prov if e["file"] not in files] + [{"file": r, "sha256": sha(b)} for r, b in files.items()]
+        day_up.save(self.reuse / "x.png")
+        day_up.save(self.reuse / "x-dark-flat.png")
+        # 3072-wide coordinates matching [2000..4144, 192..576] at 6144x768 (half scale)
+        poly = [[1000, 96], [2072, 96], [2072, 288], [1000, 288]]
+        (self.root / "brand/figures").mkdir()
+        reg_bytes = json.dumps({"figures": [{"name": "box", "kind": "prop", "band": 6, "seeds": [[1536, 192]], "polygon": poly}]}).encode()
+        (self.root / "brand/figures/x.json").write_bytes(reg_bytes)
+        self.reg_sha = sha(reg_bytes)
+        shutil.copy(TOOLS / "outline_parity.py", self.root / "brand/tools/outline_parity.py")
+
+    def test_night_from_day_figure_correction_removes_halo_and_records_figures_from(self):
+        self.crops["x"] = {"wide": 768, "phone": 768, "nightFromDay": True, "nightFigureCorrection": True}
+        self.write()
+        r = self.run_upscale("x", "x-dark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        entry = next(e for e in json.loads((self.root / "brand/provenance.json").read_text()) if e["file"] == "upscaled/x-dark.webp")
+        self.assertEqual(entry["figuresFrom"], {"file": "figures/x.json", "sha256": self.reg_sha})
+        self.assertIn("nightFigureCorrection", entry["operation"])
+        master = np.asarray(Image.open(self.root / "brand/upscaled/x-dark.webp").convert("RGB"), float)
+        header_up = np.asarray(self.night_hdr.resize((1536 * 4, 192 * 4), Image.LANCZOS), float)
+        outside = np.zeros(self.mask4.shape, bool)
+        outside[240:528, 2000 - 64:2000 - 16] = True
+        outside[240:528, 4144 + 16:4144 + 64] = True
+        self.assertLess(np.abs(master[outside] - header_up[outside]).mean(), 4.0)
+
+    def test_registry_present_without_opt_in_keeps_default_night_from_day(self):
+        # Even when brand/figures/x.json exists, default nightFromDay stays pure transfer unless nightFigureCorrection is true
+        self.crops["x"] = {"wide": 768, "phone": 768, "nightFromDay": True}
+        self.write()
+        # Plain transfer drops under 0.95 SSIM on this inverted scene, proving it is NOT running figure_correct
+        r = self.run_upscale("x", "x-dark")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SSIM", r.stdout + r.stderr)
+
+    def test_night_from_flat_day_with_figure_correction_records_both_sources(self):
+        self.crops["x"] = {"wide": 768, "phone": 768, "nightFromFlatDay": "flat/x.webp", "nightFigureCorrection": True}
+        self.write()
+        r = self.run_upscale("x", "x-dark")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        entry = next(e for e in json.loads((self.root / "brand/provenance.json").read_text()) if e["file"] == "upscaled/x-dark.webp")
+        self.assertEqual(entry["alsoFrom"]["file"], "flat/x.webp")
+        self.assertEqual(entry["figuresFrom"], {"file": "figures/x.json", "sha256": self.reg_sha})
+        self.assertIn("nightFigureCorrection", entry["operation"])
 
 
 if __name__ == "__main__":

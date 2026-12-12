@@ -463,7 +463,8 @@ async function canonical() {
 // again, or it shows the old drawing. A site width wider than the header (scenes/ above 1536 px, phone/ above 768 px)
 // must come from the scene's 4x master: stretched from the header, it is blurry. A file made from two sources
 // (alsoFrom: a sky, the day master a nightFromDay night master is built on, or the flattened day a nightFromFlatDay
-// night master is built on) is stale when either changes.
+// night master is built on; lightsFrom: a night-light mask; figuresFrom: a figure registry used by
+// nightFigureCorrection) is stale when any of them changes.
 function masters() {
   const problems = [];
   const fixes = new Set();
@@ -482,7 +483,7 @@ function masters() {
   for (const e of provenance.values()) {
     const from = e.derivedFrom;
     if (!from?.file) continue;
-    for (const src of [from, e.alsoFrom, e.lightsFrom].filter((s) => s?.file)) {
+    for (const src of [from, e.alsoFrom, e.lightsFrom, e.figuresFrom].filter((s) => s?.file)) {
       const have = current(src.file);
       if (have === src.sha256) continue;
       problems.push(
@@ -500,12 +501,33 @@ function masters() {
     }
   }
   // A night built from its day's flattened copy (nightFromFlatDay in crops.json) must name that copy as its master's
-  // second source, the copy must be recorded, and a night is built one way only.
+  // second source, the copy must be recorded, and a night is built one way only. A night with nightFigureCorrection
+  // must also have a figure registry in brand/figures/<day>.json and record it under figuresFrom.
   const crops = JSON.parse(readFileSync(join(BRAND, "tools", "crops.json"), "utf8"));
   for (const [day, c] of Object.entries(crops)) {
-    if (day.startsWith("_") || !c?.nightFromFlatDay) continue;
-    const flat = c.nightFromFlatDay;
+    if (day.startsWith("_") || !c || typeof c !== "object") continue;
     const night = `upscaled/${day}-dark.webp`;
+    const m = provenance.get(night);
+    if (c.nightFigureCorrection !== undefined && typeof c.nightFigureCorrection !== "boolean") {
+      problems.push(`brand/tools/crops.json nightFigureCorrection for ${day} must be a boolean`);
+    } else if (c.nightFigureCorrection === true) {
+      if (!c.nightFromDay && !c.nightFromFlatDay) {
+        problems.push(`brand/tools/crops.json sets nightFigureCorrection without nightFromDay or nightFromFlatDay for ${day}`);
+      }
+      const reg = `figures/${day}.json`;
+      if (current(reg) === "missing") {
+        problems.push(`brand/${reg} (${day}'s figure registry, nightFigureCorrection) is missing`);
+      }
+      if (m && m.figuresFrom?.file !== reg) {
+        problems.push(`brand/${night} was not built with brand/${reg} (nightFigureCorrection for ${day})`);
+        fixes.add(`master:${day}-dark`);
+      }
+    } else if (m?.figuresFrom) {
+      problems.push(`brand/${night} was built with nightFigureCorrection, which crops.json does not set for ${day}`);
+      fixes.add(`master:${day}-dark`);
+    }
+    if (!c.nightFromFlatDay) continue;
+    const flat = c.nightFromFlatDay;
     if (c.nightFromDay) problems.push(`brand/tools/crops.json sets both nightFromDay and nightFromFlatDay for ${day}`);
     if (!provenance.has(flat)) problems.push(`brand/${flat} (${day}'s flattened day, nightFromFlatDay) has no provenance entry`);
     if (c.nightLights && !provenance.has(c.nightLights)) problems.push(`brand/${c.nightLights} (${day}'s night-light mask) has no provenance entry`);
@@ -517,7 +539,6 @@ function masters() {
       problems.push(`brand/${night} was not built with nightLightsMode ${c.nightLightsMode ?? "header"} (crops.json for ${day})`);
       fixes.add(`master:${day}-dark`);
     }
-    const m = provenance.get(night);
     if (m && m.alsoFrom?.file !== flat) {
       problems.push(`brand/${night} was not built from brand/${flat} (nightFromFlatDay for ${day}); it names ${m.alsoFrom?.file ? `brand/${m.alsoFrom.file}` : "no second source"}`);
       fixes.add(`master:${day}-dark`);
