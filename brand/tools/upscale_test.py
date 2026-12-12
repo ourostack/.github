@@ -410,6 +410,19 @@ class FigureCorrection(unittest.TestCase):
         self.assertLess(corr_halo, 4.0)
         self.assertLess(corr_halo, 0.1 * plain_halo)
 
+        # Outer 3-header-px margin right outside the edge (1..12 px outside at 4x): backdrop extension clears figure_gain's margin glow
+        margin_out = np.zeros(mask4.shape, bool)
+        margin_out[240:528, 2000 - 12:2000 - 1] = True
+        margin_out[240:528, 4144 + 1:4144 + 12] = True
+        sky_target = np.array([14.0, 20.0, 42.0])
+        matte, _ = self.up.soften_masks(mask4, day_arr)
+        step2_only = (plain + 4.0) * np.exp(self.up.figure_gain(plain, header_up, matte)) - 4.0
+        step2_margin = np.abs(step2_only[margin_out] - sky_target).mean()
+        corr_margin = np.abs(corr[margin_out] - sky_target).mean()
+        self.assertGreater(step2_margin, 20.0)
+        self.assertLess(corr_margin, 15.0)
+        self.assertLess(corr_margin, 0.5 * step2_margin)
+
         # Inner rim just inside the figure (16..64 px inside at 4x): plain transfer dulls, corrected restores the glow
         inside_band = np.zeros(mask4.shape, bool)
         inside_band[240:528, 2000 + 16:2000 + 64] = True
@@ -424,7 +437,7 @@ class FigureCorrection(unittest.TestCase):
         corr_diffs = np.diff(corr[384, 1996:2004, 1])
         self.assertLess(plain_step, -50.0)
         self.assertEqual(int(np.argmax(corr_diffs)), 3)  # transition 1999 -> 2000
-        self.assertGreater(corr_diffs[3], 40.0)
+        self.assertGreater(corr_diffs[3], 100.0)
 
         # Beyond FIGURE_BAND + FIGURE_FADE (48 px at 1536 wide = 192 px at 4x), output stays identical to plain transfer
         self.assertTrue(np.allclose(corr[:, :1800], plain[:, :1800], atol=1e-4))
@@ -436,6 +449,37 @@ class FigureCorrection(unittest.TestCase):
         corr_ssim = self.up.luma_ssim(night_hdr, corr_im.resize(night_hdr.size, Image.LANCZOS))
         self.assertLess(plain_ssim, self.up.FLOOR)
         self.assertGreaterEqual(corr_ssim, self.up.FLOOR)
+
+    def test_edge_zone_unmix_prevents_glass_rim_glare_and_keeps_offline_highlight(self):
+        day_up, _, night_hdr, mask4 = inverted_contrast_scene()
+        day_arr = np.asarray(day_up, np.float32).copy()
+        sky_day = np.array([215.0, 220.0, 225.0], np.float32)
+        fig_day = np.array([72.0, 96.0, 72.0], np.float32)
+        sky_night = np.array([14.0, 20.0, 42.0], np.float32)
+        fig_night = np.array([135.0, 180.0, 135.0], np.float32)
+        # Upper left edge (within MIN_IN = 2 header px = 8 master px): glass rim reflecting bright day sky (alpha = 0.4 on the F-B line)
+        day_arr[240:360, 2000:2006] = 0.4 * fig_day + 0.6 * sky_day
+        # Lower left edge (same edge zone): chromatic off-line specular highlight (high residual from F-B line)
+        day_arr[410:530, 2000:2006] = np.array([245.0, 40.0, 220.0], np.float32)
+        day_mod = Image.fromarray(day_arr.round().clip(0, 255).astype(np.uint8))
+        header_up = np.asarray(night_hdr.resize(day_mod.size, Image.LANCZOS), np.float32)
+        plain = np.asarray(self.rt.transfer(day_mod, night_hdr), np.float32)
+        corr = self.up.figure_correct(plain, day_arr, header_up, mask4)
+
+        # Without edge-zone unmix, multiplying the day sky reflection by figure gain blasts the rim well above fig_night;
+        # with unmix, it lands cleanly between sky_night and fig_night near 0.4 * fig_night + 0.6 * sky_night
+        matte, _ = self.up.soften_masks(mask4, day_arr)
+        step2_only = (plain + 4.0) * np.exp(self.up.figure_gain(plain, header_up, matte)) - 4.0
+        expected_rim = 0.4 * fig_night + 0.6 * sky_night
+        glass_rim = corr[250:350, 2001:2005]
+        self.assertGreater(step2_only[250:350, 2001:2005, 1].mean(), fig_night[1] + 50.0)
+        self.assertLess(glass_rim[..., 1].mean(), fig_night[1] - 50.0)
+        self.assertGreater(glass_rim[..., 1].mean(), sky_night[1] + 40.0)
+        self.assertLess(np.abs(glass_rim - expected_rim).mean(), 25.0)
+
+        # Off-line chromatic specular highlight is NOT flattened onto the green-figure/blue-sky line (keeps red above green)
+        glint = corr[420:520, 2001:2005]
+        self.assertGreater((glint[..., 0] - glint[..., 1]).mean(), 40.0)
 
     def test_empty_union_returns_transfer_unchanged(self):
         a = np.full((64, 64, 3), 50.0, np.float32)
