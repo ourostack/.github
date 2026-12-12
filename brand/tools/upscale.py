@@ -9,6 +9,7 @@
                                                         # then cut the header's rows (from row 190) at 4x
     python3 brand/tools/upscale.py flow-review-dark     # a night built from its day's master (below)
     python3 brand/tools/upscale.py --reuse DIR labs-dark  # with DIR/labs-dark-flat.png: a nightFromFlatDay night
+    python3 brand/tools/upscale.py --tta factory        # Real-ESRGAN with test-time augmentation (below)
 
 The headers are 1536 px wide, which is fewer pixels than a full-width hero has on
 a 2x laptop or a 4K screen. Each scene is upscaled 4x with Real-ESRGAN
@@ -20,6 +21,14 @@ least 0.95, or the scene is refused. The result is written as WebP q90 (a night
 scene, <scene>-dark, as WebP q100: q90 drops more of the fine low-contrast detail
 of a dark picture) with a provenance entry naming its source and that source's
 sha256, the operation and the SSIM it passed. Then run derive.py.
+
+--tta runs Real-ESRGAN with test-time augmentation (realesrgan-ncnn-vulkan -x):
+the mean of its runs on 8 flips and rotations of the input, about 8 times slower.
+Detail the model invents in one orientation averages away, so the 4x stays closer
+to its source where a scene is soft and low in contrast (out-of-focus windows,
+faint floor reflections): factory's day went from SSIM 0.930 to 0.951
+(2026-12-11). The operation records it. Use it when a scene is refused for SSIM,
+before changing anything else; never lower the floor.
 
 A night scene (<scene>-dark) whose day twin sets "nightFromDay": true in
 crops.json is not upscaled on its own. Real-ESRGAN invents fine texture and
@@ -75,6 +84,19 @@ such a figure the master is the day master times the night's light as a gain tha
 outside it, stepping only at the day's edge (keep_figure_edges). A figure the transfer kept at the day's size, and a
 figure thicker than THIN, is left as the transfer made it: a gain stepped at a large figure's edge made a stronger ridge
 than the day's and moved it, and one stepped on a ball the transfer had kept moved its ridge.
+
+A day with "nightFromDay": true or "nightFromFlatDay" may also set
+"nightFigureCorrection": true (requires brand/figures/<day>.json). Where a figure
+inverts contrast against its sky (darker than the day sky, brighter than the
+night sky), relight_transfer's windowed contrast match spills light outside the
+figure as a halo and dulls the figure's inner rim. With nightFigureCorrection
+enabled, the transfer output inside the registered figures and within
+FIGURE_BAND px outside them (36 px at 1536 wide, fading out over FIGURE_FADE =
+12 px) is multiplied by a per-side log light gain (figure_gain) to match the
+night header: smooth inside the figures and smooth outside them, stepping only
+at the day master's edges (soften_masks). The night master records
+brand/figures/<day>.json under figuresFrom in provenance.json so audit.mjs
+checks that the registry and master stay in sync.
 
 Real-ESRGAN on a GPU does not give the same bytes twice, so the committed WebP is
 the record; rerunning makes a new one with a new sha256.
@@ -150,12 +172,20 @@ def luma_ssim(a: Image.Image, b: Image.Image) -> float:
         gaussian_weights=True, sigma=1.5, use_sample_covariance=False))
 
 
+TTA = False  # --tta: Real-ESRGAN's test-time augmentation
+
+
+def esrgan_desc() -> str:
+    return (f"Real-ESRGAN ({MODEL}, realesrgan-ncnn-vulkan"
+            + (", with test-time augmentation: the mean of its runs on 8 flips and rotations of the input" if TTA else "") + ")")
+
+
 def esrgan(src: Image.Image, scratch: Path) -> Image.Image:
     scratch.mkdir(parents=True, exist_ok=True)
     inp, out = scratch / "in.png", scratch / "out.png"
     src.save(inp)
     subprocess.run([str(ESRGAN), "-i", str(inp), "-o", str(out), "-n", MODEL,
-                    "-m", str(ESRGAN.parent / "models"), "-f", "png"], check=True, capture_output=True)
+                    "-m", str(ESRGAN.parent / "models"), "-f", "png", *(["-x"] if TTA else [])], check=True, capture_output=True)
     return Image.open(out).convert("RGB")
 
 
@@ -193,26 +223,42 @@ THIN = 12  # px at 3072 wide: a figure no thicker than this (its half-width) is 
 CORE = 1  # header px: the gain's inside side is sampled this far in from the day's edge
 CORE_PX = 4  # px at 4x: a figure's matte is solid this far in from its edge
 EDGE_SIGMAS = (3, 12)  # header px: the gain's fine and coarse smoothing, inside a figure and outside it
+FIGURE_BAND, FIGURE_FADE = 36, 12  # px at 1536 wide: figure_correct reaches FIGURE_BAND outside figures and fades over FIGURE_FADE
 
 
-def figure_masks(day, day_up):
-    """(matte, region) at day_up's size for every figure in brand/figures/<day>.json, or None when the scene has no
-    registry. The registry's polygons are in the pixels of the day's 3072 scene; each is snapped to the real edge in the
-    day master by outline_parity.snap (the mask the outline check measures). `matte` is that mask given the day
-    master's own edge (a guided filter), `region` is it grown and feathered: where the figures' light is replaced."""
+def snap_figures(day, day_up):
+    """One snapped bool mask (at 3072 px wide) per figure in brand/figures/<day>.json, or None when no registry exists.
+    Each polygon is snapped to the real edge in the day master by outline_parity.snap (the mask outline_parity checks)."""
     reg = BRAND / "figures" / f"{day}.json"
     if not reg.exists():
         return None
     import outline_parity
-    from scipy.ndimage import distance_transform_edt
     h, w = day_up.shape[:2]
     day_3072 = np.asarray(Image.fromarray(day_up.round().clip(0, 255).astype(np.uint8)).resize((3072, round(3072 * h / w)), Image.LANCZOS))
-    parts = []
-    for f in json.loads(reg.read_text())["figures"]:
-        m = outline_parity.snap(day_3072, f["polygon"], f.get("seeds", ()), f.get("band", outline_parity.BAND))
-        if distance_transform_edt(m).max() <= THIN:
-            parts.append(m)
+    return [outline_parity.snap(day_3072, f["polygon"], f.get("seeds", ()), f.get("band", outline_parity.BAND))
+            for f in json.loads(reg.read_text())["figures"]]
+
+
+def thin_figure_masks(masks):
+    """The snapped figure masks from snap_figures whose half-width is at most THIN px at 3072 wide, or None."""
+    if not masks:
+        return None
+    from scipy.ndimage import distance_transform_edt
+    parts = [m for m in masks if distance_transform_edt(m).max() <= THIN]
     return parts or None
+
+
+def figure_masks(day, day_up):
+    """Thin-figure masks (at 3072 px wide) for every figure in brand/figures/<day>.json, or None when the scene has no
+    registry or no thin figures."""
+    return thin_figure_masks(snap_figures(day, day_up))
+
+
+def _mask_at_master(union, shape):
+    h, w = shape
+    if union.shape == (h, w):
+        return union.astype(bool)
+    return np.asarray(Image.fromarray(union.astype(np.uint8) * 255).resize((w, h), Image.BILINEAR), np.float32) >= 127.5
 
 
 def shrunk_parts(parts, up, base_up):
@@ -236,8 +282,7 @@ def shrunk_parts(parts, up, base_up):
 
 def soften_masks(union, day_up):
     from scipy.ndimage import binary_erosion, distance_transform_edt
-    h, w = day_up.shape[:2]
-    big = np.asarray(Image.fromarray(union.astype(np.uint8) * 255).resize((w, h), Image.BILINEAR), np.float32) >= 127.5
+    big = _mask_at_master(union, day_up.shape[:2])
     t = np.clip((distance_transform_edt(~big) - EDGE_GROW) / EDGE_FEATHER, 0, 1)
     region = 1 - t * t * (3 - 2 * t)
     matte = np.clip(guided(np.log(day_up.mean(2) + 4.0), big.astype(np.float32), 16, 1e-2), 0, 1)
@@ -280,6 +325,37 @@ def figure_gain(base_up, up, matte, e=4.0):
     up_ = lambda g: np.stack([np.asarray(Image.fromarray(g[..., c]).resize((w, h), Image.BILINEAR)) for c in range(3)], -1)
     g_in, g_out = up_(sides[0]), up_(sides[1])
     return np.log(matte[..., None] * np.exp(g_in) + (1 - matte[..., None]) * np.exp(g_out))
+
+
+def figure_correction_op(figures, header_rel):
+    if not figures:
+        return ""
+    return (f"; inside the registered figures in {figures['file']} (sha256 {figures['sha256']}) and within "
+            f"{FIGURE_BAND} px outside them (at 1536 wide, fading out over {FIGURE_FADE} px), multiplied by a "
+            f"per-side log light gain to match {header_rel} that is smooth inside the figures and smooth outside "
+            f"them, stepping only at the day master's edges (nightFigureCorrection in crops.json)")
+
+
+def figure_correct(transfer_up, base_up, header_up, union, band=FIGURE_BAND, fade=FIGURE_FADE, e=4.0):
+    """`transfer_up` (relight_transfer's output) corrected to match `header_up` (the night header at 4x) with a
+    per-side log light gain that is smooth inside the registered figures (`union`) and smooth outside them, stepping
+    only at `base_up`'s edges (soften_masks + figure_gain).
+
+    Applied inside `union` and within `band` px outside it (at 1536 wide, fading out over `fade` px) so figures whose
+    contrast inverts against the sky lose the transfer's halo while keeping the day master's shapes."""
+    if not np.any(union):
+        return transfer_up
+    from scipy.ndimage import distance_transform_edt
+    h, w = base_up.shape[:2]
+    big = _mask_at_master(union, (h, w))
+    matte, _ = soften_masks(big, base_up)
+    gain = figure_gain(transfer_up, header_up, matte, e)
+    corrected = (transfer_up + e) * np.exp(gain) - e
+    k = w / 1536
+    dout = distance_transform_edt(~big) / k
+    t = np.clip((dout - band) / fade, 0, 1)
+    region = (1 - t * t * (3 - 2 * t))[..., None]
+    return corrected * region + transfer_up * (1 - region)
 
 
 def keep_figure_edges(up, base_up, parts, e=4.0):
@@ -346,12 +422,16 @@ def is_built_night(scene):
 
 
 def main():
+    global TTA
+    TTA = False
     args = sys.argv[1:]
     reuse, masters, scenes = None, {}, []
     while args:
         a = args.pop(0)
         if a == "--reuse":
             reuse = Path(args.pop(0))
+        elif a == "--tta":
+            TTA = True
         elif a == "--master":
             name, spec = args.pop(0).split("=", 1)
             path, top = spec.rsplit("@", 1)
@@ -370,6 +450,22 @@ def main():
             sys.exit(f"{day}: crops.json nightLightsMode is {CROPS[day]['nightLightsMode']!r}; use one of {', '.join(LIGHTS_MODES)}")
         if not CROPS[day].get("nightLights"):
             sys.exit(f"{day}: crops.json sets nightLightsMode without nightLights")
+    for day in sorted({s.removesuffix("-dark") for s in scenes if "nightFigureCorrection" in CROPS.get(s.removesuffix("-dark"), {})}):
+        val = CROPS[day]["nightFigureCorrection"]
+        if not isinstance(val, bool):
+            sys.exit(f"{day}: crops.json nightFigureCorrection is {val!r}; use true or false")
+        if val and not (CROPS[day].get("nightFromDay") or CROPS[day].get("nightFromFlatDay")):
+            sys.exit(f"{day}: crops.json sets nightFigureCorrection without nightFromDay or nightFromFlatDay")
+        if val and f"{day}-dark" in scenes:
+            reg_rel = f"figures/{day}.json"
+            if not (BRAND / reg_rel).exists():
+                sys.exit(f"{day}-dark: crops.json sets nightFigureCorrection for {day}, but brand/{reg_rel} is missing")
+            try:
+                reg_data = json.loads((BRAND / reg_rel).read_text())
+            except json.JSONDecodeError as err:
+                sys.exit(f"{day}-dark: brand/{reg_rel} is not valid JSON: {err}")
+            if not isinstance(reg_data, dict) or not reg_data.get("figures"):
+                sys.exit(f"{day}-dark: crops.json sets nightFigureCorrection for {day}, but brand/{reg_rel} has no figures")
     scenes.sort(key=is_built_night)
     prov = json.loads(PROVENANCE.read_text())
     by_file = {e["file"]: e for e in prov}
@@ -380,6 +476,7 @@ def main():
         header = Image.open(io.BytesIO(header_bytes)).convert("RGB")
         source = {"file": header_rel, "sha256": sha(header_bytes)}
         also = None
+        figures = None
         day = night_from_day(scene)
         flat = night_from_flat_day(scene)
         if flat:
@@ -418,9 +515,18 @@ def main():
             cm = gaussian_filter(np.asarray(Image.fromarray((changed * 255).astype(np.uint8)).resize(flat_up.size, Image.LANCZOS), np.float32) / 255, 3)[..., None]
             day_up = np.asarray(Image.open(io.BytesIO(day_up_bytes)).convert("RGB"), np.float32)
             base = Image.fromarray((day_up * (1 - cm) + np.asarray(flat_up, np.float32) * cm).round().clip(0, 255).astype(np.uint8))
+            base_arr = np.asarray(base, np.float32)
             up = transfer(base, header)
-            fm = figure_masks(day, np.asarray(base, np.float32))
+            all_masks = snap_figures(day, base_arr)
+            fm = thin_figure_masks(all_masks)
+            fig_corr = bool(CROPS[day].get("nightFigureCorrection"))
             lights_rel = CROPS[day].get("nightLights")
+            header_up = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32) if (fig_corr or lights_rel) else None
+            if fig_corr:
+                reg_rel = f"figures/{day}.json"
+                figures = {"file": reg_rel, "sha256": sha((BRAND / reg_rel).read_bytes())}
+                up = Image.fromarray(figure_correct(np.asarray(up, np.float32), base_arr, header_up, np.logical_or.reduce(all_masks))
+                                     .round().clip(0, 255).astype(np.uint8))
             if lights_rel:
                 # small night-only light sources (lit lamps, glowing eyes) are below the transfer's window, so inside this
                 # mask the night master takes the night header itself (Lanczos 4x), feathered; nothing else does
@@ -440,7 +546,7 @@ def main():
                         sys.exit(f"{scene}: {day_rel} is {day_im.size}, not the night header's {header.size}")
                     lit = ratio_lit(day_up, day_im, header)
                 else:
-                    lit = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32)  # header_up, below
+                    lit = header_up
                     if (BRAND / "figures" / f"{day}.json").exists():
                         # a scene with a figure registry gets the night header's own light sources from Real-ESRGAN too,
                         # not a smooth Lanczos 4x, so a lit edge is as sharp as the day's
@@ -448,25 +554,25 @@ def main():
                                          else esrgan(header, scratch), np.float32)
                         if lit.shape[:2] != (up.height, up.width):
                             sys.exit(f"{scene}: Real-ESRGAN gave {lit.shape[1]}x{lit.shape[0]} for {header_rel}, not 4x")
-                header_up = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32)
                 k = up.width / 1536
                 around = light_falloff(np.asarray(up, np.float32), header_up, m[..., 0], RADIUS * k, FALLOFF_SIGMA * k,
                                        smooth_sky(day_im, up.size))
                 up = Image.fromarray((around * (1 - m) + lit * m).round().clip(0, 255).astype(np.uint8))
             if fm is not None:
-                up = Image.fromarray(keep_figure_edges(np.asarray(up, np.float32), np.asarray(base, np.float32), fm)
+                up = Image.fromarray(keep_figure_edges(np.asarray(up, np.float32), base_arr, fm)
                                      .round().clip(0, 255).astype(np.uint8))
             origin = None
             also = {"file": flat_rel, "sha256": sha(flat_bytes)}
             r = max(1, round(RADIUS * flat_up.width / 1536))
+            fig_corr_op = figure_correction_op(figures, header_rel)
             op = (f"the day's 4x master {day_up_rel} (sha256 {sha(day_up_bytes)}) wherever the flattened copy {flat_rel} "
                   f"(sha256 {also['sha256']}) equals the day ({100 * (1 - changed.mean()):.1f}% of the header), and "
-                  f"Real-ESRGAN ({MODEL}, realesrgan-ncnn-vulkan)'s 4x of {flat_rel} (SSIM {flat_score:.4f} against it) where "
+                  f"{esrgan_desc()}'s 4x of {flat_rel} (SSIM {flat_score:.4f} against it) where "
                   f"its sun pattern was removed, given the light and colour of "
                   f"{header_rel} (sha256 {source['sha256']}) by brand/tools/relight_transfer.py (local mean and "
                   f"contrast of log colour in {2 * r + 1} px windows, radius {RADIUS} at 1536 px wide); every shape "
                   f"is the day master's or the flat day's, so each night size has the day's structure without its sun pattern "
-                  f"(nightFromFlatDay in crops.json)"
+                  f"(nightFromFlatDay in crops.json){fig_corr_op}"
                   + ((f"; inside the night-light mask {lights_rel} (lit shapes) it is the day's 4x master {day_up_rel} "
                       f"times the night header's per-channel gain over {day_rel}, upsampled and smoothed by a guided filter "
                       f"on the day master's log luminance ({2 * RATIO_RADIUS + 1} px windows at 4x), so lit outlines are "
@@ -488,18 +594,29 @@ def main():
             if sha(day_up_bytes) != by_file[day_up_rel]["sha256"]:
                 sys.exit(f"{scene}: {day_up_rel} differs from its provenance entry; run python3 brand/tools/upscale.py {day} first")
             day_up = Image.open(io.BytesIO(day_up_bytes)).convert("RGB")
+            day_arr = np.asarray(day_up, np.float32)
             up = transfer(day_up, header)
-            fm = figure_masks(day, np.asarray(day_up, np.float32))
-            if fm is not None:
-                up = Image.fromarray(keep_figure_edges(np.asarray(up, np.float32), np.asarray(day_up, np.float32), fm)
-                                     .round().clip(0, 255).astype(np.uint8))
+            all_masks = snap_figures(day, day_arr)
+            fm = thin_figure_masks(all_masks)
+            fig_corr = bool(CROPS[day].get("nightFigureCorrection"))
+            if fig_corr or fm is not None:
+                up_arr = np.asarray(up, np.float32)
+                if fig_corr:
+                    reg_rel = f"figures/{day}.json"
+                    figures = {"file": reg_rel, "sha256": sha((BRAND / reg_rel).read_bytes())}
+                    header_up = np.asarray(header.resize(up.size, Image.LANCZOS), np.float32)
+                    up_arr = figure_correct(up_arr, day_arr, header_up, np.logical_or.reduce(all_masks))
+                if fm is not None:
+                    up_arr = keep_figure_edges(up_arr, day_arr, fm)
+                up = Image.fromarray(up_arr.round().clip(0, 255).astype(np.uint8))
             origin = None
             also = {"file": day_up_rel, "sha256": sha(day_up_bytes)}
             r = max(1, round(RADIUS * day_up.width / 1536))
+            fig_corr_op = figure_correction_op(figures, header_rel)
             op = (f"the day's 4x master {day_up_rel} (sha256 {also['sha256']}) given the light and colour of "
                   f"{header_rel} (sha256 {source['sha256']}) by brand/tools/relight_transfer.py (local mean and "
                   f"contrast of log colour in {2 * r + 1} px windows, radius {RADIUS} at 1536 px wide); every shape "
-                  f"is the day master's, so each night size has the day's exact structure (nightFromDay in crops.json)")
+                  f"is the day master's, so each night size has the day's exact structure (nightFromDay in crops.json){fig_corr_op}")
         elif scene in masters:
             path, top = masters[scene]
             master_bytes = path.read_bytes()
@@ -513,13 +630,13 @@ def main():
                 sys.exit(f"{scene}: Real-ESRGAN gave {up_full.size}, not 4x the master")
             up = up_full.crop(tuple(v * 4 for v in box))
             origin = {"master": gen.get("master", path.stem), "master_sha256": sha(master_bytes), "crop": list(box)}
-            op = (f"upscaled 4x with Real-ESRGAN ({MODEL}, realesrgan-ncnn-vulkan) from the lossless "
+            op = (f"upscaled 4x with {esrgan_desc()} from the lossless "
                   f"{master.width}x{master.height} master {origin['master']} (sha256 {origin['master_sha256']}), "
                   f"then cut to the header's box {list(box)} at 4x {[v * 4 for v in box]}")
         else:
             up = Image.open(reuse / f"{scene}.png").convert("RGB") if reuse else esrgan(header, scratch)
             origin = None
-            op = (f"upscaled 4x with Real-ESRGAN ({MODEL}, realesrgan-ncnn-vulkan) from {header_rel} "
+            op = (f"upscaled 4x with {esrgan_desc()} from {header_rel} "
                   f"(sha256 {source['sha256']}); the header is the best source kept, its lossless master is not")
         if up.size != (header.width * 4, header.height * 4):
             sys.exit(f"{scene}: upscale is {up.size}, not 4x the header {header.size}")
@@ -535,6 +652,8 @@ def main():
             entry["derivedFrom"] = {**source, **origin}
         if also:
             entry["alsoFrom"] = also
+        if figures:
+            entry["figuresFrom"] = figures
         if flat and CROPS[flat[0]].get("nightLights"):
             entry["lightsFrom"] = {"file": lights_rel, "sha256": sha(lights_bytes)}
             if CROPS[flat[0]].get("nightLightsMode", "header") != "header":
