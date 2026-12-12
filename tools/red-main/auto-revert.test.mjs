@@ -3106,6 +3106,12 @@ test("earlierReds reuses readHistory's rawByWf when it covers the window, and fa
   const reds2 = await earlierReds("o/r", n, g.created_at, { a: gh2, files: FILES, until: new Date(NOW).toISOString(), history: truncated });
   assert.deepEqual(reds2.map((x) => x.run.id), [e1.id]);
   assert.equal(gh2.calls.filter((c) => c[1].includes("created=")).length, 1, "falls back to runsFrom when readHistory did not reach `from`");
+
+  // Repo-wide /actions/runs (workflows: null) mixes multiple workflows and must not populate rawByWf under raw[0].workflow_id.
+  const other = run({ workflow_id: 2, name: "other", path: ".github/workflows/other.yml", head_sha: sha("o"), created_at: at(150) });
+  const mixedGh = fakeGitHub([n, g, other, e1], { ...logs, [other.id]: TAP("other fails", "test/y.test.ts") });
+  const mixedHist = await readHistory("o/r", mixedGh.get, { workflows: null, now: NOW });
+  assert.equal(mixedHist.rawByWf.size, 0, "repo-wide /actions/runs does not populate per-workflow rawByWf");
 });
 
 test("verifyRefs memoizes matching-refs/heads/auto-revert/verify- once per tick and invalidates on forgetVerifyRefs; workflowFiles caches across ticks", async () => {
