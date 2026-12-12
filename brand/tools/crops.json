@@ -105,11 +105,12 @@
     "nightLights": "flat/friends-lights.png"
   },
   "gatefold": {
-    "wide": 820,
-    "phone": 1024,
-    "og": 830,
+    "wide": 740,
+    "phone": 740,
     "nightFromFlatDay": "flat/gatefold.webp",
-    "nightLights": "flat/gatefold-lights.png"
+    "nightLights": "flat/gatefold-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "homebrew-tap": {
     "wide": 700,
@@ -124,10 +125,12 @@
     "nightLights": "flat/m365crawl-lights.png"
   },
   "ouro-apps-site": {
-    "wide": 640,
-    "phone": 772,
+    "wide": 706,
+    "phone": 706,
     "nightFromFlatDay": "flat/ouro-apps-site.webp",
-    "nightLights": "flat/ouro-apps-site-lights.png"
+    "nightLights": "flat/ouro-apps-site-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "ouro-native-apple-app-shell": {
     "wide": 700,
@@ -160,10 +163,16 @@
     "nightLights": "flat/ouro-ui-core-lights.png"
   },
   "ouro-work": {
-    "wide": 700,
-    "phone": 934,
+    "wide": 830,
+    "phone": 830,
+    "phoneAspect": [
+      16,
+      9
+    ],
     "nightFromFlatDay": "flat/ouro-work.webp",
-    "nightLights": "flat/ouro-work-lights.png"
+    "nightLights": "flat/ouro-work-lights.png",
+    "nightLightsMode": "ratio",
+    "nightFigureCorrection": true
   },
   "ouro-workbench": {
     "wide": 760,
