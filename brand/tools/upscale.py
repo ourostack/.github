@@ -93,10 +93,17 @@ figure as a halo and dulls the figure's inner rim. With nightFigureCorrection
 enabled, the transfer output inside the registered figures and within
 FIGURE_BAND px outside them (36 px at 1536 wide, fading out over FIGURE_FADE =
 12 px) is multiplied by a per-side log light gain (figure_gain) to match the
-night header: smooth inside the figures and smooth outside them, stepping only
-at the day master's edges (soften_masks). The night master records
-brand/figures/<day>.json under figuresFrom in provenance.json so audit.mjs
-checks that the registry and master stay in sync.
+night header, smooth inside the figures and smooth outside them and stepping
+only at the day master's edges (soften_masks); within FIGURE_MOUT = 3 px outside
+the edge the corrected backdrop is extended from beyond 3 px (Gaussian sigma
+2 px) and blended by the matte to clear figure_gain's margin glow; and in the
+edge zone (FIGURE_MIN_IN = 2 px inside to 3 px outside), day pixels lying along
+the line between the extended figure and backdrop day colours (residual at most
+0.5 of their RGB distance, distance at least 60) are unmixed by projection into
+the extended night figure and backdrop colours so a glass rim's day sky
+reflection goes with the night sky instead of turning into a bright rim line.
+The night master records brand/figures/<day>.json under figuresFrom in
+provenance.json so audit.mjs checks that the registry and master stay in sync.
 
 Real-ESRGAN on a GPU does not give the same bytes twice, so the committed WebP is
 the record; rerunning makes a new one with a new sha256.
@@ -224,6 +231,9 @@ CORE = 1  # header px: the gain's inside side is sampled this far in from the da
 CORE_PX = 4  # px at 4x: a figure's matte is solid this far in from its edge
 EDGE_SIGMAS = (3, 12)  # header px: the gain's fine and coarse smoothing, inside a figure and outside it
 FIGURE_BAND, FIGURE_FADE = 36, 12  # px at 1536 wide: figure_correct reaches FIGURE_BAND outside figures and fades over FIGURE_FADE
+FIGURE_MOUT, FIGURE_MIN_IN = 3.0, 2.0  # px at 1536 wide: backdrop-extension reach outside and unmix reach inside a figure edge
+FIGURE_EXT_SIGMA = 2.0  # px at 1536 wide: Gaussian sigma extending figure and backdrop colours into the edge zone
+FIGURE_UNMIX_RES, FIGURE_UNMIX_MIN = 0.5, 60.0  # edge-zone unmix: max residual share of ||F - B|| and min RGB distance
 
 
 def snap_figures(day, day_up):
@@ -333,7 +343,18 @@ def figure_correction_op(figures, header_rel):
     return (f"; inside the registered figures in {figures['file']} (sha256 {figures['sha256']}) and within "
             f"{FIGURE_BAND} px outside them (at 1536 wide, fading out over {FIGURE_FADE} px), multiplied by a "
             f"per-side log light gain to match {header_rel} that is smooth inside the figures and smooth outside "
-            f"them, stepping only at the day master's edges (nightFigureCorrection in crops.json)")
+            f"them, stepping only at the day master's edges, with corrected backdrop extended across the "
+            f"{FIGURE_MOUT:g} px outer margin (sigma {FIGURE_EXT_SIGMA:g} px) and edge-zone pixels "
+            f"({FIGURE_MIN_IN:g} px inside to {FIGURE_MOUT:g} px outside) on the day figure-backdrop line "
+            f"(residual <= {FIGURE_UNMIX_RES:g}, distance >= {FIGURE_UNMIX_MIN:g}) unmixed by projection "
+            f"(nightFigureCorrection in crops.json)")
+
+
+def _extend_from(img, sel, sigma):
+    from scipy.ndimage import gaussian_filter
+    den = gaussian_filter(sel, sigma)
+    num = np.stack([gaussian_filter(img[..., c] * sel, sigma) for c in range(3)], -1)
+    return num / np.maximum(den, 1e-4)[..., None], den
 
 
 def figure_correct(transfer_up, base_up, header_up, union, band=FIGURE_BAND, fade=FIGURE_FADE, e=4.0):
@@ -341,8 +362,15 @@ def figure_correct(transfer_up, base_up, header_up, union, band=FIGURE_BAND, fad
     per-side log light gain that is smooth inside the registered figures (`union`) and smooth outside them, stepping
     only at `base_up`'s edges (soften_masks + figure_gain).
 
-    Applied inside `union` and within `band` px outside it (at 1536 wide, fading out over `fade` px) so figures whose
-    contrast inverts against the sky lose the transfer's halo while keeping the day master's shapes."""
+    After the per-side gain:
+    - Within FIGURE_MOUT (3 header px) outside the edge, the corrected backdrop is extended from beyond FIGURE_MOUT
+      (normalised Gaussian, sigma 2 header px) and blended by the matte to remove transfer glow left inside
+      figure_gain's 2 px outside margin.
+    - In the edge zone (FIGURE_MIN_IN = 2 header px inside to FIGURE_MOUT = 3 header px outside), where `base_up`
+      lies on the line between the extended figure and backdrop day colours (residual <= FIGURE_UNMIX_RES * ||F - B||
+      and ||F - B|| >= FIGURE_UNMIX_MIN), pixels are unmixed by projection into the extended night figure and backdrop
+      colours so a glass rim's day sky reflection goes with the night sky while off-line highlights stay intact.
+    - Blended back to `transfer_up` past `band` header px (fading over `fade` header px)."""
     if not np.any(union):
         return transfer_up
     from scipy.ndimage import distance_transform_edt
@@ -353,6 +381,24 @@ def figure_correct(transfer_up, base_up, header_up, union, band=FIGURE_BAND, fad
     corrected = (transfer_up + e) * np.exp(gain) - e
     k = w / 1536
     dout = distance_transform_edt(~big) / k
+    din = distance_transform_edt(big) / k
+    sigma = FIGURE_EXT_SIGMA * k
+    far = (dout >= FIGURE_MOUT).astype(np.float32)
+    Bn, den_out = _extend_from(corrected, far, sigma)
+    zone = (dout > 0) & (dout < FIGURE_MOUT) & (den_out > 1e-4)
+    m = matte[..., None]
+    corrected = np.where(zone[..., None], m * corrected + (1 - m) * Bn, corrected)
+    fin = (din >= FIGURE_MIN_IN).astype(np.float32)
+    Fd, den_in = _extend_from(base_up, fin, sigma)
+    Bd, _ = _extend_from(base_up, far, sigma)
+    Fn, _ = _extend_from(corrected, fin, sigma)
+    dFB = Fd - Bd
+    n2 = (dFB * dFB).sum(-1)
+    a = np.clip(((base_up - Bd) * dFB).sum(-1) / np.maximum(n2, 1e-3), 0, 1)
+    res = np.linalg.norm(base_up - (Bd + a[..., None] * dFB), axis=-1)
+    ok = (n2 >= FIGURE_UNMIX_MIN * FIGURE_UNMIX_MIN) & (res <= FIGURE_UNMIX_RES * np.sqrt(n2))
+    ok &= (din < FIGURE_MIN_IN) & (dout < FIGURE_MOUT) & (den_in > 1e-4) & (den_out > 1e-4)
+    corrected = np.where(ok[..., None], a[..., None] * Fn + (1 - a[..., None]) * Bn, corrected)
     t = np.clip((dout - band) / fade, 0, 1)
     region = (1 - t * t * (3 - 2 * t))[..., None]
     return corrected * region + transfer_up * (1 - region)
