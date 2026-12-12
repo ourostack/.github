@@ -269,7 +269,6 @@ class KeepFigureEdges(unittest.TestCase):
         self.assertLess(np.abs(np.diff(res))[96:114].max() / (res[104] - res[95]), 1.01)
 
 
-@unittest.skipUnless(importlib.util.find_spec("cv2"), "figure registries are snapped with OpenCV")
 class NightFromDayLights(Scratch):
     """nightLights on a nightFromDay night: a pale head nearly the colour of a pale day sky glows against a dark night
     sky, more contrast than the transfer's gain cap can make (without the mask its master is refused, SSIM 0.9457), so
@@ -304,6 +303,7 @@ class NightFromDayLights(Scratch):
         self.assertLess(np.abs(head - (235, 190, 140)).max(), 6, head)
 
 
+@unittest.skipUnless(importlib.util.find_spec("cv2"), "figure registries are snapped with OpenCV")
 class FigureRegistry(Scratch):
     """A scene with brand/figures/<scene>.json gets the night header's light sources from Real-ESRGAN, like its day."""
 
