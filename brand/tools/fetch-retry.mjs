@@ -22,3 +22,16 @@ export async function fetchWithRetry(url, init = {}, { attempts = 4, wait = (n) 
     }
   }
 }
+
+// The bytes a URL settles on, given the bytes it should have. A site that redeploys every few minutes (ui.ouroboros.bot ships each
+// Ouro UI release) can answer mid-deploy with an empty or old file for about a minute; so a mismatch is read again, past any cache,
+// `tries` more times `waitMs` apart before it counts. A match returns at once. Resolves the last answer.
+export async function settledFetch(url, matches, { tries = 3, waitMs = 20000, fetcher = fetchWithRetry, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let res = await fetcher(url, { headers: { "user-agent": "ourostack-brand-audit" }, redirect: "follow" });
+  for (let n = 1; n <= tries && !(res.status === 200 && matches(res.body)); n++) {
+    await sleep(waitMs);
+    const fresh = `${url}${url.includes("?") ? "&" : "?"}brand-audit-recheck=${Date.now()}-${n}`;
+    res = await fetcher(fresh, { headers: { "user-agent": "ourostack-brand-audit", "cache-control": "no-cache" }, redirect: "follow" });
+  }
+  return res;
+}

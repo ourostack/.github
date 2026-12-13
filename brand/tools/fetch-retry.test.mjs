@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { fetchWithRetry } from "./fetch-retry.mjs";
+import { fetchWithRetry, settledFetch } from "./fetch-retry.mjs";
 
 async function server(statuses) {
   let n = 0;
@@ -57,4 +57,26 @@ test("a 200 with an empty body is a dropped transfer and is retried; a real empt
   } finally {
     s.close();
   }
+});
+
+test("a file read mid-deploy is read again past the cache until it settles; a match is read once", async () => {
+  const urls = [];
+  const answers = [Buffer.alloc(0), Buffer.from("old"), Buffer.from("new")];
+  const fetcher = async (url) => { urls.push(url); return { status: 200, body: answers[Math.min(urls.length - 1, answers.length - 1)] }; };
+  const res = await settledFetch("https://site/x.webp", (b) => b.toString() === "new", { fetcher, sleep: async () => {} });
+  assert.equal(res.body.toString(), "new");
+  assert.equal(urls.length, 3);
+  assert.ok(urls.slice(1).every((u) => u.includes("brand-audit-recheck=")));
+  urls.length = 0;
+  answers[0] = Buffer.from("new");
+  await settledFetch("https://site/x.webp", (b) => b.toString() === "new", { fetcher, sleep: async () => {} });
+  assert.equal(urls.length, 1);
+});
+
+test("a file that never settles is reported with its last answer after the rechecks", async () => {
+  let n = 0;
+  const fetcher = async () => { n++; return { status: 200, body: Buffer.from("old") }; };
+  const res = await settledFetch("https://site/x.webp", (b) => b.toString() === "new", { fetcher, sleep: async () => {}, tries: 3 });
+  assert.equal(res.body.toString(), "old");
+  assert.equal(n, 4);
 });

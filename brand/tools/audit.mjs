@@ -36,7 +36,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchWithRetry } from "./fetch-retry.mjs";
+import { fetchWithRetry, settledFetch } from "./fetch-retry.mjs";
 import { NEW_REPO_WINDOW_HOURS, afterMergeFor, needsUploadFor, pendingFor, unregisteredFor } from "./pending.mjs";
 import { canonicalUrl } from "./canonical.mjs";
 
@@ -145,9 +145,11 @@ function imageSize(buf) {
   return null;
 }
 async function sameBytes(url, path) {
-  const res = await get(url);
-  if (res.status !== 200) return `${url} answered ${res.status || res.error}`;
   const want = asset(path).sha256;
+  let res = await get(url);
+  // A mismatch may be the site mid-deploy: read it again, past the caches, before calling it stale.
+  if (res.status !== 200 || sha(res.body) !== want) res = await slot(() => settledFetch(url, (body) => sha(body) === want));
+  if (res.status !== 200) return `${url} answered ${res.status || res.error}`;
   const have = sha(res.body);
   return have === want ? null : `${url} is not brand/${path} (sha256 ${have.slice(0, 12)}, want ${want.slice(0, 12)})`;
 }
