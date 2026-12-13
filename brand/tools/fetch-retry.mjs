@@ -7,7 +7,11 @@ export async function fetchWithRetry(url, init = {}, { attempts = 4, wait = (n) 
     try {
       const res = await fetch(url, init);
       const body = Buffer.from(await res.arrayBuffer());
-      if (RETRY_STATUSES.includes(res.status) && attempt < attempts) {
+      // The same edge sometimes answers 200 with no bytes, or fewer than its content-length (ui.ouroboros.bot, 2026-12-13: a different
+      // set of brand images each run). A 200 says the asset exists, so an empty or short body is a dropped transfer, not its bytes.
+      const declared = res.headers.get("content-length");
+      const truncated = res.status === 200 && (declared === null ? body.length === 0 : body.length < Number(declared));
+      if ((RETRY_STATUSES.includes(res.status) || truncated) && attempt < attempts) {
         await sleep(wait(attempt));
         continue;
       }
