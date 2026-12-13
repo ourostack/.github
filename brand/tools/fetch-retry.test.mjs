@@ -34,3 +34,27 @@ test("a 404 is not retried", async () => {
   assert.equal(res.status, 404);
   assert.equal(s.calls(), 1);
 });
+
+test("a 200 with an empty body is a dropped transfer and is retried; a real empty file is not", async () => {
+  let n = 0;
+  const s = http.createServer((req, res) => {
+    n++;
+    if (req.url === "/empty.txt") { res.writeHead(200, { "content-length": "0" }); return res.end(); }
+    if (n < 3) { res.writeHead(200, { "content-type": "image/webp" }); return res.end(); }
+    res.writeHead(200, { "content-type": "image/webp" });
+    res.end("RIFFbytes");
+  });
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${s.address().port}`;
+  try {
+    const res = await fetchWithRetry(`${base}/x.webp`, {}, fast);
+    assert.equal(res.body.toString(), "RIFFbytes");
+    assert.equal(n, 3);
+    n = 0;
+    const empty = await fetchWithRetry(`${base}/empty.txt`, {}, fast);
+    assert.equal(empty.body.length, 0);
+    assert.equal(n, 1);
+  } finally {
+    s.close();
+  }
+});
