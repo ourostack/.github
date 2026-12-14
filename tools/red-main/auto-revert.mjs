@@ -581,8 +581,8 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const PATHISH = /(?:[A-Za-z]:)?[\w@.+~\-\/\\]*[\w\-]\.(?:[cm]?[jt]sx?|json|swift|cs|ps1|psm1|sh|ya?ml|css|html|md|py|go|rs|kt|java|c|cc|cpp|h|m|mm|xml|plist|txt|toml|sql)\b/g;
 const BLOCK_LINES = 400;
 
-/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482). */
-export const PARSE_VERSION = 2;
+/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives). */
+export const PARSE_VERSION = 3;
 
 // One job's log lines -> { tests: [{ name, location, text }], errors: [line] }: node:test's TAP `not ok` blocks with their
 // YAML (location, error), and, for jobs without them, the error lines near the end.
@@ -598,21 +598,24 @@ export async function parseLog(lines) {
         continue;
       }
       if ((cur.indent !== null && line === `${cur.indent}...`) || /^\s*(not )?ok \d+ - /.test(line) || /^\s*# Subtest: /.test(line)) {
-        tests.push(cur);
+        if (!cur.skip) tests.push(cur);
         cur = null;
       } else {
-        const loc = /^\s*location: '(.+?)'\s*$/.exec(line);
-        if (loc) cur.location = loc[1];
-        else if (cur.lines < BLOCK_LINES) {
-          cur.text += line.slice(0, 1000) + "\n";
-          cur.lines++;
+        if (!cur.skip) {
+          const loc = /^\s*location: '(.+?)'\s*$/.exec(line);
+          if (loc) cur.location = loc[1];
+          else if (cur.lines < BLOCK_LINES) {
+            cur.text += line.slice(0, 1000) + "\n";
+            cur.lines++;
+          }
         }
         continue;
       }
     }
-    const nok = /^\s*not ok \d+ - (.+?)(\s+# .*)?$/.exec(line);
+    const nok = /^\s*not ok \d+ - (.+?)(\s+#(?:\s|TODO\b|SKIP\b).*)?$/i.exec(line);
     if (nok) {
-      cur = { name: nok[1].trim(), location: null, text: "", lines: 0, indent: null };
+      const skip = /^\s+#\s*(?:TODO|SKIP)(?:\s|$)/i.test(nok[2] ?? "");
+      cur = { name: nok[1].trim(), location: null, text: "", lines: 0, indent: null, skip };
       continue;
     }
     // A known-failing list's judge (Tandem's scripts/window-engine-tests.ts --block-unlisted, main's WebKit burst): each
@@ -630,7 +633,7 @@ export async function parseLog(lines) {
       if (tail.length > 200) tail.shift();
     }
   }
-  if (cur) tests.push(cur);
+  if (cur && !cur.skip) tests.push(cur);
   // A subtest's failure fails its parent too: keep the innermost (the parent has the same location or none).
   return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail };
 }

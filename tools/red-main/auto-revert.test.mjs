@@ -3114,6 +3114,44 @@ test("earlierReds reuses readHistory's rawByWf when it covers the window, and fa
   assert.equal(mixedHist.rawByWf.size, 0, "repo-wide /actions/runs does not populate per-workflow rawByWf");
 });
 
+test("parseLog ignores TAP # TODO and # SKIP directives (and their YAML blocks) while keeping real failures", async () => {
+  const log = [
+    "2026-12-14T10:00:00.0Z # Subtest: [TB-04] narrow: each place's name shows once there too",
+    "2026-12-14T10:00:00.1Z     not ok 1 - [TB-04] narrow: each place's name shows once there too # TODO tracked in \\#21199",
+    "2026-12-14T10:00:00.2Z       ---",
+    "2026-12-14T10:00:00.2Z       duration_ms: 15.8",
+    "2026-12-14T10:00:00.2Z       location: '/home/runner/work/r/r/test/helpers/window-toolbar-ledger.ts:42:3'",
+    "2026-12-14T10:00:00.2Z       failureType: 'testCodeFailure'",
+    "2026-12-14T10:00:00.2Z       error: 'AssertionError: expected 1 to equal 2'",
+    "2026-12-14T10:00:00.2Z       ...",
+    "2026-12-14T10:00:00.3Z     not ok 2 - bare todo case # TODO",
+    "2026-12-14T10:00:00.4Z       ---",
+    "2026-12-14T10:00:00.4Z       error: 'AssertionError: still TODO'",
+    "2026-12-14T10:00:00.4Z       ...",
+    "2026-12-14T10:00:00.5Z     not ok 3 - skipped case # SKIP windows only",
+    "2026-12-14T10:00:00.6Z     not ok 4 - real failure \\#123",
+    "2026-12-14T10:00:00.7Z       ---",
+    "2026-12-14T10:00:00.7Z       location: '/home/runner/work/r/r/test/x.test.ts:10:3'",
+    "2026-12-14T10:00:00.7Z       error: 'real boom'",
+    "2026-12-14T10:00:00.7Z       ...",
+    "2026-12-14T10:00:00.8Z     not ok 5 - real failure #123",
+    "2026-12-14T10:00:00.9Z       ---",
+    "2026-12-14T10:00:00.9Z       location: '/home/runner/work/r/r/test/y.test.ts:20:3'",
+    "2026-12-14T10:00:00.9Z       error: 'second boom'",
+    "2026-12-14T10:00:00.9Z       ...",
+    "2026-12-14T10:00:01.0Z ok 6 - passing",
+  ];
+  const parsed = await parseLog(log);
+  assert.deepEqual(
+    parsed.tests.map((t) => ({ name: t.name, location: t.location })),
+    [
+      { name: "real failure \\#123", location: "/home/runner/work/r/r/test/x.test.ts:10:3" },
+      { name: "real failure #123", location: "/home/runner/work/r/r/test/y.test.ts:20:3" },
+    ],
+  );
+  assert.deepEqual(parsed.errors, [], "skipped # TODO / # SKIP YAML blocks do not leak error lines into errors");
+});
+
 test("verifyRefs memoizes matching-refs/heads/auto-revert/verify- once per tick and invalidates on forgetVerifyRefs; workflowFiles caches across ticks", async () => {
   const reads = [];
   const a = {
