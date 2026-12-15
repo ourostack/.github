@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { RULESET, cleanBody, messageFor, needsRearm, needsUpdate, readyWithoutAutoMerge, isUnmergeable, withRetry, processPrs, setTransport, ghArgs } from "./rearm-merges.mjs";
+import {
+  RULESET,
+  cleanBody,
+  messageFor,
+  needsRearm,
+  needsUpdate,
+  needsChecksRestart,
+  NO_CHECKS_GRACE_MS,
+  RESTART_MARKER,
+  readyWithoutAutoMerge,
+  isUnmergeable,
+  withRetry,
+  processPrs,
+  setTransport,
+  ghArgs,
+} from "./rearm-merges.mjs";
 
 const green = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
 
@@ -186,15 +201,16 @@ test("stuckReason keeps an entry whose only failed check is optional", () => {
 test("processQueue dequeues, comments on a conflict once, and updates and re-arms a stale base", () => {
   const calls = [];
   setTransport((q, v) => {
-    calls.push([q.match(/dequeuePullRequest|updatePullRequestBranch|enablePullRequestAutoMerge|addComment|comments\(/)?.[0], v.id]);
+    calls.push([q.match(/dequeuePullRequest|updatePullRequestBranch|enablePullRequestAutoMerge|addComment|comments\(|commits\(last:1\)/)?.[0], v.id]);
     if (/comments\(/.test(q)) return { node: { comments: { nodes: [] } } };
+    if (/commits\(last:1\)/.test(q)) return { node: { commits: { nodes: [{ commit: { oid: "newsha", statusCheckRollup: { state: "PENDING", contexts: { totalCount: 1 } } } }] } } };
     return {};
   });
   const logs = [];
   const r = processQueue([entry({}, { mergeable: "CONFLICTING" }), entry({ state: "UNMERGEABLE" }, { id: "P2", number: 8 }), entry()], { now: T0, log: (m) => logs.push(m) });
   setTransport(null);
   assert.equal(r.dequeued, 2);
-  assert.deepEqual(calls.map((c) => c[0]), ["dequeuePullRequest", "comments(", "addComment", "dequeuePullRequest", "updatePullRequestBranch", "enablePullRequestAutoMerge"]);
+  assert.deepEqual(calls.map((c) => c[0]), ["dequeuePullRequest", "comments(", "addComment", "dequeuePullRequest", "updatePullRequestBranch", "commits(last:1)", "enablePullRequestAutoMerge"]);
 });
 
 test("processQueue dry run changes nothing", () => {
@@ -293,5 +309,115 @@ test("a workflow-scope refusal comments once, is skipped not failed, and a genui
         setTransport(null);
       }
     }
+  }
+});
+
+test("needsChecksRestart detects BLOCKED non-draft PRs with 0 check runs past the grace window (ouro-ui#5599)", () => {
+  const now = Date.parse("2026-12-07T22:50:00Z");
+  const old = "2026-12-07T20:10:55Z";
+  const fresh = new Date(now - NO_CHECKS_GRACE_MS + 10_000).toISOString();
+  const base = {
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "BLOCKED",
+    reviewDecision: null,
+    commits: { nodes: [{ commit: { oid: "2362085450", committedDate: old, statusCheckRollup: null } }] },
+  };
+  assert.equal(needsChecksRestart(base, now), true);
+  assert.equal(
+    needsChecksRestart({ ...base, commits: { nodes: [{ commit: { oid: "2362085450", committedDate: old, statusCheckRollup: { state: "PENDING", contexts: { totalCount: 0 } } } }] } }, now),
+    true,
+  );
+  // Fresh commits, commits with checks, drafts, conflicts, review holds, or non-BLOCKED PRs are left alone.
+  assert.equal(needsChecksRestart({ ...base, commits: { nodes: [{ commit: { oid: "2362085450", committedDate: fresh, statusCheckRollup: null } }] } }, now), false);
+  assert.equal(
+    needsChecksRestart({ ...base, commits: { nodes: [{ commit: { oid: "2362085450", committedDate: old, statusCheckRollup: { state: "PENDING", contexts: { totalCount: 1 } } } }] } }, now),
+    false,
+  );
+  assert.equal(needsChecksRestart({ ...base, isDraft: true }, now), false);
+  assert.equal(needsChecksRestart({ ...base, mergeable: "CONFLICTING" }, now), false);
+  assert.equal(needsChecksRestart({ ...base, mergeStateStatus: "CLEAN" }, now), false);
+  assert.equal(needsChecksRestart({ ...base, reviewDecision: "REVIEW_REQUIRED" }, now), false);
+});
+
+test("processPrs closes, reopens, comments once, and restores auto-merge on a BLOCKED PR with 0 check runs", () => {
+  const now = Date.parse("2026-12-07T22:50:00Z");
+  const pr = {
+    id: "PR_5436",
+    number: 5436,
+    title: "ConversationList: lines",
+    body: "Body\n\nCo-authored-by: Copilot <x>",
+    isDraft: false,
+    mergeable: "MERGEABLE",
+    mergeStateStatus: "BLOCKED",
+    reviewDecision: null,
+    repository: { nameWithOwner: "ourostack/ouro-ui" },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "ConversationList: lines (#5436)" },
+    commits: { nodes: [{ commit: { oid: "2362085450", committedDate: "2026-12-07T20:10:55Z", statusCheckRollup: null } }] },
+  };
+  const calls = [];
+  let priorComments = [];
+  setTransport((q, v) => {
+    const op = q.match(/closePullRequest|reopenPullRequest|enablePullRequestAutoMerge|addComment|comments\(/)?.[0];
+    calls.push([op, v]);
+    if (op === "comments(") return { node: { comments: { nodes: priorComments } } };
+    return {};
+  });
+  try {
+    const first = processPrs([pr], new Set(), { now, log: () => {} });
+    assert.equal(first.acted, 1);
+    assert.equal(first.failed, 0);
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ["comments(", "closePullRequest", "reopenPullRequest", "addComment", "enablePullRequestAutoMerge"],
+    );
+    assert.ok(calls[3][1].b.includes(RESTART_MARKER("2362085450")));
+    assert.equal(calls[4][1].h, "ConversationList: lines (#5436)");
+    assert.equal(calls[4][1].b, "Body");
+
+    // Second tick on the same head SHA sees the marker and does not close/reopen again.
+    priorComments = [{ body: calls[3][1].b }];
+    calls.length = 0;
+    const second = processPrs([pr], new Set(), { now, log: () => {} });
+    assert.equal(second.acted, 0);
+    assert.deepEqual(calls.map((c) => c[0]), ["comments("]);
+
+    // An evicted PR (autoMergeRequest: null) is reopened and commented without enabling auto-merge.
+    priorComments = [];
+    calls.length = 0;
+    const evicted = processPrs([{ ...pr, autoMergeRequest: null }], new Set(), { now, log: () => {} });
+    assert.equal(evicted.acted, 1);
+    assert.deepEqual(calls.map((c) => c[0]), ["comments(", "closePullRequest", "reopenPullRequest", "addComment"]);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("processQueue closes and reopens a dequeued PR after updateBranch if 0 check runs appear before re-arming", () => {
+  const calls = [];
+  setTransport((q, v) => {
+    const op = q.match(/dequeuePullRequest|updatePullRequestBranch|closePullRequest|reopenPullRequest|enablePullRequestAutoMerge|commits\(last:1\)/)?.[0];
+    calls.push([op, v.id]);
+    if (op === "commits(last:1)") {
+      return { node: { commits: { nodes: [{ commit: { oid: "newsha1234", statusCheckRollup: null } }] } } };
+    }
+    return {};
+  });
+  try {
+    const r = processQueue([entry({ state: "UNMERGEABLE" }, { id: "P8", number: 8, commits: { nodes: [{ commit: { oid: "oldsha0000" } }] } })], {
+      now: T0,
+      checkAttempts: 2,
+      checkWaitMs: 0,
+      sleep: () => {},
+      log: () => {},
+    });
+    assert.equal(r.dequeued, 1);
+    assert.equal(r.failed, 0);
+    assert.deepEqual(
+      calls.map((c) => c[0]),
+      ["dequeuePullRequest", "updatePullRequestBranch", "commits(last:1)", "commits(last:1)", "closePullRequest", "reopenPullRequest", "enablePullRequestAutoMerge"],
+    );
+  } finally {
+    setTransport(null);
   }
 });
