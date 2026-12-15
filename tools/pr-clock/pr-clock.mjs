@@ -126,8 +126,13 @@ export function late(prs, now) {
     .sort((a, b) => ORDER.indexOf(a.block.kind) - ORDER.indexOf(b.block.kind) || b.age - a.age);
 }
 
+// When a default branch's tip landed: the merge time of the pull request that brought it, else its commit date. A merge
+// queue's squash commit keeps the date it was first built, hours before it merged (ouro-ui's fab4634: committed 17:37Z,
+// merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
+const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
+
 // Default branches whose latest commit is red. Each `main` is
-// { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, message, statusCheckRollup } }.
+// { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, associatedPullRequests?, message, statusCheckRollup } }.
 export function redMains(mains, now) {
   return mains
     .filter((m) => RED.has(m.commit?.statusCheckRollup?.state))
@@ -136,7 +141,7 @@ export function redMains(mains, now) {
       const task = /^Desk-Task:\s*(\S+)/m.exec(m.commit.message ?? "")?.[1];
       return {
         main: m,
-        age: minutesBetween(m.commit.committedDate, now),
+        age: minutesBetween(landedAt(m.commit), now),
         text: red.length ? `red: ${namesOf(red)}` : "red",
         owner: task ? `desk \`${task}\`` : "its AGENTS.md (CI)",
       };
@@ -156,7 +161,7 @@ export function stallThreshold(queue) {
 export function stalledQueues(mains, now) {
   return mains
     .filter((m) => m.queue?.entries?.totalCount > 0 && m.commit?.committedDate)
-    .map((m) => ({ main: m, age: minutesBetween(m.commit.committedDate, now), limit: stallThreshold(m.queue), entries: m.queue.entries.totalCount, removals: m.removals ?? [] }))
+    .map((m) => ({ main: m, age: minutesBetween(landedAt(m.commit), now), limit: stallThreshold(m.queue), entries: m.queue.entries.totalCount, removals: m.removals ?? [] }))
     .filter((q) => q.age > q.limit)
     .sort((a, b) => b.age - a.age);
 }
@@ -293,7 +298,7 @@ export async function listRepos(owners = OWNERS) {
   return repos;
 }
 
-const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate message
+const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
 statusCheckRollup{state contexts(first:100){nodes{__typename
 ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}
 mergeQueue{entries{totalCount}}`;
