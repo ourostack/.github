@@ -162,6 +162,12 @@ test("a queue with entries and no merge past its limit is stalled; healthy and q
   assert.equal(stalledQueues([main(null, { queue: queue(1, { configuration: null }) })], NOW)[0].limit, 60);
 });
 
+test("a queue is judged by when main's tip merged, not its squash commit's older date", () => {
+  const merged = (mergedAt) => main(null, { queue: queue(55), commit: { oid: "a", committedDate: "2026-11-07T18:00:00Z", associatedPullRequests: { nodes: [{ mergedAt }] } } });
+  assert.deepEqual(stalledQueues([merged("2026-11-07T19:45:00Z")], NOW), []);
+  assert.equal(stalledQueues([merged(null)], NOW)[0].age, 120);
+});
+
 test("a stalled queue shows above the PRs with its removals and in the title, and is never all clear", () => {
   const view = render([], NOW, undefined, [main(null, { queue: queue(42), removals: [{ createdAt: "2026-11-07T19:30:00Z", reason: "BRANCH_PROTECTION_FAILURE", actor: { login: "arimendelow" } }] })]);
   assert.match(view.body, /## 🟣 1 stalled merge queue\n/);
