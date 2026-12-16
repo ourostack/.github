@@ -41,7 +41,7 @@ function checks(pr) {
   return nodes.map((n) =>
     n.__typename === "StatusContext"
       ? { name: n.context, done: n.state !== "PENDING" && n.state !== "EXPECTED", red: RED.has(n.state), queued: false, since: n.createdAt }
-      : { name: n.name, done: n.status === "COMPLETED", red: n.status === "COMPLETED" && RED.has(n.conclusion), queued: n.status === "QUEUED" || n.status === "WAITING" || n.status === "PENDING", since: n.startedAt },
+      : { name: n.name, done: n.status === "COMPLETED", red: n.status === "COMPLETED" && RED.has(n.conclusion), cancelled: n.conclusion === "CANCELLED", queued: n.status === "QUEUED" || n.status === "WAITING" || n.status === "PENDING", since: n.startedAt },
   );
 }
 
@@ -133,11 +133,21 @@ const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p
 
 // Default branches whose latest commit is red. Each `main` is
 // { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, associatedPullRequests?, message, statusCheckRollup } }.
+// GitHub's rollup calls a commit with a cancelled check FAILURE, and a merge queue cancels a group's other runs when it
+// merges, so a main can read red with nothing failed. A main is red only when a check failed: the counts by state cover
+// every check (ouro-ui's tips carry over 280, past the first 100 read), and without them the checks read decide.
+function failed(rollup) {
+  const counts = [...(rollup.contexts?.checkRunCountsByState ?? []), ...(rollup.contexts?.statusContextCountsByState ?? [])];
+  if (counts.length) return counts.some((c) => RED.has(c.state) && c.state !== "CANCELLED" && c.count > 0);
+  const red = checks({ commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }).filter((c) => c.red);
+  return !red.length || red.some((c) => !c.cancelled);
+}
+
 export function redMains(mains, now) {
   return mains
-    .filter((m) => RED.has(m.commit?.statusCheckRollup?.state))
+    .filter((m) => RED.has(m.commit?.statusCheckRollup?.state) && failed(m.commit.statusCheckRollup))
     .map((m) => {
-      const red = checks({ commits: { nodes: [{ commit: m.commit }] } }).filter((c) => c.red);
+      const red = checks({ commits: { nodes: [{ commit: m.commit }] } }).filter((c) => c.red && !c.cancelled);
       const task = /^Desk-Task:\s*(\S+)/m.exec(m.commit.message ?? "")?.[1];
       return {
         main: m,
@@ -299,7 +309,7 @@ export async function listRepos(owners = OWNERS) {
 }
 
 const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
-statusCheckRollup{state contexts(first:100){nodes{__typename
+statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename
 ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}
 mergeQueue{entries{totalCount}}`;
 

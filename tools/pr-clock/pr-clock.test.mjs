@@ -134,6 +134,19 @@ test("a red main is reported with its red checks, age and owner; green or pendin
   assert.equal(redMains([main("ERROR")], NOW)[0].owner, "its AGENTS.md (CI)");
 });
 
+test("a main whose only red checks were cancelled is not red: a merge queue cancels a merged group's other runs", () => {
+  const counts = (runs, contexts = []) => ({ checkRunCountsByState: runs, statusContextCountsByState: contexts });
+  const cancelledOnly = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")]);
+  cancelledOnly.commit.statusCheckRollup.contexts = { ...cancelledOnly.commit.statusCheckRollup.contexts, ...counts([{ state: "CANCELLED", count: 1 }, { state: "SUCCESS", count: 286 }]) };
+  assert.deepEqual(redMains([cancelledOnly], NOW), []);
+  const failedPastThePage = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")]);
+  failedPastThePage.commit.statusCheckRollup.contexts = { ...failedPastThePage.commit.statusCheckRollup.contexts, ...counts([{ state: "CANCELLED", count: 1 }], [{ state: "ERROR", count: 1 }]) };
+  assert.equal(redMains([failedPastThePage], NOW).length, 1, "a failure counted beyond the first 100 checks still counts");
+  const both = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED"), run("App", "COMPLETED", "FAILURE")]);
+  assert.equal(redMains([both], NOW)[0].text, "red: `App`", "a cancelled check is not named as red");
+  assert.equal(redMains([main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")])], NOW).length, 0, "with no counts, the checks read decide");
+});
+
 test("a red main shows above the PRs and in the title, and is never all clear", () => {
   const view = render([], NOW, undefined, [main("FAILURE", {}, [run("App", "COMPLETED", "FAILURE")])]);
   assert.match(view.body, /## 🔴 1 red main branch\n/);
