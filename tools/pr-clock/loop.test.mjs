@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { firstParents, liveTimes, percentile, redStretches, render, summarize, topRedChecks } from "./loop.mjs";
+import { firstParents, liveTimes, percentile, redStretches, render, settleCancelled, summarize, topRedChecks } from "./loop.mjs";
 
 test("percentile is the nearest rank and ignores missing values", () => {
   assert.equal(percentile([5, 1, 3, null], 50), 3);
@@ -83,4 +83,20 @@ test("the checks that turn main red are counted once per commit, most frequent f
   assert.deepEqual(topRedChecks(failures), [["latency", 2], ["deploy", 1], ["latency (1/4)", 1]]);
   const numbers = { ...summarize({ pulls: [], commits: [], hasDeployments: false }), topRedChecks: [["latency", 2]], redChecksRead: 3 };
   assert.match(render("o/r", 1, numbers), /What turned it red \(the newest 3 red commits\): latency \(2\)\./);
+});
+
+test("a red commit whose checks count no failure, only cancelled ones, is settled from them, and one with a failure or no reading stays red", () => {
+  const line = [
+    { oid: "queued", state: "FAILURE" },
+    { oid: "running", state: "FAILURE" },
+    { oid: "broken", state: "FAILURE" },
+    { oid: "unread", state: "ERROR" },
+    { oid: "green", state: "SUCCESS" },
+  ];
+  const readings = new Map([
+    ["queued", { red: 0, pending: 0, failed: [] }],
+    ["running", { red: 0, pending: 2, failed: [] }],
+    ["broken", { red: 1, pending: 0, failed: [] }],
+  ]);
+  assert.deepEqual(settleCancelled(line, readings).map((commit) => commit.state), ["SUCCESS", "PENDING", "FAILURE", "ERROR", "SUCCESS"]);
 });
