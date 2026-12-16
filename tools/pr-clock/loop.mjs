@@ -11,7 +11,7 @@
 //   says so; its loop then ends at merge;
 // - the default branch's first-parent commits in the window: the share of the time it was red, from a red commit to the
 //   next green one (a flaky job that the next commit passes costs minutes, a real break costs until its fix), and the
-//   share of commits whose checks ended red (the commit's check rollup).
+//   share of commits whose checks ended red (the commit's check rollup, where a cancelled check is no failure).
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -191,22 +191,57 @@ export function topRedChecks(failures, limit = 5) {
 }
 
 const RED = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE", "ERROR"]);
+const isRed = (commit) => commit.state === "FAILURE" || commit.state === "ERROR";
 
-/** Which checks failed on each of the newest `limit` red commits, ten commits to a query. */
-function readRedChecks(owner, name, line, limit = 50) {
-  const red = line.filter((commit) => commit.state === "FAILURE" || commit.state === "ERROR").slice(0, limit);
-  const failures = [];
+const FAILED = new Set([...RED, "ACTION_REQUIRED"]);
+const PENDING = new Set(["IN_PROGRESS", "PENDING", "QUEUED", "REQUESTED", "WAITING", "EXPECTED"]);
+
+/**
+ * GitHub's rollup reads a cancelled check as a failure, and a merge queue cancels each check it doesn't wait for when the
+ * group merges, so the group's commit reads red on the default branch with nothing broken. A red commit whose checks
+ * count no failure is settled from the counts instead: pending while one runs, else green. One whose read failed keeps
+ * its rollup.
+ */
+export function settleCancelled(line, readings) {
+  return line.map((commit) => {
+    const reading = readings.get(commit.oid);
+    if (!isRed(commit) || !reading || reading.red) return commit;
+    return { ...commit, state: reading.pending ? "PENDING" : "SUCCESS" };
+  });
+}
+
+/**
+ * Each red commit's checks, ten commits to a query: how many failed and how many still run, counted over every check, and
+ * the names that failed among the first hundred.
+ */
+function readRedChecks(owner, name, line) {
+  const red = line.filter(isRed);
+  const readings = new Map();
   for (let start = 0; start < red.length; start += 10) {
     const batch = red.slice(start, start + 10);
     const fields = batch.map((commit, index) => `c${index}: object(oid: "${commit.oid}") { ... on Commit { statusCheckRollup { contexts(first: 100) {
+      checkRunCountsByState { state count } statusContextCountsByState { state count }
       nodes { ... on CheckRun { name conclusion } ... on StatusContext { context state } } } } } }`).join("\n");
-    const repository = graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`, { owner, name }).repository;
-    for (const index of batch.keys()) {
-      const contexts = repository[`c${index}`]?.statusCheckRollup?.contexts.nodes ?? [];
-      failures.push(contexts.filter((check) => RED.has(check.conclusion ?? check.state)).map((check) => check.name ?? check.context));
+    let repository;
+    try {
+      repository = graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`, { owner, name }).repository;
+    } catch (error) {
+      console.error(`loop: could not read the checks of ${batch.length} red commits, so they count as red: ${error.message.split("\n")[0]}`);
+      continue;
+    }
+    for (const [index, commit] of batch.entries()) {
+      const contexts = repository[`c${index}`]?.statusCheckRollup?.contexts;
+      if (!contexts) continue;
+      const counts = [...contexts.checkRunCountsByState, ...contexts.statusContextCountsByState];
+      const count = (states) => counts.filter(({ state }) => states.has(state)).reduce((sum, { count }) => sum + count, 0);
+      readings.set(commit.oid, {
+        red: count(FAILED),
+        pending: count(PENDING),
+        failed: contexts.nodes.filter((check) => RED.has(check.conclusion ?? check.state)).map((check) => check.name ?? check.context),
+      });
     }
   }
-  return { failures, read: red.length };
+  return readings;
 }
 
 function main(argv) {
@@ -222,12 +257,14 @@ function main(argv) {
   const pulls = readPulls(repo, since);
   const deployments = readDeployments(owner, name, since);
   const commits = readCommits(owner, name, since);
+  const readings = readRedChecks(owner, name, commits.line);
+  commits.line = settleCancelled(commits.line, readings);
   const hasDeployments = deployments.nodes.some((deployment) => deployment.createdAt >= since && deployment.liveAt);
   const numbers = summarize({ pulls: liveTimes(pulls.nodes, deployments.nodes, commits.line, option("--env", null)), commits: commits.line, hasDeployments, windowMinutes: days * 24 * 60 });
   if (pulls.capped || commits.capped || deployments.capped) numbers.capped = true;
-  const redChecks = readRedChecks(owner, name, commits.line);
-  numbers.topRedChecks = topRedChecks(redChecks.failures);
-  numbers.redChecksRead = redChecks.read;
+  const newestRed = commits.line.filter(isRed).slice(0, 50);
+  numbers.topRedChecks = topRedChecks(newestRed.map((commit) => readings.get(commit.oid)?.failed ?? []));
+  numbers.redChecksRead = newestRed.length;
   console.log(argv.includes("--json") ? JSON.stringify({ repo, days, ...numbers }, null, 2) : render(repo, days, numbers));
   if (numbers.capped) console.error(`loop: read the first ${MAX_PAGES * 100} only; use fewer --days for the whole window`);
   return 0;
