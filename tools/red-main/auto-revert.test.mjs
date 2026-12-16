@@ -5,7 +5,7 @@ import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -3190,4 +3190,17 @@ test("probeRuns deduplicates within a tick and reuses larger per_page cache entr
   // Across ticks: cached per_page=100 entry also satisfies per_page=20.
   assert.deepEqual((await probeRuns(a, JSON.parse(JSON.stringify(cache)), "o/r", b, 20, { now: NOW + 60_000 })).map((r) => r.id), [done.id]);
   assert.equal(reads.length, 1);
+});
+
+test("a GitHub outage is tried again 5, 20 and 60 s on before it fails the run; any other error at once", async () => {
+  const waits = [];
+  const sleep = async (ms) => waits.push(ms);
+  let calls = 0;
+  const flaky = async () => { calls += 1; if (calls < 4) throw new Error("gh: No server is currently available to service your request. (HTTP 503)"); return "ok"; };
+  assert.equal(await overFaults(flaky, sleep), "ok");
+  assert.deepEqual(waits, [5000, 20000, 60000]);
+  await assert.rejects(overFaults(async () => { throw new Error("HTTP 503"); }, sleep), /503/);
+  waits.length = 0;
+  await assert.rejects(overFaults(async () => { throw new Error("HTTP 404"); }, sleep), /404/);
+  assert.deepEqual(waits, [], "a 404 is an answer, not an outage");
 });
