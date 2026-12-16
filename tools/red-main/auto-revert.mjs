@@ -2403,18 +2403,22 @@ export const ghError = (stderr) => {
   const kept = all.slice(-200);
   return RATE_LIMIT.test(all) && !RATE_LIMIT.test(kept) ? `API rate limit exceeded: ${kept}` : kept;
 };
-// GitHub's own transient failures (5xx, a reset connection) are tried once more after a pause.
-// One call (`once`) tried again 5 s on after a server or connection fault, and once more after a rate limit's reset.
-async function retried(method, path, once) {
-  const five = async () => {
+// GitHub's own transient failures (5xx, a reset connection) are tried again 5, 20 and 60 s on: a consuming app's run
+// went red on 2026-12-15 when a 503 outlasted one try 5 s on.
+export async function overFaults(once, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  for (const wait of [5000, 20000, 60000]) {
     try {
       return await once();
     } catch (e) {
       if (!/HTTP 5\d\d|ECONNRESET|ETIMEDOUT|EOF/.test(e.message)) throw e;
-      await new Promise((r) => setTimeout(r, 5000));
-      return once();
     }
-  };
+    await sleep(wait);
+  }
+  return once();
+}
+// One call (`once`) tried again over server or connection faults, and once more after a rate limit's reset.
+async function retried(method, path, once) {
+  const five = () => overFaults(once);
   try {
     return await five();
   } catch (e) {
