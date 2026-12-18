@@ -23,6 +23,15 @@ export async function fetchWithRetry(url, init = {}, { attempts = 4, wait = (n) 
   }
 }
 
+// A JSON POST (GitHub GraphQL reads) with the same retries: a socket closed mid-request ("other side closed") is a network error,
+// not an answer. Resolves { status, json }, with json {} when the body isn't JSON.
+export async function postJson(url, payload, headers = {}, opts) {
+  const res = await fetchWithRetry(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(payload) }, opts);
+  let json = {};
+  try { json = JSON.parse(res.body.toString("utf8")); } catch {}
+  return { status: res.status, json, error: res.error };
+}
+
 // The bytes a URL settles on, given the bytes it should have. A site that redeploys every few minutes (ui.ouroboros.bot ships each
 // Ouro UI release) can answer mid-deploy with an empty or old file for about a minute; so a mismatch is read again, past any cache,
 // `tries` more times `waitMs` apart before it counts. A match returns at once. Resolves the last answer.
