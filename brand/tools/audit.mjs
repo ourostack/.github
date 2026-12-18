@@ -36,7 +36,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { fetchWithRetry, settledFetch } from "./fetch-retry.mjs";
+import { fetchWithRetry, postJson, settledFetch } from "./fetch-retry.mjs";
 import { NEW_REPO_WINDOW_HOURS, afterMergeFor, needsUploadFor, pendingFor, unregisteredFor } from "./pending.mjs";
 import { canonicalUrl } from "./canonical.mjs";
 
@@ -111,14 +111,8 @@ async function ghJson(path) {
   return JSON.parse(res.body.toString("utf8"));
 }
 async function ghGraphql(query) {
-  const res = await slot(() =>
-    fetch("https://api.github.com/graphql", {
-      method: "POST",
-      headers: { ...ghHeaders(), "content-type": "application/json", "user-agent": "ourostack-brand-audit" },
-      body: JSON.stringify({ query }),
-    }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => ({})) })),
-  );
-  if (res.status !== 200 || res.json.errors) throw new EnvError(`GitHub GraphQL answered ${res.status}: ${JSON.stringify(res.json.errors ?? res.json).slice(0, 200)}`);
+  const res = await slot(() => postJson("https://api.github.com/graphql", { query }, { ...ghHeaders(), "user-agent": "ourostack-brand-audit" }));
+  if (res.status !== 200 || res.json.errors) throw new EnvError(`GitHub GraphQL answered ${res.status || res.error}: ${JSON.stringify(res.json.errors ?? res.json).slice(0, 200)}`);
   return res.json.data;
 }
 class EnvError extends Error {}
@@ -230,16 +224,12 @@ const checks = {
   async "github-enterprise-readme"(s) {
     const fix = `Edit the README at https://github.com/enterprises/${s.enterprise} (Overview > README > Edit) so its first lines are the header block in brand/AGENTS.md with brand/${s.header}.`;
     const res = await slot(() =>
-      fetch("https://api.github.com/graphql", {
-        method: "POST",
-        headers: { ...ghHeaders(), "content-type": "application/json", "user-agent": "ourostack-brand-audit" },
-        body: JSON.stringify({ query: `{enterprise(slug:"${s.enterprise}"){readme}}` }),
-      }).then(async (r) => ({ status: r.status, json: await r.json().catch(() => ({})) })),
+      postJson("https://api.github.com/graphql", { query: `{enterprise(slug:"${s.enterprise}"){readme}}` }, { ...ghHeaders(), "user-agent": "ourostack-brand-audit" }),
     );
     // Only enterprise members with read:enterprise can read it; CI's token cannot, so say so instead of failing.
     if (res.json.errors?.some((e) => e.type === "INSUFFICIENT_SCOPES" || e.type === "FORBIDDEN" || e.type === "NOT_FOUND"))
       return { problems: [], manual: "needs a token with read:enterprise (gh auth refresh -s read:enterprise)", fix };
-    if (res.status !== 200 || res.json.errors) throw new EnvError(`GitHub GraphQL answered ${res.status}: ${JSON.stringify(res.json.errors ?? res.json).slice(0, 200)}`);
+    if (res.status !== 200 || res.json.errors) throw new EnvError(`GitHub GraphQL answered ${res.status || res.error}: ${JSON.stringify(res.json.errors ?? res.json).slice(0, 200)}`);
     const head = (res.json.data.enterprise?.readme ?? "").split("\n").slice(0, 25).join("\n");
     return { problems: head.includes(raw(s.header)) ? [] : [`enterprise README has no brand/${s.header} header in its first 25 lines`], fix };
   },
