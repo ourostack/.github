@@ -760,7 +760,7 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
     commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)),
     order: async () => new Map(order.map((x, i) => [x, order.length - i])),
   });
-  const tick = async (row) => {
+  const tick = async (row, seed = null) => {
     let id = 7000;
     const runAt = (c, minutes, conclusion, over = {}) => {
       const i = id++;
@@ -771,7 +771,7 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
     const c3 = runAt("3", 120, "failure");
     const b1 = runAt("1", 90, "success", { event: "workflow_dispatch", head_branch: bisectBranch(sha("1"), { input: "tests", files: ["test/alpha.test.ts"] }).ref });
     const jobs = {}, logs = {};
-    for (const [r, ok, log] of [[g, true, ["ok 1 - beta"]], [c2, false, TAP("alpha", "test/alpha.test.ts")], [c3, false, TAP("alpha", "test/alpha.test.ts")], [b1, true, [...CASE_PROOF.H, row]]]) {
+    for (const [r, ok, log] of [[g, true, ["ok 1 - beta"]], [c2, false, TAP("alpha", "test/alpha.test.ts")], [c3, false, TAP("alpha", "test/alpha.test.ts")], [b1, true, Array.isArray(row) ? row : [...CASE_PROOF.H, row]]]) {
       jobs[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 1/1)", status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] }];
       logs[r.id * 10] = log;
     }
@@ -779,8 +779,9 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
     const dir = mkdtempSync(join(tmpdir(), "tick-"));
     CONFIG.repos["o/r"] = { workflows: ["ci"], bisectRuns: ["ci"], filesInput: "tests", filesOnly: ["ci"], minRedMinutes: 0, rerun: false };
     try {
+      if (seed) writeFileSync(join(dir, "c.json"), JSON.stringify(seed));
       const t = await tickOf(w, join(dir, "c.json"), { source });
-      return { w, t, reported: w.writes.filter(([m, p]) => m === "POST" && /^\/issues(\/\d+\/comments)?$/.test(p)).map(([, p, title]) => title ?? p) };
+      return { w, t, cache: JSON.parse(readFileSync(join(dir, "c.json"), "utf8")), reported: w.writes.filter(([m, p]) => m === "POST" && /^\/issues(\/\d+\/comments)?$/.test(p)).map(([, p, title]) => title ?? p) };
     } finally {
       delete CONFIG.repos["o/r"];
       rmSync(dir, { recursive: true, force: true });
@@ -791,6 +792,20 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
   assert.ok(skipped.t.lines.some((l) => /no culprit to report/.test(l)), skipped.t.lines.join("\n"));
   const clean = await tick("| test/alpha.test.ts | 1 | 0 | 0 | 12 |");
   assert.deepEqual(clean.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], clean.t.lines.join("\n"));
+  // #648: under a header whose columns come in another order, with a blank last one, Seconds was read as Passed by position,
+  // and a skip-only row (`| 9 | 0 | 0 | 1 |`) reported #31. Read by the header's names, it proves nothing, nor does a pass
+  // kept under the old rule. A clean row under the header, by name, and a TAP `ok` still report #31.
+  const reordered = ["| File | Seconds | Passed | Failed |  |", "| test/alpha.test.ts | 9 | 0 | 0 | 1 |"];
+  const blind = await tick(reordered);
+  assert.deepEqual(blind.reported, [], blind.t.lines.join("\n"));
+  const oldRule = Object.fromEntries(Object.entries(clean.cache.passes).map(([k, v]) => [k.replace(/\/rule \d+: /, "/rule 3: "), v]));
+  assert.ok(Object.values(oldRule).some(Boolean), "the clean row's pass was kept");
+  const stale = await tick(reordered, { passes: oldRule });
+  assert.deepEqual(stale.reported, [], `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
+  for (const [why, log] of [["a clean row by its header's names", ["| File | Seconds | Passed | Failed | Skipped |  |", "| test/alpha.test.ts | 9 | 1 | 0 | 0 | 0 |"]], ["a TAP ok", CASE_PROOF.proven["a TAP pass of alpha"]]]) {
+    const ok = await tick(log);
+    assert.deepEqual(ok.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], `${why}\n${ok.t.lines.join("\n")}`);
+  }
 });
 
 test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case, each traced to the merge that began it", async () => {
@@ -2133,6 +2148,11 @@ test("passedIn: a list judge's row is read by its header's counts: a skip, no pa
   assert.equal(await passed(["| File | Total | Seconds |", "| test/x.test.ts | 2 | 9 |"]), false, "a header with no pass, fail and skip columns");
   assert.equal(await passed([H[0], "| test/x.test.ts | 2 | 0 | 0 |"]), false, "a row that doesn't fit its header");
   assert.equal(await passed(["| File | Passed | Failed | Skipped | Todo | Seconds |", "| test/x.test.ts | 2 | 0 | 0 | 1 | 9 |"]), false, "a count the rule doesn't know");
+  // #648: a header with a blank cell is still the header: its columns are read by name, never by position.
+  assert.equal(await passed(["| File | Seconds | Passed | Failed |  |", "| test/x.test.ts | 9 | 0 | 0 | 1 |"]), false, "Seconds is not Passed");
+  assert.equal(await passed(["| File | Passed | Failed | Skipped | Seconds |  |", "| test/x.test.ts | 2 | 0 | 0 | 9 | 1 |"]), false, "a blank header's nonzero count");
+  assert.equal(await passed(["| File | Passed | Failed | Skipped | Seconds |  |", "| test/x.test.ts | 2 | 0 | 0 | 9 | 0 |"]), true, "a blank header's zero");
+  assert.equal(await passed(["| test/x.test.ts | 2 | 0 | 0 | 9 | 1 |"]), false, "a row wider than the judge's table, read by position");
 });
 
 test("git log parsing: each first-parent commit's files, and its PR when it is a squash or GitHub's merge of a pull request", () => {
