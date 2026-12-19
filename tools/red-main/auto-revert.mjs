@@ -15,7 +15,8 @@
 //                        later tick reads none of them again (they never change once the run is done), and each workflow's runs
 //                        list, so a later tick within LIST_FRESH_MS reads its page 1 and takes the older pages from there,
 //                        and each commit's probe runs (this tool's verify and cause-check runs), read again only while one
-//                        is going, after LIST_FRESH_MS, and for LIST_FRESH_MS after it dispatches another there
+//                        is going, after LIST_FRESH_MS, and for LIST_FRESH_MS after it dispatches another there, and when a read
+//                        of the verify branches found none, so a green main within LIST_FRESH_MS doesn't read them again
 //
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
@@ -257,6 +258,11 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     }
     if (!asOf && workflows?.length && !tags && raw.length && raw[0].workflow_id != null) {
       rawByWf.set(`${raw[0].workflow_id}|push`, { runs: raw, complete });
+    }
+    // Every push run's list holds each workflow's push runs back to its oldest (`reach`), so earlierReds reads none again
+    // when it reaches far enough: a red main of a repo without "workflows" read its workflow's runs again each tick.
+    if (!asOf && !workflows?.length && raw.length) {
+      for (const [id, runs] of groupBy(raw.filter((r) => r.workflow_id != null), (r) => r.workflow_id)) rawByWf.set(`${id}|push`, { runs, complete, reach: raw.at(-1).created_at });
     }
     if (cache && !asOf) (cache.lists ??= {})[query] = { at, runs: raw.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
   }
@@ -1990,9 +1996,10 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
 }
 
 // Verify branches for commits main no longer needs verified are deleted.
+// Returns the branches it found, or null when they couldn't be read.
 export async function pruneVerify(repo, keep, { apply, a = api, log = console.log } = {}) {
   const names = await verifyRefs(a, repo);
-  if (!names) return;
+  if (!names) return null;
   for (const name of names) {
     if (keep.has(name)) continue;
     log(`${repo}: ${apply ? "" : "would "}delete ${name}, no longer needed`);
@@ -2001,6 +2008,7 @@ export async function pruneVerify(repo, keep, { apply, a = api, log = console.lo
       await a.del(`/repos/${repo}/git/refs/heads/${name}`).catch(() => {});
     }
   }
+  return names;
 }
 
 // Names in code (camelCase, snake_case, $-names) a failure's assertion uses: the line of the test that carries the failure's
@@ -2385,7 +2393,8 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
     if (!h) return null;
     const same = h.runs.filter((r) => r.workflow_id === run.workflow_id);
     const inRange = same.filter((r) => ms(r.created_at) <= to);
-    const covers = h.complete || (same.length > 0 && ms(same.at(-1).created_at) <= from) || inRange.length >= 100;
+    const oldest = h.reach ?? same.at(-1)?.created_at;
+    const covers = h.complete || (oldest != null && ms(oldest) <= from) || inRange.length >= 100;
     return covers ? inRange.filter((r) => ms(r.created_at) >= from) : null;
   };
   const list = [
@@ -2426,6 +2435,20 @@ export function knownBefore(x, { pr, earlier = [], flakes = new Map(), flakeDoc 
   return null;
 }
 
+// A list of open issues at `path`, read once a tick (`lists`: path -> its read, check's own) by every report and issue that
+// looks in it for one already open, so N culprits read it once, not N times. The tick's own write of an issue clears them
+// (`lists.clear()`, before it is sent), so the next look reads again and finds it. Without `lists`, a read of its own.
+// Never for `made` (its read must be new each time it looks).
+const openList = (a, path, lists) => {
+  if (!lists) return a.get(path);
+  if (!lists.has(path)) {
+    const p = Promise.resolve(a.get(path));
+    lists.set(path, p);
+    p.catch(() => lists.get(path) === p && lists.delete(path));
+  }
+  return lists.get(path);
+};
+
 // Posts the evidence on the pull request it didn't report, once per pull request.
 export async function postKnown(repo, c, reasons, { run, apply, a = api, log = console.log }) {
   const body = [
@@ -2448,9 +2471,9 @@ export const flakeLine = (pr, x, run) =>
 
 // The repository's one open issue for declined reports (cfg.flakeIssue: { title, labels }), found by title: a new line is
 // added to its body, never a comment per tick; opened when none is open. Closing it once its flakes are fixed starts the next.
-export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a = api, log = console.log }) {
+export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a = api, log = console.log, lists = null }) {
   const q = labels.length ? `&labels=${encodeURIComponent(labels.join(","))}` : "";
-  const open = apply ? ((await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`)) ?? []) : [];
+  const open = apply ? ((await openList(a, `/repos/${repo}/issues?state=open&per_page=100${q}`, lists)) ?? []) : [];
   const had = open.filter((i) => i.title === title && !i.pull_request).sort((x, y) => x.number - y.number)[0];
   const body = String(had?.body ?? "");
   const fresh = [...new Set(lines)].filter((l) => !body.includes(l));
@@ -2458,6 +2481,7 @@ export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a
   log(`  ${apply ? "" : "would "}${had ? `add ${fresh.length} to the flake issue #${had.number}` : `open the flake issue "${title}"`}`);
   if (!apply) return;
   const items = fresh.map((l) => `- ${l}`).join("\n");
+  lists?.clear();
   if (had) return a.patch(`/repos/${repo}/issues/${had.number}`, { body: `${body.trimEnd()}\n${items}` });
   const head = `Auto-revert didn't report these pull requests as main's culprits: each failure passed when its workflow ran again at the same commit, or failed without the pull request too. Each is a flake to fix, by its test's owner. ${FLAKE_MARKER}`;
   await a.post(`/repos/${repo}/issues`, { title, body: `${head}\n\n${items}`, labels }, { made: openIssue(a, repo, title, FLAKE_MARKER, q) });
@@ -2466,14 +2490,15 @@ export const FLAKE_MARKER = "Written by tools/red-main/auto-revert.mjs in ourost
 
 export const SUSPECT_MARKER = "Opened by tools/red-main/auto-revert.mjs in ourostack/.github instead of a revert:";
 // One open issue per suspect pull request, for its lane: what failed, the range, and why it wasn't reported as the cause.
-export async function suspectIssue(repo, c, reason, { run, apply, log = console.log, a = api }) {
+export async function suspectIssue(repo, c, reason, { run, apply, log = console.log, a = api, lists = null }) {
   const title = `Main red: #${c.pr} is one suspect of several for main's ${run.name}`;
   log(`  ${apply ? "" : "would "}open issue "${title}"`);
   if (!apply) return null;
-  const open = (await a.get(`/repos/${repo}/issues?state=open&per_page=100`)) ?? [];
+  const open = (await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists)) ?? [];
   if (open.some((i) => String(i.body ?? "").includes(SUSPECT_MARKER) && i.title === title)) return log(`  already open`);
   const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\``}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); ${r.prs} pull requests between.`);
   const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
+  lists?.clear();
   const made = await a.post(`/repos/${repo}/issues`, { title, body }, { made: openIssue(a, repo, title, SUSPECT_MARKER) });
   log(`  opened ${made?.html_url ?? "the issue"}`);
   return made;
@@ -2956,11 +2981,11 @@ export function reportLines(c) {
 }
 // `src`: the clone, to read the session its squash commit names (a Session: trailer) when its pull request has no lane label:
 // a consuming app's agents share one author login, so the session is what tells a lane its report.
-export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null }) {
+export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
-  const open = (await a.get(`/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`)) ?? [];
+  const open = (await openList(a, `/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`, lists)) ?? [];
   const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && String(i.title ?? "").startsWith(`Main red: #${c.pr} broke `));
   if (had) return log(`  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`);
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
@@ -2973,6 +2998,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   let made;
   const found = { made: openIssue(a, repo, title, REPORT_MARKER, "&labels=fixes-main") };
+  lists?.clear();
   try {
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) }, found);
   } catch (e) {
@@ -3000,7 +3026,10 @@ function describe(r) {
 // waiting), not for a runner; the runs a newer push replaced can push the running one off the newest 20, so a pending run with
 // none running among them reads the running and queued ones by status. A read that fails (not for the quota) counts as
 // waiting: shipping a fix outranks proving a culprit.
-export async function waitingFor(repo, workflows, a = api) {
+// A run's jobs are read as runJobs reads them (GraphQL first, then REST), once a tick by its id and attempt (`cache.live`),
+// never from an earlier tick's: a job just queued must be seen.
+export async function waitingFor(repo, workflows, a = api, cache = null) {
+  const tick = cache?.live ? Object.defineProperty({}, "live", { value: cache.live }) : null;
   for (const w of workflows) {
     try {
       const file = /\.ya?ml$/.test(w) ? w : `${w}.yml`;
@@ -3016,7 +3045,7 @@ export async function waitingFor(repo, workflows, a = api) {
       const started = active.some(isStarted);
       for (const r of active.filter((r) => !(r.status === "pending" && started))) {
         if (r.status !== "in_progress") return `${w} run ${r.id} (${r.status}) waits for a runner`;
-        const jobs = (await a.get(`/repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`))?.jobs ?? [];
+        const jobs = await runJobs(a, tick, repo, r);
         const q = jobs.find((j) => ["queued", "waiting", "pending", "requested"].includes(j.status));
         if (q) return `${w}'s job "${q.name}" (run ${r.id}) waits for a runner`;
       }
@@ -3058,7 +3087,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       red = vs.filter((v) => v.state === "red");
     }
   }
-  if (apply && !asOf) openPrs = await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
+  // Open pull requests, read once a tick and only once a red needs them: a green main reads none.
+  const openPrsNow = async () => (openPrs ??= await a.get(`/repos/${repo}/pulls?state=open&per_page=100`));
+  // Lists of open issues, read once a tick by every report and issue that looks for one already open (openList).
+  const issueLists = new Map();
   const keep = new Set();
   // Failures main had before a range (earlierReds), by the range's start, and the flake table's open flakes, read once a tick.
   const earlier = new Map();
@@ -3075,7 +3107,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   let yielding;
   const ensureYielding = async () => {
     if (yielding !== undefined) return yielding;
-    yielding = cfg.yieldTo?.length && !asOf ? await waitingFor(repo, cfg.yieldTo, a) : null;
+    yielding = cfg.yieldTo?.length && !asOf ? await waitingFor(repo, cfg.yieldTo, a, cache) : null;
     if (yielding) log(`${repo}: dispatching nothing this tick: ${yielding}`);
     return yielding;
   };
@@ -3100,16 +3132,27 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   let judgeFailed = false;
   const flakesNow = async (sha) => (flakes ??= cfg.knownFlakes ? openFlakes((await (await getSrc()).read(sha, cfg.knownFlakes)) ?? "") : new Map());
   const causeRuns = cfg.causeRuns ?? CONFIG.causeRuns ?? 5;
+  // A red tick may make a branch: only a read that ends it (below) says again that there is none.
+  if (red.length) delete cache?.noVerifyRefs?.[repo];
   try {
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
   } finally {
     // Even when a later write failed.
-    if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log }).catch((e) => log(`  could not update the flake issue: ${e.message}`));
+    if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => log(`  could not update the flake issue: ${e.message}`));
     src?.close?.();
   }
   // A workflow or culprit judge() couldn't judge kept no branches: pruning now would delete its verify and cause runs.
-  if (apply && !asOf && !judgeFailed) await pruneVerify(repo, keep, { apply, a, log });
+  // A green main makes no branch, so while the last read found none (cache.noVerifyRefs, by repository: the central cron
+  // shares one cache, within LIST_FRESH_MS) there is none to delete.
+  const noRefs = now - (cache?.noVerifyRefs?.[repo] ?? -Infinity) < LIST_FRESH_MS;
+  if (apply && !asOf && !judgeFailed && (red.length || !noRefs)) {
+    const names = await pruneVerify(repo, keep, { apply, a, log });
+    if (cache && names) {
+      if (names.length) delete cache.noVerifyRefs?.[repo];
+      else (cache.noVerifyRefs ??= {})[repo] = now;
+    }
+  }
 
   // Scan (dispatchScan) each range a reproduced failure nothing in it reaches began in, but for commits its workflow already
   // ran at there, and not while an open fixes-main pull request names the failure or links a run it failed in. The oldest
@@ -3127,6 +3170,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // A range is scanned once per job: another failure's probe or open fix over the same range says nothing of this one.
       const key = `${x.base?.head_sha}|${x.first?.head_sha}|${(x.failure.jobs ?? [x.failure.job]).join(",")}`;
       if (x.blame || !x.confirmed || !x.base || (x.prs ?? 0) < 2 || done.has(key)) continue;
+      if (apply) await openPrsNow();
       const fix = fixForFailure(openPrs, [x.failure]) ?? fixForRuns(openPrs, x.failedIn ?? []);
       if (fix) {
         log(`  not scanning: a fix is open (#${fix.number})`);
@@ -3304,7 +3348,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           log(`  no culprit to report; red-main wakes the owner`);
           continue;
         }
-        openPrs ??= asOf ? [] : await a.get(`/repos/${repo}/pulls?state=open&per_page=100`);
+        if (asOf) openPrs ??= [];
+        else await openPrsNow();
         const later = await s.later(r.newest.head_sha);
         const after = new Set(later.map((c) => c.sha));
         const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
@@ -3372,7 +3417,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action === "issue") {
-              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
+              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
               continue;
             }
             if (d.action !== "report") continue;
@@ -3383,7 +3428,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               declined.push(line);
             }
             for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
-            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s });
+            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists });
           } catch (err) {
             if (isRateLimit(err)) throw err;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
