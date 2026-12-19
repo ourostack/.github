@@ -32,6 +32,12 @@ Some repositories (ouro-ui, spoonjoy-v2) check the PR's title and body for unsou
 
 Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says so, and you merge the PR yourself the moment it is green.
 
+### A REBASE queue removed a mergeable PR
+
+`gh ouro-pr` and `gh ouro-pr merge` warn when a branch merged its target and the queue uses REBASE. The tip can be `MERGEABLE` while [replaying the commits](https://git-scm.com/docs/git-rebase#_rebasing_merges) skips the merge that resolved a conflict. The PR clock flags a recent `merge_conflict` on that head, even if the removal emptied the queue.
+
+If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
+
 ## Question every check that isn't in CI
 
 Ari, 2026-11-07: "for all non ci validation, always question whether it can be made deterministic / put in ci etc ... keep things easy for agents :)". Every step you do by hand before publishing (a taste review, a run on a device, a screenshot compared by eye) costs every future change. For each one, ask: can a deterministic check do this, in CI? If yes, move it there. If not yet, file an issue in that repository saying what it would take, so the next agent doesn't have to rediscover it.
@@ -45,7 +51,7 @@ The [PR clock](#the-pr-clock) names every late PR and what is holding it. Whoeve
 | 🟢 Green, but not merged | Merge it. Then ask why auto-merge wasn't on, and use `gh ouro-pr` next time. |
 | 🔴 A red check | Find the cause and fix it on the branch. If it is a known flaky test, re-run it once and say so on the PR. If the cause is unclear, ask for help in one line with the run link. Never bypass a required check. |
 | 🟡 Checks running for a long time, or waiting for a runner | The CI is too slow or the runners are too few for this rule. Note it on that repository's CI-speed issue; don't wait silently. |
-| 🟠 Behind or conflicting with its base | Rebase or merge the base into it (never force-push a shared branch; push a fresh branch if you must rewrite), then let auto-merge carry it. |
+| 🟠 Behind or conflicting with its base | Rebase on the current base. If a [REBASE queue removed a mergeable PR](#a-rebase-queue-removed-a-mergeable-pr), check where the conflict was resolved. Never force-push a shared branch. |
 | 🟣 In the merge queue for a long time | The queue is the bottleneck: look at the queue's checks, and at the repository's CI-speed issue. |
 | 🔵 Waiting for a required review, or 🙋 waiting on Ari | Ask the reviewer it waits on, in one line with the PR link, where they read. A PR should rarely be here: decisions belong before publishing. |
 | ⚪ A draft, or anything that isn't going anywhere | Finish it and publish it, then ask for help. Never close it or discard its work because of the clock. |

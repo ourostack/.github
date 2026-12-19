@@ -6,7 +6,14 @@
 # Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
 case "$*" in
-  "repo view "*"nameWithOwner,defaultBranchRef"*) echo "ourostack/example main" ;;
+  "repo view "*"nameWithOwner,defaultBranchRef"*)
+    if [ -f "$STUB_DIR/fork" ]; then
+      case "$3" in
+        --json) cat "$STUB_DIR/fork" ;;
+        ourostack/example|contributor/example) echo "$3 main" ;;
+        *) echo "contributor/example main true" ;;
+      esac
+    else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
   "api "*"repos/ourostack/example/commits/"*) cat "$STUB_DIR/commit-date" ;;
   "api "*"repos/ourostack/example/issues/"*)
@@ -21,7 +28,17 @@ case "$*" in
       *headRefOid*) cat "$STUB_DIR/pushes" ;;
       *) echo "[]" ;;
     esac ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*)
+    if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
+      echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
+      exit
+    fi
+    [ -f "$STUB_DIR/pr" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/pr" ;;
+  "api graphql "*)
+    [ -f "$STUB_DIR/queue" ] || exit 0
+    jq -r "${@: -1}" "$STUB_DIR/queue" ;;
+  "api repos/ourostack/example --jq "*) echo "--squash" ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0

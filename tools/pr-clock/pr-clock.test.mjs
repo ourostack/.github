@@ -197,6 +197,64 @@ test("a private repository's stalled queue is counted but never named", () => {
   assert.match(view.body, /🔒 1 stalled merge queue in private repositories/);
 });
 
+test("a fresh merge_conflict on a MERGEABLE PR explains replay even after the queue empties", async () => {
+  const removed = "2026-11-07T19:54:00Z";
+  const candidate = (id, over = {}) => pr({
+    id, number: +id, baseRefName: "release/stable", baseRefOid: "base", headRefOid: "tip",
+    isMergeQueueEnabled: true, mergeStateStatus: "CLEAN", ...over,
+  });
+  const open = [candidate("1"), candidate("2"), candidate("3", { mergeable: "CONFLICTING" }),
+    candidate("4", { mergeQueueEntry: { state: "QUEUED", enqueuedAt: removed } }), candidate("5", { isMergeQueueEnabled: false })];
+  const commit = (oid, ...parents) => ({ commit: { oid, parents: { nodes: parents.map((oid) => ({ oid })) } } });
+  const graph = [commit("edit", "start"), commit("resolution", "edit", "older-base"), commit("tip", "resolution")];
+  const event = { reason: "merge_conflict", createdAt: removed };
+  const read = async ({ method = "REBASE", latest = event, head = "tip", commits = graph, failed = false, stalled = false } = {}) => {
+    const requests = [];
+    const run = async (query) => {
+      if (query.includes("configuration")) return { repository: null };
+      if (query.includes("UPDATED_AT")) return { repository: { pullRequests: { nodes: [{ number: 1, timelineItems: { nodes: [event] } }] } } };
+      if (query.includes("pullRequests(")) return { r0: {
+        nameWithOwner: "ourostack/x", mergeQueue: queue(stalled ? 1 : 0),
+        defaultBranchRef: { name: "release/stable", target: main(null).commit },
+        pullRequests: { nodes: open.map((p) => ({ ...p, createdAt: stalled ? "2026-11-07T19:45:00Z" : p.createdAt })) },
+      } };
+      if (failed) throw new Error("optional read refused");
+      const ids = JSON.parse(query.match(/nodes\(ids:(\[.*?\])\)/)[1]);
+      assert.deepEqual(ids, ["1", "2"]);
+      return { nodes: ids.map((id) => ({
+        id, headRefOid: head, baseRefOid: "base", baseRefName: "release/stable",
+        timelineItems: { nodes: [{ ...latest, pullRequest: { commits: { totalCount: commits.length, nodes: commits } } }] },
+      })) };
+    };
+    const rules = async (path) => {
+      requests.push(path);
+      if (!method) throw new Error("rule read refused");
+      return [{ type: "merge_queue", parameters: { merge_method: method } }];
+    };
+    const { prs, mains } = await fetchState(["ourostack/x"], run, rules, NOW);
+    return { ...render(prs, NOW, undefined, mains), requests };
+  };
+  const result = await read();
+  assert.match(result.body, /merge_conflict.*MERGEABLE.*REBASE.*one commit.*release\/stable/);
+  assert.equal(result.rows.filter((r) => r.block.kind === "conflict").length, 3);
+  assert.deepEqual(result.requests, ["/repos/ourostack/x/rules/branches/release%2Fstable"]);
+  const young = await read({ stalled: true });
+  assert.equal(young.rows.length, 0);
+  assert.match(young.body, /merge_conflict.*#1.*REBASE.*one commit/);
+  const reversed = await read({ commits: [graph[0], commit("resolution", "older-base", "edit"), graph[2]] });
+  assert.match(reversed.body, /merge_conflict.*REBASE.*release\/stable/);
+  for (const input of [
+    { method: "SQUASH" }, { method: "MERGE" }, { method: null }, { latest: { reason: "manual", createdAt: removed } },
+    { latest: { __typename: "HeadRefForcePushedEvent" } }, { latest: { ...event, createdAt: "2026-11-07T16:00:00Z" } },
+    { head: "new" }, { commits: [commit("tip", "base")] }, { commits: [commit("older-base"), ...graph] }, { failed: true },
+    { commits: [...graph.slice(0, -1), { commit: { oid: "tip", committedDate: NOW } }] },
+  ]) {
+    const view = await read(input);
+    assert.doesNotMatch(view.body, /REBASE/);
+    assert.match(view.body, /green: merge now/);
+  }
+});
+
 test("fetchRetry retries a 504 with backoff, then returns the good response", async () => {
   const seq = [{ status: 504 }, new Error("ETIMEDOUT"), { status: 200 }];
   const waits = [];

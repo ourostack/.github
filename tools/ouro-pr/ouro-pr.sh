@@ -32,8 +32,10 @@
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
 #
 # It pushes the branch (never with force), opens the PR, and turns on auto-merge, which joins the
-# merge queue where the repository has one. Where GitHub offers no auto-merge (private repositories
-# on a free plan) it says so: merge it yourself the moment it is green.
+# merge queue where the repository has one. A REBASE queue can skip a merge's conflict resolution:
+# both commands warn when the branch merged its base, without rewriting it.
+# Where GitHub offers no auto-merge (private repositories on a free plan) it says so:
+# merge it yourself the moment it is green.
 # The rule it serves: https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md
 set -euo pipefail
 
@@ -79,6 +81,52 @@ run_main_copy() {
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
+
+# A conflict can be resolved on either side of a merge. For publication the local
+# tip is authoritative; for `merge` the caller may be in an unrelated checkout.
+warn_queue_replay() {
+  local url=${1:-} target repo number method merges left right quoted
+  if [ -z "$url" ]; then
+    merges=$(git rev-list --parents --merges "$range") || return 0
+    target=""
+    while read -r _ left right _; do
+      [ -n "$right" ] || continue
+      if git merge-base --is-ancestor "$left" "$base_oid" || git merge-base --is-ancestor "$right" "$base_oid"; then
+        target=$base
+        break
+      fi
+    done <<<"$merges"
+    [ -n "$target" ] || return 0
+    # shellcheck disable=SC2016
+    method=$(gh api graphql -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
+      query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){
+        mergeQueue(branch:$base){configuration{mergeMethod}}}}' --jq '.data.repository.mergeQueue.configuration.mergeMethod' 2>/dev/null) || return 0
+    [ "$method" = REBASE ] || return 0
+  else
+    repo=${url#https://github.com/}; repo=${repo%/pull/*}
+    number=${url##*/}
+    # A parent missing from a complete PR commit list is reachable from its base.
+    # On a partial page only trust the exact base tip.
+    # shellcheck disable=SC2016
+    target=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo##*/}" -F number="$number" -f query='
+      query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
+        baseRefName baseRefOid headRefOid mergeable mergeStateStatus mergeQueue{configuration{mergeMethod}}
+        commits(last:100){totalCount nodes{commit{oid parents(first:2){nodes{oid}}}}}
+      }}}' --jq '
+      .data.repository.pullRequest
+      | select(.mergeQueue.configuration.mergeMethod == "REBASE" and .mergeable != "CONFLICTING" and .mergeStateStatus != "DIRTY")
+      | . as $pr | [.commits.nodes[].commit.oid] as $ids
+      | select($pr.headRefOid and $ids[-1] == $pr.headRefOid and ($ids | all(. != null)))
+      | select(any(.commits.nodes[].commit.parents.nodes | select(length == 2) | .[].oid; . as $side |
+          $side and ($side == $pr.baseRefOid or (($ids | length) == $pr.commits.totalCount and ($ids | index($side)) == null))))
+      | .baseRefName // empty' 2>/dev/null) || return 0
+  fi
+  [ -n "$target" ] || return 0
+  printf -v quoted '%q' "$target"
+  say "Warning: the PR branch merged $target. The REBASE queue skips merge commits, so a resolved conflict can return."
+  say "On a fresh branch from the latest $target, use git merge --squash with the PR head. Check the diff, make one commit and retest."
+  say "Submit the new branch with gh ouro-pr --base $quoted"
+}
 
 # The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
 # body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
@@ -324,8 +372,10 @@ merge_with_message() {
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_repo=$(gh pr view "$merge_pr" --json url --jq '.url | capture("github.com/(?<r>[^/]+/[^/]+)/pull").r')
+  pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
+  pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   method=$(gh api "repos/$pr_repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end')
+  warn_queue_replay "$pr_url"
   if err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
@@ -347,16 +397,35 @@ fi
 branch=$(git symbolic-ref --short HEAD 2>/dev/null) || { say "not on a branch"; exit 2; }
 # A branch named probe/... is a probe, the same as --probe.
 case $branch in probe/*) probe=1 ;; esac
-repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
-name=${repo%% *}
-[ -n "$base" ] || base=${repo##* }
+repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")')
+read -r origin_name default_base fork <<<"$repo"
+name=$origin_name
+pr_head=$branch
+if [ "$fork" = true ] || [ -n "${GH_REPO:-}" ]; then
+  # Unlike gh pr, an unqualified gh repo view can ignore GH_REPO.
+  repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
+  read -r name default_base <<<"$repo"
+  # A bare branch selects the upstream's own PR if it has a branch by that name.
+  if [ "$name" != "$origin_name" ]; then pr_head="${origin_name%%/*}:$branch"; fi
+fi
+pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>/dev/null || true)
+read -r url pr_base <<<"$pr"
+# Updating a PR does not retarget it.
+if [ -n "$url" ]; then
+  name=${url#https://github.com/}; name=${name%/pull/*}
+  base=$pr_base
+fi
+[ -n "$base" ] || base=$default_base
 [ "$branch" != "$base" ] || { say "you are on $base; make a branch first"; exit 2; }
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then say "uncommitted changes; commit them first"; exit 2; fi
 
-git fetch --quiet origin "$base"
-range="origin/$base..HEAD"
+base_remote=origin
+if [ "$name" != "$origin_name" ]; then base_remote="https://github.com/$name.git"; fi
+git fetch --quiet "$base_remote" "refs/heads/$base"
+base_oid=$(git rev-parse FETCH_HEAD)
+range="$base_oid..HEAD"
 count=$(git rev-list --count "$range")
-[ "$count" -gt 0 ] || { say "no commits ahead of origin/$base"; exit 2; }
+[ "$count" -gt 0 ] || { say "no commits ahead of $name:$base"; exit 2; }
 
 # Title: the only commit's subject, or the oldest commit's subject for a stack.
 [ -n "$title" ] || title=$(git log --format=%s "$range" | tail -n 1)
@@ -376,8 +445,6 @@ if [ -z "$body_file" ]; then
   # Never publish an empty body: GitHub shows "No description provided", which helps no one.
   [ -s "$body_file" ] && grep -q '[^[:space:]]' "$body_file" || echo "$title." >"$body_file"
 fi
-
-url=$(gh pr view "$branch" --json url,state --jq 'select(.state == "OPEN") | .url' 2>/dev/null || true)
 
 # A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
 # pushed. It reads the body as the author wrote it, so it runs before the one-writer check below rewrites closing keywords.
@@ -419,6 +486,8 @@ if [ -z "$url" ] && [ -f "$top/package.json" ] && (cd "$top" && node -e 'process
   fi
 fi
 
+if [ "$probe" != 1 ]; then warn_queue_replay; fi
+
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.
 if ! git rev-parse --verify --quiet "refs/remotes/origin/$branch" >/dev/null || [ "$(git rev-parse HEAD)" != "$(git rev-parse "origin/$branch")" ]; then
   run git push --quiet -u origin "HEAD:refs/heads/$branch"
@@ -429,11 +498,11 @@ if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
 if [ -z "$url" ]; then
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
   if [ "$dry" = 1 ]; then
-    run gh pr create --base "$base" --head "$branch" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
+    run gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
     say "body would be:"; cat "$body_file" >&2
     url="(new PR)"
   else
-    url=$(gh pr create --base "$base" --head "$branch" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+    url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
 else
   say "PR already open: $url"
