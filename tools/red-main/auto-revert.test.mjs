@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -3358,11 +3362,20 @@ test("earlierReds reuses readHistory's rawByWf when it covers the window, and fa
   assert.deepEqual(reds2.map((x) => x.run.id), [e1.id]);
   assert.equal(gh2.calls.filter((c) => c[1].includes("created=")).length, 1, "falls back to runsFrom when readHistory did not reach `from`");
 
-  // Repo-wide /actions/runs (workflows: null) mixes multiple workflows and must not populate rawByWf under raw[0].workflow_id.
+  // Repo-wide /actions/runs (workflows: null) mixes workflows: each workflow's runs are kept under its own id, never the
+  // whole list under raw[0].workflow_id, and earlierReds takes its workflow's from there (#583).
   const other = run({ workflow_id: 2, name: "other", path: ".github/workflows/other.yml", head_sha: sha("o"), created_at: at(150) });
   const mixedGh = fakeGitHub([n, g, other, e1], { ...logs, [other.id]: TAP("other fails", "test/y.test.ts") });
   const mixedHist = await readHistory("o/r", mixedGh.get, { workflows: null, now: NOW });
-  assert.equal(mixedHist.rawByWf.size, 0, "repo-wide /actions/runs does not populate per-workflow rawByWf");
+  assert.deepEqual([...mixedHist.rawByWf].map(([k, h]) => [k, h.runs.map((r) => r.id)]), [["1|push", [n.id, g.id, e1.id]], ["2|push", [other.id]]]);
+  const mixedReds = await earlierReds("o/r", n, g.created_at, { a: mixedGh, files: FILES, until: new Date(NOW).toISOString(), history: mixedHist });
+  assert.deepEqual(mixedReds.map((x) => x.run.id), [e1.id], "only its own workflow's reds");
+  assert.equal(mixedGh.calls.filter((c) => c[1].includes("created=")).length, 0, "no created= read: the repo-wide list reaches `from`");
+  // A repo-wide list cut short of `from` (more pages, its oldest run newer) is read again by created=.
+  const short = await readHistory("o/r", fakeGitHub([n, g], logs).get, { workflows: null, now: NOW, perPage: 2, maxPages: 1 });
+  const gh3 = fakeGitHub([n, g, e1], logs);
+  assert.deepEqual((await earlierReds("o/r", n, g.created_at, { a: gh3, files: FILES, until: new Date(NOW).toISOString(), history: short })).map((x) => x.run.id), [e1.id]);
+  assert.equal(gh3.calls.filter((c) => c[1].includes("created=")).length, 1);
 });
 
 test("parseLog ignores TAP # TODO and # SKIP directives (and their YAML blocks) while keeping real failures", async () => {
@@ -3524,4 +3537,290 @@ test("a read is tried again over a fault; a write whose answer was lost is looke
   assert.equal(effects.filter(([, p]) => p === "/repos/o/r/git/refs").length, 1);
   // A GraphQL read (QUERY) is a read: tried again.
   assert.deepEqual(await http("QUERY", "/graphql", { query: "query { viewer { login } }" }), { data: {} });
+});
+
+// --- One tick's REST spend, offline (#583) ---------------------------------------------------------------------------------
+// A synthetic GitHub behind the real transport (transport(send)) and the real conditional reads (getTagged over a fake gh):
+// main's runs and their jobs, job logs, GraphQL's check runs, pull requests, issues and comments. Writes land in this world
+// only. `calls` tallies every request by method and endpoint (endpointOf); `free` the 304s, which the rate limit doesn't
+// count. A caller's workflow reads with a new GITHUB_TOKEN each tick, and GitHub ties an ETag to the token that read it, so
+// an ETag from an earlier tick never answers 304 (`tick` names the token).
+function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs = {}, logs = {}, open = [], issues = [], refs = [], lists = {} } = {}) {
+  const w = { repo, ci, guards, jobs, logs, open, issues, refs, lists, comments: {}, calls: {}, free: 0, writes: [], tick: 0, limited: null };
+  const count = (k) => (w.calls[k] = (w.calls[k] ?? 0) + 1);
+  const all = () => [...w.ci, ...w.guards, ...Object.values(w.lists).flat()];
+  const byQuery = (rs, q) => rs.filter((r) =>
+    (!q.get("event") || r.event === q.get("event")) && (!q.get("branch") || r.head_branch === q.get("branch")) &&
+    (!q.get("head_sha") || r.head_sha === q.get("head_sha")) && (!q.get("status") || r.status === q.get("status")));
+  const page = (rs, q) => {
+    const per = Number(q.get("per_page") ?? 30), n = Number(q.get("page") ?? 1);
+    return { total_count: rs.length, workflow_runs: rs.slice((n - 1) * per, n * per) };
+  };
+  const answer = (method, path, body) => {
+    if (w.limited?.(method, path)) throw new Error(`${method} ${path}: gh: API rate limit exceeded for installation ID 1. (HTTP 403)`);
+    const [p, qs] = path.split("?");
+    const q = new URLSearchParams(qs ?? "");
+    const rest = p.replace(`/repos/${w.repo}`, "");
+    if (method === "QUERY") return { data: graphql(body) };
+    if (method !== "GET") {
+      w.writes.push([method, rest, body?.title ?? body?.ref ?? null]);
+      if (rest === "/issues") {
+        const i = { number: 900 + w.issues.length, html_url: `https://x/issues/${900 + w.issues.length}`, ...body, labels: (body.labels ?? []).map((name) => ({ name })) };
+        w.issues.push(i);
+        return i;
+      }
+      const c = /^\/issues\/(\d+)\/comments$/.exec(rest);
+      if (c) (w.comments[c[1]] ??= []).push({ body: body.body, created_at: new Date(NOW).toISOString() });
+      if (method === "DELETE") w.refs = w.refs.filter((r) => `/git/${r.ref}` !== rest);
+      return {};
+    }
+    let m;
+    if ((m = /^\/actions\/workflows\/([^/]+)\/runs$/.exec(rest))) return page(byQuery(w.lists[m[1]] ?? (m[1] === "mac-guards.yml" ? w.guards : w.ci), q), q);
+    if (rest === "/actions/runs") return page(byQuery(all(), q), q);
+    if ((m = /^\/actions\/runs\/(\d+)\/jobs$/.exec(rest))) return { jobs: w.jobs[m[1]] ?? [] };
+    if ((m = /^\/actions\/runs\/(\d+)$/.exec(rest))) return all().find((r) => r.id === Number(m[1]));
+    if (rest === "/contents/.github/workflows") return ["ci", "mac-guards"].map((n) => ({ type: "file", path: `.github/workflows/${n}.yml` }));
+    if (rest.startsWith("/git/matching-refs/")) return w.refs;
+    if (rest === "/git/ref/heads/main") return { object: { sha: w.ci[0]?.head_sha } };
+    if (rest === "/pulls") return w.open;
+    if ((m = /^\/pulls\/(\d+)$/.exec(rest))) return { number: Number(m[1]), user: { login: "dev" }, labels: [] };
+    if (rest === "/issues") {
+      const want = q.get("labels")?.split(",") ?? [];
+      return w.issues.filter((i) => want.every((l) => i.labels.some((x) => x.name === l))).toReversed();
+    }
+    if ((m = /^\/issues\/(\d+)\/comments$/.exec(rest))) return w.comments[m[1]] ?? [];
+    if (/^\/check-runs\/\d+\/annotations$/.test(rest)) return [];
+    if (/^\/actions\/jobs\/\d+\/logs$/.test(rest)) return "";
+    throw new Error(`${method} ${path}: HTTP 404 (the tick world has no ${rest})`);
+  };
+  const graphql = ({ query, variables }) => {
+    const jobOf = (id) => Object.values(w.jobs).flat().find((j) => `CR_${j.id}` === id);
+    if (query.includes("on WorkflowRun")) {
+      return { nodes: variables.ids.map((id) => ({ id, checkSuite: { checkRuns: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: (w.jobs[id.slice(3)] ?? []).map((j) => ({ id: `CR_${j.id}`, databaseId: j.id, name: j.name, status: j.status.toUpperCase(), conclusion: j.conclusion?.toUpperCase() ?? null, startedAt: j.started_at, completedAt: j.completed_at })) } } })) };
+    }
+    return { nodes: variables.ids.map((id) => ({ id, steps: { nodes: (jobOf(id)?.steps ?? []).map((s) => ({ ...s, status: "COMPLETED", conclusion: s.conclusion.toUpperCase() })) }, annotations: { nodes: [] } })) };
+  };
+  // Each request as GitHub's REST or GraphQL quota sees it.
+  const send = async (method, path, body) => {
+    count(method === "QUERY" || path === "/graphql" ? "graphql" : `${method} ${endpointOf(path)}`);
+    return structuredClone(answer(method, path, body));
+  };
+  const etagOf = (path, body) => `W/"${w.tick}:${createHash("sha1").update(JSON.stringify(body)).digest("hex")}"`;
+  const gh = async (args) => {
+    const path = args.at(-1);
+    const sent = args.includes("-H") ? args[args.indexOf("-H") + 1].replace(/^If-None-Match: /, "") : null;
+    if (w.limited?.("GET", path)) throw Object.assign(new Error("exit 1"), { stderr: "gh: API rate limit exceeded for installation ID 1. (HTTP 403)" });
+    const body = answer("GET", path);
+    if (sent && sent === etagOf(path, body)) {
+      w.free++;
+      throw Object.assign(new Error("exit 1"), { stderr: "gh: HTTP 304" });
+    }
+    count(`GET ${endpointOf(path)}`);
+    return { stdout: `HTTP/2.0 200 OK\r\nEtag: ${etagOf(path, body)}\r\n\r\n${JSON.stringify(body)}` };
+  };
+  w.api = (opts = {}) => {
+    opts = { sleep: async () => {}, wait: async () => false, ...opts };
+    const t = transport(send, opts);
+    return {
+      get: (p) => t("GET", p),
+      getTagged: (p, etag) => getTagged(p, etag, { gh, retry: (once) => transport(once, opts)("GET", p) }),
+      post: (p, b, o) => t("POST", p, b ?? {}, o),
+      put: (p, b) => t("PUT", p, b ?? {}),
+      patch: (p, b) => t("PATCH", p, b ?? {}),
+      del: (p) => t("DELETE", p),
+      lines: (p) => (async function* () {
+        await t("GET", p);
+        yield* w.logs[/jobs\/(\d+)\/logs/.exec(p)[1]] ?? [];
+      })(),
+      graphql: (q, v) => graphqlData(() => t("POST", "/graphql", { query: q, variables: v }), { retry: async () => false }),
+      query: (q, v) => graphqlData(() => t("QUERY", "/graphql", { query: q, variables: v }), { partial: true, retry: async () => false }),
+    };
+  };
+  w.send = send;
+  return w;
+}
+// Tandem's main, as #583 measured it: ci green at g, then red at b (#11 breaks src/y.ts, which test/x.test.ts reaches), u and
+// n, ten older greens behind g, and a green Mac guards run on the newest release tag. Each ci run has a lint job and two test
+// shards; the red runs fail shard 1's `x works`, and the green runs pass it.
+function tandemMain() {
+  let id = 5000;
+  const runAt = (c, minutes, conclusion, over = {}) => {
+    const i = id++;
+    return { id: i, node_id: `WR_${i}`, run_number: i, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", head_branch: "main", status: "completed", conclusion, run_attempt: 1, head_sha: sha(c), created_at: at(minutes), run_started_at: at(minutes), updated_at: at(minutes - 20), html_url: `https://x/run/${i}`, ...over };
+  };
+  const older = [...Array(10)].map((_, k) => runAt(String.fromCharCode(0x30 + k), 300 - k * 10, "success"));
+  const ci = [runAt("g", 130, "success"), runAt("b", 110, "failure"), runAt("u", 90, "failure"), runAt("n", 70, "failure")];
+  ci.unshift(...older);
+  ci.reverse();
+  const guards = [{ ...runAt("g", 120, "success"), workflow_id: 2, name: "mac guards", path: ".github/workflows/mac-guards.yml", event: "workflow_dispatch", head_branch: "v0.2.40" }];
+  const jobs = {}, logs = {};
+  for (const r of ci) {
+    const red = r.conclusion === "failure";
+    const job = (k, name, ok) => ({ id: r.id * 10 + k, name, status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] });
+    jobs[r.id] = [job(1, "lint", true), job(2, "npm test (ubuntu-latest, 1/2)", !red), job(3, "npm test (ubuntu-latest, 2/2)", true)];
+    logs[r.id * 10 + 2] = red ? TAP("x works", "test/x.test.ts") : ["ok 1 - x works"];
+  }
+  return { ci, guards, jobs, logs, runAt };
+}
+// One tick of `main --self tandem --apply --cache`, as its caller runs it: `api` is the world's, through the real transport.
+async function tickOf(w, cachePath, { now = NOW, opts = {}, source = async () => src() } = {}) {
+  w.tick++;
+  const before = { ...w.calls }, free = w.free, lines = [], out = [];
+  const orig = console.log;
+  console.log = (l) => lines.push(String(l));
+  const prev = process.exitCode;
+  try {
+    await main(["--self", w.repo, "--apply", "--cache", cachePath], now, w.api(opts), { source, output: (k, v) => out.push([k, v]) });
+  } finally {
+    console.log = orig;
+    process.exitCode = prev;
+  }
+  const calls = Object.fromEntries(Object.entries(w.calls).map(([k, n]) => [k, n - (before[k] ?? 0)]).filter(([, n]) => n));
+  const rest = Object.entries(calls).filter(([k]) => k !== "graphql").reduce((s, [, n]) => s + n, 0);
+  return { calls, rest, graphql: calls.graphql ?? 0, free: w.free - free, lines, out };
+}
+// Two failures: the harness's tandemMain, plus test/z.test.ts failing shard 2 at u and n, which #12 (src/z.ts) broke.
+function twoCulprits() {
+  const m = tandemMain();
+  for (const r of m.ci) {
+    if (["u", "n"].includes(r.head_sha[0])) {
+      m.jobs[r.id][2] = { ...m.jobs[r.id][2], conclusion: "failure", steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: "failure" }] };
+      m.logs[r.id * 10 + 3] = TAP("z works", "test/z.test.ts");
+    } else m.logs[r.id * 10 + 3] = ["ok 1 - z works"];
+    m.logs[r.id * 10 + 3] = [...m.logs[r.id * 10 + 3], "ok 2 - w works"];
+  }
+  return m;
+}
+const zSrc = (over = {}) => src({ files: async () => new Set([...FILES, "test/z.test.ts", "test/w.test.ts", "src/w.ts"]), read: async (_, p) => ({ "test/z.test.ts": `import { z } from "../src/z.ts";\n`, "test/w.test.ts": `import { w } from "../src/w.ts";\n` })[p] ?? SRC[p] ?? null, ...over });
+// A tick's REST calls by endpoint, measured at 98127d8 (before #583's fix) and now, in the three worlds below: a green main,
+// Tandem's red main (its row: two workflows, revertOnlyNamed) with two culprits, and the same red in a repository on the
+// default row (every push workflow, re-runs on). Each world is ticked twice, five minutes apart, unchanged.
+const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
+const TICK_WORLDS = {
+  green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
+  tandem: ["teams-microsoft/tandem", twoCulprits],
+  plain: ["ourostack/desk", twoCulprits],
+};
+// `between(w, world)` changes the world after the first tick; `second` is the second tick's options.
+const ticked = async (name, { between = () => {}, second = {} } = {}) => {
+  const [repo, world] = TICK_WORLDS[name];
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  try {
+    const m = world();
+    const w = tickWorld({ ...m, repo });
+    const one = await tickOf(w, join(dir, "c.json"), { source: zSrc });
+    between(w, m);
+    const two = await tickOf(w, join(dir, "c.json"), { now: NOW + 5 * 60000, source: zSrc, ...second });
+    return { w, one, two };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+test("tick spend (#583): an unchanged tick and its repeat read each list once, and a green main reads only its runs", async (t) => {
+  const lists = { "GET actions/workflows/ci.yml/runs": 1, "GET actions/workflows/mac-guards.yml/runs": 1 };
+  const logs = { graphql: 2, "GET actions/jobs/N/logs": 8 };
+  const reported = { "GET pulls/N": 2, "POST issues": 2, "POST issues/N/comments": 2 };
+  const want = {
+    // Green: no open pull requests, and verify branches only until a read finds none.
+    green: [{ ...lists, "GET git/matching-refs/heads/auto-revert/verify-": 1 }, lists],
+    // Red: each list once, the open pull requests once, and the open fixes-main issues once for both culprits when nothing
+    // was opened since (the first tick opens two, so the second report reads it again and finds the first).
+    tandem: [
+      { ...lists, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+    ],
+    // The default row's push runs list also gives earlierReds its workflow's runs: no `created=` list of its own.
+    plain: [
+      { "GET actions/runs": 2, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { "GET actions/runs": 2, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+    ],
+  };
+  const rows = ["| World | First tick, before | First tick, after | Repeat, before | Repeat, after |", "| --- | --- | --- | --- | --- |"];
+  for (const name of Object.keys(TICK_WORLDS)) {
+    const { one, two, w } = await ticked(name);
+    assert.deepEqual([one.calls, two.calls], want[name], name);
+    assert.equal(one.free + two.free, 0, "a new token each tick: no 304 from an earlier tick's ETag");
+    assert.ok(one.rest <= BEFORE[name][0] && two.rest < BEFORE[name][1], `${name}: ${one.rest}, ${two.rest}`);
+    const reports = ["POST /issues", "POST /issues/12/comments", "POST /issues", "POST /issues/11/comments"];
+    assert.deepEqual(w.writes.map(([m, p]) => `${m} ${p}`), name === "green" ? [] : reports, "each culprit reported once, on the first tick");
+    rows.push(`| ${name} | ${BEFORE[name][0]} | ${one.rest} | ${BEFORE[name][1]} | ${two.rest} |`);
+  }
+  t.diagnostic(`REST calls per tick (GraphQL: 2, then 0, in the red worlds, unchanged)\n${rows.join("\n")}`);
+});
+
+test("tick spend (#583): a new head, a new failure and a rate limit's refusal are still seen in the next tick", async () => {
+  // A new head: a green ci run at m, newer than every red, clears main.
+  const head = await ticked("tandem", { between: (w, m) => w.ci.unshift(m.runAt("m", 10, "success")) });
+  assert.ok(head.two.lines.includes("teams-microsoft/tandem: main is not red"), head.two.lines.join("\n"));
+  assert.equal(head.w.writes.length, 4, "nothing more written");
+
+  // A new failure: a red run at m (#14 changed src/w.ts) fails test/w.test.ts too. Failed once, it is verified at m first.
+  const commits = [{ sha: sha("m"), parent: sha("n"), subject: "Adds w (#14)", pr: 14, files: ["src/w.ts"] }, ...COMMITS];
+  const along = async (base, top) => commits.slice(commits.findIndex((c) => c.sha === top), base === sha("g") ? commits.length : commits.findIndex((c) => c.sha === base));
+  const failure = await ticked("tandem", {
+    between: (w, m) => {
+      const r = m.runAt("m", 10, "failure");
+      w.ci.unshift(r);
+      const job = (k, name, ok) => ({ id: r.id * 10 + k, name, status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] });
+      w.jobs[r.id] = [job(1, "lint", true), job(2, "npm test (ubuntu-latest, 1/2)", false), job(3, "npm test (ubuntu-latest, 2/2)", false)];
+      w.logs[r.id * 10 + 2] = TAP("x works", "test/x.test.ts");
+      w.logs[r.id * 10 + 3] = [...TAP("z works", "test/z.test.ts"), ...TAP("w works", "test/w.test.ts")];
+    },
+    second: { source: async () => (await zSrc({ commits: along })) },
+  });
+  assert.ok(failure.two.lines.some((l) => /test\/w\.test\.ts "w works": failing since m{9} .*-> #14/.test(l)), failure.two.lines.join("\n"));
+  assert.deepEqual(failure.w.writes.slice(4).map(([m, p, t]) => `${m} ${p} ${t ?? ""}`.trim()), ["POST /git/refs refs/heads/auto-revert/verify-mmmmmmmmmmmm", "POST /actions/workflows/ci.yml/dispatches auto-revert/verify-mmmmmmmmmmmm"]);
+
+  // A rate limit's refusal, on the tick's first read or on the open issues its reports share: the tick stops, asks to run
+  // after the reset, and writes nothing.
+  const reset = NOW + 10 * 60000;
+  const wait = async (e) => (isRateLimit(e) && (e.reset = reset), false);
+  for (const refused of [() => true, (method, path) => path.includes("/issues?")]) {
+    const limited = await ticked("tandem", { between: (w) => (w.limited = refused), second: { opts: { wait } } });
+    assert.deepEqual(limited.two.out, [["rerun_at", String(Math.ceil(reset / 1000))]]);
+    assert.ok(limited.two.lines.some((l) => /^::warning::GitHub's API rate limit is exhausted/.test(l)), limited.two.lines.join("\n"));
+    assert.equal(limited.w.writes.length, 4, "nothing more written");
+  }
+});
+
+test("tick spend (#583): a green main reads its verify branches until a read finds none, then again after LIST_FRESH_MS", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  try {
+    const [repo, world] = TICK_WORLDS.green;
+    const w = tickWorld({ ...world(), repo, refs: [{ ref: "refs/heads/auto-revert/verify-aaaaaaaaaaaa" }] });
+    const reads = [];
+    for (const minutes of [0, 5, 10, 5 + LIST_FRESH_MS / 60000]) reads.push((await tickOf(w, join(dir, "c.json"), { now: NOW + minutes * 60000 })).calls["GET git/matching-refs/heads/auto-revert/verify-"] ?? 0);
+    assert.deepEqual(reads, [1, 1, 0, 1], "found one (deleted), found none, skipped, read again");
+    assert.deepEqual(w.writes, [["DELETE", "/git/refs/heads/auto-revert/verify-aaaaaaaaaaaa", null]]);
+    // A red tick that ends before its read (here a rate limit, after a branch was made) leaves no "none" behind: the green
+    // tick after it reads them again.
+    const t = tickWorld({ ...twoCulprits(), repo });
+    await tickOf(t, join(dir, "t.json"));
+    t.refs.push({ ref: "refs/heads/auto-revert/verify-nnnnnnnnnnnn" });
+    t.limited = (method, path) => path.includes("/issues?");
+    await tickOf(t, join(dir, "t.json"), { now: NOW + 5 * 60000, opts: { wait: async () => false } });
+    t.limited = null;
+    t.ci.unshift({ ...t.ci[0], id: 6000, run_number: 6000, node_id: "WR_6000", head_sha: sha("m"), conclusion: "success" });
+    const green = await tickOf(t, join(dir, "t.json"), { now: NOW + 10 * 60000 });
+    assert.ok(green.lines.includes(`${repo}: main is not red`));
+    assert.equal(green.calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
+    assert.deepEqual(t.writes.at(-1), ["DELETE", "/git/refs/heads/auto-revert/verify-nnnnnnnnnnnn", null]);
+    // Kept by repository: another repository in the same cache (the central cron's) still reads its own.
+    const other = tickWorld({ ...world(), repo: "ourostack/desk" });
+    assert.equal((await tickOf(other, join(dir, "c.json"), { now: NOW + 6 * 60000 })).calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("waitingFor reads a running release's jobs as runJobs does: by GraphQL, once a tick by run id and attempt", async () => {
+  const release = { id: 7000, node_id: "WR_7000", run_attempt: 1, workflow_id: 9, name: "release", path: ".github/workflows/release-main.yml", event: "push", head_branch: "main", status: "in_progress", conclusion: null, head_sha: sha("n"), created_at: at(5), updated_at: at(1) };
+  const w = tickWorld({ lists: { "release-main.yml": [release] }, jobs: { 7000: [{ id: 70001, name: "build", status: "queued", conclusion: null }] } });
+  const cache = {};
+  Object.defineProperty(cache, "live", { value: new Map() });
+  const a = w.api();
+  for (let i = 0; i < 2; i++) assert.equal(await waitingFor("teams-microsoft/tandem", ["release-main"], a, cache), `release-main's job "build" (run 7000) waits for a runner`);
+  assert.deepEqual(w.calls, { "GET actions/workflows/release-main.yml/runs": 2, graphql: 1 }, "no REST read of its jobs, and one GraphQL read for both");
+  assert.deepEqual(Object.keys(cache), [], "nothing kept past the tick: a job just queued must be seen");
 });
