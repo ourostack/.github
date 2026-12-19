@@ -2079,19 +2079,24 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
   if (!f.test) return !f.step || passed.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success")) ? "passed" : "missing";
   return (await logShowsPass(repo, passed, f, { a, cache, also: also.filter((x) => same(x.job) === same(f.job)) })) ? "passed" : "missing";
 }
+// The rule passedInAll reads a log by, in each cache.passes key, so a verdict kept under another rule is read again: before
+// #633 a list judge's row proved a case whatever its counts, so a `true` kept then may be a skip. The value stays a boolean
+// under a key the old code never reads, so a rollback can't take this rule's `false` for a pass.
+const PASS_RULE = 2;
+const passKey = (job, f) => `${job}/rule ${PASS_RULE}: ${f.key}`;
+
 // Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
 // of those jobs, answered from the same read. A log that can't be read shows nothing; with `quota`, a refusal for the quota
 // ends the tick instead, so a range isn't left unbounded for a tick only because the budget ran out.
 async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota = false }) {
   for (const j of jobs) {
-    const k = `${j.id}/${f.key}`;
-    let ran = cache?.passes?.[k];
+    let ran = cache?.passes?.[passKey(j.id, f)];
     if (ran === undefined) {
       try {
-        const asked = [f, ...also.filter((x) => x.test && x.key !== f.key && cache?.passes?.[`${j.id}/${x.key}`] === undefined)];
+        const asked = [f, ...also.filter((x) => x.test && x.key !== f.key && cache?.passes?.[passKey(j.id, x)] === undefined)];
         const got = await passedInAll(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`), asked);
         ran = got[0];
-        if (cache) asked.forEach((x, i) => ((cache.passes ??= {})[`${j.id}/${x.key}`] = got[i]));
+        if (cache) asked.forEach((x, i) => ((cache.passes ??= {})[passKey(j.id, x)] = got[i]));
       } catch (e) {
         if (quota && isRateLimit(e)) throw e;
         ran = false;
@@ -2104,15 +2109,46 @@ async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota =
 
 // Whether a passing job's log ran the failure's test and passed it: node:test's `ok N - <test>`, or, in a log with no TAP,
 // a known-failing list's judge's verdict on the test's file (it runs each file whole and names each case it fails, not each
-// that passed): its row for the file (`| <file> | 3 | 0 | 0 | 9 |`) or its failure of another case there. Any other mention
-// of the file is no pass (#629): a reporter's line for the file around another case's pass, or a list of the cases selected
-// to run, says nothing of whether this case ran. Never when the log skips the test: `# SKIP` or `# TODO` on its line, or its
-// name or file in a "Not run:" list; nor when a judge failed it, failed the file without naming its cases, or failed a case
-// of a file listed whole. Where the log says which file a passing case is in (a
-// `# Subtest: <path>` around it, or a `location:` under it), it must be the failure's file: another file's case of the same
-// name is no pass.
+// that passed): its row for the file, or its failure of another case there. A row proves the case only when, read by its
+// table's header (`| File | Passed | Failed | Skipped | Seconds |`, those columns by position where the log has none), it
+// counts a pass, no skip and no failure the judge didn't name in that file (#633): `| <file> | 1 | 0 | 1 | 12 |` may be
+// another case's pass beside this one's skip. A row under a header without those columns, one that doesn't fit its header,
+// or one with a count the rule doesn't know (a todo) proves nothing, and nor does a sibling's failure beside such a row. Any
+// other mention of the file is no pass (#629): a reporter's line for the file around another case's pass, or a list of the
+// cases selected to run, says nothing of whether this case ran. Never when the log skips the test: `# SKIP` or `# TODO` on its
+// line, or its name or file in a "Not run:" list; nor when a judge failed it, failed the file without naming its cases, or
+// failed a case of a file listed whole. Where the log says which file a passing case is in (a `# Subtest: <path>` around it,
+// or a `location:` under it), it must be the failure's file: another file's case of the same name is no pass.
 export async function passedIn(lines, f) {
   return (await passedInAll(lines, [f]))[0];
+}
+
+// A list judge's table: a header's count columns by name, and a row's counts read by them. A header is a row of names
+// (not numbers, not a `| --- |` rule); without one, a row is read as `| File | Passed | Failed | Skipped | Seconds |`.
+const TABLE_ROW = /^\s*\|(.*)\|\s*$/;
+const COUNT = { passed: /^pass(?:ed|es)?$/i, failed: /^fail(?:ed|ures|s)?$/i, skipped: /^skip(?:ped|s)?$/i, total: /^total$/i, time: /^(?:s|secs?|seconds|ms|time|duration)(?:\s*\((?:s|ms)\))?$/i };
+function tableHeader(line) {
+  const m = TABLE_ROW.exec(line);
+  if (!m) return null;
+  const cells = m[1].split("|").map((c) => c.trim());
+  if (cells.some((c) => !c || /^\d+(?:\.\d+)?$/.test(c)) || cells.every((c) => /^:?-+:?$/.test(c))) return null;
+  const at = {};
+  cells.slice(1).forEach((c, i) => {
+    const kind = Object.keys(COUNT).find((k) => COUNT[k].test(c)) ?? `other ${i}`;
+    if (!(kind in at)) at[kind] = i;
+    else at[`other ${i}`] = i;
+  });
+  return { width: cells.length, at, known: ["passed", "failed", "skipped"].every((k) => k in at) };
+}
+const POSITIONAL = { width: null, at: { passed: 0, failed: 1, skipped: 2 }, known: true };
+// A row's { passed, failed, skipped }, or null when the header doesn't say them.
+function rowCounts(nums, header) {
+  const h = header ?? POSITIONAL;
+  if (!h.known || (h.width ? nums.length + 1 !== h.width : nums.length < 3)) return null;
+  const n = Object.fromEntries(Object.entries(h.at).map(([k, i]) => [k, nums[i]]));
+  if (Object.keys(n).some((k) => k.startsWith("other") && n[k] !== 0)) return null;
+  if ("total" in n && n.total !== n.passed + n.failed + n.skipped) return null;
+  return { passed: n.passed, failed: n.failed, skipped: n.skipped };
 }
 
 // passedIn for several failures in one pass over the log: a log streams once however many failures it answers, as a red main
@@ -2124,8 +2160,9 @@ export async function passedInAll(lines, fs) {
     const file = f.file ? f.file.replace(/\\/g, "/") : null;
     const isFile = (p) => Boolean(file) && (p === file || p.endsWith(`/${file}`));
     const names = file ? new RegExp(`(?:^|[^\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`) : null;
-    return { test, file, isFile, names, ok: false, tap: false, judged: false, unproven: false, skipped: false, notRun: false, found: false, around: null };
+    return { test, file, isFile, names, ok: false, tap: false, judged: false, unproven: false, skipped: false, notRun: false, found: false, around: null, rows: [], siblings: new Set() };
   });
+  let header = null;
   for await (const raw of lines) {
     const line = String(raw).replace(STAMP, "").replace(ANSI, "").replace(/\r$/, "").replace(/\\/g, "/");
     const notRunHead = /^\s*Not run\b.*:/i.test(line), indented = /^\s{2,}\S/.test(line);
@@ -2134,6 +2171,8 @@ export async function passedInAll(lines, fs) {
     const t = /^(\s*)(?:not )?ok \d+ - (.+?)(\s+#\s.*)?$/.exec(line);
     const ends = Boolean(t) || /^\s*\.\.\.\s*$/.test(line), skip = /#\s*(SKIP|TODO)\b/i.test(line);
     const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d+\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line);
+    header = tableHeader(line) ?? header;
+    const counts = row ? rowCounts(line.trim().slice(1, -1).split("|").slice(1).map(Number), header) : null;
     for (const s of states) {
       if (notRunHead) {
         s.notRun = true;
@@ -2151,14 +2190,19 @@ export async function passedInAll(lines, fs) {
         s.ok ||= s.found;
         s.found = false;
       }
-      if (row && s.isFile(row[1])) s.judged = true;
+      if (row && s.isFile(row[1])) {
+        s.judged = true;
+        s.rows.push(counts);
+      }
       // The judge failed this case, or a case of the file this failure is (one listed whole): no pass. A whole file's failure
       // ("<file>, which ...: 2 subtests failed") may hide a case it doesn't name, so it leaves the file's cases unproven.
       if (listed && s.isFile(listed[2])) {
         const whole = s.test === s.file;
         if (whole || listed[3]?.trim() === s.test) s.skipped = true;
-        else if (listed[3]) s.judged = true;
-        else s.unproven = true;
+        else if (listed[3]) {
+          s.judged = true;
+          s.siblings.add(listed[3].trim());
+        } else s.unproven = true;
       }
       if (!t) continue;
       s.tap = true;
@@ -2166,7 +2210,9 @@ export async function passedInAll(lines, fs) {
       s.found = !line.trimStart().startsWith("not") && t[2].trim() === s.test && !t[3] && (!s.around || !s.file || s.isFile(s.around.file));
     }
   }
-  return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.judged && !s.unproven)));
+  // Each row of the file must count a pass, no skip, and no more failures than the judge named of other cases there.
+  const rowsProve = (s) => s.rows.every((n) => n && n.passed >= 1 && n.skipped === 0 && n.failed <= s.siblings.size);
+  return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.judged && !s.unproven && rowsProve(s))));
 }
 
 // Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
