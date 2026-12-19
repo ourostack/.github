@@ -559,6 +559,87 @@ test("analyse: a run whose log names alpha's file but never passes alpha bounds 
   assert.equal(x.blame?.pr, 30);
 });
 
+// #633: a list judge's row that leaves alpha skipped or unpassed bounds no alpha failure, in the walk and in bisection with the
+// green as its fallback base, and a pass kept in the cache under the old rule is read again. Same main as #629's.
+test("analyse: a list judge's row that may have skipped alpha bounds no alpha failure, nor does an old cached pass of it", async () => {
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const order = ["3", "2", "1", "0"].map(sha);
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes again (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Notes (#31)", pr: 31, files: ["docs/notes.md"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Alpha's test (#30)", pr: 30, files: ["test/alpha.test.ts"] },
+  ];
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null), commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)) });
+  const alpha = TAP("alpha", "test/alpha.test.ts");
+  const judge = async (runs, logs, { maxWalk = 8, cache = null, gh = fakeGitHub(runs, logs) } = {}) => (await analyse("o/r", verdicts(runs)[0], { a: gh, src: s, maxWalk, cache })).results.find((x) => x.failure.test === "alpha");
+  const stamp = (l) => l.map((x) => `2026-11-19T23:13:12.6Z ${x}`);
+  const H = ["| File | Passed | Failed | Skipped | Seconds |", "| --- | ---: | ---: | ---: | ---: |"];
+  const sibling = "##[error]webkit failed test/alpha.test.ts:beta, which test/webkit-known-failing.json doesn't list: boom";
+  const skipRow = "| test/alpha.test.ts | 1 | 0 | 1 | 12 |", noneRow = "| test/alpha.test.ts | 0 | 0 | 1 | 12 |";
+  const unproven = { "beta passed, alpha may be skipped": [...H, skipRow], "nothing passed": [...H, noneRow], "beta passed, alpha may be skipped, beside a sibling's failure": [sibling, ...H, skipRow], "nothing passed, beside a sibling's failure": [...H, noneRow, sibling] };
+  for (const [why, log] of Object.entries(unproven)) {
+    const c1 = run({ conclusion: "success", head_sha: sha("1") });
+    const c2 = run({ head_sha: sha("2") });
+    let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp(log) });
+    assert.equal(x.base, null, `walk: ${why}`);
+    assert.deepEqual(culprits([x]), [], `walk: ${why}`);
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    const r1 = run({ head_sha: sha("1") }), r2 = run({ head_sha: sha("2") }), c3 = run({ head_sha: sha("3") });
+    x = await judge([c3, r2, r1, c0], { [c3.id]: alpha, [r2.id]: alpha, [r1.id]: alpha, [`job:${c0.id * 10}`]: stamp(log) }, { maxWalk: 1 });
+    assert.equal(x.base, null, `bisection: ${why}`);
+    assert.deepEqual(culprits([x]), [], `bisection: ${why}`);
+  }
+  // The controls: a row with nothing skipped or failed and a pass, or a TAP line passing alpha, bounds it in both paths.
+  for (const [why, log] of [["a clean row", [...H, "| test/alpha.test.ts | 2 | 0 | 0 | 9 |"]], ["a TAP line", ["ok 2 - alpha"]]]) {
+    const c1 = run({ conclusion: "success", head_sha: sha("1") });
+    const c2 = run({ head_sha: sha("2") });
+    let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp(log) });
+    assert.equal(x.base?.id, c1.id, `walk: ${why}`);
+    assert.equal(x.blame?.pr, 31, `walk: ${why}`);
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    const r1 = run({ head_sha: sha("1") }), r2 = run({ head_sha: sha("2") }), c3 = run({ head_sha: sha("3") });
+    x = await judge([c3, r2, r1, c0], { [c3.id]: alpha, [r2.id]: alpha, [r1.id]: alpha, [`job:${c0.id * 10}`]: stamp(log) }, { maxWalk: 1 });
+    assert.equal(x.base?.id, c0.id, `bisection: ${why}`);
+    assert.equal(x.blame?.pr, 30, `bisection: ${why}`);
+  }
+  // A cache restored from a tick before #633 kept `true` for the skip row: it is read again, and found no pass.
+  const key = "test/alpha.test.ts :: alpha";
+  let c1 = run({ conclusion: "success", head_sha: sha("1") });
+  let c2 = run({ head_sha: sha("2") });
+  const old = { passes: { [`${c1.id * 10}/${key}`]: true } };
+  let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp([...H, skipRow]) }, { cache: old });
+  assert.equal(x.base, null, "walk: the old cached pass is read again");
+  const refused = new Set();
+  const refuse = (runs, logs, job) => {
+    const gh = fakeGitHub(runs, logs);
+    const lines = gh.lines;
+    gh.lines = (p) => (p.includes(`/jobs/${job}/`) ? (refused.add(job), (async function* () { throw new Error("read again"); })()) : lines(p));
+    return gh;
+  };
+  const read = (_, job) => refused.has(job);
+  let gh = refuse([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp([...H, "| test/alpha.test.ts | 2 | 0 | 0 | 9 |"]) }, c1.id * 10);
+  x = await judge([c2, c1], {}, { cache: JSON.parse(JSON.stringify(old)), gh });
+  assert.equal(x.base, null, "and the no pass it found is kept in its place");
+  assert.ok(!read(gh, c1.id * 10), "without reading the log");
+  const c0 = run({ conclusion: "success", head_sha: sha("0") });
+  const r1 = run({ head_sha: sha("1") }), r2 = run({ head_sha: sha("2") }), c3 = run({ head_sha: sha("3") });
+  const oldGreen = { passes: { [`${c0.id * 10}/${key}`]: true } };
+  x = await judge([c3, r2, r1, c0], { [c3.id]: alpha, [r2.id]: alpha, [r1.id]: alpha, [`job:${c0.id * 10}`]: stamp([...H, skipRow]) }, { maxWalk: 1, cache: oldGreen });
+  assert.equal(x.base, null, "bisection: the old cached pass at the green is read again");
+  // A pass under this rule is kept, and the next tick reuses it without reading the log.
+  c1 = run({ conclusion: "success", head_sha: sha("1") });
+  c2 = run({ head_sha: sha("2") });
+  const kept = {};
+  const logs = { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp([...H, "| test/alpha.test.ts | 2 | 0 | 0 | 9 |"]) };
+  x = await judge([c2, c1], logs, { cache: kept });
+  assert.equal(x.base?.id, c1.id);
+  const next = JSON.parse(JSON.stringify(kept));
+  gh = refuse([c2, c1], logs, c1.id * 10);
+  x = await judge([c2, c1], logs, { cache: next, gh });
+  assert.equal(x.base?.id, c1.id, "the kept pass bounds it again");
+  assert.ok(!read(gh, c1.id * 10), "without reading the log");
+});
+
 test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case, each traced to the merge that began it", async () => {
   const judged = (cs) => cs.map(([c, why]) => `2026-11-25T10:33:20.1Z ##[error]webkit failed test/x.test.ts:${c}, which test/webkit-known-failing.json doesn't list: ${why}`);
   const p = await parseLog([...judged([["x works", "Expected values to be strictly equal"]]), "##[error]webkit failed test/x.test.ts, which test/webkit-known-failing.json doesn't list: 2 subtests failed", "##[error]Process completed with exit code 1."]);
@@ -1861,6 +1942,29 @@ test("passedIn: a file under Not run is skipped, and where a log says which file
   assert.equal(await passed(located("subtest/x.test.ts")), false);
   assert.equal(await passed(["| subtest/x.test.ts | 2 | 0 | 0 | 9 |"]), false);
   assert.equal(await passed(["Not run:", "  subtest/x.test.ts", "ok 4 - x works"]), true, "another file not run");
+});
+
+// #633: a list judge's row proves a case only when nothing in its file was skipped or failed unnamed and one case passed.
+test("passedIn: a list judge's row is read by its header's counts: a skip, no pass or an unknown header proves nothing", async () => {
+  const F = { key: "test/x.test.ts :: x works", test: "x works", file: "test/x.test.ts" };
+  const passed = (lines) => passedIn((async function* () { yield* lines; })(), F);
+  const H = ["| File | Passed | Failed | Skipped | Seconds |", "| --- | ---: | ---: | ---: | ---: |"];
+  const sibling = "##[error]webkit failed test/x.test.ts:y works, which test/webkit-known-failing.json doesn't list: boom";
+  for (const [why, row] of [["another case passed and this one may have been skipped", "| test/x.test.ts | 1 | 0 | 1 | 12 |"], ["nothing passed", "| test/x.test.ts | 0 | 0 | 1 | 12 |"], ["nothing ran", "| test/x.test.ts | 0 | 0 | 0 | 12 |"]]) {
+    assert.equal(await passed([...H, row]), false, why);
+    assert.equal(await passed([sibling, ...H, row]), false, `${why}, a sibling's failure before it`);
+    assert.equal(await passed([...H, row, sibling]), false, `${why}, a sibling's failure after it`);
+  }
+  assert.equal(await passed([...H, "| test/x.test.ts | 2 | 0 | 0 | 9 |"]), true, "nothing skipped or failed, one passed");
+  assert.equal(await passed([...H, "| test/x.test.ts | 1 | 0 | 1 | 12 |", "ok 4 - x works"]), true, "a TAP line naming the case still proves it");
+  assert.equal(await passed([sibling, ...H, "| test/x.test.ts | 1 | 1 | 0 | 9 |"]), true, "its one failure is the sibling the judge named");
+  assert.equal(await passed([sibling, ...H, "| test/x.test.ts | 1 | 2 | 0 | 9 |"]), false, "a failure the judge didn't name may be this case");
+  assert.equal(await passed(["| File | Seconds | Passed | Failed | Skipped |", "| test/x.test.ts | 0 | 2 | 0 | 0 |"]), true, "counts by the header's columns");
+  assert.equal(await passed(["| File | Seconds | Passed | Failed | Skipped |", "| test/x.test.ts | 3 | 0 | 0 | 1 |"]), false, "not by position");
+  assert.equal(await passed(["| File | A | B | C | D |", "| test/x.test.ts | 2 | 0 | 0 | 9 |"]), false, "an unknown header");
+  assert.equal(await passed(["| File | Total | Seconds |", "| test/x.test.ts | 2 | 9 |"]), false, "a header with no pass, fail and skip columns");
+  assert.equal(await passed([H[0], "| test/x.test.ts | 2 | 0 | 0 |"]), false, "a row that doesn't fit its header");
+  assert.equal(await passed(["| File | Passed | Failed | Skipped | Todo | Seconds |", "| test/x.test.ts | 2 | 0 | 0 | 1 | 9 |"]), false, "a count the rule doesn't know");
 });
 
 test("git log parsing: each first-parent commit's files, and its PR when it is a squash or GitHub's merge of a pull request", () => {
