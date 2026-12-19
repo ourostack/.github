@@ -644,7 +644,8 @@ export async function parseLog(lines) {
 
 // The runner's own failure line for a step that exited non-zero, which names no test.
 const STEP_EXIT = /^Process completed with exit code \d+\.?$/;
-// A list judge's line (parseLog's), as its annotation's first line has it.
+// A list judge's line (parseLog's), anywhere in a log line, and as its annotation's first line has it.
+const LISTED_LINE = /(?:^|##\[error\])(\w+) failed (\S+?\.(?:test|spec)\.[cm]?[jt]sx?)(?::(.+?))?, which \S+ doesn't list: ?(.*)$/;
 const LISTED_NOTE = /^(\w+) failed (\S+?\.(?:test|spec)\.[cm]?[jt]sx?)(?::(.+?))?, which \S+ doesn't list: ?(.*)$/;
 // The runner cuts an annotation's message at 4,096 characters; a message that long may have lost its end.
 const NOTE_MAX = 4096;
@@ -2101,11 +2102,15 @@ async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota =
   return false;
 }
 
-// Whether a passing job's log ran the failure's test and passed it: node:test's `ok N - <test>`, or, in a log with no TAP
-// (a known-failing list's judge, which names each file it judged, not each case that passed), the test's file named. Never
-// when the log skips the test: `# SKIP` or `# TODO` on its line, or its name or file in a "Not run:" list. Where the log
-// says which file a passing case is in (a `# Subtest: <path>` around it, or a `location:` under it), it must be the
-// failure's file: another file's case of the same name is no pass.
+// Whether a passing job's log ran the failure's test and passed it: node:test's `ok N - <test>`, or, in a log with no TAP,
+// a known-failing list's judge's verdict on the test's file (it runs each file whole and names each case it fails, not each
+// that passed): its row for the file (`| <file> | 3 | 0 | 0 | 9 |`) or its failure of another case there. Any other mention
+// of the file is no pass (#629): a reporter's line for the file around another case's pass, or a list of the cases selected
+// to run, says nothing of whether this case ran. Never when the log skips the test: `# SKIP` or `# TODO` on its line, or its
+// name or file in a "Not run:" list; nor when a judge failed it, failed the file without naming its cases, or failed a case
+// of a file listed whole. Where the log says which file a passing case is in (a
+// `# Subtest: <path>` around it, or a `location:` under it), it must be the failure's file: another file's case of the same
+// name is no pass.
 export async function passedIn(lines, f) {
   return (await passedInAll(lines, [f]))[0];
 }
@@ -2119,7 +2124,7 @@ export async function passedInAll(lines, fs) {
     const file = f.file ? f.file.replace(/\\/g, "/") : null;
     const isFile = (p) => Boolean(file) && (p === file || p.endsWith(`/${file}`));
     const names = file ? new RegExp(`(?:^|[^\\w.-])${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w/-]|\\.\\w)`) : null;
-    return { test, file, isFile, names, ok: false, tap: false, named: false, skipped: false, notRun: false, found: false, around: null };
+    return { test, file, isFile, names, ok: false, tap: false, judged: false, unproven: false, skipped: false, notRun: false, found: false, around: null };
   });
   for await (const raw of lines) {
     const line = String(raw).replace(STAMP, "").replace(ANSI, "").replace(/\r$/, "").replace(/\\/g, "/");
@@ -2128,6 +2133,7 @@ export async function passedInAll(lines, fs) {
     const loc = /^\s*location: '(.+?)(?::\d+){0,2}'/.exec(line);
     const t = /^(\s*)(?:not )?ok \d+ - (.+?)(\s+#\s.*)?$/.exec(line);
     const ends = Boolean(t) || /^\s*\.\.\.\s*$/.test(line), skip = /#\s*(SKIP|TODO)\b/i.test(line);
+    const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d+\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line);
     for (const s of states) {
       if (notRunHead) {
         s.notRun = true;
@@ -2145,14 +2151,22 @@ export async function passedInAll(lines, fs) {
         s.ok ||= s.found;
         s.found = false;
       }
-      if (s.names?.test(line)) s.named = true;
+      if (row && s.isFile(row[1])) s.judged = true;
+      // The judge failed this case, or a case of the file this failure is (one listed whole): no pass. A whole file's failure
+      // ("<file>, which ...: 2 subtests failed") may hide a case it doesn't name, so it leaves the file's cases unproven.
+      if (listed && s.isFile(listed[2])) {
+        const whole = s.test === s.file;
+        if (whole || listed[3]?.trim() === s.test) s.skipped = true;
+        else if (listed[3]) s.judged = true;
+        else s.unproven = true;
+      }
       if (!t) continue;
       s.tap = true;
       if (s.around && t[1].length <= s.around.indent) s.around = null;
       s.found = !line.trimStart().startsWith("not") && t[2].trim() === s.test && !t[3] && (!s.around || !s.file || s.isFile(s.around.file));
     }
   }
-  return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.named)));
+  return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.judged && !s.unproven)));
 }
 
 // Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
