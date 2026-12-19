@@ -2546,28 +2546,36 @@ export async function overFaults(once, sleep = (ms) => new Promise((r) => setTim
 // blindly, it opened a second issue or fired a second dispatch (#630). So only a read, or a write a repeat can't make twice
 // (a branch made or deleted: GitHub refuses the second, and its callers take that as done), is tried again over a fault.
 // Another write is sent again only with `made`, a read that finds what it makes (a dispatch's run on its branch, an issue by
-// its title and marker, a comment by its marker): looked for after each wait a read would take (5, 20 and 60 s), and sent
-// again only when it isn't there; what it finds is the answer. Without `made`, or when the read can't tell, its error is thrown, said to be of unknown
-// outcome, and the next tick's reads find what it made before anything is written again. A rate limit's refusal made
-// nothing, so any call is sent again after the reset.
+// its title and marker, a comment by its marker): looked for after the waits a read would take (5, 20 and 60 s); what it
+// finds is the answer. It is sent again only once nothing was made is proved: a well-formed list without it, read twice a
+// wait apart, as GitHub may not list a write it made a moment ago (#637: a dispatch's run missing from the first read, then
+// listed, was fired twice). A lookup that is malformed (`{}`, `null`) or unread proves nothing (#637: read as an empty list,
+// it sent a second issue and a second dispatch). Without `made`, or when the lookup can't tell, its error is thrown, said
+// to be of unknown outcome, and the next tick's reads find what it made before anything is written again. A rate limit's
+// refusal made nothing, so any call is sent again after the reset.
 const READS = new Set(["GET", "QUERY"]);
 const SAME_TWICE = /\/git\/refs(\/heads\/.+)?$/;
 const unknown = (e) => ((e.message = `${e.message} (outcome unknown: a write isn't sent again blindly)`), e);
 async function reconciled(once, made, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  for (const wait of [5000, 20000, 60000, null]) {
+  const waits = [5000, 20000, 60000];
+  for (;;) {
     try {
       return await once();
     } catch (e) {
       if (!FAULT.test(e.message)) throw e;
-      if (!made || wait === null) throw unknown(e);
-      await sleep(wait);
-      let found;
-      try {
-        found = await made();
-      } catch {
-        throw unknown(e);
+      if (!made) throw unknown(e);
+      for (let absent = 0; absent < 2; absent++) {
+        if (!waits.length) throw unknown(e);
+        await sleep(waits.shift());
+        let seen;
+        try {
+          seen = await made();
+        } catch {
+          throw unknown(e);
+        }
+        if (seen?.state === "found") return seen.value;
+        if (seen?.state !== "absent") throw unknown(e);
       }
-      if (found) return found;
     }
   }
 }
@@ -2586,18 +2594,24 @@ async function retried(method, path, once, { sleep, wait = (e) => untilReset(e, 
 // and `wait` (the rate limit's) are the tests'.
 export const transport = (send, opts = {}) => (method, path, body, { made = null } = {}) => retried(method, path, () => send(method, path, body), { ...opts, made });
 const http = transport((method, path, body) => http1(method, path, body));
-// What a write made, found by a read once its answer is lost (`made`, above). A run's or comment's clock may be GitHub's,
-// a little off this one's: a minute's slack.
+// What a write made, found by a read once its answer is lost (`made`, above): { state: "found", value }, "absent" (a
+// well-formed list with no match) or "unknown" (anything else; a read that throws is unknown too). A run's or comment's
+// clock may be GitHub's, a little off this one's: a minute's slack.
 const SLACK_MS = 60_000;
+export const lookedUp = (list, match) => {
+  if (!Array.isArray(list)) return { state: "unknown" };
+  const value = list.find(match);
+  return value ? { state: "found", value } : { state: "absent" };
+};
 // The open issue titled `title` whose body has `marker` (newest first, as GitHub lists them).
 export const openIssue = (a, repo, title, marker, q = "") => async () =>
-  ((await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`)) ?? []).find((i) => !i.pull_request && i.title === title && String(i.body ?? "").includes(marker)) ?? null;
+  lookedUp(await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`), (i) => i && !i.pull_request && i.title === title && String(i.body ?? "").includes(marker));
 // A comment on issue or pull request `n` since `since` (epoch ms) whose body has every one of `marks`.
 export const commentSince = (a, repo, n, since, ...marks) => async () =>
-  ((await a.get(`/repos/${repo}/issues/${n}/comments?per_page=100&since=${new Date(since - SLACK_MS).toISOString()}`)) ?? []).find((m) => marks.every((k) => String(m.body ?? "").includes(k))) ?? null;
+  lookedUp(await a.get(`/repos/${repo}/issues/${n}/comments?per_page=100&since=${new Date(since - SLACK_MS).toISOString()}`), (m) => m && marks.every((k) => String(m.body ?? "").includes(k)));
 // A run of workflow `file` dispatched on `ref` since `since` (epoch ms).
 export const dispatchedSince = (a, repo, file, ref, since) => async () =>
-  ((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`))?.workflow_runs ?? []).find((r) => r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS) ?? null;
+  lookedUp((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`))?.workflow_runs, (r) => r && r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS);
 
 // A call GitHub refused for its rate limit waits for the quota's reset and is tried once more, when the reset comes before
 // `deadline` (the caller's AUTO_REVERT_DEADLINE, epoch ms: its job's time limit); otherwise its error keeps the reset
