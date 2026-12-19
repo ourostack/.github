@@ -409,8 +409,8 @@ function replayRemoval(pr, detail, now) {
   const ids = new Set(nodes.map((n) => n?.commit?.oid));
   if (ids.has(undefined) || ids.has(null)) return;
   if (nodes.some(({ commit }) => {
-    const side = commit.parents?.nodes?.[1]?.oid;
-    return side && (side === pr.baseRefOid || (ids.size === commits.totalCount && !ids.has(side)));
+    const parents = commit.parents?.nodes ?? [];
+    return parents.length === 2 && parents.some((p) => p?.oid && (p.oid === pr.baseRefOid || (ids.size === commits.totalCount && !ids.has(p.oid))));
   })) return event;
 }
 

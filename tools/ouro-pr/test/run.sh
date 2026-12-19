@@ -191,6 +191,7 @@ check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
 # The tip merges cleanly, but replaying the original edit loses the merge's resolution.
 replay_tests() (
   set -e
+  export GIT_ALLOW_PROTOCOL=file
   new_repo "$work/replay"
   cd "$work/replay/clone"
   echo feature >choice
@@ -212,6 +213,14 @@ replay_tests() (
   git commit -q --allow-empty -m "Follow up"
   head=$(git rev-parse HEAD)
   stub ""
+  mkdir -p .git/hooks
+  git config core.hooksPath .git/hooks
+  printf '#!/bin/sh\necho "fixture: push" >&2\n' >.git/hooks/pre-push
+  chmod +x .git/hooks/pre-push
+  before_push() {
+    awk '/Warning:.*REBASE/ { warnings++ } /fixture: push|\[dry-run\] git push/ { if (warnings != 1) exit 1; pushed=1 }
+         END { if (!pushed || warnings != 1) exit 1 }' "$work/out"
+  }
   echo '{"number":9,"url":"https://github.com/ourostack/example/pull/9","title":"Choice","body":"Keep the resolution."}' >"$work/stub/pr"
   fixture() {
     git log --format='%H %P' release/stable..HEAD | jq -Rs --arg method "$1" --arg head "$head" --arg base "$(git rev-parse release/stable)" '
@@ -224,8 +233,10 @@ replay_tests() (
   fixture REBASE
   ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
   outputs "REBASE" && outputs "release/stable" && outputs "one commit" || exit 1
+  before_push
   not_pushed "$work/replay" feature
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
+  before_push
   outputs "REBASE" && outputs "one commit" && logged "pr merge --auto https://github.com/ourostack/example/pull/9" || exit 1
   test "$(git --git-dir="$work/replay/origin.git" rev-parse feature)" = "$head"
   # The PR can come from a fork. Its actual commits and target matter, not this unrelated checkout.
@@ -234,6 +245,8 @@ replay_tests() (
   for method in SQUASH MERGE; do
     fixture "$method"
     ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+    if outputs "REBASE"; then exit 1; fi
+    ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
     if outputs "REBASE"; then exit 1; fi
   done
   fixture REBASE
@@ -245,13 +258,57 @@ replay_tests() (
     if outputs "REBASE"; then exit 1; fi
     fixture REBASE
   done
+  # The existing PR still has a linear head. The intended update resolved the
+  # same conflict with the target as the first parent, then the target advanced.
+  git checkout -qb reversed release/stable^
+  if git merge --no-edit "$edit" >"$work/reverse-merge"; then exit 1; fi
+  echo resolved >choice
+  git commit -qam resolved
+  head=$(git rev-parse HEAD)
+  # The fork has no copy of the target branch. Fetch it only from the fake upstream.
+  git init -q --bare "$work/replay/fork.git"
+  git remote set-url origin "$work/replay/fork.git"
+  git config url."$work/replay/origin.git".insteadOf https://github.com/ourostack/example.git
+  : >"$work/stub/fork"
+  : >"$work/stub/log"
+  ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
+  before_push
+  logged "owner=ourostack -f repo=example -f base=release/stable"
+  git push -q origin "$edit:refs/heads/reversed" 2>"$work/setup-push"
+  jq --arg base "$(git rev-parse release/stable)" '. + {state:"OPEN",baseRefName:"release/stable",baseRefOid:$base}' "$work/stub/pr" >"$work/pr"
+  mv "$work/pr" "$work/stub/pr"
+  jq '.data.repository.pullRequest |= (.headRefOid="linear" | .commits={totalCount:1,nodes:[{commit:{oid:"linear",parents:{nodes:[{oid:.baseRefOid}]}}}]})' "$work/stub/queue" >"$work/linear"
+  mv "$work/linear" "$work/stub/queue"
+  ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  if outputs "REBASE"; then exit 1; fi
+  ouro "$PWD" "" --dry-run --body-file "$body" >"$work/out" 2>&1
+  before_push
+  outputs "gh ouro-pr --base release/stable"
+  test "$(git --git-dir="$work/replay/fork.git" rev-parse reversed)" = "$edit"
+  ouro "$PWD" "" --body-file "$body" >"$work/out" 2>&1
+  before_push
+  outputs "PR already open"
+  test "$(git --git-dir="$work/replay/fork.git" rev-parse reversed)" = "$head"
+  fixture REBASE
+  ouro "$work/c1/clone" "" merge 9 >"$work/out" 2>&1
+  outputs "REBASE"
+  git checkout -qb linear release/stable
+  git commit -q --allow-empty -m linear
+  ouro "$PWD" "" --dry-run --body-file "$body" >"$work/out" 2>&1
+  if outputs "REBASE"; then exit 1; fi
+  git checkout -qb side release/stable
+  git commit -q --allow-empty -m side
+  git checkout -q linear
+  git merge -qm "Unrelated side merge" side
+  ouro "$PWD" "" --dry-run --body-file "$body" >"$work/out" 2>&1
+  if outputs "REBASE"; then exit 1; fi
   rm "$work/stub/queue"
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
   outputs "auto-merge on"
 )
 replay_tests
 replay_result=$?
-rm -f "$work/stub/queue" "$work/stub/pr"
+rm -f "$work/stub/queue" "$work/stub/pr" "$work/stub/fork"
 if [ "$replay_result" = 0 ]; then ok "the REBASE warning follows the PR's base and head without changing the push or merge"; else bad "queue replay warning" "$work/out"; fi
 
 # A lapsed claim (no sign of life for two hours) no longer refuses, and says so.

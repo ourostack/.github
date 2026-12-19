@@ -36,7 +36,7 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 `gh ouro-pr` and `gh ouro-pr merge` warn when a branch merged its target and the queue uses REBASE. The tip can be `MERGEABLE` while [replaying the commits](https://git-scm.com/docs/git-rebase#_rebasing_merges) skips the merge that resolved a conflict. The PR clock flags a recent `merge_conflict` on that head, even if the removal emptied the queue.
 
-If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr`. This keeps later changes on the target and leaves the original branch intact.
+If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
 
 ## Question every check that isn't in CI
 

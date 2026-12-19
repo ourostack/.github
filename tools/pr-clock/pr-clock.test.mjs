@@ -241,6 +241,8 @@ test("a fresh merge_conflict on a MERGEABLE PR explains replay even after the qu
   const young = await read({ stalled: true });
   assert.equal(young.rows.length, 0);
   assert.match(young.body, /merge_conflict.*#1.*REBASE.*one commit/);
+  const reversed = await read({ commits: [graph[0], commit("resolution", "older-base", "edit"), graph[2]] });
+  assert.match(reversed.body, /merge_conflict.*REBASE.*release\/stable/);
   for (const input of [
     { method: "SQUASH" }, { method: "MERGE" }, { method: null }, { latest: { reason: "manual", createdAt: removed } },
     { latest: { __typename: "HeadRefForcePushedEvent" } }, { latest: { ...event, createdAt: "2026-11-07T16:00:00Z" } },
