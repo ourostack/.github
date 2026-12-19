@@ -210,6 +210,12 @@ export const BISECT = "auto-revert/bisect-";
 export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES, cache = null, now = Date.now() } = {}) {
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
+  // A run list GitHub answered without its runs (`{}`, `null`) says nothing of main: read as no runs, it made a red main
+  // green and its verify branches were pruned (#640). It throws, so the tick judges nothing and prunes nothing.
+  const runsOf = (body, path) => {
+    if (!Array.isArray(body?.workflow_runs)) throw new Error(`GET ${path}: a run list without its runs (${JSON.stringify(body)?.slice(0, 80)}), so main's runs are unknown`);
+    return body.workflow_runs;
+  };
   const lists = workflows?.length ? workflows.map((w) => ({ base: `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs`, tags: tagRuns.includes(stemOf(w)) })) : [{ base: `/repos/${repo}/actions/runs`, tags: false }];
   let all = [];
   // The workflow files on the default branch at HEAD, read once, only when some workflow has no green run yet (a green main
@@ -232,7 +238,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const served = tail?.slice((page - 2) * perPage, (page - 1) * perPage);
       const fromCache = served?.length === perPage;
       const body = fromCache ? { workflow_runs: served } : await get(`${query}&page=${page}${created}`);
-      const pageRuns = body.workflow_runs ?? [];
+      const pageRuns = runsOf(body, `${query}&page=${page}`);
       raw.push(...pageRuns);
       if (page === 1 && kept && now - kept.at < LIST_FRESH_MS && pageRuns.length === perPage) {
         const from = kept.runs.findIndex((r) => r.id === pageRuns.at(-1).id);
@@ -270,8 +276,8 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   // same list, and each `probed` one's (verifyInput's, whose bisect runs may be off): the repo's maxProbes caps them.
   const probing = new Map();
   for (const w of (workflows ?? []).filter((x) => bisectRuns.includes(stemOf(x)) || probed.includes(stemOf(x)))) {
-    const body = await get(`/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs?event=workflow_dispatch&per_page=${perPage}&page=1${created}`);
-    const pageRuns = body.workflow_runs ?? [];
+    const path = `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs?event=workflow_dispatch&per_page=${perPage}&page=1`;
+    const pageRuns = runsOf(await get(`${path}${created}`), path);
     const listed = pageRuns.map((r) => replay(r, asOf)).filter(Boolean);
     for (const r of listed.filter((x) => x.status !== "completed" && /^auto-revert\/(verify|bisect)-/.test(String(x.head_branch ?? "")))) probing.set(wfKey(r), (probing.get(wfKey(r)) ?? 0) + 1);
     if (!asOf) {
@@ -3010,16 +3016,48 @@ export function reportLines(c) {
 }
 // `src`: the clone, to read the session its squash commit names (a Session: trailer) when its pull request has no lane label:
 // a consuming app's agents share one author login, so the session is what tells a lane its report.
-export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null }) {
+// The issue and the comment are each made once: a report that stopped between them (the issue landed and its answer was lost,
+// or the comment failed) gets its comment on a later tick, when a well-formed list of the pull request's comments since the
+// issue was opened has no report comment; a list that can't be read or is malformed proves nothing, and none is posted (#640).
+// `cache.commented` (--cache) keeps each issue whose comment was posted, seen or refused, so a red main doesn't read for it
+// (or send it) every tick.
+export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
   const open = (await openList(a, `/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`, lists)) ?? [];
   const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && String(i.title ?? "").startsWith(`Main red: #${c.pr} broke `));
-  if (had) return log(`  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`);
-  const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
   const lines = reportLines(c);
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
+  const commented = (issue) => issue?.number != null && cache && ((cache.commented ??= {})[`${repo}#${issue.number}`] = now);
+  const comment = async (issue) => {
+    await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${issue?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
+    commented(issue);
+  };
+  if (had) {
+    const said = `  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`;
+    if (cache?.commented?.[`${repo}#${had.number}`]) return log(said);
+    const since = had.created_at ? `&since=${new Date(ms(had.created_at) - SLACK_MS).toISOString()}` : "";
+    const got = await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100${since}`);
+    if (!Array.isArray(got) || (got.length >= 100 && !got.some((m) => String(m?.body ?? "").includes(REPORT_MARKER)))) return log(`${said}; its comment on #${c.pr} can't be told from what GitHub listed, so none is posted`);
+    if (got.some((m) => String(m?.body ?? "").includes(REPORT_MARKER))) {
+      commented(had);
+      return log(said);
+    }
+    log(`${said}, without its comment on #${c.pr}: posting it`);
+    // Refused here (a token without pull request writes, a locked conversation), it is said and kept as done for
+    // KEPT_COMMENTED_MS, not sent each tick and failing each tick (which stops its pruning); a write of unknown outcome is
+    // read for again next tick. The quota's refusal still ends the tick.
+    try {
+      await comment(had);
+    } catch (e) {
+      if (isRateLimit(e)) throw e;
+      if (!/outcome unknown/.test(e.message)) commented(had);
+      log(`  could not post its comment on #${c.pr}: ${e.message.slice(0, 160)}`);
+    }
+    return had;
+  }
+  const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
   const author = pr.user?.login;
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
@@ -3036,7 +3074,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels }, found);
   }
   log(`  opened ${made?.html_url ?? "the issue"}`);
-  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
+  await comment(made);
   return made;
 }
 
@@ -3457,7 +3495,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               declined.push(line);
             }
             for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
-            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists });
+            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
           } catch (err) {
             if (isRateLimit(err)) throw err;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
@@ -3499,6 +3537,8 @@ const unlessLimited = (fallback) => (e) => {
   if (isRateLimit(e)) throw e;
   return fallback;
 };
+// How long a report's comment, once posted or seen, is kept as said (report): past it, an issue still open is read for again.
+const KEPT_COMMENTED_MS = 7 * 86400_000;
 const ghOutput = (k, v) => process.env.GITHUB_OUTPUT && appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
 
 export async function main(argv = process.argv.slice(2), now = Date.now(), base = api, { source = gitSource, output = ghOutput } = {}) {
@@ -3554,6 +3594,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.passes, NOTES_KEPT);
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
+    for (const [k, at] of Object.entries(cache.commented ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.commented[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
     writeFileSync(cachePath, JSON.stringify(cache));
