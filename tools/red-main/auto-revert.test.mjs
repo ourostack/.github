@@ -61,8 +61,12 @@ const TAP = (name, file, extra = "") => [
 // logs[`job:${jobId}`] a job's own. prRuns: the pull_request runs; closed: the closed pull requests; graphql: queries' answers.
 // head: the sha main's ref names (none: reading the ref fails); atHead: what a workflow's runs at a head_sha list.
 // annotations[jobId]: a job's check-run annotations (none: no annotations).
+// A run with no log (a green) is whole unless a fixture says otherwise: it lists its test job passed, and that job's log
+// passes every test the fixture fails elsewhere, so it bounds them (ranThere). A log a fixture gives is read as given.
 function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [], annotations = {} } = {}) {
   const calls = [];
+  const tested = [...new Set(Object.values(logs).flatMap((l) => (Array.isArray(l) ? l : [])).map((l) => /\bnot ok \d+ - (.+?)(\s+#\s.*)?$/.exec(String(l))?.[1]).filter(Boolean))];
+  const whole = tested.map((t, i) => `ok ${900 + i} - ${t}`);
   return {
     calls,
     get: async (p) => {
@@ -82,7 +86,10 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       // A function in jobsOf answers each page of the run's jobs (page 1 when the path names none).
       if (jobs && typeof jobsOf[jobs[1]] === "function") return { jobs: jobsOf[jobs[1]](Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1)) };
       if (jobs && jobsOf[jobs[1]]) return { jobs: jobsOf[jobs[1]] };
-      if (jobs) return { jobs: logs[jobs[1]] ? [{ id: Number(jobs[1]) * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }] : [] };
+      if (jobs) {
+        const ok = !logs[jobs[1]];
+        return { jobs: [{ id: Number(jobs[1]) * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: ok ? "success" : "failure" }] }] };
+      }
       if (p.includes("/annotations")) return annotations[/check-runs\/(\d+)\/annotations/.exec(p)?.[1]] ?? [];
       if (/\/issues\/\d+\/comments/.test(p)) return comments;
       if (/\/issues\?state=open/.test(p)) return issues;
@@ -97,7 +104,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       calls.push(["lines", p]);
       return (async function* () {
         const id = Number(/jobs\/(\d+)\//.exec(p)[1]);
-        yield* logs[`job:${id}`] ?? logs[id / 10] ?? [];
+        yield* logs[`job:${id}`] ?? logs[id / 10] ?? whole;
       })();
     },
     post: async (p, b) => calls.push(["post", p, b]),
@@ -385,7 +392,7 @@ test("analyse: a failure open past the walk is bisected among the older reds dow
   assert.equal(x.runs, 3);
   assert.equal(x.blame.pr, 11);
   // Began at u: b, older, passes it.
-  const later = await analyse("o/r", v, { a: fakeGitHub([n, u, b, g], { ...logs, [b.id]: TAP("y works", "test/y.test.ts") }), src: src(), maxWalk: 1 });
+  const later = await analyse("o/r", v, { a: fakeGitHub([n, u, b, g], { ...logs, [b.id]: [...TAP("y works", "test/y.test.ts"), "2026-11-19T23:13:12.6Z ok 6 - x works"] }), src: src(), maxWalk: 1 });
   const y = later.results.find((z) => z.failure.key === x.failure.key);
   assert.equal(y.first.id, u.id);
   assert.equal(y.base.id, b.id);
@@ -425,7 +432,7 @@ test("analyse: a failure that began in the newer run is blamed on the commits af
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const b = run({ head_sha: sha("b") });
   const n = run({ head_sha: sha("n") });
-  const logs = { [b.id]: TAP("x works", "test/x.test.ts"), [n.id]: [...TAP("x works", "test/x.test.ts"), ...TAP("readme", "README.md")] };
+  const logs = { [b.id]: [...TAP("x works", "test/x.test.ts"), "2026-11-19T23:13:12.6Z ok 6 - readme"], [n.id]: [...TAP("x works", "test/x.test.ts"), ...TAP("readme", "README.md")] };
   const reads = async (_, p) => (p === "test/x.test.ts" ? `${SRC[p]}readFileSync("README.md");\n` : SRC[p] ?? null);
   const r = await analyse("o/r", verdicts([n, b, g])[0], { a: fakeGitHub([n, b, g], logs), src: src({ read: reads }) });
   const readme = r.results.find((x) => x.failure.test === "readme");
@@ -433,6 +440,67 @@ test("analyse: a failure that began in the newer run is blamed on the commits af
   assert.equal(readme.base.id, b.id);
   assert.equal(readme.blame.pr, 13);
   assert.deepEqual(culprits(r.results).map((c) => c.pr), [13, 11], "two breaks in one range: both culprits, reverted in one cycle");
+});
+
+// #627: a run that selects its cases omits the rest, and a case it never ran is unknown there, not passed. Main, oldest
+// first: c0 (green), c1 (#30 changes the alpha test), c2 (#31, a document), c3 (#32, a document).
+test("analyse: a case a selective run omitted is unknown there: only a run that ran it and passed bounds its failure", async () => {
+  const files = new Set(["test/alpha.test.ts", "test/beta.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const order = ["3", "2", "1", "0"].map(sha);
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes again (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Notes (#31)", pr: 31, files: ["docs/notes.md"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Alpha's test (#30)", pr: 30, files: ["test/alpha.test.ts"] },
+  ];
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null), commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)) });
+  const alpha = TAP("alpha", "test/alpha.test.ts");
+  const ran = (...names) => names.map((t, i) => `2026-11-19T23:13:12.6Z ok ${i + 1} - ${t}`);
+  const judge = async (runs, logs, maxWalk = 8) => (await analyse("o/r", verdicts(runs)[0], { a: fakeGitHub(runs, logs), src: s, maxWalk })).results.find((x) => x.failure.test === "alpha");
+  // The issue's example: c1's green ran beta only, and c2 fails alpha. c1 neither bounds alpha nor clears what came before it.
+  let c1 = run({ conclusion: "success", head_sha: sha("1") });
+  let c2 = run({ head_sha: sha("2") });
+  let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: ran("beta") });
+  assert.equal(x.base, null, "c1 never ran alpha");
+  assert.equal(x.blame, null);
+  assert.equal(x.why, "where it began is beyond the runs read");
+  assert.deepEqual(culprits([x]), [], "nothing is blamed or reverted");
+  // The control: c1's green ran alpha and passed it, so it bounds the failure, and #31 began it.
+  x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: ran("alpha", "beta") });
+  assert.equal(x.base?.id, c1.id);
+  assert.equal(x.blame?.pr, 31);
+  // A log the quota refuses ends the tick: the range isn't left unbounded for want of budget.
+  const limited = fakeGitHub([c2, c1], { [c2.id]: alpha });
+  const lines = limited.lines;
+  limited.lines = (p) => (p.includes(`/jobs/${c1.id * 10}/`) ? (async function* () { throw new Error("HTTP 403: API rate limit exceeded"); })() : lines(p));
+  await assert.rejects(analyse("o/r", verdicts([c2, c1])[0], { a: limited, src: s }), (e) => isRateLimit(e));
+  // An older red run that omitted alpha (it ran and failed beta) is passed over: c0's green, which ran it, bounds it.
+  const c0 = run({ conclusion: "success", head_sha: sha("0") });
+  c1 = run({ head_sha: sha("1") });
+  c2 = run({ head_sha: sha("2") });
+  x = await judge([c2, c1, c0], { [c2.id]: alpha, [c1.id]: TAP("beta", "test/beta.test.ts") });
+  assert.equal(x.first.id, c2.id);
+  assert.equal(x.base?.id, c0.id, "c1 never ran alpha: c0 bounds it");
+  assert.equal(x.blame?.pr, 30);
+  // Past the walk, bisection passes over a red run that omitted alpha too.
+  const c3 = run({ head_sha: sha("3") });
+  x = await judge([c3, c2, c1, c0], { [c3.id]: alpha, [c2.id]: alpha, [c1.id]: TAP("beta", "test/beta.test.ts") }, 1);
+  assert.equal(x.first.id, c2.id);
+  assert.equal(x.base?.id, c0.id, "bisection: c1 never ran alpha");
+  assert.equal(x.blame?.pr, 30);
+  // An omitting red doesn't end the walk either: with no green read, c1, older, ran alpha and passed it.
+  const gamma = (...also) => [...TAP("gamma", "test/beta.test.ts"), ...also];
+  x = await judge([c3, c2, c1], { [c3.id]: alpha, [c2.id]: gamma(), [c1.id]: gamma("2026-11-19T23:13:12.6Z ok 6 - alpha") });
+  assert.equal(x.base?.id, c1.id, "the walk goes past c2 to c1");
+  // Nor does a green that omitted alpha stop bisection: c1 still bounds it.
+  x = await judge([c3, c2, c1, c0], { [c3.id]: alpha, [c2.id]: alpha, [c1.id]: gamma("2026-11-19T23:13:12.6Z ok 6 - alpha"), [`job:${c0.id * 10}`]: ran("beta") }, 1);
+  assert.equal(x.first.id, c2.id);
+  assert.equal(x.base?.id, c1.id);
+  assert.equal(x.blame?.pr, 31);
+  // A green that omitted alpha bounds no bisection: the red stays open and unattributed.
+  x = await judge([c3, c2, c1, c0], { [c3.id]: alpha, [c2.id]: alpha, [c1.id]: alpha, [`job:${c0.id * 10}`]: ran("beta") }, 1);
+  assert.equal(x.base, null, "c0 never ran alpha");
+  assert.equal(x.blame, null);
+  assert.deepEqual(culprits([x]), []);
 });
 
 test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case, each traced to the merge that began it", async () => {
@@ -445,7 +513,8 @@ test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case,
   // The burst stayed red from b on one case; n's run fails a new one as well. Keyed by the judge's step, both were one failure.
   const logs = { [b.id]: judged([["x works", "Expected values to be strictly equal"]]), [n.id]: judged([["x works", "Expected values to be strictly equal"], ["readme", "see README.md"]]) };
   const reads = async (_, p) => (p === "test/x.test.ts" ? `${SRC[p]}readFileSync("README.md");\n` : SRC[p] ?? null);
-  const r = await analyse("o/r", verdicts([n, b, g])[0], { a: fakeGitHub([n, b, g], logs), src: src({ read: reads }) });
+  const passed = { [`job:${g.id * 10}`]: ["2026-11-25T10:20:20.1Z | test/x.test.ts | 2 | 0 | 0 | 9 |"] };
+  const r = await analyse("o/r", verdicts([n, b, g])[0], { a: fakeGitHub([n, b, g], { ...logs, ...passed }), src: src({ read: reads }) });
   const readme = r.results.find((x) => x.failure.test === "readme");
   assert.equal(readme.first.id, n.id);
   assert.equal(readme.base.id, b.id);
@@ -768,7 +837,8 @@ test("a job that fails with no failing test starts from the files its failing st
   const n = run({ head_sha: sha("n"), run_attempt: 2 });
   const gh = fakeGitHub([n, g], { [n.id]: ["2026-11-19T23:13:09.1Z ##[error]Process completed with exit code 1."] });
   const jobsGet = gh.get;
-  gh.get = async (p) => (p.includes(`/runs/${n.id}/jobs?`) ? { jobs: [{ id: n.id * 10, name: "native", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "The window covers nothing", conclusion: "failure" }] }] } : jobsGet(p));
+  const native = (r, conclusion) => ({ jobs: [{ id: r.id * 10, name: "native", status: "completed", conclusion, runner_id: 1, steps: [{ name: "The window covers nothing", conclusion }] }] });
+  gh.get = async (p) => (p.includes(`/runs/${n.id}/jobs?`) ? native(n, "failure") : p.includes(`/runs/${g.id}/jobs?`) ? native(g, "success") : jobsGet(p));
   const r = await analyse("o/r", verdicts([n, g])[0], { a: gh, src: src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml : SRC[p] ?? null) }) });
   assert.deepEqual(r.results[0].failure.roots, ["test/x.test.ts"]);
   assert.equal(r.results[0].blame.pr, 11);
@@ -798,7 +868,8 @@ test("a failing job's failure annotation names a repository file: a pull request
   const replay = async (commits, at = notes) => {
     const g = run({ conclusion: "success", head_sha: sha("g"), path: ".github/workflows/app.yml" });
     const b = run({ head_sha: sha("b"), path: ".github/workflows/app.yml" });
-    const jobsOf = { [b.id]: [{ id: b.id * 10, name: "Unit tests (iPhone Duo)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Unit tests", conclusion: "failure" }] }] };
+    const unit = (r, conclusion) => [{ id: r.id * 10, name: "Unit tests (iPhone Duo)", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Unit tests", conclusion }] }];
+    const jobsOf = { [b.id]: unit(b, "failure"), [g.id]: unit(g, "success") };
     const read = async (_, p) => (p === ".github/workflows/app.yml" ? app : null);
     const a = fakeGitHub([b, g], { [b.id]: log }, { jobsOf, annotations: { [b.id * 10]: at } });
     return (await analyse("o/r", verdicts([b, g])[0], { a, src: src({ files: async () => files, read, commits: async () => commits }) })).results[0];
@@ -836,7 +907,8 @@ test("a job's failing step that nothing explains is blamed on the setup its earl
     const g = run({ conclusion: "success", head_sha: sha("g") });
     const b = run({ head_sha: sha("b") });
     const n = run({ head_sha: sha("n") });
-    const jobsOf = Object.fromEntries([b, n].map((r) => [r.id, [{ id: r.id * 10, name: "stage / build-and-sign", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Build the Mac engine on an exact cache miss", conclusion: "failure" }] }]]));
+    const build = (r, conclusion) => [{ id: r.id * 10, name: "stage / build-and-sign", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Build the Mac engine on an exact cache miss", conclusion }] }];
+    const jobsOf = { [b.id]: build(b, "failure"), [n.id]: build(n, "failure"), [g.id]: build(g, "success") };
     const read = async (_, p) => ({ ".github/workflows/ci.yml": ci, ".github/workflows/release-stage.yml": stage(cmd) })[p] ?? SRC[p] ?? null;
     return (await analyse("o/r", verdicts([n, b, g])[0], { a: fakeGitHub([n, b, g], { [b.id]: log, [n.id]: log }, { jobsOf }), src: src({ files: async () => files, read, commits: async () => commits }) })).results[0];
   };
@@ -900,7 +972,8 @@ test("a gate that failed because a job it needs failed is no failure of its own,
       job(r, 3, "test (windows-latest)", "Every test job of this system passed"),
       ...extra(r, job),
     ]]));
-    const logs = Object.fromEntries([b, n].flatMap((r) => [[r.id * 10 + 1, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 2, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 3, gate], [r.id * 10 + 4, ["2026-12-02T06:58:11.1Z ##[error]compose journey: the reply box never drew"]], [r.id * 10 + 5, ["2026-12-02T06:50:11.1Z ##[error]the engine's build failed: a type error"]]]));
+    jobsOf[g.id] = [job(g, 1, "npm test (ubuntu-latest, 2/24)", "npm test, one shard of the files", "success"), job(g, 2, "npm test (windows-latest, 1/1)", "npm test, one shard of the files", "success"), job(g, 3, "test (windows-latest)", "Every test job of this system passed", "success")];
+    const logs = Object.fromEntries([[g.id * 10 + 1, [`ok 1 - ${name}`]], [g.id * 10 + 2, [`ok 1 - ${name}`]], ...[b, n].flatMap((r) => [[r.id * 10 + 1, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 2, TAP(name, "test/open-draft.test.ts")], [r.id * 10 + 3, gate], [r.id * 10 + 4, ["2026-12-02T06:58:11.1Z ##[error]compose journey: the reply box never drew"]], [r.id * 10 + 5, ["2026-12-02T06:50:11.1Z ##[error]the engine's build failed: a type error"]]])]);
     const gh = fakeGitHub([n, b, g], {}, { jobsOf });
     gh.lines = (p) => (async function* () {
       yield* logs[Number(/jobs\/(\d+)\//.exec(p)[1])] ?? [];
@@ -1549,7 +1622,8 @@ test("analyse: a job a running run hasn't finished is neither failed nor passed 
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const fails = (r) => ({ [r.id]: TAP("lints", "test/x.test.ts"), [`${r.id}.1`]: TAP("y works", "test/x.test.ts") });
   const judge = async (b, n, jobsOf) => {
-    const gh = fakeGitHub([n, b, g], { ...fails(b), ...fails(n) }, { jobsOf });
+    const passed = [{ ...lint, id: g.id * 10, conclusion: "success", steps: [{ name: "lint", conclusion: "success" }] }, { ...e2e, id: g.id * 10 + 1, conclusion: "success", steps: [{ name: "e2e", conclusion: "success" }] }];
+    const gh = fakeGitHub([n, b, g], { ...fails(b), ...fails(n) }, { jobsOf: { ...jobsOf, [g.id]: passed } });
     const lines = [];
     await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src() });
     return lines;
@@ -2536,6 +2610,7 @@ test("scan: a bisect run named the red run's failed jobs judges only the jobs it
     [red.id]: [{ id: 1, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }, { id: 2, name: "journeys (ubuntu-latest, 2/10)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "journeys", conclusion: "failure" }] }],
     [d.id]: [{ id: 3, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", steps: [] }, { id: 4, name: "journeys (ubuntu-latest, ${{ matrix.group }})", status: "completed", conclusion: "skipped", steps: [] }],
     [verify.id]: [{ id: 5, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "npm test", conclusion: "failure" }] }, { id: 6, name: "journeys (ubuntu-latest, 2/10)", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "journeys", conclusion: "failure" }] }],
+    [g.id]: [{ id: 7, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success", runner_id: 1, steps: [{ name: "npm test", conclusion: "success" }] }, { id: 8, name: "journeys (ubuntu-latest, 2/10)", status: "completed", conclusion: "success", runner_id: 1, steps: [{ name: "journeys", conclusion: "success" }] }],
   };
   const gh = fakeGitHub([red, g], { "job:1": fail, "job:2": journey, "job:5": fail, "job:6": journey }, { dispatched: [verify, d], jobsOf });
   const lines = [];
