@@ -9,7 +9,7 @@ import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -3670,18 +3670,22 @@ test("a read is tried again over a fault; a write whose answer was lost is looke
   faults.set(dispatches, ["lost"]);
   await dispatchAt("o/r", "ci.yml", ref, {}, { a });
   assert.equal(effects.filter(([, p]) => p === dispatches).length, 1, "one dispatch");
-  // A dispatch refused before anything was made: no run on its branch, so it is sent again, and fires once.
+  // A dispatch refused before anything was made: no run on its branch on two reads a wait apart (#637), so it is sent again,
+  // and fires once.
   const other = "auto-revert/verify-bbbbbbbbbbbb";
   waits.length = 0;
   faults.set(dispatches, ["refused"]);
   await dispatchAt("o/r", "ci.yml", other, {}, { a });
   assert.deepEqual(effects.filter(([, p]) => p === dispatches).map(([, , r]) => r), [ref, other], "sent again once nothing was found");
-  assert.deepEqual(waits, [5000], "looked for after the wait a read takes");
-  // Refused on every send: sent as often as a read is tried (4 times), each after looking for it, then its outcome is unknown.
+  assert.deepEqual(waits, [5000, 20000], "looked for after the waits a read takes, absent both times");
+  // Refused on every send: sent again once its absence is read twice, then looked for once more (the last wait) and its
+  // outcome is unknown: two sends, not four.
   faults.set(dispatches, ["refused", "refused", "refused", "refused"]);
   waits.length = 0;
+  const sentBefore = effects.length;
   await assert.rejects(dispatchAt("o/r", "ci.yml", "auto-revert/verify-cccccccccccc", {}, { a }), /HTTP 502: Bad Gateway \(outcome unknown/);
   assert.deepEqual(waits, [5000, 20000, 60000]);
+  assert.deepEqual([faults.get(dispatches).length, effects.length - sentBefore], [2, 0], "two sends, both refused");
   // A write with nothing to find it by is never sent again: its error says its outcome is unknown.
   const rerun = "/repos/o/r/actions/runs/7/rerun-failed-jobs";
   faults.set(rerun, ["lost"]);
@@ -3693,6 +3697,82 @@ test("a read is tried again over a fault; a write whose answer was lost is looke
   assert.equal(effects.filter(([, p]) => p === "/repos/o/r/git/refs").length, 1);
   // A GraphQL read (QUERY) is a read: tried again.
   assert.deepEqual(await http("QUERY", "/graphql", { query: "query { viewer { login } }" }), { data: {} });
+});
+
+// #637: after a lost write, a lookup that answers but is malformed (`{}`, `null`) or that GitHub hasn't caught up on yet (a
+// well-formed empty list just after the write) read as absent, and the write was sent again: two dispatches, two issues, two
+// comments. Only a well-formed list with no match, read twice a wait apart, proves nothing was made; anything else leaves the
+// outcome unknown, and the next tick's reads find what it made before anything is written again.
+test("a lost write whose lookup is malformed, null or not yet caught up is never sent again; only absence read twice is", async () => {
+  const red = run({ name: "ci", html_url: "https://x/run/637" });
+  const c = { pr: 21, failures: [{ failure: { key: "k", test: "alpha", file: "test/alpha.test.ts", jobs: ["npm test"] }, first: red, base: red, prs: 3 }] };
+  const kinds = {
+    dispatch: (a) => dispatchAt("o/r", "ci.yml", "auto-revert/verify-aaaaaaaaaaaa", {}, { a }),
+    issue: (a) => suspectIssue("o/r", c, "Picked from three", { run: red, apply: true, a, log: () => {} }),
+    comment: (a) => postKnown("o/r", c, ["it failed on main before"], { run: red, apply: true, a, log: () => {} }),
+  };
+  // How each lookup read after the write answers (`k`: the read's number since the write, `truth`: GitHub's real answer).
+  const empty = (truth) => (Array.isArray(truth) ? [] : { ...truth, workflow_runs: [] });
+  const shapes = {
+    "a malformed answer ({})": () => ({}),
+    "a null answer": () => null,
+    "a list of the wrong shape": (k, truth) => (Array.isArray(truth) ? { items: truth } : { workflow_runs: {} }),
+    "a well-formed empty list just after the write, then the real one": (k, truth) => (k === 1 ? empty(truth) : truth),
+    "a transient 502, then the real one": (k, truth) => {
+      if (k === 1) throw new Error("GET: HTTP 502: Bad Gateway");
+      return truth;
+    },
+  };
+  const world = (shape, fault) => {
+    const w = { effects: 0, sends: 0, waits: [], issues: [], runs: [], comments: [], sent: false, k: 0 };
+    const send = async (method, path, body) => {
+      if (method === "GET") {
+        const truth = /\/issues\?state=open/.test(path) ? [...w.issues].reverse()
+          : /\/issues\/\d+\/comments/.test(path) ? [...w.comments]
+          : /\/runs\?event=workflow_dispatch/.test(path) ? { total_count: w.runs.length, workflow_runs: w.runs.filter((r) => path.includes(`branch=${encodeURIComponent(r.head_branch)}`)) }
+          : null;
+        if (!truth) throw new Error(`GET ${path}: HTTP 404`);
+        // The read before the write (a report's look for one already open) is GitHub's own; each after it is the shape's.
+        return w.sent ? shape(++w.k, structuredClone(truth)) : structuredClone(truth);
+      }
+      w.sends++;
+      w.sent = true;
+      w.k = 0;
+      if (fault() === "refused") throw new Error(`${method} ${path}: HTTP 502: Bad Gateway`);
+      w.effects++;
+      let made = {};
+      if (/\/issues$/.test(path)) w.issues.push((made = { number: w.issues.length + 1, html_url: `https://x/issues/${w.issues.length + 1}`, ...body }));
+      if (/\/comments$/.test(path)) w.comments.push((made = { id: w.comments.length + 1, ...body, created_at: new Date().toISOString() }));
+      if (/\/dispatches$/.test(path)) w.runs.push({ id: w.runs.length + 1, head_branch: body.ref, created_at: new Date().toISOString() });
+      if (fault.lost) throw new Error(`${method} ${path}: Post "https://api.github.com${path}": unexpected EOF`);
+      return made;
+    };
+    const http = transport(send, { sleep: async (ms) => w.waits.push(ms), wait: async () => false });
+    w.a = { get: (p) => http("GET", p), post: (p, b, o) => http("POST", p, b ?? {}, o) };
+    return w;
+  };
+  const lost = () => Object.assign(() => "lost", { lost: true });
+  for (const [kind, write] of Object.entries(kinds)) {
+    for (const [why, shape] of Object.entries(shapes)) {
+      const w = world(shape, lost());
+      const unknown = /malformed|null|wrong shape/.test(why);
+      const got = await write(w.a).then(() => "done", (e) => e.message);
+      assert.equal(w.effects, 1, `${kind}, ${why}: one effect`);
+      assert.equal(w.sends, 1, `${kind}, ${why}: never sent again`);
+      if (unknown) assert.match(got, /outcome unknown/, `${kind}, ${why}`);
+      else assert.equal(got, "done", `${kind}, ${why}: what it made is found`);
+    }
+    // Nothing made (refused before GitHub made it), and a well-formed list without it on two reads a wait apart: sent again,
+    // once, and it lands once.
+    const refusedOnce = (() => {
+      let n = 0;
+      return () => (n++ === 0 ? "refused" : "ok");
+    })();
+    const w = world((k, truth) => truth, refusedOnce);
+    assert.equal(await write(w.a).then(() => "done", (e) => e.message), "done", kind);
+    assert.deepEqual([w.sends, w.effects], [2, 1], `${kind}: sent again once absence was read twice`);
+    assert.deepEqual(w.waits, [5000, 20000], `${kind}: absence read after 5 s and again after 20 s`);
+  }
 });
 
 // --- One tick's REST spend, offline (#583) ---------------------------------------------------------------------------------
