@@ -189,6 +189,55 @@ export const LIST_FRESH_MS = 30 * 60_000;
 // A run's fields no judgement reads, dropped from the cached lists to keep the cache small.
 const RUN_NOISE = ["repository", "head_repository", "head_commit", "actor", "triggering_actor"];
 
+// --- Lists a decision reads (#643) ---------------------------------------------------------------------------------------
+// A list GitHub answered is read only when it holds what a decision needs: an array of records, each with the fields the
+// decision reads, all of it (pages read until a short one), and as many as its total_count says. A `null`, a `{}`, a `[{}]`,
+// a total_count of 1 beside no runs, or a full page with no match proved nothing: read as "none there", they opened a second
+// issue, fired a second dispatch, or made a red main green and pruned its branches.
+export const isIssue = (i) => i != null && typeof i === "object" && Number.isInteger(i.number) && typeof i.title === "string" && "body" in i && (i.body === null || typeof i.body === "string");
+export const isComment = (m) => m != null && typeof m === "object" && typeof m.body === "string";
+export const isPull = (o) => o != null && typeof o === "object" && Number.isInteger(o.number) && typeof o.title === "string" && (o.body == null || typeof o.body === "string");
+const isRun = (r) => r != null && typeof r === "object" && Number.isInteger(r.id) && typeof r.head_sha === "string" && typeof r.status === "string";
+// A write a list gates, skipped this tick because the list can't be told: check logs it and prunes nothing.
+export class Unlisted extends Error {}
+const unlisted = (what, path) => new Unlisted(`${what} can't be told from what GitHub listed (GET ${path})`);
+// Every page of the array list at `path` (its per_page, read until a page is short), or null when a page isn't an array of
+// records `valid` accepts, or MAX_PAGES are full.
+export async function wholeList(get, path, valid, { pages = MAX_PAGES } = {}) {
+  const per = Number(/[?&]per_page=(\d+)/.exec(path)?.[1] ?? 30);
+  const out = [];
+  for (let page = 1; page <= pages; page++) {
+    const body = await get(page === 1 ? path : `${path}&page=${page}`);
+    if (!Array.isArray(body) || !body.every(valid)) return null;
+    out.push(...body);
+    if (body.length < per) return out;
+  }
+  return null;
+}
+// A page of a run list's runs (`page` of `perPage`), or a throw: runs missing, a run without the fields judged by, or a
+// total_count the page disagrees with.
+export function runList(body, path, { page = 1, perPage } = {}) {
+  const runs = body?.workflow_runs;
+  if (!Array.isArray(runs) || !runs.every(isRun)) throw new Error(`GET ${path}: a run list without its runs (${JSON.stringify(body)?.slice(0, 80)}), so its runs are unknown`);
+  const total = body.total_count;
+  if (total !== undefined && !(Number.isInteger(total) && runs.length === Math.min(perPage ?? runs.length, Math.max(0, total - (page - 1) * (perPage ?? 0))))) {
+    throw new Error(`GET ${path}: ${runs.length} run${runs.length === 1 ? "" : "s"} listed where GitHub counts ${JSON.stringify(total)}, so its runs are unknown`);
+  }
+  return runs;
+}
+// Every page of the run list at `path` (its per_page), or a throw (runList), or when MAX_PAGES are full.
+async function allRuns(get, path) {
+  const perPage = Number(/[?&]per_page=(\d+)/.exec(path)?.[1] ?? 30);
+  const out = [];
+  for (let page = 1; page <= MAX_PAGES; page++) {
+    const p = page === 1 ? path : `${path}&page=${page}`;
+    const runs = runList(await get(p), p, { page, perPage });
+    out.push(...runs);
+    if (runs.length < perPage) return out;
+  }
+  throw new Error(`GET ${path}: more than ${MAX_PAGES} pages, so its runs are unknown`);
+}
+
 // A release tag, vX.Y.Z: the ref a `tagRuns` workflow's main runs are dispatched on.
 export const RELEASE_TAG = /^v\d+\.\d+\.\d+$/;
 // The branch a `bisectRuns` workflow dispatches itself on, at a commit on main inside a red range, to find the commit that
@@ -210,12 +259,10 @@ export const BISECT = "auto-revert/bisect-";
 export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES, cache = null, now = Date.now() } = {}) {
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
-  // A run list GitHub answered without its runs (`{}`, `null`) says nothing of main: read as no runs, it made a red main
-  // green and its verify branches were pruned (#640). It throws, so the tick judges nothing and prunes nothing.
-  const runsOf = (body, path) => {
-    if (!Array.isArray(body?.workflow_runs)) throw new Error(`GET ${path}: a run list without its runs (${JSON.stringify(body)?.slice(0, 80)}), so main's runs are unknown`);
-    return body.workflow_runs;
-  };
+  // A run list GitHub answered without its runs (`{}`, `null`), or with runs it doesn't count or records without their
+  // fields, says nothing of main: read as no runs, it made a red main green and its verify branches were pruned (#640, #643).
+  // It throws (runList), so the tick judges nothing and prunes nothing.
+  const runsOf = (body, path, page = 1) => runList(body, path, { page, perPage });
   const lists = workflows?.length ? workflows.map((w) => ({ base: `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs`, tags: tagRuns.includes(stemOf(w)) })) : [{ base: `/repos/${repo}/actions/runs`, tags: false }];
   let all = [];
   // The workflow files on the default branch at HEAD, read once, only when some workflow has no green run yet (a green main
@@ -238,7 +285,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const served = tail?.slice((page - 2) * perPage, (page - 1) * perPage);
       const fromCache = served?.length === perPage;
       const body = fromCache ? { workflow_runs: served } : await get(`${query}&page=${page}${created}`);
-      const pageRuns = runsOf(body, `${query}&page=${page}`);
+      const pageRuns = fromCache ? served : runsOf(body, `${query}&page=${page}`, page);
       raw.push(...pageRuns);
       if (page === 1 && kept && now - kept.at < LIST_FRESH_MS && pageRuns.length === perPage) {
         const from = kept.runs.findIndex((r) => r.id === pageRuns.at(-1).id);
@@ -1618,7 +1665,7 @@ export async function verifyRefs(a, repo) {
   if (!byRepo) tickVerifyRefs.set(a, (byRepo = new Map()));
   if (byRepo.has(repo)) return byRepo.get(repo);
   const p = Promise.resolve(a.get(`/repos/${repo}/git/matching-refs/heads/${VERIFY}`))
-    .then((l) => (Array.isArray(l) ? l.map((r) => r.ref.replace(/^refs\/heads\//, "")) : []), () => null);
+    .then((l) => (Array.isArray(l) && l.every((r) => typeof r?.ref === "string") ? l.map((r) => r.ref.replace(/^refs\/heads\//, "")) : null), () => null);
   byRepo.set(repo, p);
   return p;
 }
@@ -1647,7 +1694,8 @@ export async function probeRuns(a, cache, repo, sha, perPage, { asOf = null, now
   if (kept && now - kept.at < LIST_FRESH_MS && kept.runs.every((r) => r.status === "completed")) return structuredClone(kept.runs);
   // Only this tool's runs (on its auto-revert/ branches): the readers judge no other, and main's commits carry dozens of
   // other dispatched runs, some always going (a release's, a site's), which would keep the list from ever being kept.
-  const runs = ((await a.get(path)).workflow_runs ?? []).filter((r) => String(r.head_branch ?? "").startsWith("auto-revert/"));
+  // Every page, each run with its fields (allRuns): a malformed list, or a full page, read as no probe there fired one again.
+  const runs = (await allRuns((p) => a.get(p), path)).filter((r) => String(r.head_branch ?? "").startsWith("auto-revert/"));
   if (!asOf) {
     let byKey = tickProbes.get(a);
     if (!byKey) tickProbes.set(a, (byKey = new Map()));
@@ -1674,9 +1722,11 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   const fromHist = !asOf ? probesFromHistory(history, run, run.head_sha, run.created_at ? ms(run.created_at) - 3600_000 : null) : null;
   const list = fromHist ?? (await probeRuns(a, cache, repo, run.head_sha, 20, { asOf, now }));
   // verifySha: the runs dispatched on main for this commit, read as runs at it (their own commit is main's head then). A
-  // verify branch's run, from before the workflow took the input, still counts.
+  // verify branch's run, from before the workflow took the input, still counts. Read whole (allRuns), from an hour before the
+  // red run: every dispatch on main since the workflow began would grow past MAX_PAGES and never be read again.
+  const since = run.created_at ? `&created=${encodeURIComponent(`>=${new Date(ms(run.created_at) - 3600_000).toISOString()}`)}` : "";
   const onMain = verifyShaOf(cfg, run) && run.workflow_id
-    ? ((await a.get(`/repos/${repo}/actions/workflows/${run.workflow_id}/runs?event=workflow_dispatch&branch=${run.head_branch ?? "main"}&per_page=100`)).workflow_runs ?? [])
+    ? (await allRuns((p) => a.get(p), `/repos/${repo}/actions/workflows/${run.workflow_id}/runs?event=workflow_dispatch&branch=${run.head_branch ?? "main"}&per_page=100${since}`))
       .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
       .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }))
     : [];
@@ -2478,15 +2528,23 @@ export function knownBefore(x, { pr, earlier = [], flakes = new Map(), flakeDoc 
 // A list of open issues at `path`, read once a tick (`lists`: path -> its read, check's own) by every report and issue that
 // looks in it for one already open, so N culprits read it once, not N times. The tick's own write of an issue clears them
 // (`lists.clear()`, before it is sent), so the next look reads again and finds it. Without `lists`, a read of its own.
-// Never for `made` (its read must be new each time it looks).
-const openList = (a, path, lists) => {
-  if (!lists) return a.get(path);
-  if (!lists.has(path)) {
-    const p = Promise.resolve(a.get(path));
-    lists.set(path, p);
-    p.catch(() => lists.get(path) === p && lists.delete(path));
+// Never for `made` (its read must be new each time it looks). Every page of it, each an issue with its number, title and
+// body (wholeList); one that can't be told throws Unlisted, and the issue waits for a tick that can tell (#643: a `null`
+// read as no issue open opened a second report).
+const openList = async (a, path, lists) => {
+  const read = () => wholeList((p) => a.get(p), path, isIssue);
+  let got;
+  if (!lists) got = await read();
+  else {
+    if (!lists.has(path)) {
+      const p = Promise.resolve(read());
+      lists.set(path, p);
+      p.catch(() => lists.get(path) === p && lists.delete(path));
+    }
+    got = await lists.get(path);
   }
-  return lists.get(path);
+  if (!got) throw unlisted(`${path.split("/")[2]}/${path.split("/")[3]}'s open issues`, path);
+  return got;
 };
 
 // Posts the evidence on the pull request it didn't report, once per pull request.
@@ -2500,8 +2558,10 @@ export async function postKnown(repo, c, reasons, { run, apply, a = api, log = c
   ].join("\n");
   log(`  ${apply ? "" : "would "}post the evidence on #${c.pr}`);
   if (!apply) return;
-  const had = (await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100`)) ?? [];
-  if (had.some((m) => String(m.body ?? "").includes(KNOWN_MARKER))) return log(`  #${c.pr} already has it`);
+  const path = `/repos/${repo}/issues/${c.pr}/comments?per_page=100`;
+  const had = await wholeList((p) => a.get(p), path, isComment);
+  if (!had) throw unlisted(`#${c.pr}'s comments`, path);
+  if (had.some((m) => m.body.includes(KNOWN_MARKER))) return log(`  #${c.pr} already has it`);
   await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body }, { made: commentSince(a, repo, c.pr, Date.now(), KNOWN_MARKER, run.html_url) });
 }
 
@@ -2513,7 +2573,7 @@ export const flakeLine = (pr, x, run) =>
 // added to its body, never a comment per tick; opened when none is open. Closing it once its flakes are fixed starts the next.
 export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a = api, log = console.log, lists = null }) {
   const q = labels.length ? `&labels=${encodeURIComponent(labels.join(","))}` : "";
-  const open = apply ? ((await openList(a, `/repos/${repo}/issues?state=open&per_page=100${q}`, lists)) ?? []) : [];
+  const open = apply ? await openList(a, `/repos/${repo}/issues?state=open&per_page=100${q}`, lists) : [];
   const had = open.filter((i) => i.title === title && !i.pull_request).sort((x, y) => x.number - y.number)[0];
   const body = String(had?.body ?? "");
   const fresh = [...new Set(lines)].filter((l) => !body.includes(l));
@@ -2534,7 +2594,7 @@ export async function suspectIssue(repo, c, reason, { run, apply, log = console.
   const title = `Main red: #${c.pr} is one suspect of several for main's ${run.name}`;
   log(`  ${apply ? "" : "would "}open issue "${title}"`);
   if (!apply) return null;
-  const open = (await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists)) ?? [];
+  const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   if (open.some((i) => String(i.body ?? "").includes(SUSPECT_MARKER) && i.title === title)) return log(`  already open`);
   const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\``}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); ${r.prs} pull requests between.`);
   const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
@@ -2635,23 +2695,30 @@ async function retried(method, path, once, { sleep, wait = (e) => untilReset(e, 
 export const transport = (send, opts = {}) => (method, path, body, { made = null } = {}) => retried(method, path, () => send(method, path, body), { ...opts, made });
 const http = transport((method, path, body) => http1(method, path, body));
 // What a write made, found by a read once its answer is lost (`made`, above): { state: "found", value }, "absent" (a
-// well-formed list with no match) or "unknown" (anything else; a read that throws is unknown too). A run's or comment's
+// well-formed list with no match) or "unknown" (anything else; a read that throws is unknown too). Well formed (#643): an
+// array whose every record has the fields the match reads (`valid`), short of its page (`per`: a full page with no match
+// may hold it on the next), and as long as its `total` (a run list's total_count) when that is given. A run's or comment's
 // clock may be GitHub's, a little off this one's: a minute's slack.
 const SLACK_MS = 60_000;
-export const lookedUp = (list, match) => {
-  if (!Array.isArray(list)) return { state: "unknown" };
+export const lookedUp = (list, match, { valid = (x) => x != null && typeof x === "object", per = Infinity, total } = {}) => {
+  if (!Array.isArray(list) || !list.every(valid)) return { state: "unknown" };
   const value = list.find(match);
-  return value ? { state: "found", value } : { state: "absent" };
+  if (value) return { state: "found", value };
+  if (list.length >= per || (total !== undefined && total !== list.length)) return { state: "unknown" };
+  return { state: "absent" };
 };
 // The open issue titled `title` whose body has `marker` (newest first, as GitHub lists them).
 export const openIssue = (a, repo, title, marker, q = "") => async () =>
-  lookedUp(await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`), (i) => i && !i.pull_request && i.title === title && String(i.body ?? "").includes(marker));
+  lookedUp(await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`), (i) => !i.pull_request && i.title === title && String(i.body ?? "").includes(marker), { valid: isIssue, per: 100 });
 // A comment on issue or pull request `n` since `since` (epoch ms) whose body has every one of `marks`.
 export const commentSince = (a, repo, n, since, ...marks) => async () =>
-  lookedUp(await a.get(`/repos/${repo}/issues/${n}/comments?per_page=100&since=${new Date(since - SLACK_MS).toISOString()}`), (m) => m && marks.every((k) => String(m.body ?? "").includes(k)));
-// A run of workflow `file` dispatched on `ref` since `since` (epoch ms).
-export const dispatchedSince = (a, repo, file, ref, since) => async () =>
-  lookedUp((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`))?.workflow_runs, (r) => r && r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS);
+  lookedUp(await a.get(`/repos/${repo}/issues/${n}/comments?per_page=100&since=${new Date(since - SLACK_MS).toISOString()}`), (m) => marks.every((k) => m.body.includes(k)), { valid: isComment, per: 100 });
+// A run of workflow `file` dispatched on `ref` since `since` (epoch ms): each listed run with its branch and creation time.
+export const dispatchedSince = (a, repo, file, ref, since) => async () => {
+  const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`);
+  const valid = (r) => r != null && typeof r === "object" && typeof r.head_branch === "string" && Number.isFinite(ms(r.created_at));
+  return lookedUp(body?.workflow_runs, (r) => r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS, { valid, per: 5, total: body?.total_count });
+};
 
 // A call GitHub refused for its rate limit waits for the quota's reset and is tried once more, when the reset comes before
 // `deadline` (the caller's AUTO_REVERT_DEADLINE, epoch ms: its job's time limit); otherwise its error keeps the reset
@@ -3038,14 +3105,16 @@ export function reportLines(c) {
 // The issue and the comment are each made once: a report that stopped between them (the issue landed and its answer was lost,
 // or the comment failed) gets its comment on a later tick, when a well-formed list of the pull request's comments since the
 // issue was opened has no report comment; a list that can't be read or is malformed proves nothing, and none is posted (#640).
+// Well formed means every page of it, each comment with its body, and the open issues each with a number, title and body
+// (#643): one that can't be told throws Unlisted, and nothing is written for the report this tick.
 // `cache.commented` (--cache) keeps each issue whose comment was posted, seen or refused, so a red main doesn't read for it
 // (or send it) every tick.
 export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
-  const open = (await openList(a, `/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`, lists)) ?? [];
-  const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && String(i.title ?? "").startsWith(`Main red: #${c.pr} broke `));
+  const open = await openList(a, `/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`, lists);
+  const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
   const lines = reportLines(c);
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
   const commented = (issue) => issue?.number != null && cache && ((cache.commented ??= {})[`${repo}#${issue.number}`] = now);
@@ -3057,9 +3126,14 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     const said = `  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`;
     if (cache?.commented?.[`${repo}#${had.number}`]) return log(said);
     const since = had.created_at ? `&since=${new Date(ms(had.created_at) - SLACK_MS).toISOString()}` : "";
-    const got = await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100${since}`);
-    if (!Array.isArray(got) || (got.length >= 100 && !got.some((m) => String(m?.body ?? "").includes(REPORT_MARKER)))) return log(`${said}; its comment on #${c.pr} can't be told from what GitHub listed, so none is posted`);
-    if (got.some((m) => String(m?.body ?? "").includes(REPORT_MARKER))) {
+    // Every page, each comment with its body (#643: a cold cache's `[{}]` posted a second comment).
+    const path = `/repos/${repo}/issues/${c.pr}/comments?per_page=100${since}`;
+    const got = await wholeList((p) => a.get(p), path, isComment);
+    if (!got) {
+      log(said);
+      throw unlisted(`whether #${c.pr} has its comment`, path);
+    }
+    if (got.some((m) => m.body.includes(REPORT_MARKER))) {
       commented(had);
       return log(said);
     }
@@ -3173,8 +3247,15 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       red = vs.filter((v) => v.state === "red");
     }
   }
-  // Open pull requests, read once a tick and only once a red needs them: a green main reads none.
-  const openPrsNow = async () => (openPrs ??= await a.get(`/repos/${repo}/pulls?state=open&per_page=100`));
+  // Open pull requests, read once a tick and only once a red needs them: a green main reads none. Every page, each with its
+  // number, title and body (wholeList): one that can't be told (Unlisted) holds what it gates, a report or a scan.
+  const openPrsNow = async () => {
+    if (openPrs) return openPrs;
+    const path = `/repos/${repo}/pulls?state=open&per_page=100`;
+    const got = await wholeList((p) => a.get(p), path, isPull);
+    if (!got) throw unlisted(`${repo}'s open pull requests`, path);
+    return (openPrs = got);
+  };
   // Lists of open issues, read once a tick by every report and issue that looks for one already open (openList).
   const issueLists = new Map();
   const keep = new Set();
@@ -3216,6 +3297,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const declined = [];
   // Set when judge() logged a workflow or culprit it couldn't judge (their branches aren't in `keep`).
   let judgeFailed = false;
+  // Set when a write was held because a list it reads couldn't be told (Unlisted): the tick prunes nothing either.
+  let unsure = false;
+  const held = (e, what) => {
+    if (!(e instanceof Unlisted)) return false;
+    log(`  ${e.message}: ${what} waits for a tick that can tell`);
+    unsure = true;
+    return true;
+  };
   const flakesNow = async (sha) => (flakes ??= cfg.knownFlakes ? openFlakes((await (await getSrc()).read(sha, cfg.knownFlakes)) ?? "") : new Map());
   const causeRuns = cfg.causeRuns ?? CONFIG.causeRuns ?? 5;
   // A red tick may make a branch: only a read that ends it (below) says again that there is none.
@@ -3225,14 +3314,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     else log(`${repo}: main is not red`);
   } finally {
     // Even when a later write failed.
-    if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => log(`  could not update the flake issue: ${e.message}`));
+    if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, "the flake issue") || log(`  could not update the flake issue: ${e.message}`));
     src?.close?.();
   }
   // A workflow or culprit judge() couldn't judge kept no branches: pruning now would delete its verify and cause runs.
   // A green main makes no branch, so while the last read found none (cache.noVerifyRefs, by repository: the central cron
   // shares one cache, within LIST_FRESH_MS) there is none to delete.
   const noRefs = now - (cache?.noVerifyRefs?.[repo] ?? -Infinity) < LIST_FRESH_MS;
-  if (apply && !asOf && !judgeFailed && (red.length || !noRefs)) {
+  if (apply && !asOf && !judgeFailed && !unsure && (red.length || !noRefs)) {
     const names = await pruneVerify(repo, keep, { apply, a, log });
     if (cache && names) {
       if (names.length) delete cache.noVerifyRefs?.[repo];
@@ -3506,11 +3595,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action === "known") {
-              await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => log(`  could not post the evidence on #${c.pr}: ${e.message}`));
+              await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => held(e, `the evidence on #${c.pr}`) || log(`  could not post the evidence on #${c.pr}: ${e.message}`));
               continue;
             }
             if (d.action === "issue") {
-              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => log(`  could not open the issue for #${c.pr}: ${e.message}`));
+              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, `the issue for #${c.pr}`) || log(`  could not open the issue for #${c.pr}: ${e.message}`));
               continue;
             }
             if (d.action !== "report") continue;
@@ -3524,6 +3613,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
           } catch (err) {
             if (isRateLimit(err)) throw err;
+            if (held(err, `#${c.pr}'s report`)) continue;
             // One culprit's error is its own: said with its stack, and the other culprits are still judged.
             log(`::error::${repo}: ${v.workflow}: culprit #${c.pr} could not be judged: ${err.stack ?? err.message}`);
             judgeFailed = true;
@@ -3532,6 +3622,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         }
       } catch (err) {
         if (isRateLimit(err)) throw err;
+        if (held(err, `${v.workflow}'s reports`)) continue;
         // One workflow's error is its own: said with its stack, and the rest are still judged (2026-12-03: one undefined read
         // in a cause check stopped every check of a consuming app for six hours).
         log(`::error::${repo}: ${v.workflow} could not be judged: ${err.stack ?? err.message}`);
@@ -3545,6 +3636,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         await scan(r);
       } catch (err) {
         if (isRateLimit(err)) throw err;
+        if (held(err, "its scan")) continue;
         log(`::error::${repo}: ${r.newest.name ?? "a workflow"} could not be scanned: ${err.stack ?? err.message}`);
         judgeFailed = true;
         process.exitCode = 1;

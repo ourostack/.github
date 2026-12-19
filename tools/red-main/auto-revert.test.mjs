@@ -1682,6 +1682,9 @@ test("check: a workflow with verifySha is verified on main, with the red commit 
     [`/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`, {}],
     ["/repos/o/r/actions/workflows/ci.yml/dispatches", { ref: "main", inputs: { sha: sha("n") } }],
   ], `dispatched on main with the commit, and no verify branch\n${lines.join("\n")}`);
+  // #643's review: its list of dispatches on main is read from an hour before the red run, so it never grows past MAX_PAGES.
+  const since = encodeURIComponent(`>=${new Date(Date.parse(n.created_at) - 3600_000).toISOString()}`);
+  assert.ok(gh.calls.some((c) => c[0] === "get" && c[1] === `/repos/o/r/actions/workflows/1/runs?event=workflow_dispatch&branch=main&per_page=100&created=${since}`), JSON.stringify(gh.calls.filter((c) => c[0] === "get" && /workflows\/1\/runs/.test(c[1]))));
 
   // With verifyInput too, the failed jobs and the commit both go in.
   const VI = { input: "jobs", unrun: "^Full suite passed on tree ", same: "\\(([a-z0-9-]+)\\) / Tests$" };
@@ -3801,7 +3804,8 @@ test("a lost write whose lookup is malformed, null or not yet caught up is never
     comment: (a) => postKnown("o/r", c, ["it failed on main before"], { run: red, apply: true, a, log: () => {} }),
   };
   // How each lookup read after the write answers (`k`: the read's number since the write, `truth`: GitHub's real answer).
-  const empty = (truth) => (Array.isArray(truth) ? [] : { ...truth, workflow_runs: [] });
+  // GitHub's count lags with its list (#643: a total_count beside no runs is unknown, not empty).
+  const empty = (truth) => (Array.isArray(truth) ? [] : { ...truth, total_count: 0, workflow_runs: [] });
   const shapes = {
     "a malformed answer ({})": () => ({}),
     "a null answer": () => null,
@@ -4252,5 +4256,140 @@ test("main: a malformed run list is no green: the tick can't check, and no verif
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+});
+
+// --- #643: a list that gates a write must hold the records it needs, and the whole of them ---------------------------------
+const reportsIn = (w) => w.issues.filter((i) => String(i.body).includes(REPORT_MARKER));
+const reportCommentsIn = (w) => (w.comments["11"] ?? []).filter((m) => String(m.body).includes(REPORT_MARKER));
+const inTmp = async (fn) => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+const lostOnce = (w, test) => {
+  let lost = false;
+  w.after = (m, p) => {
+    if (!lost && test(m, p)) {
+      lost = true;
+      throw new Error(`${m} ${p}: Post "https://api.github.com${p}": unexpected EOF`);
+    }
+  };
+};
+const STRAY = { ref: "refs/heads/auto-revert/verify-zzzzzzzzzzzz" };
+
+test("main: after a report issue's lost answer, a next tick's null or malformed open-issues list opens no second issue and prunes nothing", async () => {
+  await inTmp(async (dir) => {
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [STRAY] });
+    const cache = join(dir, "c.json");
+    // The issue lands, its answer is lost, and the lookup for it fails: its outcome is unknown.
+    lostOnce(w, (m, p) => m === "POST" && p.endsWith("/issues"));
+    w.before = (m, p) => (m === "GET" && w.issues.length && /\/issues\?state=open&per_page=100&labels=fixes-main$/.test(p) ? (() => { throw new Error(`GET ${p}: HTTP 403: Forbidden`); })() : undefined);
+    await tickOf(w, cache);
+    assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 0]);
+    w.after = null;
+    let minutes = 5;
+    for (const bad of [null, {}, [{}], [{ number: 900 }], "a malformed list", { items: [] }]) {
+      w.before = (m, p) => (m === "GET" && /\/issues\?state=open&labels=fixes-main&per_page=100$/.test(p) ? bad : undefined);
+      const t = await tickOf(w, cache, { now: NOW + minutes++ * 60000 });
+      assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 0], `${JSON.stringify(bad)}: nothing written\n${t.lines.join("\n")}`);
+      assert.ok(t.lines.some((l) => /open issues .*can't be told from what GitHub listed/.test(l)), t.lines.join("\n"));
+      assert.ok(!t.lines.some((l) => /main is not red/.test(l)));
+      assert.deepEqual(w.refs, [STRAY], `${JSON.stringify(bad)}: nothing pruned`);
+    }
+    w.before = null;
+    const t = await tickOf(w, cache, { now: NOW + 30 * 60000 });
+    assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 1], `a healthy tick adds only the comment\n${t.lines.join("\n")}`);
+    assert.ok(reportCommentsIn(w)[0].body.includes(reportsIn(w)[0].html_url));
+    assert.deepEqual(w.refs, [], "a healthy tick prunes");
+  });
+});
+
+test("main: a reported culprit read with a cold comment cache gets no second comment from a list whose records lack a body, or a partly read one", async () => {
+  const marked = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, body: `comment ${i}` }));
+  const cases = {
+    "[{}]": () => [{}],
+    "a record without its body": () => [{ id: 1 }],
+    "a full first page, then a malformed second": (page) => (page === 1 ? marked(100) : {}),
+    "a full first page, then the report's comment on the second": (page, own) => (page === 1 ? marked(100) : own),
+  };
+  for (const [why, shape] of Object.entries(cases)) {
+    await inTmp(async (dir) => {
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+      await tickOf(w, join(dir, "c.json"));
+      assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 1]);
+      w.before = (m, p) => (m === "GET" && /\/issues\/11\/comments\?/.test(p) ? shape(Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1), structuredClone(w.comments["11"])) : undefined);
+      const t = await tickOf(w, join(dir, "cold.json"), { now: NOW + 5 * 60000 });
+      assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 1], `${why}: still one of each\n${t.lines.join("\n")}`);
+    });
+  }
+});
+
+// A main whose ci failed once, at n only: its failure is verified at n by a dispatch.
+function onceRed() {
+  const m = tandemMain();
+  for (const r of m.ci.filter((x) => ["b", "u"].includes(x.head_sha[0]))) {
+    r.conclusion = "success";
+    m.jobs[r.id] = m.jobs[r.id].map((j) => ({ ...j, conclusion: "success", steps: j.steps.map((s) => ({ ...s, conclusion: "success" })) }));
+    m.logs[r.id * 10 + 2] = ["ok 1 - x works"];
+  }
+  return m;
+}
+test("main: a lost dispatch whose confirmation lists a total_count without its run, or its run without created_at, is never fired again", async () => {
+  const ref = `auto-revert/verify-${"n".repeat(12)}`;
+  const cases = {
+    "total_count 1 with no runs": [() => ({ total_count: 1, workflow_runs: [] }), 1],
+    "its run without created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref }] }), 1],
+    "a full page without it": [() => ({ total_count: 9, workflow_runs: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, head_branch: ref, created_at: at(600) })) }), 1],
+    "its run, listed (control)": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: new Date().toISOString() }] }), 1],
+    "none, read twice (control: sent again)": [() => ({ total_count: 0, workflow_runs: [] }), 2],
+  };
+  for (const [why, [shape, sends]] of Object.entries(cases)) {
+    await inTmp(async (dir) => {
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk" });
+      lostOnce(w, (m, p) => m === "POST" && p.endsWith("/dispatches"));
+      w.before = (m, p) => (m === "GET" && p.includes(`/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}`) ? shape() : undefined);
+      const t = await tickOf(w, join(dir, "c.json"));
+      assert.equal(w.writes.filter(([m, p]) => m === "POST" && p.endsWith("/dispatches")).length, sends, `${why}\n${t.lines.join("\n")}`);
+    });
+  }
+});
+
+test("main: a lost report issue or comment whose confirmation lists records without their fields, or a full page without it, is never sent again", async () => {
+  const issues = (n) => Array.from({ length: n }, (_, i) => ({ number: i + 1, title: `Issue ${i}`, body: "", labels: [{ name: "fixes-main" }] }));
+  const comments = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, body: `comment ${i}` }));
+  for (const [what, write, lookup, shapes] of [
+    ["issue", (m, p) => m === "POST" && p.endsWith("/issues"), /\/issues\?state=open&per_page=100&labels=fixes-main$/, { "[{}]": () => [{}], "a full first page without it": () => issues(100) }],
+    ["comment", (m, p) => m === "POST" && p.endsWith("/issues/11/comments"), /\/issues\/11\/comments\?per_page=100&since=/, { "[{}]": () => [{}], "a full first page without it": () => comments(100) }],
+  ]) {
+    for (const [why, shape] of Object.entries(shapes)) {
+      await inTmp(async (dir) => {
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        lostOnce(w, write);
+        w.before = (m, p) => (m === "GET" && lookup.test(p) ? shape() : undefined);
+        const t = await tickOf(w, join(dir, "c.json"));
+        const sent = w.writes.filter(([m, p]) => write(m, `/repos/ourostack/desk${p}`)).length;
+        assert.equal(sent, 1, `${what}, ${why}: one effect\n${t.lines.join("\n")}`);
+        assert.ok(t.lines.some((l) => /outcome unknown/.test(l)), t.lines.join("\n"));
+      });
+    }
+  }
+});
+
+test("main: a history whose dispatch read lists a total_count without its runs, or runs without their fields, is no green and prunes nothing", async () => {
+  const guard = (over = {}) => ({ id: 7100, node_id: "WR_7100", run_number: 7100, workflow_id: 2, name: "mac guards", path: ".github/workflows/mac-guards.yml", event: "workflow_dispatch", head_branch: "v0.2.41", status: "completed", conclusion: "failure", run_attempt: 1, head_sha: sha("n"), created_at: at(30), run_started_at: at(30), updated_at: at(20), html_url: "https://x/run/7100", ...over });
+  for (const [why, bad] of [["total_count 1 with no runs", { total_count: 1, workflow_runs: [] }], ["[{}]", { total_count: 1, workflow_runs: [{}] }]]) {
+    await inTmp(async (dir) => {
+      const green = tandemMain();
+      const w = tickWorld({ ...green, ci: green.ci.slice(3), guards: [guard()], repo: "teams-microsoft/tandem", refs: [STRAY] });
+      w.before = (m, p) => (m === "GET" && /\/mac-guards\.yml\/runs\?event=workflow_dispatch/.test(p) ? bad : undefined);
+      const t = await tickOf(w, join(dir, "c.json"));
+      assert.ok(!t.lines.some((l) => /main is not red/.test(l)), `${why}: not green\n${t.lines.join("\n")}`);
+      assert.ok(t.lines.some((l) => /teams-microsoft\/tandem: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
+      assert.deepEqual(w.refs, [STRAY], `${why}: nothing pruned`);
+    });
   }
 });
