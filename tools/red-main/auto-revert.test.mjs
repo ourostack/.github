@@ -2668,6 +2668,79 @@ test("cause: the parent passing 5 of 5 and the culprit failing reports it, and n
   assert.ok(writes(gh).some((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Main red: #21 broke main's burst") && !writes(gh).some((c) => c[0] === "gql"), "reported, not reverted");
 });
 
+// #642: a parent run that didn't fail the key cleared it, whatever its log said. A parent run passes a key only with the proof
+// a run needs to bound a range (ranThere: a TAP `ok`, or a list judge's clean row); without it the cause is unknown.
+// #642's review: a verifyInput's `same` makes a retry's job and its first try one job for the parent's proof too, as for a
+// verify run: main failed the test in its retry job, and the dispatched cause runs ran the shard under its first try's name.
+test("main: a cause check with verifyInput's same proves the parent's pass in its first try's job, and reports", async () => {
+  const jobsOf = {};
+  const { gh, red, verify, d, g, causeRuns } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)], jobsOf });
+  const job = (r, name, conclusion) => [{ id: r.id * 10, name, status: "completed", conclusion, runner_id: 1, steps: [{ name: "npm test", conclusion }] }];
+  jobsOf[red.id] = job(red, "Retry (s1) / Tests", "failure");
+  jobsOf[g.id] = job(g, "Retry (s1) / Tests", "success");
+  jobsOf[d.id] = job(d, "Retry (s1) / Tests", "success");
+  jobsOf[verify.id] = job(verify, "Shard (s1) / Tests", "failure");
+  for (const r of causeRuns) jobsOf[r.id] = job(r, "Shard (s1) / Tests", r.conclusion);
+  const lines = [];
+  const orig = console.log;
+  console.log = (l) => lines.push(String(l));
+  const prev = process.exitCode;
+  CONFIG.repos["o/r"] = { ...CAUSE_CFG, verifyInput: { burst: { input: "jobs", same: "\\(([a-z0-9-]+)\\) / Tests$" } } };
+  try {
+    await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => rowsSrc() });
+  } finally {
+    console.log = orig;
+    process.exitCode = prev;
+    delete CONFIG.repos["o/r"];
+  }
+  assert.ok(lines.some((l) => /culprit #21 .*: report: .*so #21 caused it/.test(l)), lines.join("\n"));
+});
+
+test("main: a cause check clears the parent of a key only where the parent's log shows it passing; otherwise nothing is written", async () => {
+  const unreadable = async function* () {
+    throw new Error("HTTP 502");
+  };
+  // Each parent cause run's test job's log (null: the fixture's own, a TAP `ok` for the test).
+  const cases = {
+    "a row with a skip beside its pass": [["| test/rows.test.ts | 1 | 0 | 1 | 9 |"], false],
+    "a log that never names the test": [["ok 1 - another test"], false],
+    "a log that can't be read": [unreadable, false],
+    "a TAP ok": [null, true],
+    "a clean row": [["| test/rows.test.ts | 3 | 0 | 0 | 9 |"], true],
+  };
+  for (const [why, [log, reports]] of Object.entries(cases)) {
+    const { gh, causeRuns } = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
+    const parents = new Set(causeRuns.filter((r) => r.head_sha === sha("g")).map((r) => r.id * 10));
+    const own = gh.lines;
+    gh.lines = (p) => {
+      if (!log || !parents.has(Number(/jobs\/(\d+)\//.exec(p)[1]))) return own(p);
+      gh.calls.push(["lines", p]);
+      return typeof log === "function" ? log() : (async function* () { yield* log; })();
+    };
+    const lines = [];
+    const orig = console.log;
+    console.log = (l) => lines.push(String(l));
+    const prev = process.exitCode;
+    CONFIG.repos["o/r"] = CAUSE_CFG;
+    try {
+      await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => rowsSrc() });
+    } finally {
+      console.log = orig;
+      process.exitCode = prev;
+      delete CONFIG.repos["o/r"];
+    }
+    const issue = writes(gh).filter((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Main red: #21 broke main's burst");
+    const comment = writes(gh).filter((c) => c[1] === "/repos/o/r/issues/21/comments");
+    if (reports) {
+      assert.ok(lines.some((l) => /culprit #21 .*: report: .*so #21 caused it/.test(l)), `${why}\n${lines.join("\n")}`);
+      assert.deepEqual([issue.length, comment.length], [1, 1], `${why}: reported`);
+    } else {
+      assert.ok(lines.some((l) => /culprit #21 .*not reporting: .*cause unknown: it isn't shown passing at #21's parent in 5 of 5 runs/.test(l)), `${why}\n${lines.join("\n")}`);
+      assert.deepEqual(writes(gh), [], `${why}: no issue, no comment, no flake line`);
+    }
+  }
+});
+
 
 test("cause: a later green run at a commit before the culprit, or one that skipped the test, starts no cause check: the report goes ahead", async () => {
   const pass = { name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" };
@@ -3342,7 +3415,7 @@ test("causeRepeats: one run of n repeats only for test failures in files; a comm
 
 // #558's review: a side of n single tries (a commit that refused the repeats) needs all n, even beside a side of one run.
 test("causeVerdict: each side needs its own count of runs, so one passing try of n never clears a parent", () => {
-  const pass = (id) => ({ run: { id, html_url: `u${id}` }, keys: new Set() });
+  const pass = (id) => ({ run: { id, html_url: `u${id}` }, keys: new Set(), passes: new Set(["test/a.test.ts :: x works"]) });
   const fail = (id) => ({ run: { id, html_url: `u${id}` }, keys: new Set(["test/a.test.ts :: x works"]) });
   const keys = ["test/a.test.ts :: x works"];
   assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], [5, 1]).verdict, "inconclusive", "the parent's n tries: 1 of 5 listed");
@@ -3350,6 +3423,16 @@ test("causeVerdict: each side needs its own count of runs, so one passing try of
   assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], [1, 1]).verdict, "caused", "both sides repeated in one run");
   assert.equal(causeVerdict(keys, [pass(1)], [fail(2)], 1).verdict, "caused", "one count for both, as before");
   assert.equal(causeVerdict(keys, [fail(1)], [fail(2)], [5, 1]).verdict, "race");
+  // #642: a parent run that didn't fail the key but whose log doesn't show it passing proves nothing.
+  const unproven = { run: { id: 7, html_url: "u7" }, keys: new Set() };
+  const v = causeVerdict(keys, [pass(1), unproven], [fail(2)], [2, 1]);
+  assert.deepEqual([v.verdict, v.unproven.map((r) => r.id)], ["unknown", [7]]);
+  // A key a parent run failed (a race) doesn't outrank one the parent can't yet be shown to pass, which may prove caused.
+  const other = "test/b.test.ts :: y works";
+  const both = { run: { id: 8, html_url: "u8" }, keys: new Set([keys[0], other]) };
+  const raceOnB = { run: { id: 9, html_url: "u9" }, keys: new Set([other]) };
+  assert.equal(causeVerdict([...keys, other], [raceOnB], [both], 1).verdict, "unknown");
+  assert.equal(causeVerdict([...keys, other], [{ ...raceOnB, passes: new Set(keys) }], [both], 1).verdict, "caused");
 });
 
 // #558's review: with repeatInput, a parent that refused the repeats got 5 single tries. One of them passing, the other four

@@ -1903,21 +1903,40 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   return out;
 }
 
-// The verdict over a culprit's failure keys, from each side's runs (causeSide) and the runs a side needs: "caused" (for one
-// key, every parent run passed it and a culprit run failed it), "race" (a parent run failed it too) or "inconclusive" (both
-// passed, or runs are missing); "running" while one is, "none" before any.
+// Each finished run of a cause check's side (causeSide) with `passes`: the keys of `fs` it didn't fail that it ran and passed
+// (ranThere, the proof a run needs to bound a range), read from its log and kept in cache.passes. A run that didn't fail a key
+// may have skipped it or never run it (#642: a parent whose file row read `| 1 | 0 | 1 |` cleared the key, and its culprit got
+// a report).
+async function provePasses(repo, side, fs, { a, cache = null, same = (n) => n }) {
+  if (!fs.length) return;
+  const done = side.filter((x) => x.run && x.keys);
+  await prefetchJobs(a, cache, done.map((x) => x.run));
+  for (const x of done) {
+    x.passes = new Set();
+    for (const f of fs) if (!x.keys.has(f.key) && (await ranThere(repo, x.run, f, { a, cache, also: fs, same }))) x.passes.add(f.key);
+  }
+}
+
+// The verdict over a culprit's failure keys, from each side's runs (causeSide, a parent's with `passes`: provePasses) and the
+// runs a side needs: "caused" (for one key, every parent run passed it and a culprit run failed it), "unknown" (a culprit run
+// failed one, no parent run failed it, and a parent run's log doesn't show it passing: it may yet prove caused, so it outranks
+// a race on another key), "race" (a parent run failed it too) or "inconclusive" (both passed, or runs are missing);
+// "running" while one is, "none" before any.
 // `expected`: the runs each side needs, one count for both or [parent's, culprit's] (a side of repeats needs one run, a side
 // of single tries n).
 export function causeVerdict(keys, parent, culprit, expected) {
   if ([...parent, ...culprit].some((x) => x.running)) return { state: "running" };
   if (!parent.length && !culprit.length) return { state: "none" };
   const fails = (side, k) => side.filter((x) => x.keys.has(k));
+  const passed = (x, k) => !x.keys.has(k) && Boolean(x.passes?.has(k));
   const [ep, ec] = Array.isArray(expected) ? expected : [expected, expected];
   const full = parent.length >= ep && culprit.length >= ec;
-  const caused = full ? keys.find((k) => !fails(parent, k).length && fails(culprit, k).length) : undefined;
+  const caused = full ? keys.find((k) => parent.every((x) => passed(x, k)) && fails(culprit, k).length) : undefined;
+  const unknown = full && !caused ? keys.find((k) => !fails(parent, k).length && fails(culprit, k).length) : undefined;
   const race = keys.find((k) => fails(parent, k).length);
-  const key = caused ?? race ?? keys[0];
-  return { state: "done", verdict: caused ? "caused" : race ? "race" : "inconclusive", key, parent: fails(parent, key).map((x) => x.run), culprit: fails(culprit, key).map((x) => x.run), runs: [parent.length, culprit.length] };
+  const key = caused ?? unknown ?? race ?? keys[0];
+  const unproven = unknown ? parent.filter((x) => !passed(x, unknown)).map((x) => x.run) : [];
+  return { state: "done", verdict: caused ? "caused" : unknown ? "unknown" : race ? "race" : "inconclusive", key, parent: fails(parent, key).map((x) => x.run), culprit: fails(culprit, key).map((x) => x.run), runs: [parent.length, culprit.length], unproven };
 }
 
 // Whether a cause check runs once at each commit with its failing tests' files repeated (the repo's `repeatInput` and
@@ -3335,7 +3354,12 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       }
       return { action: "wait", reason: `${why}; a cause check runs it ${at}` };
     }
-    const v = causeVerdict(c.failures.map((x) => x.failure.key), ...sides, expected);
+    const keys = c.failures.map((x) => x.failure.key);
+    // Once every run has finished, the parent's runs are read for each key a culprit run failed (provePasses).
+    // A verifyInput's `same` makes a retry's job and its first try one job, as for a verify run (verification).
+    const vi = verifyOf(cfg, redRun);
+    if (![...sides[0], ...sides[1]].some((x) => x.running)) await provePasses(repo, sides[0], c.failures.map((x) => x.failure).filter((f) => sides[1].some((x) => x.keys?.has(f.key))), { a, cache, same: vi?.same ? (j) => sameJob(vi, j) : undefined });
+    const v = causeVerdict(keys, ...sides, expected);
     if (v.state === "running") {
       shas.flatMap(branches).forEach((b) => keep.add(b));
       return { action: "wait", reason: `${why}; its cause check is running` };
@@ -3367,6 +3391,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const found = `${what(f)} failed in ${of(v.parent.length, 0)} at #${c.pr}'s parent (${short(c.parent)}) and in ${of(v.culprit.length, 1)} at #${c.pr} (${short(c.sha)})${failed.length ? ` (${failed.join(", ")})` : ""}`;
     if (v.verdict === "caused") return { action: "report", reason: `${why}; ${found}, so #${c.pr} caused it`, caused: v.key };
     if (v.verdict === "race") return { action: "race", reason: `${why}; ${found}: a race on main, not #${c.pr}'s` };
+    // Neither cleared nor blamed: no report, no suspect issue and no flake line, as nothing about the cause is known.
+    if (v.verdict === "unknown") return { action: "unknown", reason: `${why}; ${found}; cause unknown: it isn't shown passing at #${c.pr}'s parent in ${v.unproven.length} of ${v.runs[0]} run${v.runs[0] === 1 ? "" : "s"} (${v.unproven.map((r) => r.html_url).join(", ")})` };
     return { action: "inconclusive", reason: `${why}; ${found}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
   }
   async function judge() {
