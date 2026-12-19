@@ -503,6 +503,62 @@ test("analyse: a case a selective run omitted is unknown there: only a run that 
   assert.deepEqual(culprits([x]), []);
 });
 
+// #629: a log that names a case's file without a result line passing that case leaves it unknown there, in the walk and in
+// bisection with the green as its fallback base. Same main as #627's: c0 (green), c1 (#30), c2 (#31), c3 (#32).
+test("analyse: a run whose log names alpha's file but never passes alpha bounds no alpha failure", async () => {
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const order = ["3", "2", "1", "0"].map(sha);
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes again (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Notes (#31)", pr: 31, files: ["docs/notes.md"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Alpha's test (#30)", pr: 30, files: ["test/alpha.test.ts"] },
+  ];
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null), commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)) });
+  const alpha = TAP("alpha", "test/alpha.test.ts");
+  const judge = async (runs, logs, maxWalk = 8) => (await analyse("o/r", verdicts(runs)[0], { a: fakeGitHub(runs, logs), src: s, maxWalk })).results.find((x) => x.failure.test === "alpha");
+  const stamp = (l) => l.map((x) => `2026-11-19T23:13:12.6Z ${x}`);
+  const file = "/home/runner/work/r/r/test/alpha.test.ts";
+  const unproven = {
+    "beta passed and alpha was skipped (spec reporter)": ["▶ test/alpha.test.ts", "  ✔ beta (1.1ms)", "  ↓ alpha (skipped)", "✔ test/alpha.test.ts (2.0ms)"],
+    "beta passed and alpha was skipped (TAP)": [`# Subtest: ${file}`, "    ok 1 - beta", "    ok 2 - alpha # SKIP", `ok 1 - ${file}`],
+    "beta passed and alpha was omitted (spec reporter)": ["▶ test/alpha.test.ts", "  ✔ beta (1.1ms)", "✔ test/alpha.test.ts (2.0ms)"],
+    "beta passed and alpha was omitted (TAP)": [`# Subtest: ${file}`, "    ok 1 - beta", "    1..1", `ok 1 - ${file}`],
+    "only a selected-cases list names alpha": ["Running only the selected cases:", "  test/alpha.test.ts > alpha", "1 selected, 0 run"],
+    "only an ONLY list names alpha": ["node --test --test-only test/alpha.test.ts", "# ONLY: test/alpha.test.ts alpha"],
+  };
+  for (const [why, log] of Object.entries(unproven)) {
+    // The per-failure walk: c1's green never passed alpha, so it neither bounds the failure at c2 nor blames #31.
+    let c1 = run({ conclusion: "success", head_sha: sha("1") });
+    const c2 = run({ head_sha: sha("2") });
+    let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp(log) });
+    assert.equal(x.base, null, `walk: ${why}`);
+    assert.deepEqual(culprits([x]), [], `walk: ${why}`);
+    // Bisection with the green as its fallback base: c0's green never passed alpha, so the failure stays unbounded.
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    c1 = run({ head_sha: sha("1") });
+    const c2b = run({ head_sha: sha("2") });
+    const c3 = run({ head_sha: sha("3") });
+    x = await judge([c3, c2b, c1, c0], { [c3.id]: alpha, [c2b.id]: alpha, [c1.id]: alpha, [`job:${c0.id * 10}`]: stamp(log) }, 1);
+    assert.equal(x.base, null, `bisection: ${why}`);
+    assert.deepEqual(culprits([x]), [], `bisection: ${why}`);
+  }
+  // The control: a real result line passing alpha bounds it, in both paths.
+  const passed = stamp(["▶ test/alpha.test.ts", `# Subtest: ${file}`, "    ok 1 - beta", "    ok 2 - alpha", `ok 1 - ${file}`]);
+  const c1 = run({ conclusion: "success", head_sha: sha("1") });
+  const c2 = run({ head_sha: sha("2") });
+  let x = await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: passed });
+  assert.equal(x.base?.id, c1.id, "walk: alpha passed at c1");
+  assert.equal(x.blame?.pr, 31);
+  const c0 = run({ conclusion: "success", head_sha: sha("0") });
+  const r1 = run({ head_sha: sha("1") });
+  const r2 = run({ head_sha: sha("2") });
+  const c3 = run({ head_sha: sha("3") });
+  x = await judge([c3, r2, r1, c0], { [c3.id]: alpha, [r2.id]: alpha, [r1.id]: alpha, [`job:${c0.id * 10}`]: passed }, 1);
+  assert.equal(x.first.id, r1.id);
+  assert.equal(x.base?.id, c0.id, "bisection: alpha passed at the green");
+  assert.equal(x.blame?.pr, 30);
+});
+
 test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case, each traced to the merge that began it", async () => {
   const judged = (cs) => cs.map(([c, why]) => `2026-11-25T10:33:20.1Z ##[error]webkit failed test/x.test.ts:${c}, which test/webkit-known-failing.json doesn't list: ${why}`);
   const p = await parseLog([...judged([["x works", "Expected values to be strictly equal"]]), "##[error]webkit failed test/x.test.ts, which test/webkit-known-failing.json doesn't list: 2 subtests failed", "##[error]Process completed with exit code 1."]);
@@ -1771,7 +1827,23 @@ test("passedIn: a file under Not run is skipped, and where a log says which file
   const F = { key: "test/x.test.ts :: x works", test: "x works", file: "test/x.test.ts" };
   const passed = (lines) => passedIn((async function* () { yield* lines; })(), F);
   assert.equal(await passed(["WebKit judged 3 files", "Not run:", "  test/x.test.ts", "done"]), false, "named only as not run");
-  assert.equal(await passed(["WebKit judged test/x.test.ts"]), true, "a judge with no TAP names the file it judged");
+  assert.equal(await passed(["| test/x.test.ts | 2 | 0 | 0 | 9 |"]), true, "a list judge's row for the file it judged");
+  assert.equal(await passed(["##[error]webkit failed test/x.test.ts:y works, which test/webkit-known-failing.json doesn't list: boom"]), true, "a list judge that failed another case of the file");
+  // #629: with no TAP, a mention of the file that isn't a list judge's verdict on it is no pass of the case.
+  assert.equal(await passed(["WebKit judged test/x.test.ts"]), false, "a free-form mention of the file");
+  assert.equal(await passed(["▶ test/x.test.ts", "  ✔ y works (1ms)", "  ↓ x works (skipped)"]), false, "another case passed, this one skipped");
+  assert.equal(await passed(["▶ test/x.test.ts", "  ✔ y works (1ms)"]), false, "another case passed, this one omitted");
+  assert.equal(await passed(["Running only the selected cases:", "  test/x.test.ts > x works"]), false, "named only in a selected-cases list");
+  assert.equal(await passed(["# ONLY: test/x.test.ts x works"]), false, "named only in an ONLY list");
+  const wholeFail = "##[error]webkit failed test/x.test.ts, which test/webkit-known-failing.json doesn't list: 2 subtests failed";
+  const otherFail = "##[error]webkit failed test/x.test.ts:y works, which test/webkit-known-failing.json doesn't list: boom";
+  assert.equal(await passed([wholeFail]), false, "a judge's whole-file failure proves no case of it");
+  assert.equal(await passed([wholeFail, "| test/x.test.ts | 0 | 1 | 0 | 9 |"]), false, "nor does its row beside that failure");
+  assert.equal(await passed([otherFail, wholeFail]), false, "nor another case's failure beside it: the failure it doesn't name may be this one");
+  const file = (lines) => passedIn((async function* () { yield* lines; })(), { test: "test/x.test.ts", file: "test/x.test.ts" });
+  assert.equal(await file(["| test/x.test.ts | 2 | 0 | 0 | 9 |"]), true, "a file listed whole passes by its row");
+  assert.equal(await file([otherFail, "| test/x.test.ts | 1 | 1 | 0 | 9 |"]), false, "but not where a case of it failed");
+  assert.equal(await passed(["##[error]webkit failed test/x.test.ts:x works, which test/webkit-known-failing.json doesn't list: boom", "| test/x.test.ts | 1 | 1 | 0 | 9 |"]), false, "the judge failed this case");
   assert.equal(await passed(["ok 4 - x works"]), true, "a case with no file said");
   const wrapped = (file) => [`# Subtest: /home/runner/work/r/r/${file}`, "    # Subtest: x works", "    ok 1 - x works", "    1..1", `ok 1 - /home/runner/work/r/r/${file}`];
   assert.equal(await passed(wrapped("test/other.test.ts")), false, "another file's case of that name");
@@ -1787,7 +1859,7 @@ test("passedIn: a file under Not run is skipped, and where a log says which file
   assert.equal(await passed(["Not run:", `  ${win("test/x.test.ts")}`]), false);
   assert.equal(await passed(wrapped("subtest/x.test.ts")), false, "subtest/x.test.ts is another file");
   assert.equal(await passed(located("subtest/x.test.ts")), false);
-  assert.equal(await passed(["WebKit judged subtest/x.test.ts"]), false);
+  assert.equal(await passed(["| subtest/x.test.ts | 2 | 0 | 0 | 9 |"]), false);
   assert.equal(await passed(["Not run:", "  subtest/x.test.ts", "ok 4 - x works"]), true, "another file not run");
 });
 
@@ -2341,7 +2413,7 @@ test("cause: a later green run at a commit before the culprit, or one that skipp
     assert.ok(lines.some((l) => /culprit #21 .*: report$/.test(l)), `${JSON.stringify(later)}\n${lines.join("\n")}`);
     assert.ok(!writes(gh).some((c) => /-cause-/.test(JSON.stringify(c))), "no cause check");
   }
-  // A known-failing list's judge, with no TAP: its log naming the file it judged is the test run.
+  // A known-failing list's judge, with no TAP: its row for the file it judged is the test run.
   const judged = rowsCase({ laterLog: ["| test/rows.test.ts | 3 | 0 | 0 | 9 |"] });
   lines = await tick(judged.gh);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: .*a cause check runs it/.test(l)), lines.join("\n"));
