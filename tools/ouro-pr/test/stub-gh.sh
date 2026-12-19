@@ -21,7 +21,16 @@ case "$*" in
       *headRefOid*) cat "$STUB_DIR/pushes" ;;
       *) echo "[]" ;;
     esac ;;
-  "pr view "*) exit 1 ;;
+  "pr view "*)
+    [ -f "$STUB_DIR/pr" ] || exit 1
+    case "$*" in
+      *"url,state"*) exit 1 ;;
+      *) jq -r "${@: -1}" "$STUB_DIR/pr" ;;
+    esac ;;
+  "api graphql "*)
+    [ -f "$STUB_DIR/queue" ] || exit 0
+    jq -r "${@: -1}" "$STUB_DIR/queue" ;;
+  "api repos/ourostack/example --jq "*) echo "--squash" ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0

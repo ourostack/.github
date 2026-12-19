@@ -73,6 +73,7 @@ export function blocker(pr, now) {
   // UNSTABLE: the required checks pass but another is red or still running. Wait for a running one.
   if (pr.mergeStateStatus === "UNSTABLE" && pending.length)
     return { kind: "pending", text: `required checks green; ${namesOf(pending, 1)} still running for ${oldest(pending)}` };
+  if (pr.replay) return { kind: "conflict", text: `merge_conflict despite MERGEABLE: ${pr.replay}${advisory}` };
   switch (pr.mergeStateStatus) {
     case "CLEAN":
     case "HAS_HOOKS":
@@ -208,7 +209,7 @@ export function render(allPrs, now, seats, allMains = []) {
     out.push("| No merge for | Repository | Entries | Last removals |", "| --: | --- | --: | --- |");
     for (const q of stalls) {
       const repo = q.main.repository.nameWithOwner;
-      const removed = q.removals.length ? q.removals.map((r) => `${r.reason ?? "unknown"} by ${r.actor?.login ?? "the queue"} ${fmtAge(minutesBetween(r.createdAt, now))} ago`).join("<br>") : "none read";
+      const removed = q.removals.length ? q.removals.map((r) => `${r.reason ?? "unknown"} by ${r.actor?.login ?? "the queue"} ${fmtAge(minutesBetween(r.createdAt, now))} ago${r.advice ? `: ${r.advice}` : ""}`).join("<br>") : "none read";
       out.push(`| ${fmtAge(q.age)} (limit ${fmtAge(q.limit)}) | [${repo}](https://github.com/${repo}/queue/${q.main.name}) | ${q.entries} | ${removed} |`);
     }
     out.push("");
@@ -255,7 +256,7 @@ export function render(allPrs, now, seats, allMains = []) {
 
 // PR fields, read per repository. (GitHub's search API returns nothing outside the workflow
 // token's own repository, so the clock lists repositories and reads each one instead.)
-const PR_FIELDS = `number title url createdAt isDraft body headRefName author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
+const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
@@ -387,8 +388,74 @@ async function collect(group, data, run, size) {
   return { found, unread };
 }
 
+// A removal has no reliable head SHA. Read only the last relevant event: a push,
+// retarget or requeue retires the old reason. Fetch parents only on a removal.
+const replayQuery = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{id headRefOid baseRefName baseRefOid
+timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,PULL_REQUEST_COMMIT,HEAD_REF_FORCE_PUSHED_EVENT,BASE_REF_CHANGED_EVENT,REOPENED_EVENT]){
+nodes{... on RemovedFromMergeQueueEvent{createdAt reason pullRequest{
+commits(last:100){totalCount nodes{commit{oid committedDate parents(first:2){nodes{oid}}}}}
+}}}}}}}`;
+
+function replayRemoval(pr, detail, now) {
+  const event = detail.timelineItems?.nodes?.[0];
+  if (event?.reason !== "merge_conflict" || pr.headRefOid !== detail.headRefOid || pr.baseRefOid !== detail.baseRefOid || pr.baseRefName !== detail.baseRefName) return;
+  const age = Date.parse(now) - Date.parse(event.createdAt);
+  if (!(age >= 0 && age < STALL_DEFAULT_MIN * 60000)) return;
+  // A parent absent from a complete PR commit list belongs to the base history.
+  const commits = event.pullRequest?.commits;
+  const nodes = commits?.nodes ?? [];
+  const tip = nodes.at(-1)?.commit;
+  if (tip?.oid !== pr.headRefOid || Date.parse(tip.committedDate) > Date.parse(event.createdAt)) return;
+  const ids = new Set(nodes.map((n) => n?.commit?.oid));
+  if (ids.has(undefined) || ids.has(null)) return;
+  if (nodes.some(({ commit }) => {
+    const side = commit.parents?.nodes?.[1]?.oid;
+    return side && (side === pr.baseRefOid || (ids.size === commits.totalCount && !ids.has(side)));
+  })) return event;
+}
+
+async function explainRemovals(prs, stalls, now, run, rules) {
+  const stalled = new Map(stalls.map((s) => [s.main.repository.nameWithOwner, s.main]));
+  const candidates = prs.filter((p) => p.isMergeQueueEnabled && p.repository?.nameWithOwner && !p.repository.isPrivate &&
+    p.headRefOid && p.baseRefName && p.baseRefOid && p.mergeable === "MERGEABLE" && ["green", "blocked"].includes(blocker(p, now).kind) &&
+    (minutesBetween(p.createdAt, now) >= LIMIT_MIN || stalled.get(p.repository.nameWithOwner)?.name === p.baseRefName));
+  const methods = new Map();
+  for (let i = 0; i < candidates.length; i += PAGE) {
+    const batch = new Map(candidates.slice(i, i + PAGE).map((p) => [p.id, p]));
+    let data;
+    try {
+      data = await run(replayQuery([...batch.keys()]));
+    } catch (err) {
+      console.error(`could not check queue removals: ${err.message}`);
+      continue;
+    }
+    for (const detail of data?.nodes ?? []) {
+      const pr = batch.get(detail?.id);
+      const event = pr && replayRemoval(pr, detail, now);
+      if (!event) continue;
+      // The workflow token can be denied mergeQueue.configuration. Read effective
+      // rules once per affected target, including when the removal emptied the queue.
+      const repo = pr.repository.nameWithOwner;
+      const path = `/repos/${repo}/rules/branches/${encodeURIComponent(pr.baseRefName)}`;
+      if (!methods.has(path)) {
+        try {
+          methods.set(path, (await rules(path)).find((r) => r.type === "merge_queue")?.parameters?.merge_method);
+        } catch (err) {
+          console.error(`could not read queue rules for ${repo}: ${err.message}`);
+          methods.set(path, null);
+        }
+      }
+      if (methods.get(path) !== "REBASE") continue;
+      const base = pr.baseRefName.replace(/`/g, "'").replace(/\|/g, "\\|");
+      pr.replay = `REBASE can skip the merge that resolved the conflict. Reapply the intended diff as one commit on a fresh branch from the latest \`${base}\` and retest.`;
+      const removal = stalled.get(repo)?.removals?.find((r) => r.number === pr.number && r.createdAt === event.createdAt && r.reason === event.reason);
+      if (removal && minutesBetween(pr.createdAt, now) < LIMIT_MIN) removal.advice = `[${repo}#${pr.number}](${pr.url}) is MERGEABLE. ${pr.replay}`;
+    }
+  }
+}
+
 // The open PRs and each repository's default branch, read in the same queries.
-export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data) {
+export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString()) {
   const repos = repoList ?? (await listRepos());
   // An empty list means the token could not read the owners, never that all is clear.
   if (!repos.length) throw new Error(`no repositories readable under ${OWNERS.join(", ")}`);
@@ -418,17 +485,19 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
     }
   }
   // Only a stalled queue needs its removals read: who dequeued what, and why.
-  for (const q of stalledQueues(mains, new Date().toISOString())) {
+  const stalls = stalledQueues(mains, now);
+  for (const q of stalls) {
     const [owner, name] = q.main.repository.nameWithOwner.split("/");
     try {
-      const data = await run(`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{timelineItems(last:3,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}}`);
-      q.main.removals = (data?.repository?.pullRequests?.nodes ?? []).flatMap((n) => n.timelineItems?.nodes ?? []).filter((r) => r?.createdAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, REMOVALS_SHOWN);
+      const data = await run(`query{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){pullRequests(states:OPEN,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number timelineItems(last:3,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}}`);
+      q.main.removals = (data?.repository?.pullRequests?.nodes ?? []).flatMap((n) => (n.timelineItems?.nodes ?? []).map((r) => ({ ...r, number: n.number }))).filter((r) => r.createdAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, REMOVALS_SHOWN);
     } catch (err) {
       console.error(`could not read removals for ${q.main.repository.nameWithOwner}: ${err.message}`);
     }
   }
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
+  await explainRemovals(prs, stalls, now, run, rules);
   console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
   return { prs, mains };
 }

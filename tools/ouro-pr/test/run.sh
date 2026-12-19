@@ -188,6 +188,72 @@ check "the PR is printed" outputs "[dry-run] gh pr create"
 check "the printed PR carries the probe label" outputs "--label probe"
 check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
 
+# The tip merges cleanly, but replaying the original edit loses the merge's resolution.
+replay_tests() (
+  set -e
+  new_repo "$work/replay"
+  cd "$work/replay/clone"
+  echo feature >choice
+  git add choice && git commit -qm feature
+  edit=$(git rev-parse HEAD)
+  git checkout -qb release/stable main
+  echo stable >choice
+  git add choice && git commit -qm stable
+  git checkout -q feature
+  if git merge --no-edit release/stable >"$work/merge"; then exit 1; fi
+  echo resolved >choice
+  git commit -qam resolved
+  git merge-tree --write-tree release/stable HEAD >/dev/null
+  if git merge-tree --write-tree release/stable "$edit" >"$work/replay-conflict"; then exit 1; fi
+  git checkout -q release/stable
+  git commit -q --allow-empty -m "Advance the base"
+  git push -q origin release/stable
+  git checkout -q feature
+  git commit -q --allow-empty -m "Follow up"
+  head=$(git rev-parse HEAD)
+  stub ""
+  echo '{"number":9,"url":"https://github.com/ourostack/example/pull/9","title":"Choice","body":"Keep the resolution."}' >"$work/stub/pr"
+  fixture() {
+    git log --format='%H %P' release/stable..HEAD | jq -Rs --arg method "$1" --arg head "$head" --arg base "$(git rev-parse release/stable)" '
+      split("\n") | map(select(length>0) | split(" ") | {commit:{oid:.[0],parents:{nodes:.[1:]|map({oid:.})}}}) | reverse as $nodes
+      | {configuration:{mergeMethod:$method}} as $queue
+      | {data:{repository:{autoMergeAllowed:true,squashMergeAllowed:true,mergeQueue:$queue,
+          pullRequest:{baseRefName:"release/stable",headRefOid:$head,baseRefOid:$base,mergeable:"MERGEABLE",mergeQueue:$queue,
+            commits:{totalCount:($nodes|length),nodes:$nodes}}}}}' >"$work/stub/queue"
+  }
+  fixture REBASE
+  ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
+  outputs "REBASE" && outputs "release/stable" && outputs "one commit" || exit 1
+  not_pushed "$work/replay" feature
+  ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
+  outputs "REBASE" && outputs "one commit" && logged "pr merge --auto https://github.com/ourostack/example/pull/9" || exit 1
+  test "$(git --git-dir="$work/replay/origin.git" rev-parse feature)" = "$head"
+  # The PR can come from a fork. Its actual commits and target matter, not this unrelated checkout.
+  ouro "$work/c1/clone" "" merge 9 >"$work/out" 2>&1
+  outputs "REBASE" && outputs "release/stable" && logged "pr merge --auto --squash --subject Choice (#9) --body Keep the resolution." || exit 1
+  for method in SQUASH MERGE; do
+    fixture "$method"
+    ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+    if outputs "REBASE"; then exit 1; fi
+  done
+  fixture REBASE
+  for change in '.mergeable="CONFLICTING"' '.headRefOid="different"' '.commits.totalCount=120' \
+    '.commits |= (.nodes = [{commit:{oid:.nodes[-2].commit.parents.nodes[1].oid}}] + .nodes | .totalCount += 1)'; do
+    jq ".data.repository.pullRequest |= ($change)" "$work/stub/queue" >"$work/changed"
+    mv "$work/changed" "$work/stub/queue"
+    ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+    if outputs "REBASE"; then exit 1; fi
+    fixture REBASE
+  done
+  rm "$work/stub/queue"
+  ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "auto-merge on"
+)
+replay_tests
+replay_result=$?
+rm -f "$work/stub/queue" "$work/stub/pr"
+if [ "$replay_result" = 0 ]; then ok "the REBASE warning follows the PR's base and head without changing the push or merge"; else bad "queue replay warning" "$work/out"; fi
+
 # A lapsed claim (no sign of life for two hours) no longer refuses, and says so.
 new_repo "$work/l1"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"

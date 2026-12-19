@@ -32,8 +32,10 @@
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
 #
 # It pushes the branch (never with force), opens the PR, and turns on auto-merge, which joins the
-# merge queue where the repository has one. Where GitHub offers no auto-merge (private repositories
-# on a free plan) it says so: merge it yourself the moment it is green.
+# merge queue where the repository has one. A REBASE queue can skip a merge's conflict resolution:
+# both commands warn when the branch merged its base, without rewriting it.
+# Where GitHub offers no auto-merge (private repositories on a free plan) it says so:
+# merge it yourself the moment it is green.
 # The rule it serves: https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md
 set -euo pipefail
 
@@ -79,6 +81,47 @@ run_main_copy() {
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
+
+# A PR's commits exclude everything reachable from its base. On a complete page, a
+# second parent outside that set came from the base, even if the base has advanced.
+# On a partial page only trust the exact base tip. The caller may be in another clone.
+warn_queue_replay() {
+  local url=$1 target repo number method merges side
+  if [ "$url" = "(new PR)" ]; then
+    # A dry run has no remote PR. Use the same fetched base and head as the push.
+    merges=$(git rev-list --parents --merges "$range") || return 0
+    target=""
+    while read -r _ _ side _; do
+      if [ -n "$side" ] && git merge-base --is-ancestor "$side" "origin/$base"; then target=$base; break; fi
+    done <<<"$merges"
+    [ -n "$target" ] || return 0
+    # shellcheck disable=SC2016
+    method=$(gh api graphql -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
+      query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){
+        mergeQueue(branch:$base){configuration{mergeMethod}}}}' --jq '.data.repository.mergeQueue.configuration.mergeMethod' 2>/dev/null) || return 0
+    [ "$method" = REBASE ] || return 0
+  else
+    repo=${url#https://github.com/}; repo=${repo%/pull/*}
+    number=${url##*/}
+    # Keep the optional configuration read out of the required merge and checks queries.
+    # shellcheck disable=SC2016
+    target=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo##*/}" -F number="$number" -f query='
+      query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
+        baseRefName baseRefOid headRefOid mergeable mergeStateStatus mergeQueue{configuration{mergeMethod}}
+        commits(last:100){totalCount nodes{commit{oid parents(first:2){nodes{oid}}}}}
+      }}}' --jq '
+      .data.repository.pullRequest
+      | select(.mergeQueue.configuration.mergeMethod == "REBASE" and .mergeable != "CONFLICTING" and .mergeStateStatus != "DIRTY")
+      | . as $pr | [.commits.nodes[].commit.oid] as $ids
+      | select($pr.headRefOid and $ids[-1] == $pr.headRefOid and ($ids | all(. != null)))
+      | select(any(.commits.nodes[].commit.parents.nodes[1].oid; . as $side |
+          $side and ($side == $pr.baseRefOid or (($ids | length) == $pr.commits.totalCount and ($ids | index($side)) == null))))
+      | .baseRefName // empty' 2>/dev/null) || return 0
+  fi
+  [ -n "$target" ] || return 0
+  say "Warning: the PR branch merged $target. The REBASE queue skips merge commits, so a resolved conflict can return."
+  say "On a fresh branch from the latest $target, use git merge --squash with the PR head. Check the diff, make one commit and retest."
+}
 
 # The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
 # body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
@@ -324,8 +367,10 @@ merge_with_message() {
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_repo=$(gh pr view "$merge_pr" --json url --jq '.url | capture("github.com/(?<r>[^/]+/[^/]+)/pull").r')
+  pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
+  pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   method=$(gh api "repos/$pr_repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end')
+  warn_queue_replay "$pr_url"
   if err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
@@ -378,6 +423,7 @@ if [ -z "$body_file" ]; then
 fi
 
 url=$(gh pr view "$branch" --json url,state --jq 'select(.state == "OPEN") | .url' 2>/dev/null || true)
+existing_url=$url
 
 # A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
 # pushed. It reads the body as the author wrote it, so it runs before the one-writer check below rewrites closing keywords.
@@ -454,6 +500,10 @@ query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$
   autoMergeAllowed squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed mergeQueue(branch:$base){id}}}' \
   --jq '.data.repository | [(.autoMergeAllowed|tostring), (.mergeQueue != null|tostring), (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end)] | join(" ")')
 read -r auto queue method <<<"$info"
+# An existing PR can target another branch, and a fork can target another repository.
+if [[ $queue == true || -n $existing_url || ( $dry != 1 && $url != "https://github.com/$name/pull/"* ) ]]; then
+  warn_queue_replay "$url"
+fi
 
 # Required checks on the base branch, from branch protection and rulesets. With none, GitHub's
 # auto-merge merges at once, before any check has run, so wait for the PR's checks instead.
