@@ -1708,7 +1708,7 @@ export async function dispatchAt(repo, file, ref, inputs, { a = api, log = conso
   let given = inputs;
   for (;;) {
     try {
-      return await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, body(given));
+      return await a.post(`/repos/${repo}/actions/workflows/${file}/dispatches`, body(given), { made: dispatchedSince(a, repo, file, ref, Date.now()) });
     } catch (e) {
       if (!/Unexpected inputs/.test(e.message)) throw e;
       let named = null;
@@ -2393,7 +2393,7 @@ export async function postKnown(repo, c, reasons, { run, apply, a = api, log = c
   if (!apply) return;
   const had = (await a.get(`/repos/${repo}/issues/${c.pr}/comments?per_page=100`)) ?? [];
   if (had.some((m) => String(m.body ?? "").includes(KNOWN_MARKER))) return log(`  #${c.pr} already has it`);
-  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body });
+  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body }, { made: commentSince(a, repo, c.pr, Date.now(), KNOWN_MARKER, run.html_url) });
 }
 
 // A declined report's line for the flake issue: the culprit it spared, the test, and the runs that failed and passed it.
@@ -2414,7 +2414,7 @@ export async function flakeIssue(repo, { title, labels = [] }, lines, { apply, a
   const items = fresh.map((l) => `- ${l}`).join("\n");
   if (had) return a.patch(`/repos/${repo}/issues/${had.number}`, { body: `${body.trimEnd()}\n${items}` });
   const head = `Auto-revert didn't report these pull requests as main's culprits: each failure passed when its workflow ran again at the same commit, or failed without the pull request too. Each is a flake to fix, by its test's owner. ${FLAKE_MARKER}`;
-  await a.post(`/repos/${repo}/issues`, { title, body: `${head}\n\n${items}`, labels });
+  await a.post(`/repos/${repo}/issues`, { title, body: `${head}\n\n${items}`, labels }, { made: openIssue(a, repo, title, FLAKE_MARKER, q) });
 }
 export const FLAKE_MARKER = "Written by tools/red-main/auto-revert.mjs in ourostack/.github.";
 
@@ -2428,7 +2428,7 @@ export async function suspectIssue(repo, c, reason, { run, apply, log = console.
   if (open.some((i) => String(i.body ?? "").includes(SUSPECT_MARKER) && i.title === title)) return log(`  already open`);
   const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\``}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); ${r.prs} pull requests between.`);
   const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
-  const made = await a.post(`/repos/${repo}/issues`, { title, body });
+  const made = await a.post(`/repos/${repo}/issues`, { title, body }, { made: openIssue(a, repo, title, SUSPECT_MARKER) });
   log(`  opened ${made?.html_url ?? "the issue"}`);
   return made;
 }
@@ -2459,28 +2459,74 @@ export const ghError = (stderr) => {
 };
 // GitHub's own transient failures (5xx, a reset connection) are tried again 5, 20 and 60 s on: a consuming app's run
 // went red on 2026-12-15 when a 503 outlasted one try 5 s on.
+const FAULT = /HTTP 5\d\d|ECONNRESET|ETIMEDOUT|EOF/;
 export async function overFaults(once, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
   for (const wait of [5000, 20000, 60000]) {
     try {
       return await once();
     } catch (e) {
-      if (!/HTTP 5\d\d|ECONNRESET|ETIMEDOUT|EOF/.test(e.message)) throw e;
+      if (!FAULT.test(e.message)) throw e;
     }
     await sleep(wait);
   }
   return once();
 }
-// One call (`once`) tried again over server or connection faults, and once more after a rate limit's reset.
-async function retried(method, path, once) {
-  const five = () => overFaults(once);
+// A write's fault may come after GitHub made it (its answer lost to an EOF or a reset, or a 5xx past the commit): sent again
+// blindly, it opened a second issue or fired a second dispatch (#630). So only a read, or a write a repeat can't make twice
+// (a branch made or deleted: GitHub refuses the second, and its callers take that as done), is tried again over a fault.
+// Another write is sent again only with `made`, a read that finds what it makes (a dispatch's run on its branch, an issue by
+// its title and marker, a comment by its marker): looked for after each wait a read would take (5, 20 and 60 s), and sent
+// again only when it isn't there; what it finds is the answer. Without `made`, or when the read can't tell, its error is thrown, said to be of unknown
+// outcome, and the next tick's reads find what it made before anything is written again. A rate limit's refusal made
+// nothing, so any call is sent again after the reset.
+const READS = new Set(["GET", "QUERY"]);
+const SAME_TWICE = /\/git\/refs(\/heads\/.+)?$/;
+const unknown = (e) => ((e.message = `${e.message} (outcome unknown: a write isn't sent again blindly)`), e);
+async function reconciled(once, made, sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  for (const wait of [5000, 20000, 60000, null]) {
+    try {
+      return await once();
+    } catch (e) {
+      if (!FAULT.test(e.message)) throw e;
+      if (!made || wait === null) throw unknown(e);
+      await sleep(wait);
+      let found;
+      try {
+        found = await made();
+      } catch {
+        throw unknown(e);
+      }
+      if (found) return found;
+    }
+  }
+}
+// One call (`once`) tried again over server or connection faults (a read, or a write as above), and once more after a rate
+// limit's reset.
+async function retried(method, path, once, { sleep, wait = (e) => untilReset(e, quota(method, path)), made = null } = {}) {
+  const five = () => (READS.has(method) || SAME_TWICE.test(path) ? overFaults(once, sleep) : reconciled(once, made, sleep));
   try {
     return await five();
   } catch (e) {
-    if (!(await untilReset(e, quota(method, path)))) throw e;
+    if (!(await wait(e))) throw e;
     return five();
   }
 }
-const http = (method, path, body) => retried(method, path, () => http1(method, path, body));
+// The REST and GraphQL calls over `send` (http1: gh api), each tried again as retried says; a write may name `made`. `sleep`
+// and `wait` (the rate limit's) are the tests'.
+export const transport = (send, opts = {}) => (method, path, body, { made = null } = {}) => retried(method, path, () => send(method, path, body), { ...opts, made });
+const http = transport((method, path, body) => http1(method, path, body));
+// What a write made, found by a read once its answer is lost (`made`, above). A run's or comment's clock may be GitHub's,
+// a little off this one's: a minute's slack.
+const SLACK_MS = 60_000;
+// The open issue titled `title` whose body has `marker` (newest first, as GitHub lists them).
+export const openIssue = (a, repo, title, marker, q = "") => async () =>
+  ((await a.get(`/repos/${repo}/issues?state=open&per_page=100${q}`)) ?? []).find((i) => !i.pull_request && i.title === title && String(i.body ?? "").includes(marker)) ?? null;
+// A comment on issue or pull request `n` since `since` (epoch ms) whose body has every one of `marks`.
+export const commentSince = (a, repo, n, since, ...marks) => async () =>
+  ((await a.get(`/repos/${repo}/issues/${n}/comments?per_page=100&since=${new Date(since - SLACK_MS).toISOString()}`)) ?? []).find((m) => marks.every((k) => String(m.body ?? "").includes(k))) ?? null;
+// A run of workflow `file` dispatched on `ref` since `since` (epoch ms).
+export const dispatchedSince = (a, repo, file, ref, since) => async () =>
+  ((await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`))?.workflow_runs ?? []).find((r) => r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS) ?? null;
 
 // A call GitHub refused for its rate limit waits for the quota's reset and is tried once more, when the reset comes before
 // `deadline` (the caller's AUTO_REVERT_DEADLINE, epoch ms: its job's time limit); otherwise its error keeps the reset
@@ -2563,7 +2609,7 @@ export async function getTagged(path, etag, { gh = (args, env) => run("gh", args
 export const api = {
   get: (path) => http("GET", path),
   getTagged: (path, etag) => getTagged(path, etag),
-  post: (path, body) => http("POST", path, body ?? {}),
+  post: (path, body, opts) => http("POST", path, body ?? {}, opts),
   put: (path, body) => http("PUT", path, body ?? {}),
   patch: (path, body) => http("PATCH", path, body ?? {}),
   del: (path) => http("DELETE", path),
@@ -2602,7 +2648,7 @@ export function counted(a = api) {
     get: (p) => (calls.GET++, tally(p), a.get(p)),
     ...(a.getTagged ? { getTagged: (p, e) => (calls.GET++, tally(p), a.getTagged(p, e)) } : {}),
     lines: (p) => (calls.GET++, tally(p), a.lines(p)),
-    post: (p, b) => (calls.POST++, a.post(p, b)),
+    post: (p, b, o) => (calls.POST++, a.post(p, b, o)),
     put: (p, b) => (calls.POST++, a.put(p, b)),
     patch: (p, b) => (calls.POST++, a.patch(p, b)),
     del: (p) => (calls.POST++, a.del(p)),
@@ -2880,15 +2926,16 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
   const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   let made;
+  const found = { made: openIssue(a, repo, title, REPORT_MARKER, "&labels=fixes-main") };
   try {
-    made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) });
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) }, found);
   } catch (e) {
     if (!/HTTP 422\b/.test(e.message)) throw e;
     log(`  ${author ?? "its author"} can't be assigned (${e.message.slice(0, 80)}); opened for its lane only: ${labels.slice(1).join(", ") || "none"}`);
-    made = await a.post(`/repos/${repo}/issues`, { title, body, labels });
+    made = await a.post(`/repos/${repo}/issues`, { title, body, labels }, found);
   }
   log(`  opened ${made?.html_url ?? "the issue"}`);
-  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") });
+  await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${made?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
   return made;
 }
 
