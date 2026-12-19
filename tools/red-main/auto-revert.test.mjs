@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
@@ -2569,6 +2569,37 @@ test("laterPass: a log that couldn't be read counts as nothing and is read again
   assert.equal(cache.passes, undefined, "nothing kept");
   gh.lines = lines;
   assert.equal((await laterPass("o/r", [later, red], red, f, { a: gh, cache }))?.id, later.id);
+});
+
+// #644: a red job's log that couldn't be read (a 503) was kept in cache.jobs as the job's parse, so every later tick took it
+// for the job's final answer and never found its failing tests. It is read again on the next tick.
+test("main: a red job's log that can't be read on one tick is read again on the next, and its failing test is found", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  try {
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const cache = join(dir, "c.json");
+    const redLogs = new Set(w.ci.filter((r) => r.conclusion === "failure").map((r) => String(r.id * 10 + 2)));
+    w.before = (m, p) => {
+      const job = /\/actions\/jobs\/(\d+)\/logs$/.exec(p)?.[1];
+      if (m === "GET" && redLogs.has(job)) throw new Error(`GET ${p}: HTTP 503: Service Unavailable`);
+    };
+    const one = await tickOf(w, cache);
+    assert.ok(!one.lines.some((l) => /test\/x\.test\.ts "x works"/.test(l)), one.lines.join("\n"));
+    w.before = null;
+    const two = await tickOf(w, cache, { now: NOW + 5 * 60000 });
+    assert.ok(two.calls["GET actions/jobs/N/logs"] >= 1, `read again\n${JSON.stringify(two.calls)}`);
+    assert.ok(two.lines.some((l) => /test\/x\.test\.ts "x works": failing since b{9}/.test(l)), two.lines.join("\n"));
+    const three = await tickOf(w, cache, { now: NOW + 10 * 60000 });
+    assert.ok(!three.calls["GET actions/jobs/N/logs"], `a log once read is kept\n${JSON.stringify(three.calls)}`);
+    // A cache written before the fix holds the unreadable parse: it is read again too.
+    const kept = JSON.parse(readFileSync(cache, "utf8"));
+    for (const id of redLogs) kept.jobs[id] = { tests: [], errors: [], unreadableLog: true, v: PARSE_VERSION };
+    writeFileSync(cache, JSON.stringify(kept));
+    const four = await tickOf(w, cache, { now: NOW + 15 * 60000 });
+    assert.equal(four.calls["GET actions/jobs/N/logs"], redLogs.size, `an old unreadable parse is read again\n${JSON.stringify(four.calls)}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("laterPass: the failures judged together read a passing job's log once, each answered as alone", async () => {
