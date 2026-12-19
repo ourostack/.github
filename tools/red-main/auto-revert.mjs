@@ -202,7 +202,13 @@ const isRun = (r) => r != null && typeof r === "object" && Number.isInteger(r.id
 // as another's (#648): a verify run at the red commit missing them fired the verify dispatch again, and a red Mac guards run on
 // a release tag missing its branch was dropped, so main read green and its verify branches were pruned. A list that decides
 // by them, holding one without them, is unknown.
-const placed = (r) => typeof r.head_branch === "string" && Number.isInteger(r.workflow_id);
+// A blank branch names no branch: it read as another's too (#651).
+const placed = (r) => isBranch(r.head_branch) && Number.isInteger(r.workflow_id);
+const isBranch = (b) => typeof b === "string" && b.trim() !== "";
+// A timestamp as GitHub writes one (ISO 8601 UTC, `2026-12-18T20:00:00Z`, optional fractional seconds): "0" or "2026" parse
+// as dates but name no moment GitHub would write, and one before the dispatch read as "not made yet" (#651).
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+export const isServiceTime = (t) => typeof t === "string" && ISO_TIME.test(t) && Number.isFinite(Date.parse(t));
 // A write a list gates, skipped this tick because the list can't be told: check logs it and prunes nothing.
 export class Unlisted extends Error {}
 const unlisted = (what, path) => new Unlisted(`${what} can't be told from what GitHub listed (GET ${path})`);
@@ -2733,7 +2739,7 @@ export const dispatchedSince = (a, repo, file, ref, since) => async () => {
   const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`);
   // A created_at that isn't a date GitHub writes (null, a number, missing, unparseable) is unknown: `new Date(null)` is epoch 0,
   // before the dispatch, so a run listed with it read as "not made yet", and two such reads fired it again (#648).
-  const valid = (r) => r != null && typeof r === "object" && typeof r.head_branch === "string" && typeof r.created_at === "string" && Number.isFinite(Date.parse(r.created_at));
+  const valid = (r) => r != null && typeof r === "object" && isBranch(r.head_branch) && isServiceTime(r.created_at);
   return lookedUp(body?.workflow_runs, (r) => r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS, { valid, per: 5, total: body?.total_count });
 };
 
