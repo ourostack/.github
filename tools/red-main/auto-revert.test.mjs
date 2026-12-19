@@ -4369,11 +4369,15 @@ function onceRed() {
   }
   return m;
 }
-test("main: a lost dispatch whose confirmation lists a total_count without its run, or its run without created_at, is never fired again", async () => {
+test("main: a lost dispatch whose confirmation lists a total_count without its run, or its run without a readable created_at, is never fired again", async () => {
   const ref = `auto-revert/verify-${"n".repeat(12)}`;
   const cases = {
     "total_count 1 with no runs": [() => ({ total_count: 1, workflow_runs: [] }), 1],
     "its run without created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref }] }), 1],
+    // #648: null read as epoch 0, a time before the dispatch, so "absent": each of the two lookups proved nothing was made.
+    "its run with created_at null": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: null }] }), 1],
+    "its run with an unparseable created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: "soon" }] }), 1],
+    "its run with a numeric created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: 0 }] }), 1],
     "a full page without it": [() => ({ total_count: 9, workflow_runs: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, head_branch: ref, created_at: at(600) })) }), 1],
     "its run, listed (control)": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: new Date().toISOString() }] }), 1],
     "none, read twice (control: sent again)": [() => ({ total_count: 0, workflow_runs: [] }), 2],
@@ -4421,6 +4425,99 @@ test("main: a history whose dispatch read lists a total_count without its runs, 
       assert.ok(!t.lines.some((l) => /main is not red/.test(l)), `${why}: not green\n${t.lines.join("\n")}`);
       assert.ok(t.lines.some((l) => /teams-microsoft\/tandem: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
       assert.deepEqual(w.refs, [STRAY], `${why}: nothing pruned`);
+    });
+  }
+});
+
+// --- #648: a run a decision reads must carry the fields it reads -----------------------------------------------------------
+// A verify run at the red commit missing its branch or workflow read as another's: the tick found no verify run and
+// dispatched again, though making the branch said it was there (HTTP 422). Unknown, it holds the dispatch and prunes nothing.
+test("main: a verify run listed without its head_branch or workflow_id holds the dispatch; a well-formed one is waited on", async () => {
+  const ref = `auto-revert/verify-${"n".repeat(12)}`;
+  const vr = { id: 8100, node_id: "WR_8100", run_number: 8100, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "workflow_dispatch", head_branch: ref, status: "in_progress", conclusion: null, run_attempt: 1, head_sha: sha("n"), created_at: at(50), run_started_at: at(50), updated_at: at(40), html_url: "https://x/run/8100" };
+  const { head_branch, ...noBranch } = vr;
+  const { workflow_id, ...noWorkflow } = vr;
+  const cases = {
+    "without head_branch": [[noBranch], 0, true],
+    "with head_branch null": [[{ ...vr, head_branch: null }], 0, true],
+    "without workflow_id": [[noWorkflow], 0, true],
+    "well formed (control: waited on)": [[vr], 0, false],
+    "none (control: dispatched)": [[], 1, false],
+  };
+  for (const [why, [listed, sends, unsure]] of Object.entries(cases)) {
+    await inTmp(async (dir) => {
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk", refs: [STRAY], lists: { verify: listed } });
+      w.before = (m, p) => {
+        if (m === "POST" && p.endsWith("/git/refs") && listed.length) throw new Error(`POST ${p}: HTTP 422: Reference already exists`);
+      };
+      const t = await tickOf(w, join(dir, "c.json"));
+      const log = `${why}\n${t.lines.join("\n")}`;
+      assert.equal(w.writes.filter(([m, p]) => m === "POST" && p.endsWith("/dispatches")).length, sends, log);
+      assert.ok(!t.lines.some((l) => /::error::/.test(l)), log);
+      if (unsure) {
+        assert.ok(t.lines.some((l) => /can't be told from what GitHub listed .*waits for a tick that can tell/.test(l)), log);
+        assert.deepEqual(w.refs, [STRAY], `${why}: nothing pruned`);
+      }
+      if (why.startsWith("well formed")) assert.ok(t.lines.some((l) => /verifying at n{9}: run 8100 on auto-revert\/verify-n{12}/.test(l)), log);
+    });
+  }
+});
+
+// A failed Mac guards run on a release tag missing its head_branch was dropped as not a tag run: main read green and its
+// verify branches were pruned. Unknown, the tick can't check; a well-formed one is red, and a well-formed green is green.
+test("main: a tag run listed without its head_branch is no green and prunes nothing; well-formed tag runs are still judged", async () => {
+  const guard = (over = {}) => ({ id: 7100, node_id: "WR_7100", run_number: 7100, workflow_id: 2, name: "mac guards", path: ".github/workflows/mac-guards.yml", event: "workflow_dispatch", head_branch: "v0.2.41", status: "completed", conclusion: "failure", run_attempt: 1, head_sha: sha("n"), created_at: at(30), run_started_at: at(30), updated_at: at(20), html_url: "https://x/run/7100", ...over });
+  const { head_branch, ...noBranch } = guard();
+  const older = { ...guard({ conclusion: "success", head_branch: "v0.2.40" }), id: 7000, run_number: 7000, head_sha: sha("g"), created_at: at(120) };
+  const cases = {
+    "a failed tag run without head_branch": [[noBranch, older], "unknown"],
+    "a failed tag run with head_branch null": [[guard({ head_branch: null }), older], "unknown"],
+    "a failed tag run without workflow_id": [[{ ...guard(), workflow_id: undefined }, older], "unknown"],
+    "a failed tag run, well formed (control)": [[guard(), older], "red"],
+    "a green tag run, well formed (control)": [[guard({ conclusion: "success" }), older], "green"],
+  };
+  for (const [why, [listed, want]] of Object.entries(cases)) {
+    await inTmp(async (dir) => {
+      const green = tandemMain();
+      const w = tickWorld({ ...green, ci: green.ci.slice(3), guards: listed, repo: "teams-microsoft/tandem", refs: [STRAY] });
+      w.jobs[7100] = [{ id: 71001, name: "mac guards", status: "completed", conclusion: listed[0].conclusion, runner_id: 1, started_at: at(30), completed_at: at(20), steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: listed[0].conclusion }] }];
+      w.logs[71001] = listed[0].conclusion === "failure" ? TAP("guard works", "test/guard.test.ts") : ["ok 1 - guard works"];
+      const t = await tickOf(w, join(dir, "c.json"));
+      const log = `${why}\n${t.lines.join("\n")}`;
+      assert.equal(t.lines.some((l) => /main is not red/.test(l)), want === "green", log);
+      assert.equal(t.lines.some((l) => /teams-microsoft\/tandem: could not check/.test(l)), want === "unknown", log);
+      assert.equal(t.lines.some((l) => /mac guards red at n{9}/.test(l)), want === "red", log);
+      if (want === "unknown") assert.deepEqual(w.refs, [STRAY], `${why}: nothing pruned`);
+      if (want === "green") assert.deepEqual(w.refs, [], `${why}: a green main prunes`);
+    });
+  }
+});
+
+// A yieldTo workflow's run list answered `{}` read as no runs: nothing waited for a runner, and a probe went while the release
+// may have been queued. A list that can't be read may be waiting; a queued release still blocks, and an empty list doesn't.
+test("main: a malformed yieldTo run list dispatches no probe; a queued release blocks one, and none lets it go", async () => {
+  const release = { id: 9100, node_id: "WR_9100", run_number: 9100, workflow_id: 9, name: "release main", path: ".github/workflows/release-main.yml", event: "push", head_branch: "main", status: "queued", conclusion: null, run_attempt: 1, head_sha: sha("n"), created_at: at(10), run_started_at: at(10), updated_at: at(10), html_url: "https://x/run/9100" };
+  const cases = {
+    "{}": [() => ({}), 0, /release-main's runs couldn't be read/],
+    "null": [() => null, 0, /release-main's runs couldn't be read/],
+    "[{}]": [() => ({ total_count: 1, workflow_runs: [{}] }), 0, /release-main's runs couldn't be read/],
+    "total_count 1 with no runs": [() => ({ total_count: 1, workflow_runs: [] }), 0, /release-main's runs couldn't be read/],
+    "a queued release (control)": [null, 0, /release-main run 9100 \(queued\) waits for a runner/],
+    "none (control: dispatched)": [() => ({ total_count: 0, workflow_runs: [] }), 1, null],
+  };
+  for (const [why, [shape, sends, said]] of Object.entries(cases)) {
+    await inTmp(async (dir) => {
+      const w = tickWorld({ ...onceRed(), repo: "o/r", lists: { "release-main.yml": shape ? [] : [release] } });
+      if (shape) w.before = (m, p) => (m === "GET" && p.includes("/actions/workflows/release-main.yml/runs") ? shape() : undefined);
+      CONFIG.repos["o/r"] = { workflows: ["ci"], minRedMinutes: 0, rerun: false, yieldTo: ["release-main"] };
+      try {
+        const t = await tickOf(w, join(dir, "c.json"));
+        const log = `${why}\n${t.lines.join("\n")}`;
+        assert.equal(w.writes.filter(([m, p]) => m === "POST" && p.endsWith("/dispatches")).length, sends, log);
+        if (said) assert.ok(t.lines.some((l) => /dispatching nothing this tick/.test(l) && said.test(l)), log);
+      } finally {
+        delete CONFIG.repos["o/r"];
+      }
     });
   }
 });

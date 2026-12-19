@@ -198,6 +198,11 @@ export const isIssue = (i) => i != null && typeof i === "object" && Number.isInt
 export const isComment = (m) => m != null && typeof m === "object" && typeof m.body === "string";
 export const isPull = (o) => o != null && typeof o === "object" && Number.isInteger(o.number) && typeof o.title === "string" && (o.body == null || typeof o.body === "string");
 const isRun = (r) => r != null && typeof r === "object" && Number.isInteger(r.id) && typeof r.head_sha === "string" && typeof r.status === "string";
+// A run that says whose it is: the branch or tag it ran on and its workflow. A probe's or a release tag's run without them read
+// as another's (#648): a verify run at the red commit missing them fired the verify dispatch again, and a red Mac guards run on
+// a release tag missing its branch was dropped, so main read green and its verify branches were pruned. A list that decides
+// by them, holding one without them, is unknown.
+const placed = (r) => typeof r.head_branch === "string" && Number.isInteger(r.workflow_id);
 // A write a list gates, skipped this tick because the list can't be told: check logs it and prunes nothing.
 export class Unlisted extends Error {}
 const unlisted = (what, path) => new Unlisted(`${what} can't be told from what GitHub listed (GET ${path})`);
@@ -286,6 +291,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const fromCache = served?.length === perPage;
       const body = fromCache ? { workflow_runs: served } : await get(`${query}&page=${page}${created}`);
       const pageRuns = fromCache ? served : runsOf(body, `${query}&page=${page}`, page);
+      if (tags && !pageRuns.every(placed)) throw new Error(`GET ${query}&page=${page}: a run without its head_branch or workflow_id, so whether it ran on a release tag is unknown`);
       raw.push(...pageRuns);
       if (page === 1 && kept && now - kept.at < LIST_FRESH_MS && pageRuns.length === perPage) {
         const from = kept.runs.findIndex((r) => r.id === pageRuns.at(-1).id);
@@ -325,6 +331,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   for (const w of (workflows ?? []).filter((x) => bisectRuns.includes(stemOf(x)) || probed.includes(stemOf(x)))) {
     const path = `/repos/${repo}/actions/workflows/${/\.ya?ml$/.test(w) ? w : `${w}.yml`}/runs?event=workflow_dispatch&per_page=${perPage}&page=1`;
     const pageRuns = runsOf(await get(`${path}${created}`), path);
+    if (!pageRuns.every(placed)) throw new Error(`GET ${path}: a run without its head_branch or workflow_id, so its probe runs are unknown`);
     const listed = pageRuns.map((r) => replay(r, asOf)).filter(Boolean);
     for (const r of listed.filter((x) => x.status !== "completed" && /^auto-revert\/(verify|bisect)-/.test(String(x.head_branch ?? "")))) probing.set(wfKey(r), (probing.get(wfKey(r)) ?? 0) + 1);
     if (!asOf) {
@@ -1697,7 +1704,9 @@ export async function probeRuns(a, cache, repo, sha, perPage, { asOf = null, now
   // Only this tool's runs (on its auto-revert/ branches): the readers judge no other, and main's commits carry dozens of
   // other dispatched runs, some always going (a release's, a site's), which would keep the list from ever being kept.
   // Every page, each run with its fields (allRuns): a malformed list, or a full page, read as no probe there fired one again.
-  const runs = (await allRuns((p) => a.get(p), path)).filter((r) => String(r.head_branch ?? "").startsWith("auto-revert/"));
+  const listed = await allRuns((p) => a.get(p), path);
+  if (!listed.every(placed)) throw unlisted(`the probe runs at ${short(sha)}`, path);
+  const runs = listed.filter((r) => r.head_branch.startsWith("auto-revert/"));
   if (!asOf) {
     let byKey = tickProbes.get(a);
     if (!byKey) tickProbes.set(a, (byKey = new Map()));
@@ -1727,11 +1736,12 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   // verify branch's run, from before the workflow took the input, still counts. Read whole (allRuns), from an hour before the
   // red run: every dispatch on main since the workflow began would grow past MAX_PAGES and never be read again.
   const since = run.created_at ? `&created=${encodeURIComponent(`>=${new Date(ms(run.created_at) - 3600_000).toISOString()}`)}` : "";
-  const onMain = verifyShaOf(cfg, run) && run.workflow_id
-    ? (await allRuns((p) => a.get(p), `/repos/${repo}/actions/workflows/${run.workflow_id}/runs?event=workflow_dispatch&branch=${run.head_branch ?? "main"}&per_page=100${since}`))
-      .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
-      .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }))
-    : [];
+  const mainPath = `/repos/${repo}/actions/workflows/${run.workflow_id}/runs?event=workflow_dispatch&branch=${run.head_branch ?? "main"}&per_page=100${since}`;
+  const dispatched = verifyShaOf(cfg, run) && run.workflow_id ? await allRuns((p) => a.get(p), mainPath) : [];
+  if (!dispatched.every((r) => Number.isInteger(r.workflow_id))) throw unlisted(`the verify runs on ${run.head_branch ?? "main"} for ${short(run.head_sha)}`, mainPath);
+  const onMain = dispatched
+    .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
+    .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }));
   const ours = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha));
@@ -2718,7 +2728,9 @@ export const commentSince = (a, repo, n, since, ...marks) => async () =>
 // A run of workflow `file` dispatched on `ref` since `since` (epoch ms): each listed run with its branch and creation time.
 export const dispatchedSince = (a, repo, file, ref, since) => async () => {
   const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}&per_page=5`);
-  const valid = (r) => r != null && typeof r === "object" && typeof r.head_branch === "string" && Number.isFinite(ms(r.created_at));
+  // A created_at that isn't a date GitHub writes (null, a number, missing, unparseable) is unknown: `new Date(null)` is epoch 0,
+  // before the dispatch, so a run listed with it read as "not made yet", and two such reads fired it again (#648).
+  const valid = (r) => r != null && typeof r === "object" && typeof r.head_branch === "string" && typeof r.created_at === "string" && Number.isFinite(Date.parse(r.created_at));
   return lookedUp(body?.workflow_runs, (r) => r.head_branch === ref && ms(r.created_at) >= since - SLACK_MS, { valid, per: 5, total: body?.total_count });
 };
 
@@ -3195,11 +3207,14 @@ export async function waitingFor(repo, workflows, a = api, cache = null) {
   for (const w of workflows) {
     try {
       const file = /\.ya?ml$/.test(w) ? w : `${w}.yml`;
-      const runs = (await a.get(`/repos/${repo}/actions/workflows/${file}/runs?per_page=20`))?.workflow_runs ?? [];
+      // Each list read whole or not at all (runList): a `{}` read as no runs let a probe go while the release may have been
+      // queued (#648).
+      const listOf = async (path) => runList(await a.get(path), path, { perPage: 20 });
+      const runs = await listOf(`/repos/${repo}/actions/workflows/${file}/runs?per_page=20`);
       const isStarted = (r) => r.status === "in_progress" || r.status === "queued";
       if (!runs.some(isStarted) && runs.some((r) => r.status === "pending")) {
         for (const status of ["in_progress", "queued"]) {
-          const more = (await a.get(`/repos/${repo}/actions/workflows/${file}/runs?status=${status}&per_page=20`))?.workflow_runs ?? [];
+          const more = await listOf(`/repos/${repo}/actions/workflows/${file}/runs?status=${status}&per_page=20`);
           runs.push(...more.filter((r) => r.status === status && !runs.some((x) => x.id === r.id)));
         }
       }
