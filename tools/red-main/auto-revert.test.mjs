@@ -4398,6 +4398,11 @@ test("main: a lost dispatch whose confirmation lists a total_count without its r
     "its run with created_at null": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: null }] }), 1],
     "its run with an unparseable created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: "soon" }] }), 1],
     "its run with a numeric created_at": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: 0 }] }), 1],
+    // #651: Date.parse("0") and Date.parse("2026") are finite, but no time GitHub writes; nor is a blank branch its branch.
+    'its run with created_at "0"': [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: "0" }] }), 1],
+    'its run with created_at "2026"': [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: "2026" }] }), 1],
+    "its run with an empty head_branch": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: "", created_at: new Date().toISOString() }] }), 1],
+    "its run, listed with fractional seconds (control)": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: new Date().toISOString().replace(/\.\d+Z$/, ".5Z") }] }), 1],
     "a full page without it": [() => ({ total_count: 9, workflow_runs: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, head_branch: ref, created_at: at(600) })) }), 1],
     "its run, listed (control)": [() => ({ total_count: 1, workflow_runs: [{ id: 1, head_branch: ref, created_at: new Date().toISOString() }] }), 1],
     "none, read twice (control: sent again)": [() => ({ total_count: 0, workflow_runs: [] }), 2],
@@ -4460,6 +4465,8 @@ test("main: a verify run listed without its head_branch or workflow_id holds the
   const cases = {
     "without head_branch": [[noBranch], 0, true],
     "with head_branch null": [[{ ...vr, head_branch: null }], 0, true],
+    "with an empty head_branch": [[{ ...vr, head_branch: "" }], 0, true],
+    "with a blank head_branch": [[{ ...vr, head_branch: "  " }], 0, true],
     "without workflow_id": [[noWorkflow], 0, true],
     "well formed (control: waited on)": [[vr], 0, false],
     "none (control: dispatched)": [[], 1, false],
@@ -4492,6 +4499,7 @@ test("main: a tag run listed without its head_branch is no green and prunes noth
   const cases = {
     "a failed tag run without head_branch": [[noBranch, older], "unknown"],
     "a failed tag run with head_branch null": [[guard({ head_branch: null }), older], "unknown"],
+    "a failed tag run with an empty head_branch": [[guard({ head_branch: "" }), older], "unknown"],
     "a failed tag run without workflow_id": [[{ ...guard(), workflow_id: undefined }, older], "unknown"],
     "a failed tag run, well formed (control)": [[guard(), older], "red"],
     "a green tag run, well formed (control)": [[guard({ conclusion: "success" }), older], "green"],
