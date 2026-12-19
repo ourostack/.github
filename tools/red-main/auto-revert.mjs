@@ -34,7 +34,9 @@
 //      the files its error lines name and its failing step's `run:` names in the workflow file at that commit (a reusable
 //      workflow's job in the file its caller's job uses), with the local actions its earlier steps ran as its setup. A job with no test failure that is infrastructure (classifyFailure) is dropped, and so is a
 //      job the workflow lets fail (job-level `continue-on-error: true`, or named report-only: softJobs).
-//   2. Range: for each failure, the older completed runs are read until one where it didn't fail. The failure was introduced
+//   2. Range: for each failure, the older completed runs are read until one that ran it and passed (ranThere: its job ran
+//      and, for a test, that job's log shows the test passing). A run that omitted it (one that selects its cases or jobs)
+//      says nothing of it, and with no such run the failure stays unattributed (#627). The failure was introduced
 //      by a commit after that run and up to the first run where it failed. The newest green run is read like the reds: a job
 //      already red there did not begin in the range. Past the newest 8 reds (maxWalk), a failure still open is bisected
 //      among the older reds down to the newest green run, a run read per halving, not "beyond the runs read".
@@ -1371,14 +1373,28 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const r = await runFailures(repo, run, { a, files, cache, read: (p) => src.read(run.head_sha, p) });
     return run.judged && run.conclusion === "success" && !r.failures ? { failures: [] } : r;
   };
+  // A run bounds a failure it doesn't fail only where it ran it (ranThere): one that omitted it says nothing there.
+  let all = [];
+  const ran = (run, f) => ranThere(repo, run, f, { a, cache, also: all });
   for (const run of v.reds.slice(0, maxWalk)) {
     const r = await failuresOf(run);
     chain.push({ run, ...r });
     if (chain.length === 1 && r.infra) continue;
     const withF = chain.filter((c) => c.failures);
     if (!withF.length) continue;
-    const open = heads(withF).filter(({ f }) => withF.every((c) => unjudged(c.run, f) || c.failures.some((g) => g.key === f.key)));
-    if (!open.length) break;
+    all = heads(withF).map(({ f }) => f);
+    let open = false;
+    for (const f of all) {
+      open = true;
+      for (const c of withF) {
+        if (!unjudged(c.run, f) && !c.failures.some((g) => g.key === f.key) && (await ran(c.run, f))) {
+          open = false;
+          break;
+        }
+      }
+      if (open) break;
+    }
+    if (!open) break;
   }
   const reds = chain.filter((c) => c.failures);
   if (!reds.length) return { infra: chain[0]?.infra ?? "no failure", newest: v.reds[0] };
@@ -1398,6 +1414,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     if (!seen.has(run.id)) seen.set(run.id, await failuresAt(run));
     return seen.get(run.id);
   };
+  all = heads(reds).map(({ f }) => f);
   const results = [];
   for (const { f, from } of heads(reds)) {
     const older = [...reds.slice(reds.indexOf(from) + 1), ...(green && !unwalked.length ? [green] : [])];
@@ -1413,21 +1430,23 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
         first = c;
         runs++;
         failedIn.push(c.run.id);
-      } else {
+      } else if (await ran(c.run, f)) {
         base = c.run;
         open = false;
         break;
       }
     }
     // Open through the walk, with red runs older than it and a green run that doesn't fail it: bisected. A run with no
-    // verdict of its own (infra) is left out; the failure began just after the oldest run found failing it.
+    // verdict of its own (infra), or one that never ran it, is left out; the failure began just after the oldest run found
+    // failing it. With no older red that ran it and passed, the green bounds it only if it ran it too.
     if (open && unwalked.length && green && !green.failures.some((g) => g.key === f.key)) {
       const among = [...unwalked];
       let lo = -1;
       let hi = among.length;
       while (hi - lo > 1) {
         const mid = (lo + hi) >> 1;
-        const at = unjudged(among[mid], f) ? null : await atRun(among[mid]);
+        let at = unjudged(among[mid], f) ? null : await atRun(among[mid]);
+        if (at && !at.some((g) => g.key === f.key) && !(await ran(among[mid], f))) at = null;
         if (at === null) {
           among.splice(mid, 1);
           hi--;
@@ -1439,7 +1458,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
       if (lo >= 0) first = { run: among[lo], failures: seen.get(among[lo].id) };
       if (lo >= 0) failedIn.push(among[lo].id);
       runs += lo + 1;
-      base = hi < among.length ? among[hi] : green.run;
+      base = hi < among.length ? among[hi] : (await ran(green.run, f)) ? green.run : null;
     }
     // A failure only in jobs a verify run of some jobs never runs (verifyInput's `unrun`) is out of judgement: neither
     // confirmed, verified nor a flake, and no culprit is judged by it (culprits); the failures beside it decide.
@@ -1504,6 +1523,20 @@ const unjudged = (run, f) =>
   (f.jobs ?? [f.job]).some((j) => run.pending?.has(j)) ||
   Boolean(run.judged && !(f.jobs ?? [f.job]).some((j) => run.judged.has(j))) ||
   Boolean(run.judgedFiles && !(f.file && run.judgedFiles.has(f.file)));
+// Whether a completed run that doesn't fail `f` ran it, and so passed it (#627): a run that selects its jobs or cases by the
+// paths a change touched omits the rest, and a case it never ran is unknown there, not passed. Its job of `f`'s name ran
+// (completed, not skipped) and, for a test, that job's log shows the test passing (passedInAll); for a job's own failure, its
+// failing step ran and passed. A bisect run judges what it ran (markPartial's `judged`, read by unjudged).
+async function ranThere(repo, run, f, { a, cache = null, also = [] }) {
+  if (run.judged) return true;
+  const names = new Set(f.jobs ?? [f.job]);
+  const js = (run.jobs ?? (await allJobs(a, cache, repo, run))).filter((j) => names.has(jobKey(j.name)) && j.status === "completed" && j.conclusion !== "skipped");
+  if (!js.length) return false;
+  if (f.test) return logShowsPass(repo, js, f, { a, cache, also: also.filter((x) => (x.jobs ?? [x.job]).some((n) => names.has(n))), quota: true });
+  if (!f.step) return true;
+  await jobSteps(a, js);
+  return js.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success"));
+}
 // Each failure with the newest red that judged its job: a running run's failures, and an older red's in the jobs it is
 // still running. [{ f, from }]
 function heads(reds) {
@@ -2043,22 +2076,29 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
   const passed = js.filter((x) => x.conclusion === "success");
   if (!f.test && f.step) await jobSteps(a, passed);
   if (!f.test) return !f.step || passed.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success")) ? "passed" : "missing";
-  for (const j of passed) {
+  return (await logShowsPass(repo, passed, f, { a, cache, also: also.filter((x) => same(x.job) === same(f.job)) })) ? "passed" : "missing";
+}
+// Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
+// of those jobs, answered from the same read. A log that can't be read shows nothing; with `quota`, a refusal for the quota
+// ends the tick instead, so a range isn't left unbounded for a tick only because the budget ran out.
+async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota = false }) {
+  for (const j of jobs) {
     const k = `${j.id}/${f.key}`;
     let ran = cache?.passes?.[k];
     if (ran === undefined) {
       try {
-        const asked = [f, ...also.filter((x) => x.test && x.key !== f.key && same(x.job) === same(f.job) && cache?.passes?.[`${j.id}/${x.key}`] === undefined)];
+        const asked = [f, ...also.filter((x) => x.test && x.key !== f.key && cache?.passes?.[`${j.id}/${x.key}`] === undefined)];
         const got = await passedInAll(a.lines(`/repos/${repo}/actions/jobs/${j.id}/logs`), asked);
         ran = got[0];
         if (cache) asked.forEach((x, i) => ((cache.passes ??= {})[`${j.id}/${x.key}`] = got[i]));
-      } catch {
+      } catch (e) {
+        if (quota && isRateLimit(e)) throw e;
         ran = false;
       }
     }
-    if (ran) return "passed";
+    if (ran) return true;
   }
-  return "missing";
+  return false;
 }
 
 // Whether a passing job's log ran the failure's test and passed it: node:test's `ok N - <test>`, or, in a log with no TAP
