@@ -1296,8 +1296,8 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   assert.ok(!lines.some((l) => /rerun/.test(l)), "a culprit confirmed by two red runs in a row needs no rerun");
   assert.equal(dry.calls.filter((c) => !["get", "lines", "query"].includes(c[0])).length, 0);
   // Live: the issue, assigned to #11's author, then the comment on #11 linking it. No revert, no branch, no dispatch.
-  const live = (issues = [], refuse = false) => {
-    const gh = fakeGitHub([n, b, g], logs, { issues });
+  const live = (issues = [], refuse = false, comments = []) => {
+    const gh = fakeGitHub([n, b, g], logs, { issues, comments });
     const get = gh.get;
     gh.get = async (p) => (/\/pulls\/11$/.test(p) ? { number: 11, user: { login: "dev1" }, labels: [{ name: "lane:window" }, { name: "bug" }] } : get(p));
     gh.post = async (p, body) => {
@@ -1318,9 +1318,15 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
   }
   assert.ok(comment.body.includes("Tracked in https://x/issues/500"), comment.body);
   // An open report for #11, whatever workflow it named, is never repeated.
-  const again = live([{ number: 500, title: "Main red: #11 broke main's soaks", body: `x\n${REPORT_MARKER}` }]);
+  const open = [{ number: 500, html_url: "https://x/issues/500", title: "Main red: #11 broke main's soaks", body: `x\n${REPORT_MARKER}` }];
+  const again = live(open, false, [{ body: `Tracked in https://x/issues/500.\n\n${REPORT_MARKER}.` }]);
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.deepEqual(writes(again), []);
+  // #640: one whose comment never landed gets the comment alone.
+  const uncommented = live(open);
+  await check("o/r", cfg, { a: uncommented, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.deepEqual(writes(uncommented).map((c) => c[1]), ["/repos/o/r/issues/11/comments"]);
+  assert.ok(writes(uncommented)[0][2].body.includes("Tracked in https://x/issues/500"));
   // Its author can't be assigned (HTTP 422): the issue still goes to its lane, unassigned.
   const lane = live([], true);
   await check("o/r", cfg, { a: lane, now: NOW, apply: true, log() {}, source: async () => src() });
@@ -3544,7 +3550,8 @@ test("a read is tried again over a fault; a write whose answer was lost is looke
 // main's runs and their jobs, job logs, GraphQL's check runs, pull requests, issues and comments. Writes land in this world
 // only. `calls` tallies every request by method and endpoint (endpointOf); `free` the 304s, which the rate limit doesn't
 // count. A caller's workflow reads with a new GITHUB_TOKEN each tick, and GitHub ties an ETag to the token that read it, so
-// an ETag from an earlier tick never answers 304 (`tick` names the token).
+// an ETag from an earlier tick never answers 304 (`tick` names the token). `w.before(method, path)` may answer a request in
+// GitHub's place (its value) or fail it (a throw); `w.after(method, path)` may lose a write's answer once it landed (a throw).
 function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs = {}, logs = {}, open = [], issues = [], refs = [], lists = {} } = {}) {
   const w = { repo, ci, guards, jobs, logs, open, issues, refs, lists, comments: {}, calls: {}, free: 0, writes: [], tick: 0, limited: null };
   const count = (k) => (w.calls[k] = (w.calls[k] ?? 0) + 1);
@@ -3558,6 +3565,8 @@ function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs
   };
   const answer = (method, path, body) => {
     if (w.limited?.(method, path)) throw new Error(`${method} ${path}: gh: API rate limit exceeded for installation ID 1. (HTTP 403)`);
+    const instead = w.before?.(method, path);
+    if (instead !== undefined) return instead;
     const [p, qs] = path.split("?");
     const q = new URLSearchParams(qs ?? "");
     const rest = p.replace(`/repos/${w.repo}`, "");
@@ -3567,11 +3576,13 @@ function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs
       if (rest === "/issues") {
         const i = { number: 900 + w.issues.length, html_url: `https://x/issues/${900 + w.issues.length}`, ...body, labels: (body.labels ?? []).map((name) => ({ name })) };
         w.issues.push(i);
+        w.after?.(method, path);
         return i;
       }
       const c = /^\/issues\/(\d+)\/comments$/.exec(rest);
       if (c) (w.comments[c[1]] ??= []).push({ body: body.body, created_at: new Date(NOW).toISOString() });
       if (method === "DELETE") w.refs = w.refs.filter((r) => `/git/${r.ref}` !== rest);
+      w.after?.(method, path);
       return {};
     }
     let m;
@@ -3823,4 +3834,79 @@ test("waitingFor reads a running release's jobs as runJobs does: by GraphQL, onc
   for (let i = 0; i < 2; i++) assert.equal(await waitingFor("teams-microsoft/tandem", ["release-main"], a, cache), `release-main's job "build" (run 7000) waits for a runner`);
   assert.deepEqual(w.calls, { "GET actions/workflows/release-main.yml/runs": 2, graphql: 1 }, "no REST read of its jobs, and one GraphQL read for both");
   assert.deepEqual(Object.keys(cache), [], "nothing kept past the tick: a job just queued must be seen");
+});
+
+// #640: a report is an issue and then a comment on its culprit. One that stopped between them (the issue landed and its
+// answer was lost with nothing to confirm it, or the comment failed) left the issue open and the culprit uncommented for good:
+// the next tick found the issue and returned. The two are reconciled on their own: a later tick posts the comment, once, and
+// only where a well-formed list of the culprit's comments shows it missing.
+test("main: a report whose issue landed but whose comment didn't gets the comment on a later healthy tick, once", async () => {
+  const fail = (e) => {
+    throw e;
+  };
+  const stops = {
+    "the issue landed and its confirmation threw": (w) => {
+      let posted = false;
+      w.after = (m, p) => {
+        if (m === "POST" && p.endsWith("/issues") && !posted) {
+          posted = true;
+          fail(new Error(`POST ${p}: Post "https://api.github.com${p}": unexpected EOF`));
+        }
+      };
+      w.before = (m, p) => (m === "GET" && posted && /\/issues\?state=open&per_page=100&labels=fixes-main$/.test(p) ? fail(new Error(`GET ${p}: HTTP 403: Forbidden`)) : undefined);
+    },
+    "the comment failed": (w) => {
+      w.before = (m, p) => (m === "POST" && /\/issues\/11\/comments$/.test(p) ? fail(new Error(`POST ${p}: HTTP 403: Resource not accessible by integration`)) : undefined);
+    },
+  };
+  const reports = (w) => w.issues.filter((i) => String(i.body).includes(REPORT_MARKER));
+  const comments = (w) => (w.comments["11"] ?? []).filter((m) => m.body.includes(REPORT_MARKER));
+  for (const [why, stop] of Object.entries(stops)) {
+    for (const unread of [null, {}, "a malformed list"]) {
+      const dir = mkdtempSync(join(tmpdir(), "tick-"));
+      try {
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        const cache = join(dir, "c.json");
+        stop(w);
+        await tickOf(w, cache);
+        assert.deepEqual([reports(w).length, comments(w).length], [1, 0], `${why}: the issue, and no comment`);
+        w.before = w.after = null;
+        // A comment list that can't be read, or is malformed, proves nothing: no comment yet.
+        if (unread) {
+          w.before = (m, p) => (m === "GET" && /\/issues\/11\/comments\?/.test(p) ? (unread === "a malformed list" ? { comments: [] } : unread) : undefined);
+          const t = await tickOf(w, cache, { now: NOW + 5 * 60000 });
+          assert.deepEqual([reports(w).length, comments(w).length], [1, 0], `${why}, then ${JSON.stringify(unread)}: nothing posted\n${t.lines.join("\n")}`);
+          w.before = null;
+        }
+        const t = await tickOf(w, cache, { now: NOW + 10 * 60000 });
+        assert.deepEqual([reports(w).length, comments(w).length], [1, 1], `${why}: the comment, once\n${t.lines.join("\n")}`);
+        assert.ok(comments(w)[0].body.includes(reports(w)[0].html_url), "it names the open issue");
+        const again = await tickOf(w, cache, { now: NOW + 15 * 60000 });
+        assert.deepEqual([reports(w).length, comments(w).length], [1, 1], `${why}: never twice\n${again.lines.join("\n")}`);
+        assert.ok(!again.calls["GET issues/N/comments"], "a comment this tool saw is not read for again");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  }
+});
+
+// #640: an HTTP 200 `{}` for main's run list read as no runs: "main is not red", and the tick pruned a verify branch a red
+// main still needed. A malformed or unread history is unknown: no verdict, and nothing pruned.
+test("main: a malformed run list is no green: the tick can't check, and no verify branch is pruned", async () => {
+  for (const [why, body] of [["{}", {}], ["null", null], ["a list of the wrong shape", { workflow_runs: {} }]]) {
+    const dir = mkdtempSync(join(tmpdir(), "tick-"));
+    try {
+      const ref = { ref: `refs/heads/auto-revert/verify-${"n".repeat(12)}`, object: { sha: sha("n") } };
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [ref] });
+      w.before = (m, p) => (m === "GET" && /\/actions\/runs\?branch=main&event=push/.test(p) ? body : undefined);
+      const t = await tickOf(w, join(dir, "c.json"));
+      assert.ok(!t.lines.some((l) => /main is not red/.test(l)), `${why}: not green\n${t.lines.join("\n")}`);
+      assert.ok(t.lines.some((l) => /ourostack\/desk: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
+      assert.deepEqual(w.writes.filter(([m]) => m === "DELETE"), [], `${why}: nothing pruned`);
+      assert.deepEqual(w.refs, [ref]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 });
