@@ -5,7 +5,7 @@ import {
   CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults } from "./auto-revert.mjs";
+import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
@@ -3278,4 +3278,74 @@ test("a GitHub outage is tried again 5, 20 and 60 s on before it fails the run; 
   waits.length = 0;
   await assert.rejects(overFaults(async () => { throw new Error("HTTP 404"); }, sleep), /404/);
   assert.deepEqual(waits, [], "a 404 is an answer, not an outage");
+});
+
+// #630: a write whose answer was lost may have landed; sent again blindly, it opened a second issue or fired a second dispatch.
+test("a read is tried again over a fault; a write whose answer was lost is looked for, and sent again only when it isn't there", async () => {
+  // GitHub, offline: what each write made, which its reads list; the open issues' and GraphQL's first try is a 502. `faults` says how a write's
+  // next sends fail: "lost" (made, then an EOF) or "refused" (a 502 before anything was made).
+  const issues = [];
+  const runs = [];
+  const effects = [];
+  const reads = [];
+  const faults = new Map();
+  const send = async (method, path, body) => {
+    if (method === "GET" || method === "QUERY") {
+      reads.push(path);
+      if (/issues\?state=open|graphql/.test(path) && reads.filter((p) => p === path).length === 1) throw new Error(`${method} ${path}: HTTP 502: Bad Gateway`);
+      if (method === "QUERY") return { data: {} };
+      if (/\/issues\?state=open/.test(path)) return [...issues].reverse();
+      if (/\/runs\?event=workflow_dispatch/.test(path)) return { workflow_runs: runs.filter((r) => path.includes(`branch=${encodeURIComponent(r.head_branch)}`)) };
+      throw new Error(`GET ${path}: HTTP 404`);
+    }
+    const fault = faults.get(path)?.shift();
+    if (fault === "refused") throw new Error(`${method} ${path}: HTTP 502: Bad Gateway`);
+    effects.push([method, path, body?.title ?? body?.ref ?? null]);
+    let made = "";
+    if (/\/issues$/.test(path)) issues.push((made = { number: issues.length + 1, html_url: `https://x/issues/${issues.length + 1}`, ...body }));
+    if (/\/dispatches$/.test(path)) runs.push({ id: runs.length + 1, head_branch: body.ref, created_at: new Date().toISOString() });
+    if (fault === "lost") throw new Error(`${method} ${path}: Post "https://api.github.com${path}": unexpected EOF`);
+    return made;
+  };
+  const waits = [];
+  const http = transport(send, { sleep: async (ms) => waits.push(ms), wait: async () => false });
+  const a = { get: (p) => http("GET", p), post: (p, b, o) => http("POST", p, b ?? {}, o) };
+  const red = run({ name: "ci" });
+  const c = { pr: 21, failures: [{ failure: { test: "alpha", file: "test/alpha.test.ts" }, first: red, base: red, prs: 3 }] };
+  const title = "Main red: #21 is one suspect of several for main's ci";
+  // An issue made, its answer lost: the read of the open issues is tried again, and the issue is found, not opened twice.
+  faults.set("/repos/o/r/issues", ["lost"]);
+  const made = await suspectIssue("o/r", c, "Picked from three", { run: red, apply: true, a, log: () => {} });
+  assert.deepEqual(effects, [["POST", "/repos/o/r/issues", title]], "one issue");
+  assert.equal(reads.filter((p) => p === "/repos/o/r/issues?state=open&per_page=100").length, 3, "read, tried again over its 502, then read to find the issue");
+  assert.equal(made?.number, 1, "the issue it found is its answer");
+  // A dispatch made, its answer lost: its run on the branch is found, and it isn't fired again.
+  const ref = "auto-revert/verify-aaaaaaaaaaaa";
+  const dispatches = "/repos/o/r/actions/workflows/ci.yml/dispatches";
+  faults.set(dispatches, ["lost"]);
+  await dispatchAt("o/r", "ci.yml", ref, {}, { a });
+  assert.equal(effects.filter(([, p]) => p === dispatches).length, 1, "one dispatch");
+  // A dispatch refused before anything was made: no run on its branch, so it is sent again, and fires once.
+  const other = "auto-revert/verify-bbbbbbbbbbbb";
+  waits.length = 0;
+  faults.set(dispatches, ["refused"]);
+  await dispatchAt("o/r", "ci.yml", other, {}, { a });
+  assert.deepEqual(effects.filter(([, p]) => p === dispatches).map(([, , r]) => r), [ref, other], "sent again once nothing was found");
+  assert.deepEqual(waits, [5000], "looked for after the wait a read takes");
+  // Refused on every send: sent as often as a read is tried (4 times), each after looking for it, then its outcome is unknown.
+  faults.set(dispatches, ["refused", "refused", "refused", "refused"]);
+  waits.length = 0;
+  await assert.rejects(dispatchAt("o/r", "ci.yml", "auto-revert/verify-cccccccccccc", {}, { a }), /HTTP 502: Bad Gateway \(outcome unknown/);
+  assert.deepEqual(waits, [5000, 20000, 60000]);
+  // A write with nothing to find it by is never sent again: its error says its outcome is unknown.
+  const rerun = "/repos/o/r/actions/runs/7/rerun-failed-jobs";
+  faults.set(rerun, ["lost"]);
+  await assert.rejects(http("POST", rerun, {}), /unexpected EOF \(outcome unknown/);
+  assert.equal(effects.filter(([, p]) => p === rerun).length, 1, "one re-run");
+  // A branch made twice is refused the second time, so making one is tried again like a read.
+  faults.set("/repos/o/r/git/refs", ["refused"]);
+  await http("POST", "/repos/o/r/git/refs", { ref: "refs/heads/x", sha: "a" });
+  assert.equal(effects.filter(([, p]) => p === "/repos/o/r/git/refs").length, 1);
+  // A GraphQL read (QUERY) is a read: tried again.
+  assert.deepEqual(await http("QUERY", "/graphql", { query: "query { viewer { login } }" }), { data: {} });
 });
