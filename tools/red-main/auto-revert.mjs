@@ -2193,9 +2193,10 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
 // The rule passedInAll reads a log by, in each cache.passes key, so a verdict kept under another rule is read again: before
 // #633 a list judge's row proved a case whatever its counts, so a `true` kept then may be a skip; before #636 a sibling's
 // failure with no row, or a row with a blank count, did too (rule 2); before #648 a header with a blank cell wasn't read as
-// one, and its rows were read by position, Seconds as Passed (rule 3). The value stays a boolean
+// one, and its rows were read by position, Seconds as Passed (rule 3); before #653 a reporter's bullet that a listed case
+// didn't run was read as nothing, so its file's clean row proved it (rule 4). The value stays a boolean
 // under a key the old code never reads, so a rollback can't take this rule's `false` for a pass.
-const PASS_RULE = 4;
+const PASS_RULE = 5;
 const passKey = (job, f) => `${job}/rule ${PASS_RULE}: ${f.key}`;
 
 // Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
@@ -2230,12 +2231,17 @@ async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota =
 // such a row or with no row at all (#636). Any other mention of the file is no pass (#629): a reporter's line for the file
 // around another case's pass, or a list of the
 // cases selected to run, says nothing of whether this case ran. Never when the log skips the test: `# SKIP` or `# TODO` on its
-// line, or its name or file in a "Not run:" list; nor when a judge failed it, failed the file without naming its cases, or
+// line, or its name or file in a "Not run:" list, or a reporter's bullet that the case was listed but didn't run (DIDNT_RUN,
+// #653); nor when a judge failed it, failed the file without naming its cases, or
 // failed a case of a file listed whole. Where the log says which file a passing case is in (a `# Subtest: <path>` around it,
 // or a `location:` under it), it must be the failure's file: another file's case of the same name is no pass.
 export async function passedIn(lines, f) {
   return (await passedInAll(lines, [f]))[0];
 }
+
+// A known-failing list's reporter's bullet for one case it lists that didn't run: `- Listed but didn't run (renamed or gone),
+// so take it off <list>: <file>:<test> (<issue>)` (a WebKit window-test reporter's), with either apostrophe, whatever the list.
+const DIDNT_RUN = /^\s*(?:##\[\w+\])?\s*[-*]\s+Listed but didn['’]t run\b.*?,\s*so take it off .+?:\s+(\S+?\.(?:test|spec)\.[cm]?[jt]sx?):(.+?)\s+\([^()]+\)\s*$/i;
 
 // A list judge's table: a header's count columns by name, and a row's counts read by them. A header is a row of names
 // (no numbers, not a `| --- |` rule), some of them maybe blank (#648: `| File | Seconds | Passed | Failed |  |` wasn't read as
@@ -2287,11 +2293,13 @@ export async function passedInAll(lines, fs) {
     const loc = /^\s*location: '(.+?)(?::\d+){0,2}'/.exec(line);
     const t = /^(\s*)(?:not )?ok \d+ - (.+?)(\s+#\s.*)?$/.exec(line);
     const ends = Boolean(t) || /^\s*\.\.\.\s*$/.test(line), skip = /#\s*(SKIP|TODO)\b/i.test(line);
-    const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d*\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line);
+    const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d*\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line), gone = DIDNT_RUN.exec(line);
     header = tableHeader(line) ?? header;
     // A blank count is unknown, not 0 (#636's review): the row proves nothing.
     const counts = row ? rowCounts(line.trim().slice(1, -1).split("|").slice(1).map((c) => (c.trim() ? Number(c) : NaN)), header) : null;
     for (const s of states) {
+      // Only this file's case: a bullet for a sibling, or for another file's case of the same name, says nothing of this one.
+      if (gone && s.isFile(gone[1]) && gone[2].trim() === s.test) s.skipped = true;
       if (notRunHead) {
         s.notRun = true;
         continue;

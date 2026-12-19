@@ -644,6 +644,68 @@ test("analyse: a list judge's row that may have skipped alpha bounds no alpha fa
   assert.ok(!read(gh, c1.id * 10), "without reading the log");
 });
 
+// #653: a WebKit window-test reporter lists a known-failing case that didn't run as a bullet, beside a clean row for its
+// file where another case passed. The bullet, with either apostrophe and whatever its list's path, leaves alpha unproven in
+// the walk and in bisection with the green as its fallback base, and a pass kept under the old rule is read again. A bullet
+// for beta, or for another file's alpha, leaves the row's proof of alpha as it was; so do a clean row alone and a TAP `ok`.
+const didntRun = (fileTest, { apos = "'", list = "test/webkit-known-failing.json" } = {}) => `- Listed but didn${apos}t run (renamed or gone), so take it off ${list}: ${fileTest} (#1)`;
+const DIDNT_RUN = {
+  clean: "| test/alpha.test.ts | 1 | 0 | 0 | 3 |",
+  unproven: {
+    "a ' bullet for alpha": [didntRun("test/alpha.test.ts:alpha")],
+    "a ’ bullet for alpha": [didntRun("test/alpha.test.ts:alpha", { apos: "’" })],
+    "a bullet for alpha naming another list": [didntRun("test/alpha.test.ts:alpha", { apos: "’", list: "e2e/known-failing.firefox.json" })],
+  },
+  proven: {
+    "no bullet": [],
+    "a bullet for beta": [didntRun("test/alpha.test.ts:beta")],
+    "a bullet for another file's alpha": [didntRun("test/y.test.ts:alpha", { apos: "’" })],
+  },
+};
+test("analyse: a reporter's bullet that alpha was listed but didn't run leaves its file's clean row no proof of alpha", async () => {
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const order = ["3", "2", "1", "0"].map(sha);
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes again (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Notes (#31)", pr: 31, files: ["docs/notes.md"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Alpha's test (#30)", pr: 30, files: ["test/alpha.test.ts"] },
+  ];
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null), commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)) });
+  const alpha = TAP("alpha", "test/alpha.test.ts");
+  const judge = async (runs, logs, { maxWalk = 8, cache = null } = {}) => (await analyse("o/r", verdicts(runs)[0], { a: fakeGitHub(runs, logs), src: s, maxWalk, cache })).results.find((x) => x.failure.test === "alpha");
+  const stamp = (l) => l.map((x) => `2026-11-19T23:13:12.6Z ${x}`);
+  const walk = async (log, cache) => {
+    const c1 = run({ conclusion: "success", head_sha: sha("1") });
+    const c2 = run({ head_sha: sha("2") });
+    return [c1, await judge([c2, c1], { [c2.id]: alpha, [`job:${c1.id * 10}`]: stamp(log) }, { cache: cache?.(c1) })];
+  };
+  const bisection = async (log, cache) => {
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    const r1 = run({ head_sha: sha("1") }), r2 = run({ head_sha: sha("2") }), c3 = run({ head_sha: sha("3") });
+    return [c0, await judge([c3, r2, r1, c0], { [c3.id]: alpha, [r2.id]: alpha, [r1.id]: alpha, [`job:${c0.id * 10}`]: stamp(log) }, { maxWalk: 1, cache: cache?.(c0) })];
+  };
+  const old = (green) => ({ passes: { [`${green.id * 10}/rule 4: test/alpha.test.ts :: alpha`]: true } });
+  for (const [why, bullet] of Object.entries(DIDNT_RUN.unproven)) {
+    for (const log of [[...CASE_PROOF.H, DIDNT_RUN.clean, ...bullet], [...bullet, ...CASE_PROOF.H, DIDNT_RUN.clean]]) {
+      for (const [path, history] of [["walk", walk], ["bisection", bisection]]) {
+        for (const [kept, cache] of [["", null], [", over a pass kept under rule 4", old]]) {
+          const [, x] = await history(log, cache);
+          assert.equal(x.base, null, `${path}: ${why}${kept}`);
+          assert.deepEqual(culprits([x]), [], `${path}: ${why}${kept}`);
+        }
+      }
+    }
+  }
+  for (const [why, log] of [...Object.entries(DIDNT_RUN.proven).map(([w, b]) => [`a clean row and ${w}`, [...CASE_PROOF.H, DIDNT_RUN.clean, ...b]]), ["a TAP ok", ["ok 1 - beta", "ok 2 - alpha"]]]) {
+    let [base, x] = await walk(log);
+    assert.equal(x.base?.id, base.id, `walk: ${why}`);
+    assert.equal(x.blame?.pr, 31, `walk: ${why}`);
+    [base, x] = await bisection(log);
+    assert.equal(x.base?.id, base.id, `bisection: ${why}`);
+    assert.equal(x.blame?.pr, 30, `bisection: ${why}`);
+  }
+});
+
 // #636: a files-only bisect run (`auto-revert/bisect-<sha>-files-…`) judges only the jobs and files it ran (markPartial's
 // `judged`): that says what it covered, not that a case in them passed. Read through readHistory and markPartial, as check
 // reads it, it bounds alpha only where its log proves alpha passed, in the walk and in bisection with the green as its
@@ -744,9 +806,10 @@ test("analyse: a passed verify run at the same commit makes alpha a flake only w
   }
 });
 
-// #636's review, end to end: a file-selected bisection whose row (1|0|1) may be alpha's skip, then two reds, opened an issue
-// on #31 and commented on it. Through main() and the real transport, nothing is reported; a clean row still reports #31.
-test("main: a file-selected bisect run's 1|0|1 row before two reds reports no culprit; a clean row reports #31", async () => {
+// A tick through main() and the real transport of a file-selected bisection: green c0 (ran beta only), a bisect run at c1
+// (#30, notes) that ran only test/alpha.test.ts with `row` as its log (a row, or the log's lines), then reds at c2 (#31,
+// alpha's source) and c3. `seed`: the cache it starts from.
+const fileSelectedTick = async (row, seed = null) => {
   const merges = [
     { sha: sha("3"), parent: sha("2"), subject: "Notes (#32)", pr: 32, files: ["docs/notes.md"] },
     { sha: sha("2"), parent: sha("1"), subject: "Alpha's source (#31)", pr: 31, files: ["src/alpha.ts"] },
@@ -760,33 +823,37 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
     commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)),
     order: async () => new Map(order.map((x, i) => [x, order.length - i])),
   });
-  const tick = async (row, seed = null) => {
-    let id = 7000;
-    const runAt = (c, minutes, conclusion, over = {}) => {
-      const i = id++;
-      return { id: i, node_id: `WR_${i}`, run_number: i, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", head_branch: "main", status: "completed", conclusion, run_attempt: 1, head_sha: sha(c), created_at: at(minutes), run_started_at: at(minutes), updated_at: at(minutes - 20), html_url: `https://x/run/${i}`, ...over };
-    };
-    const g = runAt("0", 200, "success");
-    const c2 = runAt("2", 150, "failure");
-    const c3 = runAt("3", 120, "failure");
-    const b1 = runAt("1", 90, "success", { event: "workflow_dispatch", head_branch: bisectBranch(sha("1"), { input: "tests", files: ["test/alpha.test.ts"] }).ref });
-    const jobs = {}, logs = {};
-    for (const [r, ok, log] of [[g, true, ["ok 1 - beta"]], [c2, false, TAP("alpha", "test/alpha.test.ts")], [c3, false, TAP("alpha", "test/alpha.test.ts")], [b1, true, Array.isArray(row) ? row : [...CASE_PROOF.H, row]]]) {
-      jobs[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 1/1)", status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] }];
-      logs[r.id * 10] = log;
-    }
-    const w = tickWorld({ repo: "o/r", ci: [b1, c3, c2, g], jobs, logs });
-    const dir = mkdtempSync(join(tmpdir(), "tick-"));
-    CONFIG.repos["o/r"] = { workflows: ["ci"], bisectRuns: ["ci"], filesInput: "tests", filesOnly: ["ci"], minRedMinutes: 0, rerun: false };
-    try {
-      if (seed) writeFileSync(join(dir, "c.json"), JSON.stringify(seed));
-      const t = await tickOf(w, join(dir, "c.json"), { source });
-      return { w, t, cache: JSON.parse(readFileSync(join(dir, "c.json"), "utf8")), reported: w.writes.filter(([m, p]) => m === "POST" && /^\/issues(\/\d+\/comments)?$/.test(p)).map(([, p, title]) => title ?? p) };
-    } finally {
-      delete CONFIG.repos["o/r"];
-      rmSync(dir, { recursive: true, force: true });
-    }
+  let id = 7000;
+  const runAt = (c, minutes, conclusion, over = {}) => {
+    const i = id++;
+    return { id: i, node_id: `WR_${i}`, run_number: i, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", head_branch: "main", status: "completed", conclusion, run_attempt: 1, head_sha: sha(c), created_at: at(minutes), run_started_at: at(minutes), updated_at: at(minutes - 20), html_url: `https://x/run/${i}`, ...over };
   };
+  const g = runAt("0", 200, "success");
+  const c2 = runAt("2", 150, "failure");
+  const c3 = runAt("3", 120, "failure");
+  const b1 = runAt("1", 90, "success", { event: "workflow_dispatch", head_branch: bisectBranch(sha("1"), { input: "tests", files: ["test/alpha.test.ts"] }).ref });
+  const jobs = {}, logs = {};
+  for (const [r, ok, log] of [[g, true, ["ok 1 - beta"]], [c2, false, TAP("alpha", "test/alpha.test.ts")], [c3, false, TAP("alpha", "test/alpha.test.ts")], [b1, true, Array.isArray(row) ? row : [...CASE_PROOF.H, row]]]) {
+    jobs[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 1/1)", status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] }];
+    logs[r.id * 10] = log;
+  }
+  const w = tickWorld({ repo: "o/r", ci: [b1, c3, c2, g], jobs, logs });
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  CONFIG.repos["o/r"] = { workflows: ["ci"], bisectRuns: ["ci"], filesInput: "tests", filesOnly: ["ci"], minRedMinutes: 0, rerun: false };
+  try {
+    if (seed) writeFileSync(join(dir, "c.json"), JSON.stringify(seed));
+    const t = await tickOf(w, join(dir, "c.json"), { source });
+    return { w, t, cache: JSON.parse(readFileSync(join(dir, "c.json"), "utf8")), reported: w.writes.filter(([m, p]) => m === "POST" && /^\/issues(\/\d+\/comments)?$/.test(p)).map(([, p, title]) => title ?? p) };
+  } finally {
+    delete CONFIG.repos["o/r"];
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+// #636's review, end to end: a file-selected bisection whose row (1|0|1) may be alpha's skip, then two reds, opened an issue
+// on #31 and commented on it. Through main() and the real transport, nothing is reported; a clean row still reports #31.
+test("main: a file-selected bisect run's 1|0|1 row before two reds reports no culprit; a clean row reports #31", async () => {
+  const tick = fileSelectedTick;
   const skipped = await tick("| test/alpha.test.ts | 1 | 0 | 1 | 12 |");
   assert.deepEqual(skipped.reported, [], skipped.t.lines.join("\n"));
   assert.ok(skipped.t.lines.some((l) => /no culprit to report/.test(l)), skipped.t.lines.join("\n"));
@@ -803,6 +870,29 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
   const stale = await tick(reordered, { passes: oldRule });
   assert.deepEqual(stale.reported, [], `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
   for (const [why, log] of [["a clean row by its header's names", ["| File | Seconds | Passed | Failed | Skipped |  |", "| test/alpha.test.ts | 9 | 1 | 0 | 0 | 0 |"]], ["a TAP ok", CASE_PROOF.proven["a TAP pass of alpha"]]]) {
+    const ok = await tick(log);
+    assert.deepEqual(ok.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], `${why}\n${ok.t.lines.join("\n")}`);
+  }
+});
+
+// #653, end to end: the bisect run's log has a clean row for alpha's file (beta passed) and the reporter's bullet that alpha
+// was listed but didn't run. Through main(), nothing is reported, nor over a pass of that log kept under rule 4. A bullet for
+// beta or for another file's alpha, a clean row alone and a TAP `ok` still report #31.
+test("main: a bisect run's clean row beside a bullet that alpha didn't run reports no culprit; a sibling's bullet still reports #31", async () => {
+  const tick = fileSelectedTick;
+  const clean = await tick(DIDNT_RUN.clean);
+  assert.deepEqual(clean.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], clean.t.lines.join("\n"));
+  const rule4 = Object.fromEntries(Object.entries(clean.cache.passes).map(([k, v]) => [k.replace(/\/rule \d+: /, "/rule 4: "), v]));
+  assert.ok(Object.values(rule4).some(Boolean), "the clean row's pass was kept");
+  for (const [why, bullet] of Object.entries(DIDNT_RUN.unproven)) {
+    const log = [...CASE_PROOF.H, DIDNT_RUN.clean, ...bullet];
+    for (const [kept, seed] of [["", null], [", over a pass kept under rule 4", { passes: rule4 }]]) {
+      const x = await tick(log, seed);
+      assert.deepEqual(x.reported, [], `${why}${kept}\n${x.t.lines.join("\n")}`);
+      assert.ok(x.t.lines.some((l) => /no culprit to report/.test(l)), `${why}${kept}\n${x.t.lines.join("\n")}`);
+    }
+  }
+  for (const [why, log] of [...Object.entries(DIDNT_RUN.proven).map(([w, b]) => [`a clean row and ${w}`, [...CASE_PROOF.H, DIDNT_RUN.clean, ...b]]), ["a TAP ok", CASE_PROOF.proven["a TAP pass of alpha"]]]) {
     const ok = await tick(log);
     assert.deepEqual(ok.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], `${why}\n${ok.t.lines.join("\n")}`);
   }
