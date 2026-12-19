@@ -2186,9 +2186,10 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
 }
 // The rule passedInAll reads a log by, in each cache.passes key, so a verdict kept under another rule is read again: before
 // #633 a list judge's row proved a case whatever its counts, so a `true` kept then may be a skip; before #636 a sibling's
-// failure with no row, or a row with a blank count, did too (rule 2). The value stays a boolean
+// failure with no row, or a row with a blank count, did too (rule 2); before #648 a header with a blank cell wasn't read as
+// one, and its rows were read by position, Seconds as Passed (rule 3). The value stays a boolean
 // under a key the old code never reads, so a rollback can't take this rule's `false` for a pass.
-const PASS_RULE = 3;
+const PASS_RULE = 4;
 const passKey = (job, f) => `${job}/rule ${PASS_RULE}: ${f.key}`;
 
 // Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
@@ -2231,14 +2232,16 @@ export async function passedIn(lines, f) {
 }
 
 // A list judge's table: a header's count columns by name, and a row's counts read by them. A header is a row of names
-// (not numbers, not a `| --- |` rule); without one, a row is read as `| File | Passed | Failed | Skipped | Seconds |`.
+// (no numbers, not a `| --- |` rule), some of them maybe blank (#648: `| File | Seconds | Passed | Failed |  |` wasn't read as
+// a header, so its row was read by position); a blank or unknown column's nonzero count makes a row unknown. Without a
+// header, a row is read as `| File | Passed | Failed | Skipped | Seconds |`, and one of another width proves nothing.
 const TABLE_ROW = /^\s*\|(.*)\|\s*$/;
 const COUNT = { passed: /^pass(?:ed|es)?$/i, failed: /^fail(?:ed|ures|s)?$/i, skipped: /^skip(?:ped|s)?$/i, total: /^total$/i, time: /^(?:s|secs?|seconds|ms|time|duration)(?:\s*\((?:s|ms)\))?$/i };
 function tableHeader(line) {
   const m = TABLE_ROW.exec(line);
   if (!m) return null;
   const cells = m[1].split("|").map((c) => c.trim());
-  if (cells.some((c) => !c || /^\d+(?:\.\d+)?$/.test(c)) || cells.every((c) => /^:?-+:?$/.test(c))) return null;
+  if (cells.some((c) => /^\d+(?:\.\d+)?$/.test(c)) || cells.filter(Boolean).every((c) => /^:?-+:?$/.test(c)) || cells.slice(1).every((c) => !c)) return null;
   const at = {};
   cells.slice(1).forEach((c, i) => {
     const kind = Object.keys(COUNT).find((k) => COUNT[k].test(c)) ?? `other ${i}`;
@@ -2247,11 +2250,11 @@ function tableHeader(line) {
   });
   return { width: cells.length, at, known: ["passed", "failed", "skipped"].every((k) => k in at) };
 }
-const POSITIONAL = { width: null, at: { passed: 0, failed: 1, skipped: 2 }, known: true };
+const POSITIONAL = { width: 5, at: { passed: 0, failed: 1, skipped: 2, time: 3 }, known: true };
 // A row's { passed, failed, skipped }, or null when the header doesn't say them.
 function rowCounts(nums, header) {
   const h = header ?? POSITIONAL;
-  if (!h.known || (h.width ? nums.length + 1 !== h.width : nums.length < 3)) return null;
+  if (!h.known || nums.length + 1 !== h.width) return null;
   const n = Object.fromEntries(Object.entries(h.at).map(([k, i]) => [k, nums[i]]));
   if (["passed", "failed", "skipped"].some((k) => !Number.isFinite(n[k]))) return null;
   if (Object.keys(n).some((k) => k.startsWith("other") && n[k] !== 0)) return null;
