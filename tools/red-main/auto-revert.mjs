@@ -1025,7 +1025,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   for (const j of failed) {
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
-    let parsed = cache?.jobs?.[j.id]?.v === PARSE_VERSION ? cache.jobs[j.id] : undefined;
+    // One kept before #644 from a log that couldn't be read is read again too.
+    let parsed = cache?.jobs?.[j.id]?.v === PARSE_VERSION && !cache.jobs[j.id].unreadableLog ? cache.jobs[j.id] : undefined;
     if (!parsed) {
       parsed = { tests: [], errors: [] };
       // GraphQL gives a job's annotations newest first: reversed, they are in the order the job wrote them, as its log is.
@@ -1040,7 +1041,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
           parsed = { tests: [], errors: [], unreadableLog: true };
         }
       }
-      if (cache && j.status === "completed") (cache.jobs ??= {})[j.id] = { ...parsed, v: PARSE_VERSION };
+      // A log that couldn't be read (a 503) is no parse: kept, every later tick took it as the job's final answer (#644).
+      if (cache && j.status === "completed" && !parsed.unreadableLog) (cache.jobs ??= {})[j.id] = { ...parsed, v: PARSE_VERSION };
     }
     if (parsed.unreadableLog) unread.push(`job "${j.name}": its log can't be read`);
     const jobName = jobKey(j.name);
