@@ -1422,6 +1422,10 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     return seen.get(run.id);
   };
   all = heads(reds).map(({ f }) => f);
+  const passedInVerify = async (chk, f) => {
+    for (const vr of chk.done ?? []) if (await ranThere(repo, vr, f, { a, cache, also: all, same: chk.same })) return true;
+    return false;
+  };
   const results = [];
   for (const { f, from } of heads(reds)) {
     const older = [...reds.slice(reds.indexOf(from) + 1), ...(green && !unwalked.length ? [green] : [])];
@@ -1474,7 +1478,9 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     // another at the commit is still going.
     const again = !unrun && (check.reproduced ? check.reproduced(f) : check.state === "done" && check.keys.has(f.key));
     const confirmed = !unrun && (runs >= 2 || again);
-    const verified = !unrun && (check.covers ? check.covers(f) : check.state === "done");
+    // A verify run that passed it counts only where it ran this case and its log proves it passed (ranThere), as a run that
+    // bounds a range must (#636's review): one that ran its job and omitted or skipped the case says nothing of it.
+    const verified = !unrun && (again || ((check.covers ? check.covers(f) : check.state === "done") && (await passedInVerify(check, f))));
     const flake = !confirmed && verified;
     if (again && check.run) failedIn.push(check.run.id);
     const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, failedIn, ...(unrun ? { outside: true } : {}) };
@@ -1533,13 +1539,14 @@ const unjudged = (run, f) =>
 // Whether a completed run that doesn't fail `f` ran it, and so passed it (#627): a run that selects its jobs or cases by the
 // paths a change touched omits the rest, and a case it never ran is unknown there, not passed. Its job of `f`'s name ran
 // (completed, not skipped) and, for a test, that job's log shows the test passing (passedInAll); for a job's own failure, its
-// failing step ran and passed. A bisect run judges what it ran (markPartial's `judged`, read by unjudged).
-async function ranThere(repo, run, f, { a, cache = null, also = [] }) {
-  if (run.judged) return true;
-  const names = new Set(f.jobs ?? [f.job]);
-  const js = (run.jobs ?? (await allJobs(a, cache, repo, run))).filter((j) => names.has(jobKey(j.name)) && j.status === "completed" && j.conclusion !== "skipped");
+// failing step ran and passed. A bisect run's `judged` (markPartial) says only which jobs and files it ran (read by
+// unjudged), not that a case in them passed: it needs the same proof (#636: a files-only bisect run whose log omitted or
+// skipped alpha bounded alpha's range). `same` maps a job's name to the job it counts as (a verify run's, verifyInput).
+async function ranThere(repo, run, f, { a, cache = null, also = [], same = (n) => n }) {
+  const names = new Set((f.jobs ?? [f.job]).map(same));
+  const js = (run.jobs ?? (await allJobs(a, cache, repo, run))).filter((j) => names.has(same(jobKey(j.name))) && j.status === "completed" && j.conclusion !== "skipped");
   if (!js.length) return false;
-  if (f.test) return logShowsPass(repo, js, f, { a, cache, also: also.filter((x) => (x.jobs ?? [x.job]).some((n) => names.has(n))), quota: true });
+  if (f.test) return logShowsPass(repo, js, f, { a, cache, also: also.filter((x) => (x.jobs ?? [x.job]).some((n) => names.has(same(n)))), quota: true });
   if (!f.step) return true;
   await jobSteps(a, js);
   return js.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success"));
@@ -1678,9 +1685,10 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   if (vi) return { ...(await subsetVerification(repo, mine, vi, { a, files, cache, src })), ...n };
   const vr = mine[0];
   if (vr.status !== "completed") return { state: "running", run: vr, keys: new Set(), ...n };
-  if (vr.conclusion === "success") return { state: "done", run: vr, keys: new Set(), ...n };
+  // `done`: the finished verify runs a failure they didn't reproduce may have passed in (analyse reads each one's proof).
+  if (vr.conclusion === "success") return { state: "done", run: vr, keys: new Set(), done: [vr], ...n };
   const r = await runFailures(repo, vr, { a, files, cache, read: src ? (p) => src.read(vr.head_sha, p) : null });
-  return { state: "done", run: vr, keys: new Set((r.failures ?? []).map((f) => f.key)), ...n };
+  return { state: "done", run: vr, keys: new Set((r.failures ?? []).map((f) => f.key)), done: [vr], ...n };
 }
 
 async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
@@ -1690,9 +1698,11 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const ran = new Set();
   // Verify runs of the whole workflow: ones that ran a job a run given some jobs never runs.
   let full = 0;
+  const done = [];
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed"));
   for (const vr of mine.filter((r) => r.status === "completed")) {
     const jobs = await allJobs(a, cache, repo, vr);
+    done.push({ ...vr, jobs });
     const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
     for (const j of did) ran.add(sameJob(vi, j));
     if (did.some((j) => vi.unrun?.test(j))) full++;
@@ -1701,7 +1711,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
     for (const f of r.failures ?? []) keys.add(sameKey(vi, f));
   }
   const covers = (f) => (f.jobs ?? [f.job]).some((j) => (vi.full || !vi.unrun?.test(j)) && ran.has(sameJob(vi, j)));
-  return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length, full };
+  return { state: going ? "running" : "done", run: going ?? mine[0], keys, covers, reproduced: (f) => keys.has(sameKey(vi, f)), count: mine.length, full, done, same: (j) => sameJob(vi, j) };
 }
 
 // Dispatches `file` on `ref` with `inputs`. A commit from before its workflow took an `optional` input (the repo's verifyInput
@@ -2088,9 +2098,10 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
   return (await logShowsPass(repo, passed, f, { a, cache, also: also.filter((x) => same(x.job) === same(f.job)) })) ? "passed" : "missing";
 }
 // The rule passedInAll reads a log by, in each cache.passes key, so a verdict kept under another rule is read again: before
-// #633 a list judge's row proved a case whatever its counts, so a `true` kept then may be a skip. The value stays a boolean
+// #633 a list judge's row proved a case whatever its counts, so a `true` kept then may be a skip; before #636 a sibling's
+// failure with no row, or a row with a blank count, did too (rule 2). The value stays a boolean
 // under a key the old code never reads, so a rollback can't take this rule's `false` for a pass.
-const PASS_RULE = 2;
+const PASS_RULE = 3;
 const passKey = (job, f) => `${job}/rule ${PASS_RULE}: ${f.key}`;
 
 // Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
@@ -2117,12 +2128,13 @@ async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota =
 
 // Whether a passing job's log ran the failure's test and passed it: node:test's `ok N - <test>`, or, in a log with no TAP,
 // a known-failing list's judge's verdict on the test's file (it runs each file whole and names each case it fails, not each
-// that passed): its row for the file, or its failure of another case there. A row proves the case only when, read by its
+// that passed): its row for the file, beside any failure of another case there. A row proves the case only when, read by its
 // table's header (`| File | Passed | Failed | Skipped | Seconds |`, those columns by position where the log has none), it
 // counts a pass, no skip and no failure the judge didn't name in that file (#633): `| <file> | 1 | 0 | 1 | 12 |` may be
 // another case's pass beside this one's skip. A row under a header without those columns, one that doesn't fit its header,
-// or one with a count the rule doesn't know (a todo) proves nothing, and nor does a sibling's failure beside such a row. Any
-// other mention of the file is no pass (#629): a reporter's line for the file around another case's pass, or a list of the
+// or one with a count the rule doesn't know (a todo) or a blank one proves nothing, and nor does a sibling's failure beside
+// such a row or with no row at all (#636). Any other mention of the file is no pass (#629): a reporter's line for the file
+// around another case's pass, or a list of the
 // cases selected to run, says nothing of whether this case ran. Never when the log skips the test: `# SKIP` or `# TODO` on its
 // line, or its name or file in a "Not run:" list; nor when a judge failed it, failed the file without naming its cases, or
 // failed a case of a file listed whole. Where the log says which file a passing case is in (a `# Subtest: <path>` around it,
@@ -2154,6 +2166,7 @@ function rowCounts(nums, header) {
   const h = header ?? POSITIONAL;
   if (!h.known || (h.width ? nums.length + 1 !== h.width : nums.length < 3)) return null;
   const n = Object.fromEntries(Object.entries(h.at).map(([k, i]) => [k, nums[i]]));
+  if (["passed", "failed", "skipped"].some((k) => !Number.isFinite(n[k]))) return null;
   if (Object.keys(n).some((k) => k.startsWith("other") && n[k] !== 0)) return null;
   if ("total" in n && n.total !== n.passed + n.failed + n.skipped) return null;
   return { passed: n.passed, failed: n.failed, skipped: n.skipped };
@@ -2178,9 +2191,10 @@ export async function passedInAll(lines, fs) {
     const loc = /^\s*location: '(.+?)(?::\d+){0,2}'/.exec(line);
     const t = /^(\s*)(?:not )?ok \d+ - (.+?)(\s+#\s.*)?$/.exec(line);
     const ends = Boolean(t) || /^\s*\.\.\.\s*$/.test(line), skip = /#\s*(SKIP|TODO)\b/i.test(line);
-    const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d+\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line);
+    const row = /^\s*\|\s*([^|\s]+)\s*\|(?:\s*\d*\s*\|)+\s*$/.exec(line), listed = LISTED_LINE.exec(line);
     header = tableHeader(line) ?? header;
-    const counts = row ? rowCounts(line.trim().slice(1, -1).split("|").slice(1).map(Number), header) : null;
+    // A blank count is unknown, not 0 (#636's review): the row proves nothing.
+    const counts = row ? rowCounts(line.trim().slice(1, -1).split("|").slice(1).map((c) => (c.trim() ? Number(c) : NaN)), header) : null;
     for (const s of states) {
       if (notRunHead) {
         s.notRun = true;
@@ -2218,8 +2232,9 @@ export async function passedInAll(lines, fs) {
       s.found = !line.trimStart().startsWith("not") && t[2].trim() === s.test && !t[3] && (!s.around || !s.file || s.isFile(s.around.file));
     }
   }
-  // Each row of the file must count a pass, no skip, and no more failures than the judge named of other cases there.
-  const rowsProve = (s) => s.rows.every((n) => n && n.passed >= 1 && n.skipped === 0 && n.failed <= s.siblings.size);
+  // Each row of the file must count a pass, no skip, and no more failures than the judge named of other cases there, and there
+  // must be one: a sibling's failure alone says the file ran, not that this case passed (#636: `[].every` was true).
+  const rowsProve = (s) => s.rows.length > 0 && s.rows.every((n) => n && n.passed >= 1 && n.skipped === 0 && n.failed <= s.siblings.size);
   return states.map((s) => !s.skipped && (s.ok || s.found || (!s.tap && s.judged && !s.unproven && rowsProve(s))));
 }
 

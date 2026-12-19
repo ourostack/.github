@@ -644,6 +644,155 @@ test("analyse: a list judge's row that may have skipped alpha bounds no alpha fa
   assert.ok(!read(gh, c1.id * 10), "without reading the log");
 });
 
+// #636: a files-only bisect run (`auto-revert/bisect-<sha>-files-…`) judges only the jobs and files it ran (markPartial's
+// `judged`): that says what it covered, not that a case in them passed. Read through readHistory and markPartial, as check
+// reads it, it bounds alpha only where its log proves alpha passed, in the walk and in bisection with the green as its
+// fallback base. Main, oldest first: c0 (green, which ran beta only), c1 (#30), c2 (#31), c3 (#32); the bisect run is at c1.
+const CASE_PROOF = {
+  H: ["| File | Passed | Failed | Skipped | Seconds |", "| --- | ---: | ---: | ---: | ---: |"],
+  sibling: "##[error]webkit failed test/alpha.test.ts:beta, which test/webkit-known-failing.json doesn't list: boom",
+};
+CASE_PROOF.unproven = {
+  "alpha omitted": ["ok 1 - beta"],
+  "alpha skipped (TAP # SKIP)": ["ok 1 - beta", "ok 2 - alpha # SKIP"],
+  "a 1|0|1 row": [...CASE_PROOF.H, "| test/alpha.test.ts | 1 | 0 | 1 | 12 |"],
+  "a 0|0|1 row": [...CASE_PROOF.H, "| test/alpha.test.ts | 0 | 0 | 1 | 12 |"],
+  "an empty log": [],
+  "a sibling's failure alone": [CASE_PROOF.sibling],
+  "a sibling's failure beside a row with a blank Skipped count": [CASE_PROOF.sibling, ...CASE_PROOF.H, "| test/alpha.test.ts | 1 | 0 |  | 12 |"],
+};
+CASE_PROOF.proven = { "a TAP pass of alpha": ["ok 1 - beta", "ok 2 - alpha"], "a clean row": [...CASE_PROOF.H, "| test/alpha.test.ts | 1 | 0 | 0 | 12 |"] };
+test("analyse: a files-only bisect run read through readHistory and markPartial bounds alpha only where its log proves alpha passed", async () => {
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const order = ["3", "2", "1", "0"].map(sha);
+  const pos = new Map(order.map((x, i) => [x, order.length - i]));
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes again (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Notes (#31)", pr: 31, files: ["docs/notes.md"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Alpha's test (#30)", pr: 30, files: ["test/alpha.test.ts"] },
+  ];
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null), commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)) });
+  const alpha = TAP("alpha", "test/alpha.test.ts");
+  const stamp = (l) => l.map((x) => `2026-11-19T23:13:12.6Z ${x}`);
+  const bisectAt = (c) => run({ event: "workflow_dispatch", head_branch: bisectBranch(sha(c), { input: "tests", files: ["test/alpha.test.ts"] }).ref, head_sha: sha(c), conclusion: "success" });
+  const judge = async (push, bisect, logs, maxWalk) => {
+    const gh = fakeGitHub(push, logs, { dispatched: [bisect] });
+    const runs = await readHistory("o/r", (p) => gh.get(p), { workflows: ["ci"], bisectRuns: ["ci"], now: NOW });
+    assert.ok(runs.some((r) => r.id === bisect.id && r.bisect), "readHistory reads the bisect run");
+    const [v] = verdicts(await markPartial("o/r", runs, gh, pos), pos);
+    assert.deepEqual([...(runs.find((r) => r.id === bisect.id).judgedFiles ?? [])], ["test/alpha.test.ts"]);
+    return (await analyse("o/r", v, { a: gh, src: s, maxWalk })).results.find((x) => x.failure.test === "alpha");
+  };
+  const walk = (log) => {
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    const b1 = bisectAt("1");
+    const c2 = run({ head_sha: sha("2") });
+    return [[c2, c0], b1, { [c2.id]: alpha, [`job:${c0.id * 10}`]: stamp(["ok 1 - beta"]), [`job:${b1.id * 10}`]: stamp(log) }, 8];
+  };
+  const bisection = (log) => {
+    const c0 = run({ conclusion: "success", head_sha: sha("0") });
+    const b1 = bisectAt("1");
+    const c2 = run({ head_sha: sha("2") });
+    const c3 = run({ head_sha: sha("3") });
+    return [[c3, c2, c0], b1, { [c3.id]: alpha, [c2.id]: alpha, [`job:${c0.id * 10}`]: stamp(["ok 1 - beta"]), [`job:${b1.id * 10}`]: stamp(log) }, 1];
+  };
+  for (const [why, log] of Object.entries(CASE_PROOF.unproven)) {
+    let x = await judge(...walk(log));
+    assert.equal(x.base, null, `walk: ${why}`);
+    assert.deepEqual(culprits([x]), [], `walk: ${why}`);
+    x = await judge(...bisection(log));
+    assert.equal(x.base, null, `bisection: ${why}`);
+    assert.deepEqual(culprits([x]), [], `bisection: ${why}`);
+  }
+  for (const [why, log] of Object.entries(CASE_PROOF.proven)) {
+    let args = walk(log);
+    let x = await judge(...args);
+    assert.equal(x.base?.id, args[1].id, `walk: ${why}`);
+    assert.equal(x.blame?.pr, 31, `walk: ${why}`);
+    args = bisection(log);
+    x = await judge(...args);
+    assert.equal(x.base?.id, args[1].id, `bisection: ${why}`);
+    assert.equal(x.blame?.pr, 31, `bisection: ${why}`);
+  }
+});
+
+// #636's review: a verify run at the red commit that passed says the failure is a flake only where it ran that case and its
+// log proves it passed, the same proof a run that bounds a range needs (ranThere), with verifyInput's runs of some jobs too.
+test("analyse: a passed verify run at the same commit makes alpha a flake only where its log proves alpha passed", async () => {
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts"]);
+  const s = src({ files: async () => files, read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null) });
+  const stamp = (l) => l.map((x) => `2026-11-19T23:13:12.6Z ${x}`);
+  for (const cfg of [{}, { verifyInput: { ci: { input: "jobs" } } }]) {
+    const judge = async (log) => {
+      const g = run({ conclusion: "success", head_sha: sha("g") });
+      const red = run({ head_sha: sha("n") });
+      const vr = run({ event: "workflow_dispatch", head_branch: verifyBranch(sha("n")), head_sha: sha("n"), conclusion: "success" });
+      const gh = fakeGitHub([red, g], { [red.id]: TAP("alpha", "test/alpha.test.ts"), [`job:${vr.id * 10}`]: stamp(log) }, { dispatched: [vr] });
+      const r = await analyse("o/r", verdicts([red, g])[0], { a: gh, src: s, cfg });
+      return r.results.find((x) => x.failure.test === "alpha");
+    };
+    const mode = cfg.verifyInput ? "verifyInput" : "whole";
+    for (const [why, log] of Object.entries(CASE_PROOF.unproven)) {
+      const x = await judge(log);
+      assert.deepEqual([x.flake, x.passedVerify, x.confirmed], [false, false, false], `${mode}: ${why}`);
+      assert.equal(reproducedNow({ failures: [x] })?.action, "wait", `${mode}: ${why}`);
+    }
+    for (const [why, log] of Object.entries(CASE_PROOF.proven)) {
+      const x = await judge(log);
+      assert.deepEqual([x.flake, x.passedVerify], [true, true], `${mode}: ${why}`);
+    }
+  }
+});
+
+// #636's review, end to end: a file-selected bisection whose row (1|0|1) may be alpha's skip, then two reds, opened an issue
+// on #31 and commented on it. Through main() and the real transport, nothing is reported; a clean row still reports #31.
+test("main: a file-selected bisect run's 1|0|1 row before two reds reports no culprit; a clean row reports #31", async () => {
+  const merges = [
+    { sha: sha("3"), parent: sha("2"), subject: "Notes (#32)", pr: 32, files: ["docs/notes.md"] },
+    { sha: sha("2"), parent: sha("1"), subject: "Alpha's source (#31)", pr: 31, files: ["src/alpha.ts"] },
+    { sha: sha("1"), parent: sha("0"), subject: "Notes (#30)", pr: 30, files: ["docs/notes.md"] },
+  ];
+  const order = merges.map((c) => c.sha).concat(sha("0"));
+  const files = new Set(["test/alpha.test.ts", "src/alpha.ts", "docs/notes.md"]);
+  const source = async () => src({
+    files: async () => files,
+    read: async (_, p) => (p === "test/alpha.test.ts" ? `import { a } from "../src/alpha.ts";\n` : null),
+    commits: async (base, head) => merges.slice(order.indexOf(head), order.indexOf(base)),
+    order: async () => new Map(order.map((x, i) => [x, order.length - i])),
+  });
+  const tick = async (row) => {
+    let id = 7000;
+    const runAt = (c, minutes, conclusion, over = {}) => {
+      const i = id++;
+      return { id: i, node_id: `WR_${i}`, run_number: i, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", head_branch: "main", status: "completed", conclusion, run_attempt: 1, head_sha: sha(c), created_at: at(minutes), run_started_at: at(minutes), updated_at: at(minutes - 20), html_url: `https://x/run/${i}`, ...over };
+    };
+    const g = runAt("0", 200, "success");
+    const c2 = runAt("2", 150, "failure");
+    const c3 = runAt("3", 120, "failure");
+    const b1 = runAt("1", 90, "success", { event: "workflow_dispatch", head_branch: bisectBranch(sha("1"), { input: "tests", files: ["test/alpha.test.ts"] }).ref });
+    const jobs = {}, logs = {};
+    for (const [r, ok, log] of [[g, true, ["ok 1 - beta"]], [c2, false, TAP("alpha", "test/alpha.test.ts")], [c3, false, TAP("alpha", "test/alpha.test.ts")], [b1, true, [...CASE_PROOF.H, row]]]) {
+      jobs[r.id] = [{ id: r.id * 10, name: "npm test (ubuntu-latest, 1/1)", status: "completed", conclusion: ok ? "success" : "failure", runner_id: 1, started_at: r.run_started_at, completed_at: r.updated_at, steps: [{ name: "Set up job", number: 1, conclusion: "success" }, { name: "npm test", number: 2, conclusion: ok ? "success" : "failure" }] }];
+      logs[r.id * 10] = log;
+    }
+    const w = tickWorld({ repo: "o/r", ci: [b1, c3, c2, g], jobs, logs });
+    const dir = mkdtempSync(join(tmpdir(), "tick-"));
+    CONFIG.repos["o/r"] = { workflows: ["ci"], bisectRuns: ["ci"], filesInput: "tests", filesOnly: ["ci"], minRedMinutes: 0, rerun: false };
+    try {
+      const t = await tickOf(w, join(dir, "c.json"), { source });
+      return { w, t, reported: w.writes.filter(([m, p]) => m === "POST" && /^\/issues(\/\d+\/comments)?$/.test(p)).map(([, p, title]) => title ?? p) };
+    } finally {
+      delete CONFIG.repos["o/r"];
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const skipped = await tick("| test/alpha.test.ts | 1 | 0 | 1 | 12 |");
+  assert.deepEqual(skipped.reported, [], skipped.t.lines.join("\n"));
+  assert.ok(skipped.t.lines.some((l) => /no culprit to report/.test(l)), skipped.t.lines.join("\n"));
+  const clean = await tick("| test/alpha.test.ts | 1 | 0 | 0 | 12 |");
+  assert.deepEqual(clean.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], clean.t.lines.join("\n"));
+});
+
 test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case, each traced to the merge that began it", async () => {
   const judged = (cs) => cs.map(([c, why]) => `2026-11-25T10:33:20.1Z ##[error]webkit failed test/x.test.ts:${c}, which test/webkit-known-failing.json doesn't list: ${why}`);
   const p = await parseLog([...judged([["x works", "Expected values to be strictly equal"]]), "##[error]webkit failed test/x.test.ts, which test/webkit-known-failing.json doesn't list: 2 subtests failed", "##[error]Process completed with exit code 1."]);
@@ -652,7 +801,8 @@ test("analyse: a list judge's red (Tandem's WebKit burst) is a failure per case,
   const b = run({ head_sha: sha("b") });
   const n = run({ head_sha: sha("n") });
   // The burst stayed red from b on one case; n's run fails a new one as well. Keyed by the judge's step, both were one failure.
-  const logs = { [b.id]: judged([["x works", "Expected values to be strictly equal"]]), [n.id]: judged([["x works", "Expected values to be strictly equal"], ["readme", "see README.md"]]) };
+  // b's judge row says the file's other case passed there (#636: its failure of x works alone proves nothing of readme).
+  const logs = { [b.id]: [...judged([["x works", "Expected values to be strictly equal"]]), "2026-11-25T10:33:21.1Z | test/x.test.ts | 1 | 1 | 0 | 9 |"], [n.id]: judged([["x works", "Expected values to be strictly equal"], ["readme", "see README.md"]]) };
   const reads = async (_, p) => (p === "test/x.test.ts" ? `${SRC[p]}readFileSync("README.md");\n` : SRC[p] ?? null);
   const passed = { [`job:${g.id * 10}`]: ["2026-11-25T10:20:20.1Z | test/x.test.ts | 2 | 0 | 0 | 9 |"] };
   const r = await analyse("o/r", verdicts([n, b, g])[0], { a: fakeGitHub([n, b, g], { ...logs, ...passed }), src: src({ read: reads }) });
@@ -1667,7 +1817,7 @@ test("check: with verifyInput, a job a verify run never runs (the proof job) is 
     const lines = await tick(gh);
     assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `the full suite, as before\n${lines.join("\n")}`);
     const full = run({ ...APP, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
-    const a = fakeGitHub([n, g], {}, { dispatched: [full], jobsOf: { [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "success")] } });
+    const a = fakeGitHub([n, g], {}, { dispatched: [full], jobsOf: { [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "success", "Run python3 -I scripts/ci-retry.py proof")] } });
     const r = await analyse("o/r", verdicts([n, g])[0], { a, src: src(), cfg });
     assert.deepEqual(r.results.map((x) => [x.flake, Boolean(x.outside)]), [[true, false]], "the full verify run passed it: a flake, as before");
   }
@@ -1913,7 +2063,12 @@ test("passedIn: a file under Not run is skipped, and where a log says which file
   const passed = (lines) => passedIn((async function* () { yield* lines; })(), F);
   assert.equal(await passed(["WebKit judged 3 files", "Not run:", "  test/x.test.ts", "done"]), false, "named only as not run");
   assert.equal(await passed(["| test/x.test.ts | 2 | 0 | 0 | 9 |"]), true, "a list judge's row for the file it judged");
-  assert.equal(await passed(["##[error]webkit failed test/x.test.ts:y works, which test/webkit-known-failing.json doesn't list: boom"]), true, "a list judge that failed another case of the file");
+  // #636: a sibling's failure says the file ran, not that this case passed, and a blank count is unknown, not 0.
+  const yFail = "##[error]webkit failed test/x.test.ts:y works, which test/webkit-known-failing.json doesn't list: boom";
+  assert.equal(await passed([yFail]), false, "a list judge that failed another case of the file, with no row");
+  assert.equal(await passed([yFail, "| File | Passed | Failed | Skipped | Seconds |", "| test/x.test.ts | 1 | 1 |  | 9 |"]), false, "nor beside a row with a blank Skipped count");
+  assert.equal(await passed(["| test/x.test.ts | 1 | 0 |  | 9 |"]), false, "a row with a blank count, read by position");
+  assert.equal(await passed([yFail, "| test/x.test.ts | 1 | 1 | 0 | 9 |"]), true, "a clean row beside the sibling the judge named");
   // #629: with no TAP, a mention of the file that isn't a list judge's verdict on it is no pass of the case.
   assert.equal(await passed(["WebKit judged test/x.test.ts"]), false, "a free-form mention of the file");
   assert.equal(await passed(["▶ test/x.test.ts", "  ✔ y works (1ms)", "  ↓ x works (skipped)"]), false, "another case passed, this one skipped");
@@ -2255,7 +2410,8 @@ test("check: Tandem, #7976: a culprit is reported only for a failure that itself
   const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
   const both = [...TAP("x works", "test/x.test.ts"), ...TAP("y works", "test/x.test.ts", "src/y.ts")];
   const cfg = { workflows: ["ci"], minRedMinutes: 0, flakeIssue: { title: "Health: auto-revert declined a revert", labels: ["delivery-health"] } };
-  const logs = { [e.id]: TAP("x works", "test/x.test.ts"), [n.id]: both, [verify.id]: TAP("x works", "test/x.test.ts") };
+  // The verify run's log passes "y works" (#636's review: a verify run that never shows it passing says nothing of it).
+  const logs = { [e.id]: TAP("x works", "test/x.test.ts"), [n.id]: both, [verify.id]: [...TAP("x works", "test/x.test.ts"), "2026-11-19T23:13:12.6Z ok 6 - y works"] };
   const gh = fakeGitHub([n, g, e], logs, { dispatched: [verify] });
   const lines = [];
   await check("o/r", cfg, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
