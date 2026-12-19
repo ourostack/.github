@@ -7,7 +7,12 @@
 echo "$*" >>"$STUB_DIR/log"
 case "$*" in
   "repo view "*"nameWithOwner,defaultBranchRef"*)
-    if [ -f "$STUB_DIR/fork" ] && [ "$3" != "--json" ]; then echo "contributor/example main true"
+    if [ -f "$STUB_DIR/fork" ]; then
+      case "$3" in
+        --json) cat "$STUB_DIR/fork" ;;
+        ourostack/example|contributor/example) echo "$3 main" ;;
+        *) echo "contributor/example main true" ;;
+      esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
   "api "*"repos/ourostack/example/commits/"*) cat "$STUB_DIR/commit-date" ;;

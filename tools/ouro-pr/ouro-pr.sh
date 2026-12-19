@@ -401,8 +401,9 @@ repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultB
 read -r origin_name default_base fork <<<"$repo"
 name=$origin_name
 pr_head=$branch
-if [ "$fork" = true ]; then
-  repo=$(gh repo view --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
+if [ "$fork" = true ] || [ -n "${GH_REPO:-}" ]; then
+  # Unlike gh pr, an unqualified gh repo view can ignore GH_REPO.
+  repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
   read -r name default_base <<<"$repo"
   # A bare branch selects the upstream's own PR if it has a branch by that name.
   if [ "$name" != "$origin_name" ]; then pr_head="${origin_name%%/*}:$branch"; fi

@@ -192,6 +192,7 @@ check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
 replay_tests() (
   set -e
   export GIT_ALLOW_PROTOCOL=file
+  unset GH_REPO
   new_repo "$work/replay"
   cd "$work/replay/clone"
   echo feature >choice
@@ -272,7 +273,7 @@ replay_tests() (
   git init -q --bare "$work/replay/fork.git"
   git remote set-url origin "$work/replay/fork.git"
   git config url."$work/replay/origin.git".insteadOf https://github.com/ourostack/example.git
-  : >"$work/stub/fork"
+  echo "ourostack/example main" >"$work/stub/fork"
   : >"$work/stub/log"
   # Upstream's own reversed targets main. Only contributor:reversed targets release/stable.
   ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
@@ -280,6 +281,14 @@ replay_tests() (
   outputs "--base release/stable --head contributor:reversed"
   before_push
   logged "owner=ourostack -f repo=example -f base=release/stable"
+  # gh repo view without an argument still follows the checkout when GH_REPO directs PRs upstream.
+  echo "contributor/example main" >"$work/stub/fork"
+  export GH_REPO=ourostack/example
+  : >"$work/stub/log"
+  ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
+  logged "pr view contributor:reversed --json"
+  outputs "--base release/stable --head contributor:reversed"
+  before_push
   git push -q origin "$edit:refs/heads/reversed" 2>"$work/setup-push"
   jq --arg base "$(git rev-parse release/stable)" '. + {state:"OPEN",baseRefName:"release/stable",baseRefOid:$base}' "$work/stub/pr" >"$work/pr"
   mv "$work/pr" "$work/stub/pr"
