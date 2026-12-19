@@ -233,10 +233,13 @@ replay_tests() (
   fixture REBASE
   ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
   outputs "REBASE" && outputs "release/stable" && outputs "one commit" || exit 1
+  logged "pr view feature --json"
+  outputs "--base release/stable --head feature"
   before_push
   not_pushed "$work/replay" feature
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
   before_push
+  logged "pr create --base release/stable --head feature"
   outputs "REBASE" && outputs "one commit" && logged "pr merge --auto https://github.com/ourostack/example/pull/9" || exit 1
   test "$(git --git-dir="$work/replay/origin.git" rev-parse feature)" = "$head"
   # The PR can come from a fork. Its actual commits and target matter, not this unrelated checkout.
@@ -271,7 +274,10 @@ replay_tests() (
   git config url."$work/replay/origin.git".insteadOf https://github.com/ourostack/example.git
   : >"$work/stub/fork"
   : >"$work/stub/log"
+  # Upstream's own reversed targets main. Only contributor:reversed targets release/stable.
   ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
+  logged "pr view contributor:reversed --json"
+  outputs "--base release/stable --head contributor:reversed"
   before_push
   logged "owner=ourostack -f repo=example -f base=release/stable"
   git push -q origin "$edit:refs/heads/reversed" 2>"$work/setup-push"
@@ -287,7 +293,9 @@ replay_tests() (
   test "$(git --git-dir="$work/replay/fork.git" rev-parse reversed)" = "$edit"
   ouro "$PWD" "" --body-file "$body" >"$work/out" 2>&1
   before_push
-  outputs "PR already open"
+  outputs "PR already open: https://github.com/ourostack/example/pull/9"
+  logged "pr merge --auto https://github.com/ourostack/example/pull/9"
+  lacks "pr merge --auto https://github.com/ourostack/example/pull/8"
   test "$(git --git-dir="$work/replay/fork.git" rev-parse reversed)" = "$head"
   fixture REBASE
   ouro "$work/c1/clone" "" merge 9 >"$work/out" 2>&1
@@ -305,6 +313,12 @@ replay_tests() (
   rm "$work/stub/queue"
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
   outputs "auto-merge on"
+  git checkout -q reversed
+  rm "$work/stub/pr"
+  fixture REBASE
+  ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
+  logged "pr create --base release/stable --head contributor:reversed"
+  lacks "pr merge --auto https://github.com/ourostack/example/pull/8"
 )
 replay_tests
 replay_result=$?

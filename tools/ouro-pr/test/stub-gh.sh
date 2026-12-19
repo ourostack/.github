@@ -24,6 +24,10 @@ case "$*" in
       *) echo "[]" ;;
     esac ;;
   "pr view "*)
+    if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
+      echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
+      exit
+    fi
     [ -f "$STUB_DIR/pr" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/pr" ;;
   "api graphql "*)

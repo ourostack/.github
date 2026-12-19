@@ -400,15 +400,19 @@ case $branch in probe/*) probe=1 ;; esac
 repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")')
 read -r origin_name default_base fork <<<"$repo"
 name=$origin_name
-pr=$(gh pr view "$branch" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>/dev/null || true)
+pr_head=$branch
+if [ "$fork" = true ]; then
+  repo=$(gh repo view --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
+  read -r name default_base <<<"$repo"
+  # A bare branch selects the upstream's own PR if it has a branch by that name.
+  if [ "$name" != "$origin_name" ]; then pr_head="${origin_name%%/*}:$branch"; fi
+fi
+pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>/dev/null || true)
 read -r url pr_base <<<"$pr"
-# Updating a PR does not retarget it. A fork may also publish to another repository.
+# Updating a PR does not retarget it.
 if [ -n "$url" ]; then
   name=${url#https://github.com/}; name=${name%/pull/*}
   base=$pr_base
-elif [ "$fork" = true ]; then
-  repo=$(gh repo view --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
-  read -r name default_base <<<"$repo"
 fi
 [ -n "$base" ] || base=$default_base
 [ "$branch" != "$base" ] || { say "you are on $base; make a branch first"; exit 2; }
@@ -493,11 +497,11 @@ if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
 if [ -z "$url" ]; then
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
   if [ "$dry" = 1 ]; then
-    run gh pr create --base "$base" --head "$branch" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
+    run gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
     say "body would be:"; cat "$body_file" >&2
     url="(new PR)"
   else
-    url=$(gh pr create --base "$base" --head "$branch" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+    url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
 else
   say "PR already open: $url"
