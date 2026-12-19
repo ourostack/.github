@@ -3891,6 +3891,31 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
   }
 });
 
+// #641's review: a comment GitHub always refuses (a token without pull request writes, a locked conversation) is said once on
+// the tick that reconciles it, and is neither sent again each tick nor fails the tick (which would stop its pruning).
+test("main: a report's comment GitHub refuses on reconciling is logged and kept, not sent every tick nor failing it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tick-"));
+  try {
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const cache = join(dir, "c.json");
+    let tried = 0;
+    w.before = (m, p) => {
+      if (m === "POST" && /\/issues\/11\/comments$/.test(p)) throw (tried++, new Error(`POST ${p}: HTTP 403: Resource not accessible by integration`));
+    };
+    const posts = () => tried;
+    await tickOf(w, cache);
+    const before = posts();
+    const t = await tickOf(w, cache, { now: NOW + 5 * 60000 });
+    assert.equal(posts(), before + 1, "tried once on reconciling");
+    assert.ok(!t.lines.some((l) => /::error::/.test(l)), t.lines.join("\n"));
+    assert.ok(t.lines.some((l) => /could not post its comment on #11/.test(l)), t.lines.join("\n"));
+    const next = await tickOf(w, cache, { now: NOW + 10 * 60000 });
+    assert.equal(posts(), before + 1, `not sent again\n${next.lines.join("\n")}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // #640: an HTTP 200 `{}` for main's run list read as no runs: "main is not red", and the tick pruned a verify branch a red
 // main still needed. A malformed or unread history is unknown: no verdict, and nothing pruned.
 test("main: a malformed run list is no green: the tick can't check, and no verify branch is pruned", async () => {

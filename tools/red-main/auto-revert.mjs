@@ -2990,7 +2990,8 @@ export function reportLines(c) {
 // The issue and the comment are each made once: a report that stopped between them (the issue landed and its answer was lost,
 // or the comment failed) gets its comment on a later tick, when a well-formed list of the pull request's comments since the
 // issue was opened has no report comment; a list that can't be read or is malformed proves nothing, and none is posted (#640).
-// `cache.commented` (--cache) keeps each issue whose comment was posted or seen, so a red main doesn't read for it every tick.
+// `cache.commented` (--cache) keeps each issue whose comment was posted, seen or refused, so a red main doesn't read for it
+// (or send it) every tick.
 export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
@@ -3015,7 +3016,16 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
       return log(said);
     }
     log(`${said}, without its comment on #${c.pr}: posting it`);
-    await comment(had);
+    // Refused here (a token without pull request writes, a locked conversation), it is said and kept as done for
+    // KEPT_COMMENTED_MS, not sent each tick and failing each tick (which stops its pruning); a write of unknown outcome is
+    // read for again next tick. The quota's refusal still ends the tick.
+    try {
+      await comment(had);
+    } catch (e) {
+      if (isRateLimit(e)) throw e;
+      if (!/outcome unknown/.test(e.message)) commented(had);
+      log(`  could not post its comment on #${c.pr}: ${e.message.slice(0, 160)}`);
+    }
     return had;
   }
   const pr = (await a.get(`/repos/${repo}/pulls/${c.pr}`)) ?? {};
