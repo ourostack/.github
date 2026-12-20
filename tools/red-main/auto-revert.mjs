@@ -3438,6 +3438,46 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   let causeFlying = 0;
   const causePairs = cfg.causePairs ?? CONFIG.causePairs ?? 1;
   const causeQueue = [];
+  // Each cause check byCause read this tick ({ shas, pr, wf }): its own reads hold its branches (recent, missing, flying).
+  const reached = [];
+  // A cause branch with a fresh witness (made: cache.causeSent, held: cache.causeHeld, or first seen with no run:
+  // cache.unlisted, within LIST_FRESH_MS) whose check no red judged this tick (main went green, or its workflow or culprit
+  // wasn't judged) may still carry a run on its way: no check's `recent` holds it then. Its own runs tell (one read of the
+  // runs on its branch): listed and every one finished, it is settled, neither kept nor counted, and pruned as before; else
+  // (none listed yet, one going, or a read that can't tell) it is in flight, kept until its window ends and counted against
+  // causePairs, one per check, so another check waits its turn. cache.causeSent stays for KEPT_COMMENTED_MS, long past the
+  // window, so the window alone never counts a branch; past it the existing grounds prune it (lost, or kept by no check).
+  let witnessed = false;
+  const holdWitnessed = async () => {
+    if (witnessed || asOf || !cache) return;
+    witnessed = true;
+    const fresh = new Map();
+    for (const rec of [cache.causeSent, cache.causeHeld, cache.unlisted]) {
+      for (const [k, t] of Object.entries(rec ?? {})) {
+        const b = k.slice(repo.length + 1);
+        if (k.startsWith(`${repo}|`) && b.includes(CAUSE) && Number.isFinite(t) && now - t < LIST_FRESH_MS) fresh.set(b, Math.max(fresh.get(b) ?? t, t));
+      }
+    }
+    const checks = new Set();
+    for (const [b, t] of fresh) {
+      if (reached.some((x) => x.shas.some((s) => causeOf(b, s, x.pr, x.wf)))) continue;
+      const m = /-cause-(\d+)-\d+-(?:\d{13}-)?(.+)$/.exec(b);
+      if (!m) continue;
+      let state = "unknown";
+      try {
+        const body = await a.get(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(b)}&event=workflow_dispatch&per_page=100`);
+        const listed = Array.isArray(body?.workflow_runs) ? body.workflow_runs.filter((r) => r?.head_branch === b) : null;
+        if (listed) state = !listed.length ? "unlisted" : listed.every((r) => r.status === "completed") ? "settled" : "running";
+      } catch (e) {
+        if (isRateLimit(e)) throw e;
+      }
+      if (state === "settled") continue;
+      keep.add(b);
+      checks.add(`${m[1]}|${m[2]}`);
+      log(`${repo}: ${b}, dispatched or first seen ${Math.round((now - t) / 60000)}m ago, ${state === "running" ? "has its run going" : state === "unlisted" ? "has no run listed yet" : "has runs that can't be read"} and no red judged its check: in flight, kept`);
+    }
+    causeFlying += checks.size;
+  };
   // A red tick may make a branch: only a read that ends it (below) says again that there is none.
   if (red.length) delete cache?.noVerifyRefs?.[repo];
   try {
@@ -3453,6 +3493,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // shares one cache, within LIST_FRESH_MS) there is none to delete.
   const noRefs = now - (cache?.noVerifyRefs?.[repo] ?? -Infinity) < LIST_FRESH_MS;
   if (apply && !asOf && !judgeFailed && !unsure && (red.length || !noRefs)) {
+    await holdWitnessed();
     const names = await pruneVerify(repo, keep, { apply, a, log, cache });
     if (cache && names) {
       if (names.length) delete cache.noVerifyRefs?.[repo];
@@ -3555,6 +3596,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // Its runs unread (a probe row that can't be placed, Unlisted, or a failed read): its state is unknown and a run of it may
     // be in flight, so it counts against causePairs and keeps its branches, as one in flight does, and no other check goes in
     // its place this tick. The error goes on to its culprit.
+    reached.push({ shas, pr: c.pr, wf });
     try {
       const s = await getSrc();
       const files = await s.files(redRun.head_sha);
@@ -3878,6 +3920,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       }
     }
     try {
+      await holdWitnessed();
       await issueCauses();
     } catch (err) {
       if (isRateLimit(err)) throw err;

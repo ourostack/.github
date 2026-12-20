@@ -4444,14 +4444,15 @@ test("causeOf and causeBranch: a generation is digits after the index, under the
 });
 
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
-function burstCase(k, { cause = {}, refs = [] } = {}) {
+// `green`: the workflows whose run at d passed (green again on main).
+function burstCase(k, { cause = {}, refs = [], green = [] } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
   const runs = [], dispatched = [], logs = {}, jobsOf = {};
   const wfs = Array.from({ length: k }, (_, i) => ({ name: `burst${i}`, path: `.github/workflows/burst${i}.yml`, workflow_id: 10 + i }));
   for (const w of wfs) {
     const g = run({ ...w, conclusion: "success", head_sha: sha("g"), created_at: at(70) });
     const red = run({ ...w, head_sha: sha("p"), updated_at: at(20) });
-    const d = run({ ...w, head_sha: sha("d"), status: "in_progress", conclusion: null });
+    const d = run({ ...w, head_sha: sha("d"), ...(green.includes(w.name) ? { conclusion: "success", updated_at: at(10) } : { status: "in_progress", conclusion: null }) });
     const verify = run({ ...w, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"p".repeat(12)}`, head_sha: sha("p") });
     jobsOf[d.id] = [{ id: d.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }];
     Object.assign(logs, { [d.id]: [`ok 7 - ${ROWS}`], [red.id]: fail, [verify.id]: fail });
@@ -4937,6 +4938,94 @@ test("cause: a held branch is pruned later only as an unrecorded branch of its n
   const bare = await omitTick(unrecorded, T, { refs: [g] });
   assert.deepEqual(deleted(lost.gh), [g], lost.lines.join("\n"));
   assert.deepEqual([deleted(lost.gh), dispatchedRefs(lost.gh)], [deleted(bare.gh), dispatchedRefs(bare.gh)], "the same as an unrecorded branch");
+});
+
+// A's pair went at R; a tick later no red judges A (main went green, or only another workflow, B, is red), so no check's
+// `recent` holds A's branches. A fresh witness (cache.causeSent, cache.causeHeld or cache.unlisted within LIST_FRESH_MS) with
+// no finished run listed on the branch is still in flight: kept, and counted against causePairs, until its window ends.
+// `green`: the workflows green again; `cause`: runs on A's branches (burstCase's); `refs`: the ref list.
+const witnessTick = async (cache, now, { green = [], refs = [], cause = {} } = {}) => {
+  const gh = burstCase(2, { refs, cause, green });
+  return { gh, lines: await atClock(now, () => pairTick(gh, now, cache)) };
+};
+// A's pair of generation `t`, its runs as `how` (pass, going) says, at index 1.
+const aRuns = (t, how) => ({ burst0: ["g", "p"].map((c) => how(c, `1-${causeGen(t)}`)) });
+const STALE = `auto-revert/verify-${"e".repeat(12)}`;
+// A's first pair at R, the ref list naming it once it is made (the tick's prune reads it again after the dispatch).
+const aSendsListed = async (cache, R) => {
+  let reads = 0;
+  const refs = () => (reads++ ? [aGen("g", R), aGen("p", R)] : []).map((n) => ({ ref: `refs/heads/${n}` }));
+  const sent = await omitTick(cache, R, { refs });
+  aSends(sent, R, "A's first pair");
+  assert.deepEqual(deleted(sent.gh), [], sent.lines.join("\n"));
+  assert.equal(cache.noVerifyRefs?.["o/r"], undefined, "its branches were listed");
+};
+test("cause: main green a minute after A's pair went, its runs not listed yet: A's branches are kept until their window ends, and a stale verify branch is still pruned", async () => {
+  const cache = {};
+  const R = NOW;
+  await aSendsListed(cache, R);
+  const both = [aGen("g", R), aGen("p", R)];
+  const refs = [...both, STALE];
+  const greenAt = (t, c = cache, over = {}) => witnessTick(structuredClone(c), t, { green: ["burst0", "burst1"], refs, ...over });
+  const once = await greenAt(R + 60_000);
+  assert.ok(once.lines.some((l) => /^o\/r: main is not red$/.test(l)), once.lines.join("\n"));
+  assert.deepEqual(deleted(once.gh), [STALE], `only the stale verify branch\n${once.lines.join("\n")}`);
+  assert.deepEqual(writes(once.gh).filter((c) => c[0] !== "del"), [], "nothing else written");
+  assert.deepEqual(once.gh.calls.filter((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])).length, 2, "one read of each branch's runs");
+  for (const b of both) assert.ok(once.lines.includes(`o/r: ${b}, dispatched or first seen 1m ago, has no run listed yet and no red judged its check: in flight, kept`), once.lines.join("\n"));
+  assert.deepEqual(deleted((await greenAt(R + LIST_FRESH_MS - 1)).gh), [STALE], "within its window");
+  assert.deepEqual(deleted((await greenAt(R + 60_000, cache, { cause: aRuns(R, going) })).gh), [STALE], "its runs going");
+  // Settled (its runs listed and finished): neither held nor counted, pruned at once as before.
+  assert.deepEqual(deleted((await greenAt(R + 60_000, cache, { cause: aRuns(R, pass) })).gh), [...refs].sort(), "settled: pruned");
+  // Its window over, no run listed and no check keeps it: pruned, as before.
+  assert.deepEqual(deleted((await greenAt(R + LIST_FRESH_MS)).gh), [...refs].sort(), "past its window");
+  // A held branch (#674, #676) is held the same way, never deleted on that record alone; past its window it goes as before.
+  const held = { causeHeld: { [`o/r|${both[0]}`]: R } };
+  assert.deepEqual(deleted((await greenAt(R + 60_000, held)).gh), [both[1], STALE].sort(), "held: kept within its window");
+  assert.deepEqual(deleted((await greenAt(R + LIST_FRESH_MS, held)).gh), [...refs].sort(), "held: pruned past its window");
+  // So is one first seen with no run (cache.unlisted).
+  const seen = { unlisted: { [`o/r|${both[0]}`]: R } };
+  assert.deepEqual(deleted((await greenAt(R + 60_000, seen)).gh), [both[1], STALE].sort(), "first seen: kept within its window");
+  // No witness: a stale verify branch and an unrecorded cause branch are pruned, with no read of their runs.
+  const bare = await greenAt(R + 60_000, {});
+  assert.deepEqual(deleted(bare.gh), [...refs].sort());
+  assert.ok(!bare.gh.calls.some((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])), "no witness, no read");
+});
+test("cause: B red after A's workflow went green, A's pair not listed yet: A holds the cause slot until its window ends; settled, B goes", async () => {
+  const cache = {};
+  const R = NOW;
+  await aSendsListed(cache, R);
+  const both = [aGen("g", R), aGen("p", R)];
+  const bAt = (t) => ["g", "p"].map((c) => causeBranch(sha(c), 21, 1, "burst1", causeGen(t)));
+  const bOnly = (t, over = {}) => witnessTick(structuredClone(cache), t, { green: ["burst0"], refs: both, ...over });
+  for (const [t, over, why] of [[R + 60_000, {}, "not listed yet"], [R + LIST_FRESH_MS - 1, {}, "within its window"], [R + 60_000, { cause: aRuns(R, going) }, "its runs going"]]) {
+    const { gh, lines } = await bOnly(t, over);
+    assert.ok(!lines.some((l) => /o\/r: burst0 red at/.test(l)), `A isn't judged\n${lines.join("\n")}`);
+    assert.deepEqual(sentRefs(gh), [], `${why}: B doesn't go\n${lines.join("\n")}`);
+    assert.ok(bWaits(lines), `${why}: B waits\n${lines.join("\n")}`);
+    assert.deepEqual(deleted(gh), [], `${why}: A's branches kept`);
+  }
+  // A settled (its runs listed and finished): its place is free, B's pair goes, and A's branches are pruned.
+  const settled = await bOnly(R + 60_000, { cause: aRuns(R, pass) });
+  assert.deepEqual(sentRefs(settled.gh), bAt(R + 60_000), settled.lines.join("\n"));
+  assert.deepEqual(deleted(settled.gh), [...both].sort());
+  // Past its window, never listed: lost, B goes, and A's branches are pruned.
+  const lost = await bOnly(R + LIST_FRESH_MS);
+  assert.deepEqual(sentRefs(lost.gh), bAt(R + LIST_FRESH_MS), lost.lines.join("\n"));
+  assert.deepEqual(deleted(lost.gh), [...both].sort());
+});
+test("cause: a branch made and refused leaves no witness: a later tick where no red judges A neither holds nor counts it", async () => {
+  const cache = {};
+  const R = NOW;
+  const g = aGen("g", R);
+  const sent = await omitTick(cache, R, { dispatch: REFUSED });
+  assert.deepEqual(deleted(sent.gh), [g], "made and refused: deleted at once");
+  assert.equal(cache.causeSent?.[`o/r|${g}`], undefined, "and no record kept");
+  // A's workflow green, B's (sent in its place) still red, and a lagging list still shows A's: no witness, so it is pruned
+  // again, never held.
+  const next = await witnessTick(cache, R + 60_000, { green: ["burst0"], refs: [g] });
+  assert.deepEqual(deleted(next.gh), [g], next.lines.join("\n"));
+  assert.ok(!next.lines.some((l) => l.includes(`${g}, dispatched or first seen`)), next.lines.join("\n"));
 });
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {
