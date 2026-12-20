@@ -3917,8 +3917,8 @@ test("cause: once every re-run index's replacement is listed and finished, the c
 
 // The legacy path sent both sides again together, on the same branches 1-5, once every run at both had judged nothing: five
 // cancelled at each side (made at(90)), then five more at each (at(60)). A replacement listed at one side shows the other
-// side's are on the way too, though none is listed there yet; with none listed at either, only this tool's last dispatch at
-// a commit (cache.probeHold) can tell a retry from none, and without it each such index is in flight until it is lost.
+// side's are on the way too, though none is listed there yet; with none listed at either, only a branch this tool made itself
+// (cache.causeSent) rules a retry out, and without it each such index is in flight until it is lost (#665).
 const FIRST = { created_at: at(90) }, RETRY = { created_at: at(60) };
 const sent5 = (c, f, over) => [1, 2, 3, 4, 5].map((k) => [...f(c, k), over]);
 const firstSent = [...sent5("g", cancel, FIRST), ...sent5("p", cancel, FIRST)];
@@ -3986,8 +3986,9 @@ test("cause: no legacy replacement listed at either side: a dispatch since the r
   assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], gone.lines.join("\n"));
 });
 test("cause: runs cancelled now with no retry sent (the last dispatch made them) send the next pair at once, as before", async () => {
-  // This tool's last dispatch at each commit is the one that made the runs: nothing is on the way.
-  const made = { probeHold: { [sha("g")]: Date.parse(FIRST.created_at) - 1000, [sha("p")]: Date.parse(FIRST.created_at) - 1000 } };
+  // This tool's own dispatches made the runs, each on a branch it made (cache.causeSent, as dispatchCause keeps them): nothing
+  // is on the way. A probeHold alone can't say so (#665).
+  const made = { probeHold: { [sha("g")]: Date.parse(FIRST.created_at) - 1000, [sha("p")]: Date.parse(FIRST.created_at) - 1000 }, causeSent: Object.fromEntries(fiveOf("g", "p").map((b) => [`o/r|${b}`, Date.parse(FIRST.created_at) - 1000])) };
   for (const [why, cache] of [["its dispatch kept", made], ["no cache", undefined]]) {
     const { gh, lines } = await retryTick(firstSent, { cache: structuredClone(cache) });
     assert.deepEqual(sentOf(gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], `${why}\n${lines.join("\n")}`);
@@ -4008,6 +4009,82 @@ test("cause: the originals and the legacy retry all cancelled (ten and ten) end 
     assert.deepEqual(unlistedOf(cache), [], "nothing waits");
     assert.deepEqual(deleted(gh), fiveOf("g", "p"), "its branches go: it is done");
   }
+});
+
+// #665: a legacy check's five cancelled at each side, none listed again, and a probeHold near its runs. The legacy path sent
+// its retry with no minimum delay after the cancellations, and a cache saved before the retry (a later save failed) comes
+// back with the originals' own probeHold: no time margin tells a retry from none. Each index is possibly pending, bounded:
+// in flight from first sight (nothing sent, nothing pruned, the slot held) until it is lost under LIST_FRESH_MS.
+const NEWEST = Date.parse(FIRST.created_at);
+const holdAt = (g, p, extra = {}) => ({ ...extra, probeHold: { [sha("g")]: NEWEST + g, [sha("p")]: NEWEST + p } });
+const waitsBounded = async (cause, cache, why) => {
+  holds(await retryTick(cause, { cache }), `${why}: first sight`);
+  assert.deepEqual(unlistedOf(cache), fiveOf("g", "p"), `${why}: both sides' five wait`);
+  holds(await retryTick(cause, { cache, now: NOW + LIST_FRESH_MS - 1 }), `${why}: within the window`);
+  const lost = await retryTick(cause, { cache, now: NOW + LIST_FRESH_MS });
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], `${why}: lost\n${lost.lines.join("\n")}`);
+  assert.deepEqual(deleted(lost.gh), fiveOf("g", "p"), `${why}: the lost branches are pruned`);
+};
+test("cause: a legacy check's probeHold at +30 s, +59.999 s, +60 s or +60.001 s after its newest run, at either side, waits bounded", async () => {
+  for (const [g, p] of [[30_000, 30_000], [59_999, 59_999], [60_000, 60_000], [60_001, 60_001], [30_000, 60_001], [60_001, 30_000], [60_000, 59_999]]) {
+    await waitsBounded(firstSent, holdAt(g, p), `probeHold +${g} ms at the parent, +${p} ms at #21`);
+  }
+});
+test("cause: a legacy check's runs made in one second, read to the second or to the millisecond, with a probeHold in that second, wait bounded", async () => {
+  for (const created_at of ["2026-11-19T23:10:00Z", "2026-11-19T23:10:00.000Z", "2026-11-19T23:10:00.437Z"]) {
+    const cause = [...sent5("g", cancel, { created_at }), ...sent5("p", cancel, { created_at })];
+    for (const off of [0, 437, 999, 1000]) {
+      const t = Date.parse("2026-11-19T23:10:00Z") + off;
+      await waitsBounded(cause, { probeHold: { [sha("g")]: t, [sha("p")]: t } }, `runs at ${created_at}, probeHold at +${off} ms`);
+    }
+  }
+});
+test("cause: a stale pre-retry cache restored (the originals' dispatch kept, a later save lost), at either side first, waits bounded", async () => {
+  // As the legacy tick that sent the originals saved it: its probeHold a moment before they were made, nothing else of theirs.
+  const stale = (g, p) => holdAt(g, p, { probes: {}, lists: {} });
+  for (const [why, cache] of [["both at once", stale(-1000, -1000)], ["the parent's first", stale(-2000, -1000)], ["#21's first", stale(-1000, -2000)], ["a restored hold at +59.999 s", stale(59_999, 59_999)], ["at +60 s", stale(60_000, 60_000)], ["at +60.001 s", stale(60_001, 60_001)]]) {
+    await waitsBounded(firstSent, cache, why);
+  }
+  // A replacement listed at one side: the other's five wait, as without the stale cache (#664).
+  for (const [seen, other] of [[parentSeen, "p"], [culpritSeen, "g"]]) {
+    const cache = stale(-1000, -1000);
+    holds(await retryTick(seen, { cache }), `one side seen, ${other} unseen`);
+    assert.deepEqual(unlistedOf(cache), fiveOf(other));
+  }
+});
+// This tool's own pairs (one at a time, each on a branch it made): `k` of them sent, each cancelled once listed. Returns the
+// runs and the cache as each dispatch left it.
+const ownPairs = async (k, cache = {}) => {
+  const runs = [];
+  const snaps = [];
+  for (let i = 1; i <= k; i++) {
+    const now = NOW - (6 - i) * 3 * 60_000;
+    // The dispatch reads the clock itself (its probeHold): the tick's.
+    const clock = Date.now;
+    Date.now = () => now;
+    const { gh, lines } = await retryTick(runs, { cache, now, refs: { g: runs.filter((x) => x[0] === "g").map((x) => x[4]), p: runs.filter((x) => x[0] === "p").map((x) => x[4]) } }).finally(() => (Date.now = clock));
+    assert.deepEqual(sentOf(gh), [{ ref: cref("g", i) }, { ref: cref("p", i) }], `pair ${i}\n${lines.join("\n")}`);
+    snaps.push(structuredClone(cache));
+    // GitHub's time, to the second, a moment after the dispatch.
+    const made = { created_at: new Date(now + 5000).toISOString().replace(/\.\d+Z$/, "Z") };
+    runs.push([...cancel("g", i), made], [...cancel("p", i), made]);
+  }
+  return { runs, cache, snaps };
+};
+test("cause: this tool's own pairs, cancelled, send the next pair at once from the dispatch it kept; one a stale cache lost waits bounded", async () => {
+  const { runs, cache, snaps } = await ownPairs(5);
+  const next = await retryTick(runs, { cache: structuredClone(cache) });
+  assert.deepEqual(sentOf(next.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], next.lines.join("\n"));
+  assert.deepEqual(deleted(next.gh), []);
+  const bare = await retryTick(runs);
+  assert.deepEqual(sentOf(bare.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], `no cache\n${bare.lines.join("\n")}`);
+  // The cache saved before the fifth pair went, restored: the fifth pair's record is gone, so its two wait from first sight.
+  const restored = snaps[3];
+  holds(await retryTick(runs, { cache: restored }), "the fifth pair's record lost");
+  assert.deepEqual(unlistedOf(restored), [cref("g", 5), cref("p", 5)].sort());
+  const lost = await retryTick(runs, { cache: restored, now: NOW + LIST_FRESH_MS });
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], lost.lines.join("\n"));
+  assert.deepEqual(deleted(lost.gh), [cref("g", 5), cref("p", 5)].sort());
 });
 
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
@@ -4173,6 +4250,25 @@ for (const [A, B] of orders) {
     assert.ok(race(lines), lines.join("\n"));
     assert.deepEqual(dispatchedRefs(lost), bRefs, lines.join("\n"));
     assert.ok([1, 2, 3, 4, 5].every((k) => deleted(lost).includes(aref("p", k))), `the lost branches are pruned: ${deleted(lost)}`);
+  });
+  // #665: A's legacy originals, none listed again, with a probeHold near them (kept, or a stale pre-retry cache restored): A
+  // holds B and prunes nothing until its ten are lost; then A, started, sends its next pair and B still waits its turn.
+  test(`main: A's legacy check with a probeHold near its runs, kept or restored stale, holds B until its ten are lost (${order} judged first)`, async () => {
+    const newest = Date.parse(FIRST.created_at);
+    for (const off of [-1000, 30_000, 59_999, 60_000, 60_001]) {
+      const why = `probeHold at ${off} ms`;
+      const cache = { probeHold: { [sha("g")]: newest + off, [sha("p")]: newest + off } };
+      const gh = burstCase(2, { cause: { [A]: firstSent }, refs });
+      let lines = await pairTick(gh, NOW, cache);
+      assert.deepEqual(dispatchedRefs(gh), [], `${why}\n${lines.join("\n")}`);
+      assert.ok(waits(lines), `${why}\n${lines.join("\n")}`);
+      assert.deepEqual(deleted(gh), [], `${why}: nothing pruned while A is uncertain`);
+      const lost = burstCase(2, { cause: { [A]: firstSent }, refs });
+      lines = await pairTick(lost, NOW + LIST_FRESH_MS, cache);
+      assert.deepEqual(dispatchedRefs(lost), [aref("g", 6), aref("p", 6)], `${why}: lost\n${lines.join("\n")}`);
+      assert.ok(waits(lines), `${why}: lost\n${lines.join("\n")}`);
+      assert.deepEqual(deleted(lost).filter((x) => x.endsWith(`-${A}`)), refs.slice().sort(), `${why}: A's lost branches are pruned`);
+    }
   });
 }
 
