@@ -2040,7 +2040,8 @@ export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.len
 // (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`; otherwise
 // one try. A commit from before its workflow took the repeats refuses them: its run goes as one try on branch i + 1 (a branch
 // past the first within n marks a side of single tries: byCause). A branch this call made whose dispatch was refused made no
-// run, so it is deleted: a branch with no run listed is a run dispatched and not listed yet, in flight.
+// run, so it is deleted: a branch with no run listed is a run dispatched and not listed yet, in flight. Only a creation
+// whose own answer came gives that authority; a branch found there after a fault is kept (held), never deleted here.
 export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests = [], named = null, files = null, apply, a = api, log = console.log, cache = null, now = Date.now(), gen = causeGen(now) }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
   files = named || takesFiles(cfg, red) ? files : null;
@@ -2058,24 +2059,33 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
     forgetProbes(cache, sha, now, a);
     forgetVerifyRefs(a, repo);
     const key = `${repo}|${ref}`;
+    // made: this create's own answer came, so this call certainly made the branch. held: already there on the transport's
+    // retry after a fault (afterFault), with no record of it: the first create may have made it (its answer lost), or it was
+    // there before (an exact-name collision, a review's counterexample to #674). The two read the same, so a held
+    // branch is a reason to keep it, never authority to delete it.
     let made = true;
+    let held = false;
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
-      // Already there on the transport's retry after a fault (afterFault): the first create may have made it, its answer
-      // lost, and it is ours, as one whose answer came. Saved as already there, no creation was recorded, and a list that
-      // omitted it read as no branch, so the next pair went while its run was on the way. A cache that already has the
-      // branch (made or first seen by an earlier tick) shows it was there before this create: a collision, as a 422 on the
-      // first try is, and its older time is kept.
-      made = Boolean(e.afterFault) && /Reference already exists/.test(e.message) && cache?.causeSent?.[key] == null && cache?.unlisted?.[key] == null;
+      made = false;
+      // Saved as already there, no creation was recorded, and a list that omitted it read as no branch, so the next pair
+      // went while its run was on the way (#674). A cache that already has the branch (made, held or first seen by an
+      // earlier tick) shows it was there before this create: a collision, as a 422 on the first try is, and its older time
+      // is kept.
+      held = Boolean(e.afterFault) && /Reference already exists/.test(e.message) && cache?.causeSent?.[key] == null && cache?.causeHeld?.[key] == null && cache?.unlisted?.[key] == null;
     });
     // A branch this call made is recorded (cache.causeSent): this path sends one run per branch it makes, so its one listed
     // run is all there is. The legacy path (before #658) never wrote it, and its retry sent on branches already there.
     // A branch made here is a new one: a first sight kept for an earlier branch of that name (cache.unlisted, one lost and
     // pruned) is not its, and would make it lost at once. A branch already there keeps its first sight.
+    // A held branch is recorded apart (cache.causeHeld): read only to hold it in flight within LIST_FRESH_MS (byCause's
+    // recent) and as a branch already there to a later create, never as this tool's creation.
     if (made && cache) {
       (cache.causeSent ??= {})[key] = now;
       delete cache.unlisted?.[key];
+      delete cache.causeHeld?.[key];
     }
+    if (held && cache) (cache.causeHeld ??= {})[key] = now;
     try {
       await dispatchAt(repo, file, ref, given, { a, log, optional });
     } catch (e) {
@@ -2085,6 +2095,8 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
         forgetVerifyRefs(a, repo);
         delete cache?.causeSent?.[key];
       }
+      // A held branch stays, and may carry a run on its way: its check stays in flight (issueCauses keeps its place).
+      if (held) e.held = true;
       throw e;
     }
   };
@@ -3527,14 +3539,15 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // generation with it; only what a side needs next goes by index.
     const parse = (sha, name) => causeOf(name, sha, c.pr, wf);
     const kOf = (i, name) => parse(shas[i], name).k;
-    // This check's branches at `sha` that this path made (cache.causeSent) or a tick first saw (cache.unlisted) within
-    // LIST_FRESH_MS, from the later of the two. GitHub lists a ref a moment after it is made (read-after-write), so a list
-    // that reads well but omits one is no proof it is gone (#671): it is in flight and kept until that window ends, so the
-    // next pair waits and a list that has it again never prunes it. Past that it is lost, as one listed is.
+    // This check's branches at `sha` that this path made (cache.causeSent), found there after a fault (cache.causeHeld,
+    // dispatchCause) or a tick first saw (cache.unlisted) within LIST_FRESH_MS, from the latest. GitHub lists a ref a moment
+    // after it is made (read-after-write), so a list that reads well but omits one is no proof it is gone (#671): it is in
+    // flight and kept until that window ends, so the next pair waits and a list that has it again never prunes it. Past
+    // that it is lost, as one listed is. A held branch is only held here: nothing deletes it on that record.
     const recent = (sha) => {
       if (asOf || !cache) return [];
       const seen = new Map();
-      for (const rec of [cache.causeSent, cache.unlisted]) {
+      for (const rec of [cache.causeSent, cache.causeHeld, cache.unlisted]) {
         for (const [k, t] of Object.entries(rec ?? {})) if (k.startsWith(`${repo}|`) && Number.isFinite(t)) seen.set(k, Math.max(seen.get(k) ?? t, t));
       }
       return [...seen].filter(([k, t]) => now - t < LIST_FRESH_MS && parse(sha, k.slice(repo.length + 1))).map(([k]) => k.slice(repo.length + 1));
@@ -3586,7 +3599,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const quiet = told.every((t) => !t.size);
     const key = (b) => `${repo}|${b}`;
     // A branch with a generation was made by this path, which sends one run per branch it makes: never sent again, though a
-    // restored cache lost its record (cache.causeSent).
+    // restored cache lost its record (cache.causeSent). A held one (cache.causeHeld) is no proof this path made it.
     const ours = (i, b) => parse(shas[i], b).gen != null || cache?.causeSent?.[key(b)] != null;
     // An unreadable time reads as possibly sent again (NaN compares false).
     const resent = (i, x) => (parse(shas[i], x.b).gen != null ? false : retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && kOf(i, x.b) <= n && !ours(i, x.b)));
@@ -3709,8 +3722,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         await dispatchCause(repo, q.redRun, q.samples, q.c.pr, q.opts);
       } catch (e) {
         log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); the next tick tries again`);
-        // Refused before any run went: nothing is in flight, so its place goes to the next check (#625's review).
-        if (!e.sent && !/outcome unknown/.test(e.message)) {
+        // Refused before any run went: nothing is in flight, so its place goes to the next check (#625's review). A branch
+        // held, not deleted (dispatchCause), may carry a run on its way: its place stays taken.
+        if (!e.sent && !e.held && !/outcome unknown/.test(e.message)) {
           causeFlying--;
           took(q.redRun, -q.samples.length);
         }
@@ -3957,6 +3971,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
     for (const [k, at] of Object.entries(cache.unlisted ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.unlisted[k];
     for (const [k, at] of Object.entries(cache.causeSent ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.causeSent[k];
+    for (const [k, at] of Object.entries(cache.causeHeld ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.causeHeld[k];
     for (const [k, at] of Object.entries(cache.commented ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.commented[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
