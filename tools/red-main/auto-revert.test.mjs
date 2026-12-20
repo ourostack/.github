@@ -3629,8 +3629,9 @@ test("cause: with repeatInput, a side of n single tries needs all n, by its bran
   assert.ok(!lines.some((l) => /so #21 caused it/.test(l)), lines.join("\n"));
   // Four of its five branches with no run listed yet: in flight (#625).
   assert.ok(lines.some((l) => /its cause check is running$/.test(l)), lines.join("\n"));
-  // Its newest branch's run listed: one judged of the five it needs, so one more single try goes there, without the repeats.
-  const one = rowsCase({ cause: [pass("g", 5), fail("p", 1)] });
+  // Every branch's run listed, four cancelled: one judged of the five it needs, so one more single try goes there, without the
+  // repeats.
+  const one = rowsCase({ cause: [...[1, 2, 3, 4].map((k) => cancel("g", k)), pass("g", 5), fail("p", 1)] });
   const tried = await tick(withRefs(one.gh, { g: 5, p: 1 }), cfg);
   assert.ok(tried.some((l) => /has 1 of 5 runs at #21's parent and 1 of 1 at #21: one more run at its parent goes/.test(l)), tried.join("\n"));
   assert.deepEqual(sentOf(one.gh), [{ ref: cref("g", 6) }]);
@@ -3801,6 +3802,67 @@ test("cause (#625): a branch with no run is in flight for LIST_FRESH_MS from whe
   assert.deepEqual(sentOf(gh), []);
 });
 
+// A branch with no listed run below a side's newest listed one is in flight too: only branches past the newest listed run were,
+// so parent branches 1-5 with runs listed at 1, 2, 4 and 5 sent a sixth while the third's run could still be on its way.
+const gap = { g: [1, 2, 3, 4, 5], p: [1, 2, 3, 4, 5] };
+const gapRefs = (refs = gap) => Object.entries(refs).flatMap(([c, ks]) => ks.map((k) => cref(c, k)));
+const gapRuns = (g = [1, 2, 4, 5]) => [...g.map((k) => pass("g", k)), ...[1, 2, 3, 4, 5].map((k) => fail("p", k))];
+const deleted = (gh) => gh.calls.filter((c) => c[0] === "del").map((c) => c[1].split("/heads/")[1]).sort();
+const gapTick = async ({ g, now = NOW, cache } = {}) => {
+  const { gh } = rowsCase({ cause: gapRuns(g) });
+  withCauseRefs(gh, gapRefs());
+  const lines = [];
+  await check("o/r", CAUSE_CFG, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+  return { gh, lines };
+};
+test("cause: a parent branch with no run below its newest listed one is in flight, so no sixth goes while the third is unlisted", async () => {
+  const { gh, lines } = await gapTick();
+  assert.deepEqual(sentOf(gh), [], lines.join("\n"));
+  assert.ok(lines.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), lines.join("\n"));
+  assert.ok(!lines.some((l) => /so #21 caused it|no cause found/.test(l)), lines.join("\n"));
+  assert.deepEqual(deleted(gh), [], "no branch pruned while the third is uncertain");
+});
+test("cause: a fresh cache's first sight of a middle branch with no run waits LIST_FRESH_MS, then prunes it and goes on past it", async () => {
+  const cache = {};
+  const first = await gapTick({ cache });
+  assert.deepEqual(sentOf(first.gh), [], first.lines.join("\n"));
+  assert.deepEqual(deleted(first.gh), []);
+  assert.deepEqual(Object.keys(cache.unlisted), [`o/r|${cref("g", 3)}`], "its first sight is kept, and only its");
+  const later = await gapTick({ cache, now: NOW + LIST_FRESH_MS - 60000 });
+  assert.deepEqual(sentOf(later.gh), [], later.lines.join("\n"));
+  assert.deepEqual(deleted(later.gh), [], "still in flight within the window");
+  const lost = await gapTick({ cache, now: NOW + LIST_FRESH_MS });
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 6) }], lost.lines.join("\n"));
+  assert.ok(deleted(lost.gh).includes(cref("g", 3)), "the lost branch is pruned");
+  assert.ok(!deleted(lost.gh).some((n) => n !== cref("g", 3)), `only the lost branch: ${deleted(lost.gh)}`);
+  // Without a cache there is no first sight to count from: in flight.
+  const bare = await gapTick({ now: NOW + 10 * LIST_FRESH_MS });
+  assert.deepEqual(sentOf(bare.gh), []);
+  assert.deepEqual(deleted(bare.gh), []);
+});
+test("cause: once the middle branch's run is listed and finished, the check decides on all five, sends nothing more, and forgets its first sight", async () => {
+  const cache = {};
+  await gapTick({ cache });
+  const running = await gapTick({ cache, g: [1, 2, 4, 5] });
+  assert.deepEqual(sentOf(running.gh), []);
+  const { gh } = rowsCase({ cause: [...gapRuns(), going("g", 3)] });
+  withCauseRefs(gh, gapRefs());
+  const lines = [];
+  await check("o/r", CAUSE_CFG, { a: gh, now: NOW, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+  assert.deepEqual(sentOf(gh), [], lines.join("\n"));
+  assert.deepEqual(deleted(gh), [], "a running third keeps the check's branches");
+  const done = await gapTick({ cache, g: [1, 2, 3, 4, 5] });
+  assert.deepEqual(sentOf(done.gh), [], done.lines.join("\n"));
+  assert.ok(done.lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.lines.join("\n"));
+  assert.deepEqual(Object.keys(cache.unlisted), [], "a branch whose run is listed is no longer unlisted");
+});
+test("cause: five listed and finished runs at each side, every branch listed, decide with nothing more sent", async () => {
+  const done = await gapTick({ g: [1, 2, 3, 4, 5] });
+  assert.deepEqual(sentOf(done.gh), [], done.lines.join("\n"));
+  assert.ok(done.lines.some((l) => /failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.lines.join("\n"));
+  assert.ok(writes(done.gh).some((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Main red: #21 broke main's burst"), "reported");
+});
+
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
 function burstCase(k, { cause = {}, refs = [] } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
@@ -3852,6 +3914,46 @@ test("main (#625): ten cause checks in one tick dispatch one pair; none goes whi
   const next = burstCase(10, { cause: { burst5: [pass("g", 1), fail("p", 1)] } });
   lines = await mainTick(next, cfg);
   assert.deepEqual(writes(next).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-2-burst5", "auto-revert/verify-pppppppppppp-cause-21-2-burst5"], lines.join("\n"));
+});
+
+// A parent that fails every failure settles the check (a race on main), but a branch of it with no listed run may still get
+// one: it counts against causePairs and is kept until its run is listed or it is lost, and the verdict stays the same.
+test("main: a check its parent settled, with a branch whose run isn't listed yet, holds the next check and keeps that branch", async () => {
+  const cfg = { minRedMinutes: 0, rerun: false, flakeIssue: CAUSE_CFG.flakeIssue };
+  const bref = (c, w) => `auto-revert/verify-${c.repeat(12)}-cause-21-1-${w}`;
+  const race = (lines) => lines.some((l) => /culprit #21 .*not reporting: .*failed in 1 of 1 run at #21's parent \(ggggggggg\).*: a race on main, not #21's/.test(l));
+  const sentRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
+  const cache = {};
+  const at = async (now, cause) => {
+    const gh = burstCase(2, { cause: { burst0: cause }, refs: [bref("g", "burst0"), bref("p", "burst0")] });
+    const lines = [];
+    CONFIG.repos["o/r"] = cfg;
+    try {
+      await check("o/r", cfg, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+    } finally {
+      delete CONFIG.repos["o/r"];
+    }
+    return { gh, lines };
+  };
+  const held = await at(NOW, [fail("g", 1)]);
+  assert.ok(race(held.lines), held.lines.join("\n"));
+  assert.deepEqual(sentRefs(held.gh), [], held.lines.join("\n"));
+  assert.ok(held.lines.some((l) => /#21's cause check for burst1 waits: 1 cause check of the repository's is in flight/.test(l)), held.lines.join("\n"));
+  assert.ok(!deleted(held.gh).includes(bref("p", "burst0")), `the culprit's unlisted branch is kept: ${deleted(held.gh)}`);
+  const within = await at(NOW + LIST_FRESH_MS - 60000, [fail("g", 1)]);
+  assert.ok(race(within.lines));
+  assert.deepEqual(sentRefs(within.gh), []);
+  assert.ok(!deleted(within.gh).includes(bref("p", "burst0")));
+  // Never listed: lost after LIST_FRESH_MS from its first sight, pruned, and the next check goes.
+  const lost = await at(NOW + LIST_FRESH_MS, [fail("g", 1)]);
+  assert.ok(race(lost.lines), lost.lines.join("\n"));
+  assert.deepEqual(sentRefs(lost.gh), [bref("g", "burst1"), bref("p", "burst1")], lost.lines.join("\n"));
+  assert.ok(deleted(lost.gh).includes(bref("p", "burst0")), "the lost branch is pruned");
+  // Its run listed and finished: nothing of it is in flight, so the next check goes, and its branches go.
+  const seen = await at(NOW + 2 * LIST_FRESH_MS, [fail("g", 1), fail("p", 1)]);
+  assert.ok(seen.lines.some((l) => /a race on main, not #21's/.test(l)), seen.lines.join("\n"));
+  assert.deepEqual(sentRefs(seen.gh), [bref("g", "burst1"), bref("p", "burst1")], seen.lines.join("\n"));
+  assert.ok(deleted(seen.gh).includes(bref("p", "burst0")));
 });
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {

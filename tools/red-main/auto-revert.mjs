@@ -3502,7 +3502,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // side of single tries takes, so a run of repeats tried again never reads as a single try.
     const top = (i) => Math.max(0, ...(refs[i] ?? []), ...ran[i]);
     const next = (i) => (!top(i) ? 1 : repeat && !single(i) ? Math.max(n, top(i)) + 1 : top(i) + 1);
-    // A side's branches past its newest listed run: dispatched, their runs not listed yet (GitHub lists a run a moment after).
+    // A side's branches with no listed run, at any index (one below a listed run too): dispatched, their runs not listed yet
+    // (GitHub lists a run a moment after).
     // Each is waiting for LIST_FRESH_MS from when a tick first saw it so (cache.unlisted); past that it is lost (a dispatch
     // that never made its run, or a job stopped between the branch and the dispatch): not kept, so the tick prunes it, and the
     // check goes on past it, rather than holding the repository's one cause check in flight for good (#625's review). Without
@@ -3510,14 +3511,14 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
     const lostAt = shas.map((sha, i) => {
       for (const k of ran[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
-      return (refs[i] ?? []).filter((k) => k > Math.max(0, ...ran[i])).filter((k) => {
+      return (refs[i] ?? []).filter((k) => !ran[i].includes(k)).filter((k) => {
         if (!unlisted) return false;
         const key = `${repo}|${causeBranch(sha, c.pr, k, wf)}`;
         return now - (unlisted[key] ??= now) >= LIST_FRESH_MS;
       });
     });
     // In flight (#625): a run of it going, a branch of it waiting for its run, or its branches unknown.
-    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => k > Math.max(0, ...ran[i]) && !lostAt[i].includes(k)));
+    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => !ran[i].includes(k) && !lostAt[i].includes(k)));
     const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []).filter((k) => !lostAt[i].includes(k)), ...ran[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     const keys = c.failures.map((x) => x.failure.key);
@@ -3538,9 +3539,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       return { action: "inconclusive", reason: `${why}; ${said}: no cause found${v.runs.some((r, i) => r < expected[i]) ? ` (runs missing: ${expected.join(" and ")} needed)` : ""}` };
     };
     // The parent failed every failure: attribution is disproved, and no more runs are sent at either side (#625), even while
-    // one still goes.
+    // one still goes. One still in flight (a run going, or a branch waiting for its run) counts against causePairs and keeps
+    // its branches until its run is listed or it is lost.
     if (keys.length && keys.every((k) => judged[0].some((x) => x.keys.has(k)))) {
-      if (sides.some((side) => side.some((x) => x.running))) causeFlying++;
+      if (flying.some(Boolean)) {
+        causeFlying++;
+        own();
+      }
       return found(causeVerdict(keys, ...judged, expected));
     }
     if (flying.some(Boolean)) {
