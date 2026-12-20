@@ -3863,6 +3863,58 @@ test("cause: five listed and finished runs at each side, every branch listed, de
   assert.ok(writes(done.gh).some((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Main red: #21 broke main's burst"), "reported");
 });
 
+// The legacy path ran a side whose five runs were all cancelled again on branches 1-5. An old cancelled run at an index
+// whose replacement isn't listed yet never made that index run: the parent's third stays in flight, so no sixth goes early.
+const relisted = (g = [1, 2, 4, 5]) => [...[1, 2, 3, 4, 5].map((k) => cancel("g", k)), ...gapRuns(g)];
+const legacyTick = async ({ g, now = NOW, cache, refs = gap } = {}) => {
+  const { gh } = rowsCase({ cause: relisted(g) });
+  withCauseRefs(gh, gapRefs(refs));
+  const lines = [];
+  await check("o/r", CAUSE_CFG, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+  return { gh, lines };
+};
+test("cause: an index the legacy path ran again holds the check while its replacement isn't listed, though its old run was", async () => {
+  const { gh, lines } = await legacyTick();
+  assert.deepEqual(sentOf(gh), [], lines.join("\n"));
+  assert.ok(lines.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), lines.join("\n"));
+  assert.ok(!lines.some((l) => /so #21 caused it|no cause found/.test(l)), lines.join("\n"));
+  assert.deepEqual(deleted(gh), [], "no branch pruned while the third is uncertain");
+});
+test("cause: a re-run index with no listed replacement waits LIST_FRESH_MS from first sight, then is lost, pruned, and the sixth goes", async () => {
+  const cache = {};
+  const first = await legacyTick({ cache });
+  assert.deepEqual(sentOf(first.gh), [], first.lines.join("\n"));
+  assert.deepEqual(Object.keys(cache.unlisted), [`o/r|${cref("g", 3)}`], "its first sight is kept, and only its");
+  const later = await legacyTick({ cache, now: NOW + LIST_FRESH_MS - 60000 });
+  assert.deepEqual(sentOf(later.gh), [], later.lines.join("\n"));
+  assert.deepEqual(deleted(later.gh), []);
+  const lost = await legacyTick({ cache, now: NOW + LIST_FRESH_MS });
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 6) }], lost.lines.join("\n"));
+  assert.deepEqual(deleted(lost.gh), [cref("g", 3)], "only the lost branch is pruned");
+  // Pruned: its old run alone is left, and the check goes on as before.
+  const gone = await legacyTick({ cache, now: NOW + LIST_FRESH_MS + 60000, refs: { g: [1, 2, 4, 5], p: gap.p } });
+  assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 6) }], gone.lines.join("\n"));
+  // Without a cache there is no first sight to count from: in flight.
+  const bare = await legacyTick({ now: NOW + 10 * LIST_FRESH_MS });
+  assert.deepEqual(sentOf(bare.gh), []);
+  assert.deepEqual(deleted(bare.gh), []);
+});
+test("cause: once every re-run index's replacement is listed and finished, the check decides on five, as without the old runs", async () => {
+  const cache = {};
+  await legacyTick({ cache });
+  const done = await legacyTick({ cache, g: [1, 2, 3, 4, 5] });
+  assert.deepEqual(sentOf(done.gh), [], done.lines.join("\n"));
+  assert.ok(done.lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.lines.join("\n"));
+  assert.deepEqual(Object.keys(cache.unlisted), [], "a re-run index whose replacement is listed is no longer unlisted");
+  // A replacement cancelled too has run: not held, and with its share (twice five) listed the check decides on what judged.
+  const twice = rowsCase({ cause: [...relisted(), cancel("g", 3)] });
+  withCauseRefs(twice.gh, gapRefs());
+  const lines = [];
+  await check("o/r", CAUSE_CFG, { a: twice.gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => rowsSrc() });
+  assert.deepEqual(sentOf(twice.gh), [], lines.join("\n"));
+  assert.ok(lines.some((l) => /culprit #21 .*failed in 0 of 4 runs at #21's parent .*: no cause found \(runs missing: 5 and 5 needed\)/.test(l)), lines.join("\n"));
+});
+
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
 function burstCase(k, { cause = {}, refs = [] } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
@@ -3955,6 +4007,104 @@ test("main: a check its parent settled, with a branch whose run isn't listed yet
   assert.deepEqual(sentRefs(seen.gh), [bref("g", "burst1"), bref("p", "burst1")], seen.lines.join("\n"));
   assert.ok(deleted(seen.gh).includes(bref("p", "burst0")));
 });
+
+// Two cause checks in one tick, A and B, with causePairs 1: an A whose state is unknown or in flight holds B, in either order
+// the tick judges them; a conclusive A frees its place and B's pair goes. A's and B's verdicts are as they'd be alone.
+const PAIR_CFG = { minRedMinutes: 0, rerun: false, flakeIssue: CAUSE_CFG.flakeIssue };
+const pairTick = async (gh, now = NOW, cache = {}) => {
+  const lines = [];
+  CONFIG.repos["o/r"] = PAIR_CFG;
+  try {
+    await check("o/r", PAIR_CFG, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+  } finally {
+    delete CONFIG.repos["o/r"];
+  }
+  return lines;
+};
+const judgedFirst = (lines, w) => lines.findIndex((l) => l.startsWith(`o/r: ${w} red at`));
+const orders = [["burst0", "burst1"], ["burst1", "burst0"]];
+for (const [A, B] of orders) {
+  test(`main: A's index the legacy path ran again, its replacement unlisted, holds B's check (${A === "burst0" ? "A" : "B"} judged first)`, async () => {
+    const aref = (c, i) => `auto-revert/verify-${c.repeat(12)}-cause-21-${i}-${A}`;
+    const refs = ["g", "p"].flatMap((c) => [1, 2, 3, 4, 5].map((k) => aref(c, k)));
+    const unknown = burstCase(2, { cause: { [A]: relisted() }, refs });
+    const held = await pairTick(unknown);
+    assert.ok(judgedFirst(held, A) >= 0 && judgedFirst(held, B) >= 0 && judgedFirst(held, A) < judgedFirst(held, B) === (A === "burst0"), held.join("\n"));
+    assert.deepEqual(dispatchedRefs(unknown), [], held.join("\n"));
+    assert.ok(held.some((l) => new RegExp(`#21's cause check for ${B} waits: 1 cause check of the repository's is in flight`).test(l)), held.join("\n"));
+    assert.ok(held.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), held.join("\n"));
+    assert.ok(!held.some((l) => /so #21 caused it|no cause found/.test(l)), held.join("\n"));
+    assert.deepEqual(deleted(unknown), [], "nothing pruned while A is uncertain");
+    // Its replacement listed and finished: A decides as it would on five runs alone, and B's first pair goes.
+    const done = burstCase(2, { cause: { [A]: relisted([1, 2, 3, 4, 5]) }, refs });
+    const lines = await pairTick(done);
+    assert.ok(lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), lines.join("\n"));
+    assert.deepEqual(dispatchedRefs(done), [`auto-revert/verify-${"g".repeat(12)}-cause-21-1-${B}`, `auto-revert/verify-${"p".repeat(12)}-cause-21-1-${B}`], lines.join("\n"));
+  });
+}
+
+// Check A at #21 (g, p), check B at #22 (p, d), each its own workflow. A's probe list at g holds a row that can't be placed
+// (no head_branch): A's state is unknown.
+function twoCulpritChecks({ A = "burst0", B = "burst1", bFirst = false, unplaceable = true, aCause = [], aRefs = [] } = {}) {
+  const fail = TAP(ROWS, "test/rows.test.ts");
+  const wa = { name: A, path: `.github/workflows/${A}.yml`, workflow_id: A === "burst0" ? 10 : 11 };
+  const wb = { name: B, path: `.github/workflows/${B}.yml`, workflow_id: wa.workflow_id === 10 ? 11 : 10 };
+  const logs = {}, jobsOf = {};
+  // A: green at g, red at p, passed at d since; reproduced at p.
+  const ag = run({ ...wa, conclusion: "success", head_sha: sha("g"), created_at: at(70) });
+  const ared = run({ ...wa, head_sha: sha("p"), updated_at: at(20) });
+  const ad = run({ ...wa, head_sha: sha("d"), status: "in_progress", conclusion: null });
+  const averify = run({ ...wa, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"p".repeat(12)}`, head_sha: sha("p") });
+  jobsOf[ad.id] = [{ id: ad.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }];
+  Object.assign(logs, { [ad.id]: [`ok 7 - ${ROWS}`], [ared.id]: fail, [averify.id]: fail });
+  // B: green at p, red at d; reproduced at d. #22 changed nothing its test reaches: a cause check at p and d.
+  const bp = run({ ...wb, conclusion: "success", head_sha: sha("p"), created_at: at(70) });
+  const bred = run({ ...wb, head_sha: sha("d"), updated_at: at(20) });
+  const bverify = run({ ...wb, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"d".repeat(12)}`, head_sha: sha("d") });
+  Object.assign(logs, { [bred.id]: fail, [bverify.id]: fail });
+  const dispatched = [averify, bverify];
+  for (const [c, failed, status = "completed", conclusion, index] of aCause) {
+    const r = run({ ...wa, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${index}-${A}`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
+    if (failed) logs[r.id] = fail;
+    dispatched.push(r);
+  }
+  if (unplaceable) dispatched.push(run({ ...wa, event: "workflow_dispatch", head_branch: null, head_sha: sha("g"), status: "queued", conclusion: null }));
+  const gh = fakeGitHub(bFirst ? [bred, bp, ad, ared, ag] : [ad, ared, ag, bred, bp], logs, { dispatched, jobsOf });
+  // GitHub's dispatched runs at one commit list only that commit's.
+  const get = gh.get;
+  gh.get = async (p) => {
+    const at = /\/actions\/runs\?head_sha=(\w+)&event=workflow_dispatch/.exec(p);
+    if (!at) return get(p);
+    gh.calls.push(["get", p]);
+    return { workflow_runs: dispatched.filter((r) => r.head_sha === at[1]) };
+  };
+  return withCauseRefs(gh, aRefs);
+}
+for (const bFirst of [false, true]) {
+  const [A, B] = bFirst ? ["burst1", "burst0"] : ["burst0", "burst1"];
+  test(`main: A's cause check with an unplaceable probe row counts against causePairs and holds B's (${bFirst ? "B" : "A"} judged first)`, async () => {
+    const aRefs = [`auto-revert/verify-${"g".repeat(12)}-cause-21-1-${A}`, `auto-revert/verify-${"p".repeat(12)}-cause-21-1-${A}`];
+    const bRefs = [`auto-revert/verify-${"p".repeat(12)}-cause-22-1-${B}`, `auto-revert/verify-${"d".repeat(12)}-cause-22-1-${B}`];
+    const bLine = (lines) => lines.find((l) => /culprit #22 /.test(l));
+    const unknown = twoCulpritChecks({ A, B, bFirst, aRefs });
+    const held = await pairTick(unknown);
+    assert.ok(judgedFirst(held, A) >= 0 && judgedFirst(held, B) >= 0 && judgedFirst(held, A) < judgedFirst(held, B) === !bFirst, held.join("\n"));
+    assert.ok(held.some((l) => /the probe runs at ggggggggg can't be told from what GitHub listed/.test(l)), held.join("\n"));
+    assert.deepEqual(dispatchedRefs(unknown), [], held.join("\n"));
+    assert.ok(held.some((l) => new RegExp(`#22's cause check for ${B} waits: 1 cause check of the repository's is in flight`).test(l)), held.join("\n"));
+    assert.deepEqual(deleted(unknown), [], "nothing pruned while A is unknown");
+    assert.ok(!held.some((l) => /culprit #21 /.test(l)), "A has no verdict while it is unknown");
+    // A conclusive A (its parent failed it too: a race on main) frees its place: B's first pair goes, and B's verdict is the same.
+    const race = twoCulpritChecks({ A, B, bFirst, unplaceable: false, aRefs, aCause: [fail("g", 1), fail("p", 1)] });
+    const lines = await pairTick(race);
+    assert.ok(lines.some((l) => /culprit #21 .*not reporting: .*a race on main, not #21's/.test(l)), lines.join("\n"));
+    assert.deepEqual(dispatchedRefs(race), bRefs, lines.join("\n"));
+    assert.equal(bLine(held), bLine(lines), `B's verdict is the same either way\n${held.join("\n")}`);
+    // The same A with its row placed again: the same race.
+    const fixed = await pairTick(twoCulpritChecks({ A, B, bFirst, unplaceable: false, aRefs, aCause: [fail("g", 1), fail("p", 1)] }));
+    assert.ok(fixed.some((l) => /culprit #21 .*a race on main, not #21's/.test(l)), fixed.join("\n"));
+  });
+}
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {
   const { counted, endpointOf } = await import("./auto-revert.mjs");
