@@ -32,6 +32,8 @@ const run = (over = {}) => {
   const id = ids++;
   return { id, run_number: id, workflow_id: 1, name: "ci", path: ".github/workflows/ci.yml", event: "push", status: "completed", conclusion: "failure", run_attempt: 1, head_sha: sha("a"), created_at: at(60), run_started_at: at(60), updated_at: at(30), html_url: `https://x/run/${id}`, ...over };
 };
+// Another run like `r`, with its own id: GitHub never lists one run twice.
+const another = ({ id, run_number, html_url, ...r }, over = {}) => run({ ...r, ...over });
 
 // A main of four commits, oldest first: g (green ci), b1 (PR #11 breaks x.test.ts), u (PR #12, unrelated), n (PR #13, newest).
 // ci ran on g (green), b1 (red, x), n (red, x): b1..n share the red. Files: x.test.ts imports src/x.ts; src/x.ts imports src/y.ts.
@@ -1882,7 +1884,7 @@ test("check: a workflow with verifyInput verifies only its failed jobs; a failur
   const next = fakeGitHub([n, g], {}, { dispatched: [verify], jobsOf: { [n.id]: [shard(), proof], [verify.id]: [skipped("iPad place shard (ipad-place-late) / Tests")] } });
   await check("o/r", cfg, { a: next, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
   assert.deepEqual(dispatches(next), [{ ref: `auto-revert/verify-${"n".repeat(12)}`, inputs: { jobs: "iPad place shard (ipad-place-late) / Tests" } }], lines.join("\n"));
-  const many = Array.from({ length: 3 }, (_, i) => run({ ...verify, created_at: at(5 - i) }));
+  const many = Array.from({ length: 3 }, (_, i) => another(verify, { created_at: at(5 - i) }));
   const capped = fakeGitHub([n, g], {}, { dispatched: many, jobsOf: { [n.id]: [shard()], ...Object.fromEntries(many.map((m) => [m.id, []])) } });
   await check("o/r", cfg, { a: capped, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.deepEqual(dispatches(capped), [], "three verify runs at this commit: no fourth; two red runs in a row confirm");
@@ -1963,17 +1965,17 @@ test("check: with verifyInput, a job a verify run never runs (the proof job) is 
     assert.deepEqual(dispatches(gh), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `a full verify run now\n${lines.join("\n")}`);
     // Even past VERIFY_RUNS of some jobs: its tree-named key never repeats, so nothing else would ever judge it. Once a full
     // run has been made, the cap holds.
-    const three = Array.from({ length: 3 }, (_, i) => run({ ...some, created_at: at(5 - i) }));
+    const three = Array.from({ length: 3 }, (_, i) => another(some, { created_at: at(5 - i) }));
     const capped = fakeGitHub([n, g], {}, { dispatched: three, jobsOf: { [n.id]: [proofOf(n)], ...Object.fromEntries(three.map((x) => [x.id, [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")]])) } });
     const capLines = await tick(capped);
     assert.deepEqual(dispatches(capped), [{ ref: `auto-revert/verify-${"n".repeat(12)}` }], `one full run past the cap\n${capLines.join("\n")}`);
-    const full = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const full = another(some, { conclusion: "failure", created_at: at(1) });
     const partOf = (x) => [job(x.id * 10, SHARD, "success"), skipped(x.id * 10 + 2, "Full suite passed on tree abc")];
     const withFull = fakeGitHub([n, g], {}, { dispatched: [full, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [full.id]: [job(full.id * 10, SHARD, "success"), job(full.id * 10 + 1, "Full suite passed on tree abc", "failure", "Run python3 -I scripts/ci-retry.py proof")] } });
     await tick(withFull);
     assert.deepEqual(dispatches(withFull), [], "a full run was made: the cap holds");
     // One past the cap at most: a full run that never got to the proof job (its changes job failed) gets no other.
-    const broken = run({ ...some, conclusion: "failure", created_at: at(1) });
+    const broken = another(some, { conclusion: "failure", created_at: at(1) });
     const noProof = fakeGitHub([n, g], {}, { dispatched: [broken, ...three], jobsOf: { ...Object.fromEntries(three.map((x) => [x.id, partOf(x)])), [n.id]: [proofOf(n)], [broken.id]: [job(broken.id * 10, "What this change touches", "failure", "Run python3 -I scripts/ci-changes.py"), skipped(broken.id * 10 + 2, "Full suite passed on tree abc")] } });
     await tick(noProof);
     assert.deepEqual(dispatches(noProof), [], "VERIFY_RUNS + 1 at one commit at most");
@@ -4445,7 +4447,7 @@ test("causeOf and causeBranch: a generation is digits after the index, under the
 
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
 // `green`: the workflows whose run at d passed (green again on main). The dispatched runs on one branch list as GitHub's do:
-// that branch's, counted; `branchList(branch, rows)` answers one in its place when it returns a body.
+// that branch's, counted; `branchList(branch, rows, path)` answers one (a page of it: `path`) in its place when it returns a body.
 function burstCase(k, { cause = {}, refs = [], green = [], branchList = () => undefined } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
   const runs = [], dispatched = [], logs = {}, jobsOf = {};
@@ -4473,7 +4475,7 @@ function burstCase(k, { cause = {}, refs = [], green = [], branchList = () => un
     gh.calls.push(["get", p]);
     const b = decodeURIComponent(on[1]);
     const rows = dispatched.filter((r) => r.head_branch === b);
-    return branchList(b, rows) ?? { total_count: rows.length, workflow_runs: rows };
+    return branchList(b, rows, p) ?? { total_count: rows.length, workflow_runs: rows };
   };
   return gh;
 }
@@ -5026,10 +5028,11 @@ test("cause: B red after A's workflow went green, A's pair not listed yet: A hol
   assert.deepEqual(sentRefs(lost.gh), bAt(R + LIST_FRESH_MS), lost.lines.join("\n"));
   assert.deepEqual(deleted(lost.gh), [...both].sort());
 });
-// A witnessed branch is settled only by a run list that is whole (its total_count agrees with the rows its short page holds:
-// runList, readHistory's rule) with every row placed on the branch (its head_branch, and a workflow_id), and only by runs of
-// the branch's own workflow (the workflow part of its name, matched against each run's path), every one finished. Anything
-// else is unknown: kept, and counted against causePairs, so B waits. Past its window the usual grounds apply.
+// A witnessed branch is settled only by a run list that is whole (every page's total_count the same and agreeing with the
+// rows its short page holds, no run twice: allRuns) with every row placed on the branch (its head_branch, and a
+// workflow_id), and only by runs of the branch's own workflow (the workflow part of its name, matched against each run's
+// path), every one finished. Anything else is unknown: kept, and counted against causePairs, so B waits. Past its window
+// the usual grounds apply.
 const OTHER_WF = { name: "burst1", path: ".github/workflows/burst1.yml", workflow_id: 11 };
 test("cause: a witnessed branch whose run list isn't whole, holds a row it can't place, or lists only another workflow's finished run is unknown: kept and counted, B waits", async () => {
   const cache = {};
@@ -5079,6 +5082,44 @@ test("cause: a witnessed branch whose own workflow's runs are listed whole and f
     assert.deepEqual(sentRefs(gh), bAt(T), `${why}: B goes\n${lines.join("\n")}`);
     assert.deepEqual(deleted(gh), [g, p].sort(), `${why}: pruned`);
   }
+});
+// A run list is whole only as a whole: every page gives the same total_count, no run is listed twice, and the pages hold as
+// many distinct runs as it counts (allRuns). Each page agreeing with its own count let a list that lost a run between its
+// pages, or listed one twice, read as whole, so the run it hid never kept A's branch and B went (Tandem Foundation review).
+// `hundred`: a full page of A's own finished runs on g, each its own; `pages(one, two)` answers page 1 and page 2.
+const hundredOf = (rows) => Array.from({ length: 100 }, (_, i) => ({ ...rows[0], id: 70_000 + i }));
+const pages = (one, two) => (rows, path) => (/&page=2$/.test(path) ? two(rows) : one(rows));
+test("cause: a witnessed branch whose run list loses a run between pages or lists one twice is unknown: kept and counted, B waits", async () => {
+  const cache = {};
+  const R = NOW;
+  await aSendsListed(cache, R);
+  const [g, p] = [aGen("g", R), aGen("p", R)];
+  const bAt = (t) => ["g", "p"].map((c) => causeBranch(sha(c), 21, 1, "burst1", causeGen(t)));
+  const tick = (t, list) => witnessTick(structuredClone(cache), t, { green: ["burst0"], refs: [g, p], cause: aRuns(R, pass) }, (b, rows, path) => (b === g ? list(rows, path) : undefined));
+  const unknown = (lines) => lines.some((l) => l.startsWith(`o/r: ${g}, dispatched or first seen 1m ago, has runs that can't be read: GET `) && l.endsWith("so its runs are unknown and no red judged its check: in flight, kept"));
+  const cases = [
+    ["page 1 counts 101 with 100 finished runs; page 2 counts 100 and lists none", pages((rows) => ({ total_count: 101, workflow_runs: hundredOf(rows) }), () => ({ total_count: 100, workflow_runs: [] }))],
+    ["page 1 counts 101 with 100 finished runs; page 2 counts 101 and repeats page 1's last", pages((rows) => ({ total_count: 101, workflow_runs: hundredOf(rows) }), (rows) => ({ total_count: 101, workflow_runs: [hundredOf(rows)[99]] }))],
+    ["one page counting 2 that lists one run twice", (rows) => ({ total_count: 2, workflow_runs: [rows[0], { ...rows[0] }] })],
+  ];
+  for (const [why, list] of cases) {
+    const { gh, lines } = await tick(R + 60_000, list);
+    assert.ok(unknown(lines), `${why}: unknown\n${lines.join("\n")}`);
+    assert.deepEqual(sentRefs(gh), [], `${why}: B doesn't go\n${lines.join("\n")}`);
+    assert.ok(bWaits(lines), `${why}: counted, so B waits\n${lines.join("\n")}`);
+    assert.deepEqual(deleted(gh), [p], `${why}: g kept, p settled and pruned\n${lines.join("\n")}`);
+    // Past its window: no witness, so the usual grounds apply: B goes and A's branches are pruned.
+    const past = await tick(R + LIST_FRESH_MS, list);
+    assert.deepEqual(sentRefs(past.gh), bAt(R + LIST_FRESH_MS), `${why}: past its window\n${past.lines.join("\n")}`);
+    assert.deepEqual(deleted(past.gh), [g, p].sort(), `${why}: past its window`);
+  }
+  // A list whose two pages agree, 101 distinct finished runs of A's own workflow: whole, settled, B goes and A's are pruned.
+  const T = R + 60_000;
+  const whole = await tick(T, pages((rows) => ({ total_count: 101, workflow_runs: hundredOf(rows) }), (rows) => ({ total_count: 101, workflow_runs: [{ ...rows[0], id: 70_100 }] })));
+  assert.ok(!whole.lines.some((l) => l.includes(`${g}, dispatched or first seen`)), `whole: settled\n${whole.lines.join("\n")}`);
+  assert.ok(whole.gh.calls.some((c) => c[0] === "get" && c[1].includes(`branch=${encodeURIComponent(g)}&`) && /&page=2$/.test(c[1])), "both pages read");
+  assert.deepEqual(sentRefs(whole.gh), bAt(T), `whole: B goes\n${whole.lines.join("\n")}`);
+  assert.deepEqual(deleted(whole.gh), [g, p].sort(), "whole: pruned");
 });
 test("cause: a branch made and refused leaves no witness: a later tick where no red judges A neither holds nor counts it", async () => {
   const cache = {};
