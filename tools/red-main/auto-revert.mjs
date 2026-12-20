@@ -2043,6 +2043,10 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
       if (!/Reference already exists|422/.test(e.message)) throw e;
       made = false;
     });
+    // A branch this call made is recorded (cache.causeSent): this path sends one run per branch it makes, so its one listed
+    // run is all there is. The legacy path (before #658) never wrote it, and its retry sent on branches already there.
+    const key = `${repo}|${ref}`;
+    if (made && cache) (cache.causeSent ??= {})[key] = now;
     try {
       await dispatchAt(repo, file, ref, given, { a, log, optional });
     } catch (e) {
@@ -2050,6 +2054,7 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
       if (made && !/outcome unknown/.test(e.message)) {
         await Promise.resolve(a.del?.(`/repos/${repo}/git/refs/heads/${ref}`)).catch(() => {});
         forgetVerifyRefs(a, repo);
+        delete cache?.causeSent?.[key];
       }
       throw e;
     }
@@ -3511,10 +3516,12 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // - A replacement listed at either side (an index with two runs) shows the retry went at both: each index of either side
     //   whose one run was made by the first replacement was sent again, though none of its own is listed yet.
     // - With none listed, a check that has judged nothing at either side can't be told by its runs, nor by its branches (the
-    //   legacy path sent on a branch already there without moving it). This tool's last dispatch at the commit
-    //   (cache.probeHold) can: one since the side's newest run (a minute's clock skew aside) has its run not listed yet, one
-    //   before it has none on the way. With no record of one (a fresh cache, or past LIST_FRESH_MS) a retry can't be ruled
-    //   out: each such index waits from its first sight until it is lost. Without a cache nothing bounds that wait: not held.
+    //   legacy path sent on a branch already there without moving it), nor by when this tool last dispatched at the commit
+    //   (cache.probeHold): the legacy path sent its retry with no delay after the cancellations, and a cache saved before the
+    //   retry (a later save failed) comes back with the originals' own probeHold (#665). Only a branch this path made itself
+    //   (cache.causeSent, dispatchCause) has its one run listed and nothing else on the way. Any other such index is possibly
+    //   pending: it waits from its first sight until it is lost, which holds the repository's cause slot and the check's next
+    //   pair for LIST_FRESH_MS at most, once. Without a cache nothing bounds that wait: not held.
     const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
     const told = shas.map((sha, i) => new Set(sides[i].map((x) => indexOf(sha, x.run.head_branch))));
     const made = shas.map((sha, i) => sides[i].branches.map((x, j) => ({ k: indexOf(sha, x), at: ms(sides[i].made[j]) })).filter((x) => x.k != null));
@@ -3523,7 +3530,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const retried = again.length ? Math.min(...again) : null;
     const quiet = told.every((t) => !t.size);
     // An unreadable time reads as possibly sent again (NaN compares false).
-    const resent = (i, x) => (retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && x.k <= n && !(cache.probeHold?.[shas[i]] <= Math.max(...made[i].map((y) => y.at)) + 60_000)));
+    const ours = (i, k) => cache?.causeSent?.[`${repo}|${causeBranch(shas[i], c.pr, k, wf)}`] != null;
+    const resent = (i, x) => (retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && x.k <= n && !ours(i, x.k)));
     const settled = shas.map((_, i) => ran[i].filter((k) => told[i].has(k) || count(i, k) > 1 || !made[i].some((x) => x.k === k && resent(i, x))));
     // With repeatInput, a side needs one run only while it has no branch past the first within n: a side of single tries (a
     // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review) and its
@@ -3882,6 +3890,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
     for (const [k, at] of Object.entries(cache.unlisted ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.unlisted[k];
+    for (const [k, at] of Object.entries(cache.causeSent ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.causeSent[k];
     for (const [k, at] of Object.entries(cache.commented ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.commented[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
