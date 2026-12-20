@@ -4444,8 +4444,9 @@ test("causeOf and causeBranch: a generation is digits after the index, under the
 });
 
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
-// `green`: the workflows whose run at d passed (green again on main).
-function burstCase(k, { cause = {}, refs = [], green = [] } = {}) {
+// `green`: the workflows whose run at d passed (green again on main). The dispatched runs on one branch list as GitHub's do:
+// that branch's, counted; `branchList(branch, rows)` answers one in its place when it returns a body.
+function burstCase(k, { cause = {}, refs = [], green = [], branchList = () => undefined } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
   const runs = [], dispatched = [], logs = {}, jobsOf = {};
   const wfs = Array.from({ length: k }, (_, i) => ({ name: `burst${i}`, path: `.github/workflows/burst${i}.yml`, workflow_id: 10 + i }));
@@ -4464,7 +4465,17 @@ function burstCase(k, { cause = {}, refs = [], green = [] } = {}) {
       dispatched.push(r);
     }
   }
-  return withCauseRefs(fakeGitHub(runs, logs, { dispatched, jobsOf }), refs);
+  const gh = withCauseRefs(fakeGitHub(runs, logs, { dispatched, jobsOf }), refs);
+  const get = gh.get;
+  gh.get = async (p) => {
+    const on = /\/actions\/runs\?branch=([^&]+)&event=workflow_dispatch/.exec(p);
+    if (!on) return get(p);
+    gh.calls.push(["get", p]);
+    const b = decodeURIComponent(on[1]);
+    const rows = dispatched.filter((r) => r.head_branch === b);
+    return branchList(b, rows) ?? { total_count: rows.length, workflow_runs: rows };
+  };
+  return gh;
 }
 test("main (#625): ten cause checks in one tick dispatch one pair; none goes while one is in flight, and a started one finishes first", async () => {
   const cfg = { minRedMinutes: 0, rerun: false, flakeIssue: CAUSE_CFG.flakeIssue };
@@ -4943,9 +4954,10 @@ test("cause: a held branch is pruned later only as an unrecorded branch of its n
 // A's pair went at R; a tick later no red judges A (main went green, or only another workflow, B, is red), so no check's
 // `recent` holds A's branches. A fresh witness (cache.causeSent, cache.causeHeld or cache.unlisted within LIST_FRESH_MS) with
 // no finished run listed on the branch is still in flight: kept, and counted against causePairs, until its window ends.
-// `green`: the workflows green again; `cause`: runs on A's branches (burstCase's); `refs`: the ref list.
-const witnessTick = async (cache, now, { green = [], refs = [], cause = {} } = {}) => {
-  const gh = burstCase(2, { refs, cause, green });
+// `green`: the workflows green again; `cause`: runs on A's branches (burstCase's); `refs`: the ref list; `branchList`: a
+// branch's run list answered in GitHub's place (burstCase's).
+const witnessTick = async (cache, now, { green = [], refs = [], cause = {} } = {}, branchList = undefined) => {
+  const gh = burstCase(2, { refs, cause, green, branchList });
   return { gh, lines: await atClock(now, () => pairTick(gh, now, cache)) };
 };
 // A's pair of generation `t`, its runs as `how` (pass, going) says, at index 1.
@@ -5013,6 +5025,60 @@ test("cause: B red after A's workflow went green, A's pair not listed yet: A hol
   const lost = await bOnly(R + LIST_FRESH_MS);
   assert.deepEqual(sentRefs(lost.gh), bAt(R + LIST_FRESH_MS), lost.lines.join("\n"));
   assert.deepEqual(deleted(lost.gh), [...both].sort());
+});
+// A witnessed branch is settled only by a run list that is whole (its total_count agrees with the rows its short page holds:
+// runList, readHistory's rule) with every row placed on the branch (its head_branch, and a workflow_id), and only by runs of
+// the branch's own workflow (the workflow part of its name, matched against each run's path), every one finished. Anything
+// else is unknown: kept, and counted against causePairs, so B waits. Past its window the usual grounds apply.
+const OTHER_WF = { name: "burst1", path: ".github/workflows/burst1.yml", workflow_id: 11 };
+test("cause: a witnessed branch whose run list isn't whole, holds a row it can't place, or lists only another workflow's finished run is unknown: kept and counted, B waits", async () => {
+  const cache = {};
+  const R = NOW;
+  await aSendsListed(cache, R);
+  const [g, p] = [aGen("g", R), aGen("p", R)];
+  const bAt = (t) => ["g", "p"].map((c) => causeBranch(sha(c), 21, 1, "burst1", causeGen(t)));
+  // A's runs listed and finished at both sides; `list` answers g's list in its place.
+  const tick = (t, list) => witnessTick(structuredClone(cache), t, { green: ["burst0"], refs: [g, p], cause: aRuns(R, pass) }, (b, rows) => (b === g ? list(rows) : undefined));
+  const unknown = (lines) => lines.some((l) => l.startsWith(`o/r: ${g}, dispatched or first seen 1m ago, has runs that can't be read`) && l.endsWith(" and no red judged its check: in flight, kept"));
+  const second = (rows, over) => [...rows, { ...rows[0], id: 9001, ...over }];
+  const cases = [
+    ["total_count 2 with one matching completed row", (rows) => ({ total_count: 2, workflow_runs: rows })],
+    ["a second row with no head_branch", (rows) => ({ total_count: 2, workflow_runs: second(rows, { head_branch: null }) })],
+    ["a second row on another branch", (rows) => ({ total_count: 2, workflow_runs: second(rows, { head_branch: p }) })],
+    ["a second row with no workflow_id", (rows) => ({ total_count: 2, workflow_runs: second(rows, { workflow_id: undefined }) })],
+    ["a second row with no id", (rows) => ({ total_count: 2, workflow_runs: second(rows, { id: undefined }) })],
+    ["a second row with no path", (rows) => ({ total_count: 2, workflow_runs: second(rows, { path: undefined }) })],
+    ["only another workflow's finished run", (rows) => ({ total_count: 1, workflow_runs: [{ ...rows[0], ...OTHER_WF }] })],
+  ];
+  for (const [why, list] of cases) {
+    const { gh, lines } = await tick(R + 60_000, list);
+    assert.ok(unknown(lines), `${why}: unknown\n${lines.join("\n")}`);
+    assert.deepEqual(sentRefs(gh), [], `${why}: B doesn't go\n${lines.join("\n")}`);
+    assert.ok(bWaits(lines), `${why}: counted, so B waits\n${lines.join("\n")}`);
+    assert.deepEqual(deleted(gh), [p], `${why}: g kept, p settled and pruned\n${lines.join("\n")}`);
+    // Past its window: no witness, so the usual grounds apply: B goes and A's branches are pruned.
+    const past = await tick(R + LIST_FRESH_MS, list);
+    assert.deepEqual(sentRefs(past.gh), bAt(R + LIST_FRESH_MS), `${why}: past its window\n${past.lines.join("\n")}`);
+    assert.deepEqual(deleted(past.gh), [g, p].sort(), `${why}: past its window`);
+  }
+});
+test("cause: a witnessed branch whose own workflow's runs are listed whole and finished is settled, whatever another workflow's run there is doing: B goes", async () => {
+  const cache = {};
+  const R = NOW;
+  await aSendsListed(cache, R);
+  const [g, p] = [aGen("g", R), aGen("p", R)];
+  const bAt = (t) => ["g", "p"].map((c) => causeBranch(sha(c), 21, 1, "burst1", causeGen(t)));
+  const T = R + 60_000;
+  for (const [why, list] of [
+    ["counted and whole", undefined],
+    ["beside another workflow's finished run", (rows) => ({ total_count: 2, workflow_runs: [...rows, { ...rows[0], ...OTHER_WF, id: 9002 }] })],
+    ["beside another workflow's run still going", (rows) => ({ total_count: 2, workflow_runs: [...rows, { ...rows[0], ...OTHER_WF, id: 9003, status: "in_progress", conclusion: null }] })],
+  ]) {
+    const { gh, lines } = await witnessTick(structuredClone(cache), T, { green: ["burst0"], refs: [g, p], cause: aRuns(R, pass) }, (b, rows) => (b === g ? list?.(rows) : undefined));
+    assert.ok(!lines.some((l) => l.includes(`${g}, dispatched or first seen`)), `${why}: settled\n${lines.join("\n")}`);
+    assert.deepEqual(sentRefs(gh), bAt(T), `${why}: B goes\n${lines.join("\n")}`);
+    assert.deepEqual(deleted(gh), [g, p].sort(), `${why}: pruned`);
+  }
 });
 test("cause: a branch made and refused leaves no witness: a later tick where no red judges A neither holds nor counts it", async () => {
   const cache = {};
