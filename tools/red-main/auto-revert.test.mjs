@@ -4695,7 +4695,7 @@ for (const bFirst of [false, true]) {
 // within LIST_FRESH_MS is GitHub's read-after-write lag, not proof the branch is gone. Check A (burst0) and check B
 // (burst1), both eligible, causePairs 1, one cache across every tick, each tick's clock its own (the dispatch reads
 // Date.now). `refs`: the ref list, whole names; `dispatch(ref)`: an error A's dispatch throws.
-const omitTick = async (cache, now, { refs = [], dispatch = () => null } = {}) => {
+const omitTick = async (cache, now, { refs = [], dispatch = () => null, creates = null } = {}) => {
   const gh = burstCase(2, { refs });
   const post = gh.post;
   gh.post = async (p, b) => {
@@ -4703,7 +4703,34 @@ const omitTick = async (cache, now, { refs = [], dispatch = () => null } = {}) =
     if (e) throw e;
     return post(p, b);
   };
+  if (creates) refCreates(gh, creates);
   return { gh, lines: await atClock(now, () => pairTick(gh, now, cache)) };
+};
+// `gh`'s branch creations sent through the real transport (transport(send)), answered as GitHub does: `lose`, names whose
+// first create lands and its answer is lost (an EOF); `blip`, names whose first create fails on a 502 before it lands;
+// `there`, names already there before the first create (another tick's); `deny`, names whose first create is refused
+// outright (that error); `then`, names whose creates after the first are refused (that error). Each name's later creates
+// find it there once it is (HTTP 422).
+const refCreates = (gh, { lose = [], blip = [], there = [], deny = {}, then = {} } = {}) => {
+  const post = gh.post;
+  const made = new Set(there);
+  const tried = new Set();
+  const send = async (method, p, b) => {
+    const name = b.ref.slice("refs/heads/".length);
+    const first = !tried.has(name);
+    tried.add(name);
+    if (first && deny[name]) throw deny[name];
+    if (first && blip.includes(name)) throw new Error(`POST ${p}: HTTP 502: Bad Gateway`);
+    if (!first && then[name]) throw then[name];
+    if (made.has(name)) throw new Error(`POST ${p}: Reference already exists (HTTP 422)`);
+    const r = await post(p, b);
+    made.add(name);
+    if (first && lose.includes(name)) throw new Error(`POST ${p}: Post "https://api.github.com${p}": unexpected EOF`);
+    return r;
+  };
+  const http = transport(send, { sleep: async () => {}, wait: async () => false });
+  gh.post = (p, b, o) => (p.endsWith("/git/refs") ? http("POST", p, b, o) : post(p, b, o));
+  return gh;
 };
 // A's branch at index 1 of the generation a tick at `t` makes.
 const aGen = (c, t) => causeBranch(sha(c), 21, 1, "burst0", causeGen(t));
@@ -4773,6 +4800,89 @@ test("cause (#671): the first tick after a dispatch whose outcome is unknown, it
   // Its first sight at R + 120 s; never listed: lost at R + 120 s + LIST_FRESH_MS, and A's pair goes.
   aHolds(await omitTick(cache, R + 120_000 + LIST_FRESH_MS - 1), "within the window from its first sight");
   aSends(await omitTick(cache, R + 120_000 + LIST_FRESH_MS), R + 120_000 + LIST_FRESH_MS, "lost");
+});
+
+// A branch's creation whose answer was lost (an EOF after GitHub made it) is tried again by the transport, which then finds
+// it there (HTTP 422). Read as a branch already there, it had no creation recorded (cache.causeSent), so a well-formed list
+// that omitted it read as no branch, and the next pair went while its run could be on the way.
+test("cause: a branch whose creation's answer was lost, found there on the retry, is recorded as made: a list that omits it holds A and B", async () => {
+  const cache = {};
+  const R = NOW;
+  const g = aGen("g", R);
+  const sent = await omitTick(cache, R, { dispatch: UNKNOWN, creates: { lose: [g] } });
+  assert.deepEqual(madeRefs(sent.gh), [g], "made once");
+  assert.equal(cache.causeSent?.[`o/r|${g}`], R, "its creation is recorded, as one whose answer came");
+  assert.deepEqual(deleted(sent.gh), [], "its dispatch's outcome unknown: its branch stays");
+  aHolds(await omitTick(cache, R + 60_000), "the first tick after it, its ref omitted");
+  aHolds(await omitTick(cache, R + LIST_FRESH_MS - 1), "within its window from creation");
+  aSends(await omitTick(cache, R + LIST_FRESH_MS), R + LIST_FRESH_MS, "never listed: lost");
+});
+test("cause: a branch whose creation's answer was lost, its dispatch refused outright, is deleted as one this tool made", async () => {
+  const cache = {};
+  const g = aGen("g", NOW);
+  const sent = await omitTick(cache, NOW, { dispatch: REFUSED, creates: { lose: [g] } });
+  assert.deepEqual(madeRefs(sent.gh).filter((r) => r.endsWith("-burst0")), [g]);
+  assert.deepEqual(deleted(sent.gh), [g], "the refused branch made no run: deleted, so it never reads as in flight");
+  assert.equal(cache.causeSent?.[`o/r|${g}`], undefined);
+});
+// dispatchCause at the parent alone, its branch's creation answered as `creates` says (refCreates), its dispatch as `dispatch`.
+const causeAt = async ({ cache, creates, dispatch = () => null, now = NOW, gen = causeGen(NOW) }) => {
+  const { gh, red } = rowsCase();
+  const post = gh.post;
+  gh.post = async (p, b) => {
+    const e = /dispatches$/.test(p) ? dispatch(b.ref) : null;
+    if (e) throw e;
+    return post(p, b);
+  };
+  refCreates(gh, creates);
+  const err = await atClock(now, () => dispatchCause("o/r", red, [{ sha: sha("g"), i: 1 }], 21, { n: 5, apply: true, a: gh, log() {}, cache, now, gen })).then(() => null, (e) => e);
+  return { gh, err };
+};
+const G1 = cref("g", 1, NOW);
+test("cause: a creation refused on its first answer is not this tool's: a 422 is a branch already there, any other refusal throws", async () => {
+  // Already there: dispatched onto as before, no creation recorded, and a refused dispatch leaves the branch.
+  for (const dispatch of [() => null, REFUSED]) {
+    const cache = {};
+    const { gh, err } = await causeAt({ cache, creates: { there: [G1] }, dispatch });
+    assert.deepEqual(madeRefs(gh), []);
+    assert.deepEqual(sentRefs(gh), dispatch === REFUSED ? [] : [G1], "dispatched onto (a refused dispatch lands nothing)");
+    assert.equal(cache.causeSent?.[`o/r|${G1}`], undefined);
+    assert.deepEqual(deleted(gh), []);
+    assert.equal(Boolean(err), dispatch === REFUSED);
+  }
+  // A 422 that isn't for a branch already there is a refusal too, never tried again.
+  const cache = {};
+  const unprocessable = await causeAt({ cache, creates: { deny: { [G1]: new Error("POST /repos/o/r/git/refs: Reference update failed (HTTP 422)") } } });
+  assert.deepEqual([madeRefs(unprocessable.gh), sentRefs(unprocessable.gh), cache.causeSent?.[`o/r|${G1}`]], [[], [G1], undefined]);
+  // Any other refusal throws: nothing dispatched, nothing recorded.
+  const denied = await causeAt({ cache, creates: { deny: { [G1]: new Error("POST /repos/o/r/git/refs: Resource not accessible by integration (HTTP 403)") } } });
+  assert.match(denied.err?.message ?? "", /HTTP 403/);
+  assert.deepEqual([madeRefs(denied.gh), sentRefs(denied.gh), deleted(denied.gh)], [[], [], []]);
+  assert.deepEqual([cache.causeSent, cache.unlisted], [undefined, undefined]);
+  // After a fault, only a branch found there is this tool's; another 422 is a refusal.
+  const other = await causeAt({ cache, creates: { blip: [G1], then: { [G1]: new Error("POST /repos/o/r/git/refs: Reference update failed (HTTP 422)") } }, dispatch: REFUSED });
+  assert.deepEqual([madeRefs(other.gh), deleted(other.gh), cache.causeSent, cache.unlisted], [[], [], undefined, undefined]);
+});
+test("cause: a branch another tick made, found there after a fault, stays a collision: its older creation or first sight is kept", async () => {
+  // Another tick made it (cache.causeSent) or first saw it (cache.unlisted) at NOW; this create, 5 minutes on, failed on a
+  // 502 before it landed, and its retry found the branch there.
+  const later = NOW + 5 * 60_000;
+  for (const rec of ["causeSent", "unlisted"]) {
+    for (const dispatch of [() => null, REFUSED]) {
+      const cache = { [rec]: { [`o/r|${G1}`]: NOW } };
+      const { gh, err } = await causeAt({ cache, creates: { there: [G1], blip: [G1] }, dispatch, now: later });
+      assert.deepEqual(madeRefs(gh), [], rec);
+      assert.deepEqual(sentRefs(gh), dispatch === REFUSED ? [] : [G1], `${rec}: dispatched onto, as before`);
+      assert.deepEqual([cache.causeSent, cache.unlisted], [rec === "causeSent" ? { [`o/r|${G1}`]: NOW } : undefined, rec === "unlisted" ? { [`o/r|${G1}`]: NOW } : undefined], `${rec}: its older time kept, no fresh creation`);
+      assert.deepEqual(deleted(gh), [], `${rec}: another's branch is never deleted`);
+      assert.equal(Boolean(err), dispatch === REFUSED);
+    }
+  }
+  // A fault before it landed, and none there: the retry makes it, a creation like any other.
+  const cache = {};
+  const { gh } = await causeAt({ cache, creates: { blip: [G1] }, now: later });
+  assert.deepEqual(madeRefs(gh), [G1]);
+  assert.equal(cache.causeSent?.[`o/r|${G1}`], later);
 });
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {

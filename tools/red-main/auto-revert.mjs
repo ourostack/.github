@@ -2057,16 +2057,21 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
     const ref = causeBranch(sha, pr, i, causeWf(red, files), gen);
     forgetProbes(cache, sha, now, a);
     forgetVerifyRefs(a, repo);
+    const key = `${repo}|${ref}`;
     let made = true;
     await a.post(`/repos/${repo}/git/refs`, { ref: `refs/heads/${ref}`, sha }).catch((e) => {
       if (!/Reference already exists|422/.test(e.message)) throw e;
-      made = false;
+      // Already there on the transport's retry after a fault (afterFault): the first create may have made it, its answer
+      // lost, and it is ours, as one whose answer came. Saved as already there, no creation was recorded, and a list that
+      // omitted it read as no branch, so the next pair went while its run was on the way. A cache that already has the
+      // branch (made or first seen by an earlier tick) shows it was there before this create: a collision, as a 422 on the
+      // first try is, and its older time is kept.
+      made = Boolean(e.afterFault) && /Reference already exists/.test(e.message) && cache?.causeSent?.[key] == null && cache?.unlisted?.[key] == null;
     });
     // A branch this call made is recorded (cache.causeSent): this path sends one run per branch it makes, so its one listed
     // run is all there is. The legacy path (before #658) never wrote it, and its retry sent on branches already there.
     // A branch made here is a new one: a first sight kept for an earlier branch of that name (cache.unlisted, one lost and
     // pruned) is not its, and would make it lost at once. A branch already there keeps its first sight.
-    const key = `${repo}|${ref}`;
     if (made && cache) {
       (cache.causeSent ??= {})[key] = now;
       delete cache.unlisted?.[key];
@@ -2773,8 +2778,20 @@ async function reconciled(once, made, sleep = (ms) => new Promise((r) => setTime
   }
 }
 // One call (`once`) tried again over server or connection faults (a read, or a write as above), and once more after a rate
-// limit's reset.
-async function retried(method, path, once, { sleep, wait = (e) => untilReset(e, quota(method, path)), made = null } = {}) {
+// limit's reset. A write's refusal that comes after one of its tries faulted is marked `afterFault`: the faulted try may
+// have made what the refusal finds there (a branch made, its answer lost, then "Reference already exists"), which a
+// refusal of the first try can't be.
+async function retried(method, path, send, { sleep, wait = (e) => untilReset(e, quota(method, path)), made = null } = {}) {
+  let faulted = false;
+  const once = READS.has(method) ? send : async () => {
+    try {
+      return await send();
+    } catch (e) {
+      if (FAULT.test(e.message)) faulted = true;
+      else if (faulted) e.afterFault = true;
+      throw e;
+    }
+  };
   const five = () => (READS.has(method) || SAME_TWICE.test(path) ? overFaults(once, sleep) : reconciled(once, made, sleep));
   try {
     return await five();
