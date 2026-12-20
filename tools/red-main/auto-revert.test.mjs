@@ -3634,7 +3634,7 @@ test("cause: with repeatInput, a side of n single tries needs all n, by its bran
   const tried = await tick(withRefs(one.gh, { g: 5, p: 1 }), cfg);
   assert.ok(tried.some((l) => /has 1 of 5 runs at #21's parent and 1 of 1 at #21: one more run at its parent goes/.test(l)), tried.join("\n"));
   assert.deepEqual(sentOf(one.gh), [{ ref: cref("g", 6) }]);
-  const repeated = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 1, p: 1 });
+  const repeated = withRefs(rowsCase({ cause: [pass("g", 1), fail("p", 1)] }).gh, { g: 1, p: 1 });
   const ok = await tick(repeated, cfg);
   assert.ok(ok.some((l) => /failed in 0 of 1 run of 5 repeats at #21's parent \(ggggggggg\) and in 1 of 1 run of 5 repeats at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), ok.join("\n"));
 });
@@ -3765,6 +3765,42 @@ test("main (#625): a pair in flight is never dispatched again while its branches
   assert.ok(said.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), said.join("\n"));
 });
 
+// #625's review: a tick that skipped the check (an infra-only red) let its branches be pruned. A side of single tries is told
+// by its runs' branches too, so it never reads as one run of repeats, and one pass never clears the parent.
+test("cause (#625): a side of single tries whose branches were pruned still needs all n, by its runs' branches", async () => {
+  const cfg = { ...CAUSE_CFG, repeatInput: "repeat", testInput: "files" };
+  const pruned = rowsCase({ cause: [pass("g", 2), fail("p", 1)] });
+  const lines = await tick(withCauseRefs(pruned.gh, []), cfg);
+  assert.ok(!lines.some((l) => /so #21 caused it/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(pruned.gh), [{ ref: cref("g", 3) }], lines.join("\n"));
+});
+
+// #625's review: a branch made and never given its run (its dispatch lost, or its job stopped between the two) read as a run
+// in flight forever, and with one check in flight per repository held every other. In flight for LIST_FRESH_MS from when a
+// tick first saw it without a run (kept in --cache), then lost: pruned, and the check goes on past it.
+test("cause (#625): a branch with no run is in flight for LIST_FRESH_MS from when a tick first saw it, then pruned, and the next pair goes", async () => {
+  const cache = {};
+  const at = async (now) => {
+    const { gh } = rowsCase();
+    withCauseRefs(gh, [cref("g", 1), cref("p", 1)]);
+    const lines = [];
+    await check("o/r", CAUSE_CFG, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+    return { gh, lines };
+  };
+  const first = await at(NOW);
+  assert.deepEqual(sentOf(first.gh), [], first.lines.join("\n"));
+  assert.ok(first.lines.some((l) => /its cause check is running$/.test(l)), first.lines.join("\n"));
+  const later = await at(NOW + LIST_FRESH_MS - 60000);
+  assert.deepEqual(sentOf(later.gh), [], "still in flight within the window");
+  const lost = await at(NOW + LIST_FRESH_MS);
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], lost.lines.join("\n"));
+  assert.deepEqual(lost.gh.calls.filter((c) => c[0] === "del").map((c) => c[1].split("/heads/")[1]).sort(), [cref("g", 1), cref("p", 1)], "the lost branches are pruned");
+  // Without a cache there is no first sight to count from: unknown, so in flight.
+  const { gh } = rowsCase();
+  await check("o/r", CAUSE_CFG, { a: withCauseRefs(gh, [cref("g", 1), cref("p", 1)]), now: NOW + 10 * LIST_FRESH_MS, apply: true, log() {}, source: async () => rowsSrc() });
+  assert.deepEqual(sentOf(gh), []);
+});
+
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
 function burstCase(k, { cause = {}, refs = [] } = {}) {
   const fail = TAP(ROWS, "test/rows.test.ts");
@@ -3803,6 +3839,16 @@ test("main (#625): ten cause checks in one tick dispatch one pair; none goes whi
   lines = await mainTick(flying, cfg);
   assert.deepEqual(writes(flying).filter((c) => /dispatches$/.test(c[1])), [], lines.join("\n"));
   // burst5's first pair finished: its next pair goes before any other check starts.
+  // A check whose dispatch was refused outright sent nothing: the slot goes to the next one, the same tick.
+  const refused = burstCase(3);
+  const post = refused.post;
+  refused.post = async (p, b) => {
+    if (/burst0\.yml\/dispatches$/.test(p)) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`);
+    return post(p, b);
+  };
+  lines = await mainTick(refused, cfg);
+  assert.deepEqual(writes(refused).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-1-burst1", "auto-revert/verify-pppppppppppp-cause-21-1-burst1"], lines.join("\n"));
+  assert.ok(lines.some((l) => /could not dispatch #21's cause check for burst0 .*workflow_dispatch' trigger/.test(l)), lines.join("\n"));
   const next = burstCase(10, { cause: { burst5: [pass("g", 1), fail("p", 1)] } });
   lines = await mainTick(next, cfg);
   assert.deepEqual(writes(next).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-2-burst5", "auto-revert/verify-pppppppppppp-cause-21-2-burst5"], lines.join("\n"));

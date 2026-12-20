@@ -2055,19 +2055,27 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
   };
   // Without the repeats: the failed jobs alone (and their failing tests' files).
   const whole = probeInputs(named, files);
+  // A throw says how many runs went before it (`sent`), so a check that sent none frees its place (issueCauses).
+  let sent = 0;
   for (const s of samples) {
-    if (s.repeat) {
-      try {
-        await at(s.sha, s.i, inputs, null);
-        continue;
-      } catch (e) {
-        // A commit from before its workflow took the repeats: single tries there, one at a time, never one run that tries the
-        // failure once.
-        if (!/Unexpected inputs/.test(e.message)) throw e;
-        log(`  ${file} at ${short(s.sha)} takes no ${cfg.repeatInput} input yet: single tries there instead, one at a time`);
+    try {
+      if (s.repeat) {
+        try {
+          await at(s.sha, s.i, inputs, null);
+          sent++;
+          continue;
+        } catch (e) {
+          // A commit from before its workflow took the repeats: single tries there, one at a time, never one run that tries
+          // the failure once.
+          if (!/Unexpected inputs/.test(e.message)) throw e;
+          log(`  ${file} at ${short(s.sha)} takes no ${cfg.repeatInput} input yet: single tries there instead, one at a time`);
+        }
       }
+      await at(s.sha, s.repeat ? s.i + 1 : s.i, whole);
+      sent++;
+    } catch (e) {
+      throw Object.assign(e, { sent });
     }
-    await at(s.sha, s.repeat ? s.i + 1 : s.i, whole);
   }
 }
 
@@ -3484,19 +3492,33 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // The branches each side's listed runs ran on, judged or not.
     const ran = shas.map((sha, i) => sides[i].branches.map((x) => indexOf(sha, x)).filter((k) => k != null));
     // With repeatInput, a side needs one run only while it has no branch past the first within n: a side of single tries (a
-    // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review). Unread
+    // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review) and its
+    // runs' branches, so one whose branches were pruned on a tick that skipped the check stays one (#625's review). Unread
     // branches: all n.
-    const single = (i) => !refs[i] || refs[i].some((k) => k > 1 && k <= n);
+    const single = (i) => !refs[i] || [...refs[i], ...ran[i]].some((k) => k > 1 && k <= n);
     const expected = shas.map((_, i) => (repeat && !single(i) ? 1 : n));
     const repeated = expected.map((e) => e === 1 && n > 1);
     // A side's newest branch, and the next: a single try's goes on the branch after it, and a run of repeats' past the n a
     // side of single tries takes, so a run of repeats tried again never reads as a single try.
     const top = (i) => Math.max(0, ...(refs[i] ?? []), ...ran[i]);
     const next = (i) => (!top(i) ? 1 : repeat && !single(i) ? Math.max(n, top(i)) + 1 : top(i) + 1);
-    // In flight (#625): a run of it going, its newest branch with no run listed yet (dispatched: GitHub lists a run a moment
-    // after), or its branches unknown. Each run goes on a branch of its own, so only the newest can be waiting for its run.
-    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || (refs[i].includes(top(i)) && !ran[i].includes(top(i))));
-    const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []), ...ran[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
+    // A side's branches past its newest listed run: dispatched, their runs not listed yet (GitHub lists a run a moment after).
+    // Each is waiting for LIST_FRESH_MS from when a tick first saw it so (cache.unlisted); past that it is lost (a dispatch
+    // that never made its run, or a job stopped between the branch and the dispatch): not kept, so the tick prunes it, and the
+    // check goes on past it, rather than holding the repository's one cause check in flight for good (#625's review). Without
+    // a cache there is no first sight to count from: waiting.
+    const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
+    const lostAt = shas.map((sha, i) => {
+      for (const k of ran[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
+      return (refs[i] ?? []).filter((k) => k > Math.max(0, ...ran[i])).filter((k) => {
+        if (!unlisted) return false;
+        const key = `${repo}|${causeBranch(sha, c.pr, k, wf)}`;
+        return now - (unlisted[key] ??= now) >= LIST_FRESH_MS;
+      });
+    });
+    // In flight (#625): a run of it going, a branch of it waiting for its run, or its branches unknown.
+    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => k > Math.max(0, ...ran[i]) && !lostAt[i].includes(k)));
+    const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []).filter((k) => !lostAt[i].includes(k)), ...ran[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     const keys = c.failures.map((x) => x.failure.key);
     // Each side's runs that judged (one cancelled, or failed on infrastructure only, judged nothing and is no pass).
@@ -3567,7 +3589,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${name} waits for room: ${atCap(q.redRun)}`);
         continue;
       }
-      // Sent, or thrown with its outcome unknown: in flight either way.
+      // Sent, or thrown with its outcome unknown: in flight either way (one refused outright gives its place back, below).
       causeFlying++;
       took(q.redRun, q.samples.length);
       for (const x of q.samples) for (const k of x.repeat ? [x.i, x.i + 1] : [x.i]) keep.add(causeBranch(x.sha, q.c.pr, k, q.wf));
@@ -3575,6 +3597,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         await dispatchCause(repo, q.redRun, q.samples, q.c.pr, q.opts);
       } catch (e) {
         log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); the next tick tries again`);
+        // Refused before any run went: nothing is in flight, so its place goes to the next check (#625's review).
+        if (!e.sent && !/outcome unknown/.test(e.message)) {
+          causeFlying--;
+          took(q.redRun, -q.samples.length);
+        }
       }
     }
   }
@@ -3816,6 +3843,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.passes, NOTES_KEPT);
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
+    for (const [k, at] of Object.entries(cache.unlisted ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.unlisted[k];
     for (const [k, at] of Object.entries(cache.commented ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.commented[k];
     a.prune?.();
     mkdirSync(dirname(cachePath), { recursive: true });
