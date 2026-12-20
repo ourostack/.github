@@ -2045,8 +2045,13 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
     });
     // A branch this call made is recorded (cache.causeSent): this path sends one run per branch it makes, so its one listed
     // run is all there is. The legacy path (before #658) never wrote it, and its retry sent on branches already there.
+    // A branch made here is a new one: a first sight kept for an earlier branch of that name (cache.unlisted, one lost and
+    // pruned) is not its, and would make it lost at once. A branch already there keeps its first sight.
     const key = `${repo}|${ref}`;
-    if (made && cache) (cache.causeSent ??= {})[key] = now;
+    if (made && cache) {
+      (cache.causeSent ??= {})[key] = now;
+      delete cache.unlisted?.[key];
+    }
     try {
       await dispatchAt(repo, file, ref, given, { a, log, optional });
     } catch (e) {
@@ -2138,8 +2143,9 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
 }
 
 // Verify branches for commits main no longer needs verified are deleted.
-// Returns the branches it found, or null when they couldn't be read.
-export async function pruneVerify(repo, keep, { apply, a = api, log = console.log } = {}) {
+// Returns the branches it found, or null when they couldn't be read. A branch deleted takes its first sight (cache.unlisted)
+// with it, so a cache saved now never gives it to a later branch of that name.
+export async function pruneVerify(repo, keep, { apply, a = api, log = console.log, cache = null } = {}) {
   const names = await verifyRefs(a, repo);
   if (!names) return null;
   for (const name of names) {
@@ -2147,7 +2153,7 @@ export async function pruneVerify(repo, keep, { apply, a = api, log = console.lo
     log(`${repo}: ${apply ? "" : "would "}delete ${name}, no longer needed`);
     if (apply) {
       forgetVerifyRefs(a, repo);
-      await a.del(`/repos/${repo}/git/refs/heads/${name}`).catch(() => {});
+      await a.del(`/repos/${repo}/git/refs/heads/${name}`).then(() => delete cache?.unlisted?.[`${repo}|${name}`], () => {});
     }
   }
   return names;
@@ -3399,7 +3405,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // shares one cache, within LIST_FRESH_MS) there is none to delete.
   const noRefs = now - (cache?.noVerifyRefs?.[repo] ?? -Infinity) < LIST_FRESH_MS;
   if (apply && !asOf && !judgeFailed && !unsure && (red.length || !noRefs)) {
-    const names = await pruneVerify(repo, keep, { apply, a, log });
+    const names = await pruneVerify(repo, keep, { apply, a, log, cache });
     if (cache && names) {
       if (names.length) delete cache.noVerifyRefs?.[repo];
       else (cache.noVerifyRefs ??= {})[repo] = now;
