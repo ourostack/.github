@@ -3510,6 +3510,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // generation with it; only what a side needs next goes by index.
     const parse = (sha, name) => causeOf(name, sha, c.pr, wf);
     const kOf = (i, name) => parse(shas[i], name).k;
+    // This check's branches at `sha` that this path made (cache.causeSent) or a tick first saw (cache.unlisted) within
+    // LIST_FRESH_MS, from the later of the two. GitHub lists a ref a moment after it is made (read-after-write), so a list
+    // that reads well but omits one is no proof it is gone (#671): it is in flight and kept until that window ends, so the
+    // next pair waits and a list that has it again never prunes it. Past that it is lost, as one listed is.
+    const recent = (sha) => {
+      if (asOf || !cache) return [];
+      const seen = new Map();
+      for (const rec of [cache.causeSent, cache.unlisted]) {
+        for (const [k, t] of Object.entries(rec ?? {})) if (k.startsWith(`${repo}|`) && Number.isFinite(t)) seen.set(k, Math.max(seen.get(k) ?? t, t));
+      }
+      return [...seen].filter(([k, t]) => now - t < LIST_FRESH_MS && parse(sha, k.slice(repo.length + 1))).map(([k]) => k.slice(repo.length + 1));
+    };
     // Its runs unread (a probe row that can't be placed, Unlisted, or a failed read): its state is unknown and a run of it may
     // be in flight, so it counts against causePairs and keeps its branches, as one in flight does, and no other check goes in
     // its place this tick. The error goes on to its culprit.
@@ -3521,6 +3533,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (!isRateLimit(e)) {
         causeFlying++;
         for (const x of (await verifyRefs(a, repo)) ?? []) if (shas.some((sha) => parse(sha, x))) keep.add(x);
+        for (const x of shas.flatMap(recent)) keep.add(x);
       }
       throw e;
     }
@@ -3592,9 +3605,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       }
       return (refs[i] ?? []).filter((b) => !settled[i].includes(b)).filter((b) => unlisted && now - (unlisted[key(b)] ??= now) >= LIST_FRESH_MS);
     });
+    // Each side's recent branches (above) with no listed run that a list which read well omits: in flight, and kept.
+    const missing = shas.map((sha, i) => (refs[i] ? recent(sha).filter((b) => !refs[i].includes(b) && !settled[i].includes(b)) : []));
     // In flight (#625): a run of it going, a branch of it waiting for its run, or its branches unknown.
-    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((b) => !settled[i].includes(b) && !lostAt[i].includes(b)));
-    const own = () => shas.forEach((_, i) => [...(refs[i] ?? []).filter((b) => !lostAt[i].includes(b)), ...settled[i]].forEach((b) => keep.add(b)));
+    const flying = shas.map((_, i) => !refs[i] || missing[i].length > 0 || sides[i].some((x) => x.running) || refs[i].some((b) => !settled[i].includes(b) && !lostAt[i].includes(b)));
+    const own = () => shas.forEach((_, i) => [...(refs[i] ?? []).filter((b) => !lostAt[i].includes(b)), ...missing[i], ...settled[i]].forEach((b) => keep.add(b)));
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     const keys = c.failures.map((x) => x.failure.key);
     // Each side's runs that judged (one cancelled, or failed on infrastructure only, judged nothing and is no pass).
