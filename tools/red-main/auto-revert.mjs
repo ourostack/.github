@@ -3467,8 +3467,6 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     why ??= picked;
     if (!why) return null;
     if (!c.parent) return { action: "inconclusive", reason: `${why}; #${c.pr}'s parent commit is unknown, so no cause check ran` };
-    const s = await getSrc();
-    const files = await s.files(redRun.head_sha);
     const shas = [c.parent, c.sha];
     const sides = [];
     const named = namedJobs(cfg, redRun, c.failures.map((x) => x.failure));
@@ -3476,14 +3474,27 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const wf = causeWf(redRun, probeFiles);
     const bases = c.failures.map((x) => x.base?.created_at).filter(Boolean).map(ms);
     const sinceMs = bases.length === c.failures.length ? Math.min(...bases) - 3600_000 : null;
-    for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf, wf, history: asOf ? null : runs, sinceMs, now }));
-    const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
     // A branch's index when it is this check's at `sha` (its culprit and its workflow), or null.
     const indexOf = (sha, name) => {
       const prefix = causePrefix(sha, c.pr);
       const m = String(name ?? "").startsWith(prefix) ? /^(\d+)-(.+)$/.exec(String(name).slice(prefix.length)) : null;
       return m && m[2] === wf ? Number(m[1]) : null;
     };
+    // Its runs unread (a probe row that can't be placed, Unlisted, or a failed read): its state is unknown and a run of it may
+    // be in flight, so it counts against causePairs and keeps its branches, as one in flight does, and no other check goes in
+    // its place this tick. The error goes on to its culprit.
+    try {
+      const s = await getSrc();
+      const files = await s.files(redRun.head_sha);
+      for (const sha of shas) sides.push(await causeSide(repo, redRun, sha, c.pr, { a, files, cache, src: s, asOf, wf, history: asOf ? null : runs, sinceMs, now }));
+    } catch (e) {
+      if (!isRateLimit(e)) {
+        causeFlying++;
+        for (const x of (await verifyRefs(a, repo)) ?? []) if (shas.some((sha) => indexOf(sha, x) != null)) keep.add(x);
+      }
+      throw e;
+    }
+    const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
     // Each side's cause branches, by index; null when the repository's branches can't be read: unknown, so a run there may be
     // in flight (#625), and nothing is dispatched or pruned this tick.
     const names = await verifyRefs(a, repo);
@@ -3491,6 +3502,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const refs = shas.map((sha) => (names ? names.map((x) => indexOf(sha, x)).filter((i) => i != null) : null));
     // The branches each side's listed runs ran on, judged or not.
     const ran = shas.map((sha, i) => sides[i].branches.map((x) => indexOf(sha, x)).filter((k) => k != null));
+    // The indices that have run. The legacy path sent a side whose runs all judged nothing again on the same branches 1 to n,
+    // so an index whose listed runs all judged nothing (each cancelled, or failed on infrastructure only), while another index
+    // of the side has more runs listed, had its replacement dispatched too: its old run says nothing of that one, which is in
+    // flight until it is listed, or lost (below). A replacement listed, judged, running or cancelled too, has run.
+    const settled = shas.map((sha, i) => {
+      const count = (k) => ran[i].filter((x) => x === k).length;
+      const most = Math.max(0, ...ran[i].map(count));
+      const told = new Set(sides[i].map((x) => indexOf(sha, x.run.head_branch)));
+      return ran[i].filter((k) => count(k) >= most || told.has(k));
+    });
     // With repeatInput, a side needs one run only while it has no branch past the first within n: a side of single tries (a
     // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review) and its
     // runs' branches, so one whose branches were pruned on a tick that skipped the check stays one (#625's review). Unread
@@ -3510,16 +3531,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // a cache there is no first sight to count from: waiting.
     const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
     const lostAt = shas.map((sha, i) => {
-      for (const k of ran[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
-      return (refs[i] ?? []).filter((k) => !ran[i].includes(k)).filter((k) => {
+      for (const k of settled[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
+      return (refs[i] ?? []).filter((k) => !settled[i].includes(k)).filter((k) => {
         if (!unlisted) return false;
         const key = `${repo}|${causeBranch(sha, c.pr, k, wf)}`;
         return now - (unlisted[key] ??= now) >= LIST_FRESH_MS;
       });
     });
     // In flight (#625): a run of it going, a branch of it waiting for its run, or its branches unknown.
-    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => !ran[i].includes(k) && !lostAt[i].includes(k)));
-    const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []).filter((k) => !lostAt[i].includes(k)), ...ran[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
+    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => !settled[i].includes(k) && !lostAt[i].includes(k)));
+    const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []).filter((k) => !lostAt[i].includes(k)), ...settled[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     const keys = c.failures.map((x) => x.failure.key);
     // Each side's runs that judged (one cancelled, or failed on infrastructure only, judged nothing and is no pass).
