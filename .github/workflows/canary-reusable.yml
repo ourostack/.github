@@ -1,0 +1,60 @@
+name: Contract canary (reusable)
+
+# Runs the caller's check that an outside service still honours a contract (an API key still valid, an agreement still
+# signed, a token still scoped) and keeps one issue in step with it: opened (label `canary`) or commented on when the check
+# fails, closed when it passes again. Call it with `secrets: inherit`; each secret reaches the command as an environment
+# variable of the same name, and every secret value is cut out of the output before it goes into the issue or the summary.
+# How to adopt it: tools/canary/README.md.
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: "What the canary checks, in a few words. Its issue is titled 'Canary failing: <name>'."
+        type: string
+        required: true
+      command:
+        description: "Shell command run from the root of the caller's checkout. Exit non-zero when the contract is broken, and print why and how to repair it; never print a secret."
+        type: string
+        required: true
+      node-version:
+        description: "Node version on the runner, for commands that use Node."
+        type: string
+        default: "24"
+
+permissions:
+  contents: read
+
+jobs:
+  canary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: canary-${{ github.repository }}-${{ inputs.name }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: ""
+      - name: Check ${{ inputs.name }}
+        shell: bash
+        env:
+          CANARY_SECRETS: ${{ toJSON(secrets) }}
+          CANARY_NAME: ${{ inputs.name }}
+          CANARY_COMMAND: ${{ inputs.command }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: node .ouro-tools/tools/canary/canary.mjs --name "$CANARY_NAME" --command "$CANARY_COMMAND" --run-url "$RUN_URL"
