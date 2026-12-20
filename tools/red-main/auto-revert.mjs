@@ -1968,6 +1968,12 @@ export function causeOf(name, sha, pr, wf) {
 // for another set of files (its culprit blamed for one more failure since) never counts these runs: a file they didn't run
 // would read as passed.
 export const causeWf = (red, files) => `${stem(red)}${files ? `-f${createHash("sha1").update(files.files.join(" ")).digest("hex").slice(0, 8)}` : ""}`;
+// Whether `run` is of the workflow a cause branch's workflow part `wf` (causeWf) names: its path's stem, with or without the
+// files digest. A run with no path names no workflow.
+const ranAs = (run, wf) => {
+  const s = stem(run);
+  return s !== "" && (wf === s || (wf.startsWith(`${s}-f`) && /^-f[0-9a-f]{8}$/.test(wf.slice(s.length))));
+};
 
 // One side of a cause check: the red run's workflow's runs dispatched on culprit `pr`'s cause branches at `sha`, each
 // { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
@@ -3442,11 +3448,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const reached = [];
   // A cause branch with a fresh witness (made: cache.causeSent, held: cache.causeHeld, or first seen with no run:
   // cache.unlisted, within LIST_FRESH_MS) whose check no red judged this tick (main went green, or its workflow or culprit
-  // wasn't judged) may still carry a run on its way: no check's `recent` holds it then. Its own runs tell (one read of the
-  // runs on its branch): listed and every one finished, it is settled, neither kept nor counted, and pruned as before; else
-  // (none listed yet, one going, or a read that can't tell) it is in flight, kept until its window ends and counted against
-  // causePairs, one per check, so another check waits its turn. cache.causeSent stays for KEPT_COMMENTED_MS, long past the
-  // window, so the window alone never counts a branch; past it the existing grounds prune it (lost, or kept by no check).
+  // wasn't judged) may still carry a run on its way: no check's `recent` holds it then. Its own runs tell (the runs on its
+  // branch, every page): settled only when the list is whole (runList: its total_count agrees with the rows a short page
+  // holds), every row is placed on this branch (its head_branch and a workflow_id, with a path), and the runs of the
+  // branch's own workflow (its name's workflow part, ranAs) are listed and every one finished. Settled, it is neither kept
+  // nor counted, and pruned as before. Else (none listed yet, one going, only another workflow's runs, a list that isn't
+  // whole or a row it can't place, or a read that can't tell) it is in flight, kept until its window ends and counted
+  // against causePairs, one per check, so another check waits its turn. Before, a list that wasn't whole read as settled
+  // once the rows it could place had finished, and so did another workflow's finished run there (a consuming app's review).
+  // cache.causeSent stays for KEPT_COMMENTED_MS, long past the window, so the window alone never counts a branch; past it the
+  // existing grounds prune it (lost, or kept by no check).
   let witnessed = false;
   const holdWitnessed = async () => {
     if (witnessed || asOf || !cache) return;
@@ -3463,18 +3474,23 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (reached.some((x) => x.shas.some((s) => causeOf(b, s, x.pr, x.wf)))) continue;
       const m = /-cause-(\d+)-\d+-(?:\d{13}-)?(.+)$/.exec(b);
       if (!m) continue;
-      let state = "unknown";
+      let state = "unknown", why = "";
       try {
-        const body = await a.get(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(b)}&event=workflow_dispatch&per_page=100`);
-        const listed = Array.isArray(body?.workflow_runs) ? body.workflow_runs.filter((r) => r?.head_branch === b) : null;
-        if (listed) state = !listed.length ? "unlisted" : listed.every((r) => r.status === "completed") ? "settled" : "running";
+        const listed = await allRuns((p) => a.get(p), `/repos/${repo}/actions/runs?branch=${encodeURIComponent(b)}&event=workflow_dispatch&per_page=100`);
+        const stray = listed.find((r) => !placed(r) || r.head_branch !== b || !stem(r));
+        const own = listed.filter((r) => ranAs(r, m[2]));
+        if (stray) why = `: run ${stray.id} can't be placed on it`;
+        else if (!listed.length) state = "unlisted";
+        else if (!own.length) why = `: only another workflow's runs are listed`;
+        else state = own.every((r) => r.status === "completed") ? "settled" : "running";
       } catch (e) {
         if (isRateLimit(e)) throw e;
+        why = `: ${e.message}`;
       }
       if (state === "settled") continue;
       keep.add(b);
       checks.add(`${m[1]}|${m[2]}`);
-      log(`${repo}: ${b}, dispatched or first seen ${Math.round((now - t) / 60000)}m ago, ${state === "running" ? "has its run going" : state === "unlisted" ? "has no run listed yet" : "has runs that can't be read"} and no red judged its check: in flight, kept`);
+      log(`${repo}: ${b}, dispatched or first seen ${Math.round((now - t) / 60000)}m ago, ${state === "running" ? "has its run going" : state === "unlisted" ? "has no run listed yet" : `has runs that can't be read${why}`} and no red judged its check: in flight, kept`);
     }
     causeFlying += checks.size;
   };
