@@ -237,15 +237,27 @@ export function runList(body, path, { page = 1, perPage } = {}) {
   }
   return runs;
 }
-// Every page of the run list at `path` (its per_page), or a throw (runList), or when MAX_PAGES are full.
+// Every page of the run list at `path` (its per_page), or a throw (runList), or when MAX_PAGES are full. Whole only when
+// every page gives the same total_count (or, as runList allows, none does), no run is listed twice, and the pages hold as
+// many distinct runs as that count. Each page agreeing with its own count let a list that lost a run between its pages
+// (101, then 100 and no rows) or listed one twice (page 2 repeating page 1's last, or one run twice on a page) read as
+// whole, and the run it hid never held its branch.
 async function allRuns(get, path) {
   const perPage = Number(/[?&]per_page=(\d+)/.exec(path)?.[1] ?? 30);
   const out = [];
+  let total;
   for (let page = 1; page <= MAX_PAGES; page++) {
     const p = page === 1 ? path : `${path}&page=${page}`;
-    const runs = runList(await get(p), p, { page, perPage });
+    const body = await get(p);
+    const runs = runList(body, p, { page, perPage });
+    if (page === 1) total = body.total_count;
+    if (body.total_count !== total) throw new Error(`GET ${p}: GitHub counts ${JSON.stringify(body.total_count)} where page 1 counted ${JSON.stringify(total)}, so its runs are unknown`);
     out.push(...runs);
-    if (runs.length < perPage) return out;
+    if (runs.length < perPage) {
+      const ids = new Set(out.map((r) => r.id));
+      if (ids.size !== out.length || (total !== undefined && ids.size !== total)) throw new Error(`GET ${path}: ${ids.size} distinct run${ids.size === 1 ? "" : "s"} in ${out.length} listed where GitHub counts ${total}, so its runs are unknown`);
+      return out;
+    }
   }
   throw new Error(`GET ${path}: more than ${MAX_PAGES} pages, so its runs are unknown`);
 }
@@ -3449,15 +3461,15 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // A cause branch with a fresh witness (made: cache.causeSent, held: cache.causeHeld, or first seen with no run:
   // cache.unlisted, within LIST_FRESH_MS) whose check no red judged this tick (main went green, or its workflow or culprit
   // wasn't judged) may still carry a run on its way: no check's `recent` holds it then. Its own runs tell (the runs on its
-  // branch, every page): settled only when the list is whole (runList: its total_count agrees with the rows a short page
-  // holds), every row is placed on this branch (its head_branch and a workflow_id, with a path), and the runs of the
-  // branch's own workflow (its name's workflow part, ranAs) are listed and every one finished. Settled, it is neither kept
-  // nor counted, and pruned as before. Else (none listed yet, one going, only another workflow's runs, a list that isn't
-  // whole or a row it can't place, or a read that can't tell) it is in flight, kept until its window ends and counted
-  // against causePairs, one per check, so another check waits its turn. Before, a list that wasn't whole read as settled
-  // once the rows it could place had finished, and so did another workflow's finished run there (a consuming app's review).
-  // cache.causeSent stays for KEPT_COMMENTED_MS, long past the window, so the window alone never counts a branch; past it the
-  // existing grounds prune it (lost, or kept by no check).
+  // branch, every page): settled only when the list is whole (allRuns: every page gives the same total_count, and the pages
+  // hold that many runs, none twice), every row is placed on this branch (its head_branch and a workflow_id, with a path),
+  // and the runs of the branch's own workflow (its name's workflow part, ranAs) are listed and every one finished. Settled,
+  // it is neither kept nor counted, and pruned as before. Else (none listed yet, one going, only another workflow's runs, a
+  // list that isn't whole or a row it can't place, or a read that can't tell) it is in flight, kept until its window ends
+  // and counted against causePairs, one per check, so another check waits its turn. Before, a list that wasn't whole read
+  // as settled once the rows it could place had finished, and so did another workflow's finished run there (a consuming
+  // app's review). cache.causeSent stays for KEPT_COMMENTED_MS, long past the window, so the window alone never counts a
+  // branch; past it the existing grounds prune it (lost, or kept by no check).
   let witnessed = false;
   const holdWitnessed = async () => {
     if (witnessed || asOf || !cache) return;
