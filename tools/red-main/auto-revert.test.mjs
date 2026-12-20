@@ -4803,27 +4803,29 @@ test("cause (#671): the first tick after a dispatch whose outcome is unknown, it
 });
 
 // A branch's creation whose answer was lost (an EOF after GitHub made it) is tried again by the transport, which then finds
-// it there (HTTP 422). Read as a branch already there, it had no creation recorded (cache.causeSent), so a well-formed list
-// that omitted it read as no branch, and the next pair went while its run could be on the way.
-test("cause: a branch whose creation's answer was lost, found there on the retry, is recorded as made: a list that omits it holds A and B", async () => {
+// it there (HTTP 422). Read as a branch already there, it had no record, so a well-formed list that omitted it read as no
+// branch, and the next pair went while its run could be on the way (#674). It is held (cache.causeHeld), not recorded as
+// made: it reads the same as a branch that was there before the create.
+test("cause: a branch whose creation's answer was lost, found there on the retry, is held: a list that omits it holds A and B", async () => {
   const cache = {};
   const R = NOW;
   const g = aGen("g", R);
   const sent = await omitTick(cache, R, { dispatch: UNKNOWN, creates: { lose: [g] } });
   assert.deepEqual(madeRefs(sent.gh), [g], "made once");
-  assert.equal(cache.causeSent?.[`o/r|${g}`], R, "its creation is recorded, as one whose answer came");
+  assert.deepEqual([cache.causeSent, cache.causeHeld?.[`o/r|${g}`]], [undefined, R], "held, not recorded as made");
   assert.deepEqual(deleted(sent.gh), [], "its dispatch's outcome unknown: its branch stays");
   aHolds(await omitTick(cache, R + 60_000), "the first tick after it, its ref omitted");
   aHolds(await omitTick(cache, R + LIST_FRESH_MS - 1), "within its window from creation");
   aSends(await omitTick(cache, R + LIST_FRESH_MS), R + LIST_FRESH_MS, "never listed: lost");
 });
-test("cause: a branch whose creation's answer was lost, its dispatch refused outright, is deleted as one this tool made", async () => {
+test("cause: a branch whose creation's answer was lost, its dispatch refused outright, is kept and held: its answer never said this tool made it", async () => {
   const cache = {};
   const g = aGen("g", NOW);
   const sent = await omitTick(cache, NOW, { dispatch: REFUSED, creates: { lose: [g] } });
-  assert.deepEqual(madeRefs(sent.gh).filter((r) => r.endsWith("-burst0")), [g]);
-  assert.deepEqual(deleted(sent.gh), [g], "the refused branch made no run: deleted, so it never reads as in flight");
-  assert.equal(cache.causeSent?.[`o/r|${g}`], undefined);
+  assert.deepEqual(madeRefs(sent.gh), [g], sent.lines.join("\n"));
+  assert.deepEqual(deleted(sent.gh), [], "indistinguishable from a branch that was there: never deleted on that witness");
+  assert.deepEqual(dispatchedRefs(sent.gh), [], "its place stays taken: B doesn't go");
+  assert.deepEqual([cache.causeSent, cache.causeHeld?.[`o/r|${g}`]], [undefined, NOW]);
 });
 // dispatchCause at the parent alone, its branch's creation answered as `creates` says (refCreates), its dispatch as `dispatch`.
 const causeAt = async ({ cache, creates, dispatch = () => null, now = NOW, gen = causeGen(NOW) }) => {
@@ -4846,9 +4848,10 @@ test("cause: a creation refused on its first answer is not this tool's: a 422 is
     const { gh, err } = await causeAt({ cache, creates: { there: [G1] }, dispatch });
     assert.deepEqual(madeRefs(gh), []);
     assert.deepEqual(sentRefs(gh), dispatch === REFUSED ? [] : [G1], "dispatched onto (a refused dispatch lands nothing)");
-    assert.equal(cache.causeSent?.[`o/r|${G1}`], undefined);
+    assert.deepEqual([cache.causeSent, cache.causeHeld], [undefined, undefined]);
     assert.deepEqual(deleted(gh), []);
     assert.equal(Boolean(err), dispatch === REFUSED);
+    assert.equal(err?.held, undefined, "not held: a refused dispatch gives its place back");
   }
   // A 422 that isn't for a branch already there is a refusal too, never tried again.
   const cache = {};
@@ -4858,22 +4861,22 @@ test("cause: a creation refused on its first answer is not this tool's: a 422 is
   const denied = await causeAt({ cache, creates: { deny: { [G1]: new Error("POST /repos/o/r/git/refs: Resource not accessible by integration (HTTP 403)") } } });
   assert.match(denied.err?.message ?? "", /HTTP 403/);
   assert.deepEqual([madeRefs(denied.gh), sentRefs(denied.gh), deleted(denied.gh)], [[], [], []]);
-  assert.deepEqual([cache.causeSent, cache.unlisted], [undefined, undefined]);
+  assert.deepEqual([cache.causeSent, cache.causeHeld, cache.unlisted], [undefined, undefined, undefined]);
   // After a fault, only a branch found there is this tool's; another 422 is a refusal.
   const other = await causeAt({ cache, creates: { blip: [G1], then: { [G1]: new Error("POST /repos/o/r/git/refs: Reference update failed (HTTP 422)") } }, dispatch: REFUSED });
-  assert.deepEqual([madeRefs(other.gh), deleted(other.gh), cache.causeSent, cache.unlisted], [[], [], undefined, undefined]);
+  assert.deepEqual([madeRefs(other.gh), deleted(other.gh), cache.causeSent, cache.causeHeld, cache.unlisted], [[], [], undefined, undefined, undefined]);
 });
 test("cause: a branch another tick made, found there after a fault, stays a collision: its older creation or first sight is kept", async () => {
-  // Another tick made it (cache.causeSent) or first saw it (cache.unlisted) at NOW; this create, 5 minutes on, failed on a
-  // 502 before it landed, and its retry found the branch there.
+  // Another tick made it (cache.causeSent), held it (cache.causeHeld) or first saw it (cache.unlisted) at NOW; this create,
+  // 5 minutes on, failed on a 502 before it landed, and its retry found the branch there.
   const later = NOW + 5 * 60_000;
-  for (const rec of ["causeSent", "unlisted"]) {
+  for (const rec of ["causeSent", "causeHeld", "unlisted"]) {
     for (const dispatch of [() => null, REFUSED]) {
       const cache = { [rec]: { [`o/r|${G1}`]: NOW } };
       const { gh, err } = await causeAt({ cache, creates: { there: [G1], blip: [G1] }, dispatch, now: later });
       assert.deepEqual(madeRefs(gh), [], rec);
       assert.deepEqual(sentRefs(gh), dispatch === REFUSED ? [] : [G1], `${rec}: dispatched onto, as before`);
-      assert.deepEqual([cache.causeSent, cache.unlisted], [rec === "causeSent" ? { [`o/r|${G1}`]: NOW } : undefined, rec === "unlisted" ? { [`o/r|${G1}`]: NOW } : undefined], `${rec}: its older time kept, no fresh creation`);
+      assert.deepEqual([cache.causeSent, cache.causeHeld, cache.unlisted], ["causeSent", "causeHeld", "unlisted"].map((r) => (r === rec ? { [`o/r|${G1}`]: NOW } : undefined)), `${rec}: its older time kept, no fresh creation`);
       assert.deepEqual(deleted(gh), [], `${rec}: another's branch is never deleted`);
       assert.equal(Boolean(err), dispatch === REFUSED);
     }
@@ -4883,6 +4886,57 @@ test("cause: a branch another tick made, found there after a fault, stays a coll
   const { gh } = await causeAt({ cache, creates: { blip: [G1] }, now: later });
   assert.deepEqual(madeRefs(gh), [G1]);
   assert.equal(cache.causeSent?.[`o/r|${G1}`], later);
+});
+
+// a review's counterexample to #674: G1 was already there (an exact-name collision), this create failed on a 502
+// before it landed, and its retry found G1 there (HTTP 422 after a fault). Nothing tells that from a creation whose answer
+// was lost, so it is a reason to keep the branch (held, cache.causeHeld), never authority to delete it: only a creation
+// whose own answer came (cache.causeSent) gives that.
+test("cause: a branch found there after a fault, with no record of it, is held and never deleted; only a creation whose own answer came is", async () => {
+  const cache = {};
+  const { gh, err } = await causeAt({ cache, creates: { there: [G1], blip: [G1] }, dispatch: REFUSED });
+  assert.deepEqual(deleted(gh), [], "the branch that was there is never deleted");
+  assert.deepEqual(madeRefs(gh), [], "nothing created");
+  assert.match(err?.message ?? "", /workflow_dispatch' trigger/);
+  assert.equal(err?.held, true, "its place stays taken: the branch is kept, possibly in flight");
+  assert.deepEqual([cache.causeSent, cache.causeHeld, cache.unlisted], [undefined, { [`o/r|${G1}`]: NOW }, undefined], "held, no creation recorded");
+  // Its dispatch sent: dispatched onto, held the same way.
+  const onto = {};
+  const sent = await causeAt({ cache: onto, creates: { there: [G1], blip: [G1] } });
+  assert.deepEqual([madeRefs(sent.gh), sentRefs(sent.gh), deleted(sent.gh)], [[], [G1], []]);
+  assert.deepEqual([onto.causeSent, onto.causeHeld], [undefined, { [`o/r|${G1}`]: NOW }]);
+  // A creation whose own answer came: recorded, and deleted when its dispatch is refused, as before.
+  for (const dispatch of [() => null, REFUSED]) {
+    const c = {};
+    const made = await causeAt({ cache: c, creates: {}, dispatch });
+    assert.deepEqual(madeRefs(made.gh), [G1]);
+    assert.deepEqual(deleted(made.gh), dispatch === REFUSED ? [G1] : [], "a refused branch this tool made is deleted");
+    assert.deepEqual([c.causeSent, c.causeHeld], [dispatch === REFUSED ? {} : { [`o/r|${G1}`]: NOW }, undefined]);
+    assert.equal(made.err?.held, undefined, "a deleted branch gives its place back");
+  }
+});
+test("cause: a held branch is pruned later only as an unrecorded branch of its name would be: listed with no run, lost LIST_FRESH_MS after its first sight", async () => {
+  const cache = {};
+  const R = NOW;
+  const g = aGen("g", R);
+  // The list missed g, which was there; this create faulted and its retry found it there; the dispatch is refused.
+  const first = await omitTick(cache, R, { dispatch: REFUSED, creates: { there: [g], blip: [g] } });
+  assert.deepEqual(deleted(first.gh), [], "never deleted on the ambiguous witness");
+  assert.deepEqual(madeRefs(first.gh), [], first.lines.join("\n"));
+  assert.deepEqual(dispatchedRefs(first.gh), [], "its place stays taken: B doesn't go");
+  assert.equal(cache.causeHeld?.[`o/r|${g}`], R);
+  assert.equal(cache.causeSent?.[`o/r|${g}`], undefined);
+  aHolds(await omitTick(cache, R + 60_000), "omitted from a well-formed list, within its window");
+  aHolds(await omitTick(cache, R + 120_000, { refs: [g] }), "listed, no run: its first sight");
+  assert.equal(cache.unlisted[`o/r|${g}`], R + 120_000);
+  aHolds(await omitTick(cache, R + 120_000 + LIST_FRESH_MS - 1, { refs: [g] }), "within the window from its first sight");
+  // Lost, LIST_FRESH_MS after its first sight: pruned, exactly as a branch of that name with no record of ours.
+  const T = R + 120_000 + LIST_FRESH_MS;
+  const unrecorded = { unlisted: { [`o/r|${g}`]: R + 120_000 } };
+  const lost = await omitTick(cache, T, { refs: [g] });
+  const bare = await omitTick(unrecorded, T, { refs: [g] });
+  assert.deepEqual(deleted(lost.gh), [g], lost.lines.join("\n"));
+  assert.deepEqual([deleted(lost.gh), dispatchedRefs(lost.gh)], [deleted(bare.gh), dispatchedRefs(bare.gh)], "the same as an unrecorded branch");
 });
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {
