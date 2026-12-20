@@ -1960,8 +1960,9 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && ours(String(x.head_branch ?? "")));
   const out = [];
   out.listed = mine.length;
-  // Every listed run's branch, judged or not (a cancelled one too): the branches a next run must not take.
+  // Every listed run's branch, judged or not (a cancelled one too): the branches a next run must not take; and when each was made.
   out.branches = mine.map((r) => r.head_branch);
+  out.made = mine.map((r) => r.created_at);
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
   for (const r of mine) {
     if (r.status !== "completed") out.push({ run: r, running: true });
@@ -3502,16 +3503,28 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const refs = shas.map((sha) => (names ? names.map((x) => indexOf(sha, x)).filter((i) => i != null) : null));
     // The branches each side's listed runs ran on, judged or not.
     const ran = shas.map((sha, i) => sides[i].branches.map((x) => indexOf(sha, x)).filter((k) => k != null));
-    // The indices that have run. The legacy path sent a side whose runs all judged nothing again on the same branches 1 to n,
-    // so an index whose listed runs all judged nothing (each cancelled, or failed on infrastructure only), while another index
-    // of the side has more runs listed, had its replacement dispatched too: its old run says nothing of that one, which is in
-    // flight until it is listed, or lost (below). A replacement listed, judged, running or cancelled too, has run.
-    const settled = shas.map((sha, i) => {
-      const count = (k) => ran[i].filter((x) => x === k).length;
-      const most = Math.max(0, ...ran[i].map(count));
-      const told = new Set(sides[i].map((x) => indexOf(sha, x.run.head_branch)));
-      return ran[i].filter((k) => count(k) >= most || told.has(k));
-    });
+    // The indices that have run. The legacy path sent a cause check's runs on branches 1 to n at each side and, once every run
+    // listed at both sides judged nothing (each cancelled, or failed on infrastructure only), sent both sides again on the same
+    // branches, once. An index whose one listed run judged nothing may so have its replacement on the way: its old run says
+    // nothing of that one, which is in flight until it is listed, or lost (below). An index that judged, or whose replacement
+    // is listed (judged, running or cancelled too), has run.
+    // - A replacement listed at either side (an index with two runs) shows the retry went at both: each index of either side
+    //   whose one run was made by the first replacement was sent again, though none of its own is listed yet.
+    // - With none listed, a check that has judged nothing at either side can't be told by its runs, nor by its branches (the
+    //   legacy path sent on a branch already there without moving it). This tool's last dispatch at the commit
+    //   (cache.probeHold) can: one since the side's newest run (a minute's clock skew aside) has its run not listed yet, one
+    //   before it has none on the way. With no record of one (a fresh cache, or past LIST_FRESH_MS) a retry can't be ruled
+    //   out: each such index waits from its first sight until it is lost. Without a cache nothing bounds that wait: not held.
+    const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
+    const told = shas.map((sha, i) => new Set(sides[i].map((x) => indexOf(sha, x.run.head_branch))));
+    const made = shas.map((sha, i) => sides[i].branches.map((x, j) => ({ k: indexOf(sha, x), at: ms(sides[i].made[j]) })).filter((x) => x.k != null));
+    const count = (i, k) => ran[i].filter((x) => x === k).length;
+    const again = made.flatMap((m, i) => m.filter((x) => count(i, x.k) > 1).map((x) => Math.max(...m.filter((y) => y.k === x.k).map((y) => y.at))));
+    const retried = again.length ? Math.min(...again) : null;
+    const quiet = told.every((t) => !t.size);
+    // An unreadable time reads as possibly sent again (NaN compares false).
+    const resent = (i, x) => (retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && x.k <= n && !(cache.probeHold?.[shas[i]] <= Math.max(...made[i].map((y) => y.at)) + 60_000)));
+    const settled = shas.map((_, i) => ran[i].filter((k) => told[i].has(k) || count(i, k) > 1 || !made[i].some((x) => x.k === k && resent(i, x))));
     // With repeatInput, a side needs one run only while it has no branch past the first within n: a side of single tries (a
     // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review) and its
     // runs' branches, so one whose branches were pruned on a tick that skipped the check stays one (#625's review). Unread
@@ -3529,7 +3542,6 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // that never made its run, or a job stopped between the branch and the dispatch): not kept, so the tick prunes it, and the
     // check goes on past it, rather than holding the repository's one cause check in flight for good (#625's review). Without
     // a cache there is no first sight to count from: waiting.
-    const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
     const lostAt = shas.map((sha, i) => {
       for (const k of settled[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
       return (refs[i] ?? []).filter((k) => !settled[i].includes(k)).filter((k) => {
