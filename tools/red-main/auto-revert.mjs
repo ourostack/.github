@@ -80,7 +80,7 @@
 //   6. Cause check: a culprit whose failure a later main run passed at a commit that contains it (laterPass: the test ran and
 //      passed), whose failure passed when its workflow ran again at the red commit, or that is blamed only as the range's one
 //      pull request with nothing it changed reaching the failure, is reported only once its workflow,
-//      dispatched "causeRuns" times (5 by default) at its parent and at it (cause branches, `auto-revert/verify-<sha>-cause-<pr>-<i>-<workflow>`;
+//      dispatched "causeRuns" times (5 by default) at its parent and at it (cause branches, `auto-revert/verify-<sha>-cause-<pr>-<i>-<generation>-<workflow>`;
 //      one run with "repeatInput" set and only the failing files with "testInput" when every failure is a test in a file, only the failed jobs with "verifyInput"), passed every time at the parent and failed at
 //      it. The runs go one pair at a time, and one cause check is in flight in a repository at once ("causePairs", #625). A
 //      parent that failed it too is a race on main, and stops the check; no cause found is no report: either way the flake
@@ -1942,9 +1942,28 @@ export async function dispatchScan(repo, red, commits, { apply, a = api, log = c
 // at least once at the culprit. A parent that fails it too is a race on main: no report, and the flake issue gets it.
 // Each cause check's runs are its own: the commit, the culprit, the run's index and the workflow name the branch, so two
 // culprits that share a commit, or two workflows that blame one culprit, never count each other's runs.
+// Each branch this tool makes also carries its generation after the index: the making tick's clock, 13 digits of ms
+// (`<i>-<gen>-<workflow>`), so a branch made again at an index (its earlier one lost and pruned) is another branch, with its
+// own key in the cache. GitHub's ref list gives no creation time, and a cache restored from before the prune still holds the
+// earlier branch's first sight (cache.unlisted) under its name: read for the new one, that made it lost at once, and the
+// check sent past it while its run was on the way (#667's limit). A branch with no generation (`<i>-<workflow>`) is one made
+// before generations, read as before. Digits only, after the index segment, under the same prefix: callers that select by
+// the prefix still match.
 export const CAUSE = "-cause-";
 export const causePrefix = (sha, pr) => `${verifyBranch(sha)}${CAUSE}${pr}-`;
-export const causeBranch = (sha, pr, i, wf) => `${causePrefix(sha, pr)}${i}-${wf}`;
+export const causeGen = (now) => String(Math.max(0, Math.floor(now))).padStart(13, "0").slice(-13);
+export const causeBranch = (sha, pr, i, wf, gen = null) => `${causePrefix(sha, pr)}${i}-${gen != null ? `${gen}-` : ""}${wf}`;
+// A branch's { k: index, gen: generation, or null for one made before generations } when it is culprit `pr`'s cause check's
+// at `sha` for the workflow part `wf` (causeWf), or null. Read against `wf` itself, so a workflow part that starts with
+// digits is never taken for a generation.
+export function causeOf(name, sha, pr, wf) {
+  const s = String(name ?? "");
+  const prefix = causePrefix(sha, pr);
+  const tail = `-${wf}`;
+  if (!s.startsWith(prefix) || !s.endsWith(tail) || s.length < prefix.length + tail.length) return null;
+  const m = /^(\d+)(?:-(\d{13}))?$/.exec(s.slice(prefix.length, s.length - tail.length));
+  return m ? { k: Number(m[1]), gen: m[2] ?? null } : null;
+}
 // The workflow part of a cause check's branches: its workflow's stem, and with files (namedFiles) a digest of them, so a check
 // for another set of files (its culprit blamed for one more failure since) never counts these runs: a file they didn't run
 // would read as passed.
@@ -1956,7 +1975,7 @@ export const causeWf = (red, files) => `${stem(red)}${files ? `-f${createHash("s
 async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red), history = null, sinceMs = null, now = Date.now() }) {
   const fromHist = !asOf ? probesFromHistory(history, red, sha, sinceMs) : null;
   const list = fromHist ?? (await probeRuns(a, cache, repo, sha, 100, { asOf, now }));
-  const ours = (b) => b.startsWith(causePrefix(sha, pr)) && b.slice(causePrefix(sha, pr).length).replace(/^\d+-/, "") === wf;
+  const ours = (b) => causeOf(b, sha, pr, wf) != null;
   const mine = list.map((x) => replay(x, asOf)).filter((x) => x && x.head_sha === sha && wfKey(x) === wfKey(red) && ours(String(x.head_branch ?? "")));
   const out = [];
   out.listed = mine.length;
@@ -2017,12 +2036,12 @@ export function causeVerdict(keys, parent, culprit, expected) {
 export const causeRepeats = (cfg, failures) => !!cfg.repeatInput && failures.length > 0 && failures.every((f) => f?.test && f.file);
 
 // Dispatches one run of the red run's workflow at each sample's commit (`samples`, [{ sha, i, repeat }]: a cause check's next
-// pair, or one side of it, #625), on its own cause branch `i`: with `repeat` (causeRepeats), one run given `n` repeats through
-// `repeatInput` and the failing tests' files through `testInput`; otherwise one try. A commit from before its workflow took
-// the repeats refuses them: its run goes as one try on branch i + 1 (a branch past the first within n marks a side of single
-// tries: byCause). A branch this call made whose dispatch was refused made no run, so it is deleted: a branch with no run
-// listed is a run dispatched and not listed yet, in flight.
-export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests = [], named = null, files = null, apply, a = api, log = console.log, cache = null, now = Date.now() }) {
+// pair, or one side of it, #625), on its own cause branch `i` of generation `gen` (causeBranch): with `repeat`
+// (causeRepeats), one run given `n` repeats through `repeatInput` and the failing tests' files through `testInput`; otherwise
+// one try. A commit from before its workflow took the repeats refuses them: its run goes as one try on branch i + 1 (a branch
+// past the first within n marks a side of single tries: byCause). A branch this call made whose dispatch was refused made no
+// run, so it is deleted: a branch with no run listed is a run dispatched and not listed yet, in flight.
+export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests = [], named = null, files = null, apply, a = api, log = console.log, cache = null, now = Date.now(), gen = causeGen(now) }) {
   const file = String(red.path ?? "").split("@")[0].split("/").pop();
   files = named || takesFiles(cfg, red) ? files : null;
   const inputs = { ...(cfg.repeatInput ? { [cfg.repeatInput]: String(n) } : {}), ...(cfg.testInput && tests.length ? { [cfg.testInput]: tests.join(" ") } : {}), ...probeInputs(named, files) };
@@ -2035,7 +2054,7 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
   log(`  ${apply ? "" : "would "}dispatch ${file} ${how}${named ? `, its failed job${named.jobs.length > 1 ? "s" : ""} only (${named.jobs.join("; ")})` : ""}${filesSaid(files)}, to find the cause`);
   if (!apply) return;
   const at = async (sha, i, given, optional = [files?.input, named?.input]) => {
-    const ref = causeBranch(sha, pr, i, causeWf(red, files));
+    const ref = causeBranch(sha, pr, i, causeWf(red, files), gen);
     forgetProbes(cache, sha, now, a);
     forgetVerifyRefs(a, repo);
     let made = true;
@@ -3486,12 +3505,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const wf = causeWf(redRun, probeFiles);
     const bases = c.failures.map((x) => x.base?.created_at).filter(Boolean).map(ms);
     const sinceMs = bases.length === c.failures.length ? Math.min(...bases) - 3600_000 : null;
-    // A branch's index when it is this check's at `sha` (its culprit and its workflow), or null.
-    const indexOf = (sha, name) => {
-      const prefix = causePrefix(sha, c.pr);
-      const m = String(name ?? "").startsWith(prefix) ? /^(\d+)-(.+)$/.exec(String(name).slice(prefix.length)) : null;
-      return m && m[2] === wf ? Number(m[1]) : null;
-    };
+    // A branch's { k, gen } when it is this check's at `sha` (its culprit and its workflow), or null (causeOf). Everything
+    // below that is a branch's own (its run, its creation, its first sight, whether it is kept) goes by its whole name, its
+    // generation with it; only what a side needs next goes by index.
+    const parse = (sha, name) => causeOf(name, sha, c.pr, wf);
+    const kOf = (i, name) => parse(shas[i], name).k;
     // Its runs unread (a probe row that can't be placed, Unlisted, or a failed read): its state is unknown and a run of it may
     // be in flight, so it counts against causePairs and keeps its branches, as one in flight does, and no other check goes in
     // its place this tick. The error goes on to its culprit.
@@ -3502,18 +3520,19 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     } catch (e) {
       if (!isRateLimit(e)) {
         causeFlying++;
-        for (const x of (await verifyRefs(a, repo)) ?? []) if (shas.some((sha) => indexOf(sha, x) != null)) keep.add(x);
+        for (const x of (await verifyRefs(a, repo)) ?? []) if (shas.some((sha) => parse(sha, x))) keep.add(x);
       }
       throw e;
     }
     const repeat = causeRepeats(cfg, c.failures.map((x) => x.failure));
-    // Each side's cause branches, by index; null when the repository's branches can't be read: unknown, so a run there may be
+    // Each side's cause branches; null when the repository's branches can't be read: unknown, so a run there may be
     // in flight (#625), and nothing is dispatched or pruned this tick.
     const names = await verifyRefs(a, repo);
     if (!names) unsure = true;
-    const refs = shas.map((sha) => (names ? names.map((x) => indexOf(sha, x)).filter((i) => i != null) : null));
-    // The branches each side's listed runs ran on, judged or not.
-    const ran = shas.map((sha, i) => sides[i].branches.map((x) => indexOf(sha, x)).filter((k) => k != null));
+    const refs = shas.map((sha) => (names ? names.filter((x) => parse(sha, x)) : null));
+    // The branches each side's listed runs ran on, judged or not (one per run: a branch the legacy path ran again is there
+    // twice).
+    const ran = shas.map((sha, i) => sides[i].branches.filter((x) => parse(sha, x)));
     // The indices that have run. The legacy path sent a cause check's runs on branches 1 to n at each side and, once every run
     // listed at both sides judged nothing (each cancelled, or failed on infrastructure only), sent both sides again on the same
     // branches, once. An index whose one listed run judged nothing may so have its replacement on the way: its old run says
@@ -3529,44 +3548,53 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     //   pending: it waits from its first sight until it is lost, which holds the repository's cause slot and the check's next
     //   pair for LIST_FRESH_MS at most, once. Without a cache nothing bounds that wait: not held.
     const unlisted = !asOf && cache ? (cache.unlisted ??= {}) : null;
-    const told = shas.map((sha, i) => new Set(sides[i].map((x) => indexOf(sha, x.run.head_branch))));
-    const made = shas.map((sha, i) => sides[i].branches.map((x, j) => ({ k: indexOf(sha, x), at: ms(sides[i].made[j]) })).filter((x) => x.k != null));
-    const count = (i, k) => ran[i].filter((x) => x === k).length;
-    const again = made.flatMap((m, i) => m.filter((x) => count(i, x.k) > 1).map((x) => Math.max(...m.filter((y) => y.k === x.k).map((y) => y.at))));
+    const told = shas.map((_, i) => new Set(sides[i].map((x) => x.run.head_branch)));
+    const made = shas.map((sha, i) => sides[i].branches.map((x, j) => ({ b: x, at: ms(sides[i].made[j]) })).filter((x) => parse(sha, x.b)));
+    const count = (i, b) => ran[i].filter((x) => x === b).length;
+    const again = made.flatMap((m, i) => m.filter((x) => count(i, x.b) > 1).map((x) => Math.max(...m.filter((y) => y.b === x.b).map((y) => y.at))));
     const retried = again.length ? Math.min(...again) : null;
     const quiet = told.every((t) => !t.size);
+    const key = (b) => `${repo}|${b}`;
+    // A branch with a generation was made by this path, which sends one run per branch it makes: never sent again, though a
+    // restored cache lost its record (cache.causeSent).
+    const ours = (i, b) => parse(shas[i], b).gen != null || cache?.causeSent?.[key(b)] != null;
     // An unreadable time reads as possibly sent again (NaN compares false).
-    const ours = (i, k) => cache?.causeSent?.[`${repo}|${causeBranch(shas[i], c.pr, k, wf)}`] != null;
-    const resent = (i, x) => (retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && x.k <= n && !ours(i, x.k)));
-    const settled = shas.map((_, i) => ran[i].filter((k) => told[i].has(k) || count(i, k) > 1 || !made[i].some((x) => x.k === k && resent(i, x))));
+    const resent = (i, x) => (parse(shas[i], x.b).gen != null ? false : retried != null ? !(x.at > retried) : Boolean(quiet && unlisted && kOf(i, x.b) <= n && !ours(i, x.b)));
+    const settled = shas.map((_, i) => [...new Set(ran[i].filter((b) => told[i].has(b) || count(i, b) > 1 || !made[i].some((x) => x.b === b && resent(i, x))))]);
     // With repeatInput, a side needs one run only while it has no branch past the first within n: a side of single tries (a
     // commit that refused the repeats, or an earlier tick without them) needs all n, by its branches (#558's review) and its
     // runs' branches, so one whose branches were pruned on a tick that skipped the check stays one (#625's review). Unread
     // branches: all n.
-    const single = (i) => !refs[i] || [...refs[i], ...ran[i]].some((k) => k > 1 && k <= n);
+    const single = (i) => !refs[i] || [...refs[i], ...ran[i]].map((b) => kOf(i, b)).some((k) => k > 1 && k <= n);
     const expected = shas.map((_, i) => (repeat && !single(i) ? 1 : n));
     const repeated = expected.map((e) => e === 1 && n > 1);
     // A side's newest branch, and the next: a single try's goes on the branch after it, and a run of repeats' past the n a
     // side of single tries takes, so a run of repeats tried again never reads as a single try.
-    const top = (i) => Math.max(0, ...(refs[i] ?? []), ...ran[i]);
+    const top = (i) => Math.max(0, ...[...(refs[i] ?? []), ...ran[i]].map((b) => kOf(i, b)));
     const next = (i) => (!top(i) ? 1 : repeat && !single(i) ? Math.max(n, top(i)) + 1 : top(i) + 1);
-    // A side's branches with no listed run, at any index (one below a listed run too): dispatched, their runs not listed yet
-    // (GitHub lists a run a moment after).
+    // A side's branches with no listed run, at any index (one below a listed run too, and one beside an earlier generation's
+    // at its index): dispatched, their runs not listed yet (GitHub lists a run a moment after).
     // Each is waiting for LIST_FRESH_MS from when a tick first saw it so (cache.unlisted); past that it is lost (a dispatch
     // that never made its run, or a job stopped between the branch and the dispatch): not kept, so the tick prunes it, and the
     // check goes on past it, rather than holding the repository's one cause check in flight for good (#625's review). Without
     // a cache there is no first sight to count from: waiting.
+    // A first sight kept for a branch of this check's that is gone and was lost already (pruned, its deletion's reply lost) is
+    // forgotten: no branch is made again under its name, as each new one has its own generation. Seen again, it would wait a
+    // fresh window: longer, never shorter. A first sight still within its window is kept, so a list that missed its branch
+    // for a tick never restarts it.
     const lostAt = shas.map((sha, i) => {
-      for (const k of settled[i]) delete unlisted?.[`${repo}|${causeBranch(sha, c.pr, k, wf)}`];
-      return (refs[i] ?? []).filter((k) => !settled[i].includes(k)).filter((k) => {
-        if (!unlisted) return false;
-        const key = `${repo}|${causeBranch(sha, c.pr, k, wf)}`;
-        return now - (unlisted[key] ??= now) >= LIST_FRESH_MS;
-      });
+      for (const b of settled[i]) delete unlisted?.[key(b)];
+      if (unlisted && refs[i]) {
+        for (const k of Object.keys(unlisted)) {
+          const b = k.slice(repo.length + 1);
+          if (k.startsWith(`${repo}|`) && parse(sha, b) && !refs[i].includes(b) && now - unlisted[k] >= LIST_FRESH_MS) delete unlisted[k];
+        }
+      }
+      return (refs[i] ?? []).filter((b) => !settled[i].includes(b)).filter((b) => unlisted && now - (unlisted[key(b)] ??= now) >= LIST_FRESH_MS);
     });
     // In flight (#625): a run of it going, a branch of it waiting for its run, or its branches unknown.
-    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((k) => !settled[i].includes(k) && !lostAt[i].includes(k)));
-    const own = () => shas.forEach((sha, i) => [...(refs[i] ?? []).filter((k) => !lostAt[i].includes(k)), ...settled[i]].forEach((k) => keep.add(causeBranch(sha, c.pr, k, wf))));
+    const flying = shas.map((_, i) => !refs[i] || sides[i].some((x) => x.running) || refs[i].some((b) => !settled[i].includes(b) && !lostAt[i].includes(b)));
+    const own = () => shas.forEach((_, i) => [...(refs[i] ?? []).filter((b) => !lostAt[i].includes(b)), ...settled[i]].forEach((b) => keep.add(b)));
     const at = `at #${c.pr}'s parent (${short(c.parent)}) and at #${c.pr} (${short(c.sha)})`;
     const keys = c.failures.map((x) => x.failure.key);
     // Each side's runs that judged (one cancelled, or failed on infrastructure only, judged nothing and is no pass).
@@ -3614,7 +3642,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         : `its cause check ${at} has ${judged[0].length} of ${expected[0]} runs at #${c.pr}'s parent and ${judged[1].length} of ${expected[1]} at #${c.pr}: one more ${samples.length > 1 ? "pair" : `run at ${need[0] ? "its parent" : `#${c.pr}`}`} ${asOf ? "would go" : "goes"}`;
       if (asOf) return { action: "wait", reason: `${why}; ${said}` };
       if (!(await fits(redRun, samples.length))) return { action: "wait", reason: `${why}; ${said} when there is room: ${atCap(redRun)}` };
-      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache } });
+      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache, gen: causeGen(now) } });
       return { action: "wait", reason: `${why}; ${said}` };
     }
     // Every run it needs has finished, or a side has had its share: the parent's runs are read for each key a culprit run
@@ -3644,7 +3672,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       // Sent, or thrown with its outcome unknown: in flight either way (one refused outright gives its place back, below).
       causeFlying++;
       took(q.redRun, q.samples.length);
-      for (const x of q.samples) for (const k of x.repeat ? [x.i, x.i + 1] : [x.i]) keep.add(causeBranch(x.sha, q.c.pr, k, q.wf));
+      for (const x of q.samples) for (const k of x.repeat ? [x.i, x.i + 1] : [x.i]) keep.add(causeBranch(x.sha, q.c.pr, k, q.wf, q.opts.gen));
       try {
         await dispatchCause(repo, q.redRun, q.samples, q.c.pr, q.opts);
       } catch (e) {
