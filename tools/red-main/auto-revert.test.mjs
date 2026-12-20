@@ -10,7 +10,19 @@ import {
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
-import { bisectBranch, branchFiles, causeBranch, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
+import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
+
+// A cause branch this tool made, without its generation (each one it makes carries one: asserted), so a test reads which index
+// went at which side; the generation's own tests read whole names (gref).
+const GEN = /^(auto-revert\/verify-\w{12}-cause-\d+-\d+)-(\d{13})-/;
+const plain = (ref) => {
+  if (!String(ref).includes("-cause-")) return ref;
+  assert.match(ref, GEN, `a cause branch made without its generation: ${ref}`);
+  return ref.replace(GEN, "$1-");
+};
+const unGen = (b) => (b?.ref?.includes("-cause-") ? { ...b, ref: plain(b.ref) } : b);
+// A ref path or name (refs/heads/..., /repos/o/r/git/refs/heads/...) with its cause branch read by plain.
+const plainPath = (p) => String(p).replace(/auto-revert\/verify-.*$/, (b) => plain(b));
 
 const NOW = Date.UTC(2026, 10, 20, 0, 40);
 const at = (m) => new Date(NOW - m * 60000).toISOString();
@@ -2642,13 +2654,13 @@ test("cause: a reproduced failure a later main run passed, at a commit with the 
   lines = await tick(gh);
   assert.ok(lines.some((l) => l.includes(`culprit #21 "Promote releases (#21)": report pending: \`${ROWS}\` (test/rows.test.ts) passed in https://x/run/${d.id} at ddddddddd on main since, which contains #21; a cause check runs it at #21's parent (ggggggggg) and at #21 (ppppppppp)`)), lines.join("\n"));
   assert.ok(!writes(gh).some((c) => isReport(c)), "no report");
-  const refs = writes(gh).filter((c) => c[1] === "/repos/o/r/git/refs").map((c) => c[2].ref);
+  const refs = writes(gh).filter((c) => c[1] === "/repos/o/r/git/refs").map((c) => plainPath(c[2].ref));
   assert.deepEqual(refs, [`refs/heads/auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`, `refs/heads/auto-revert/verify-${"p".repeat(12)}-cause-21-1-burst`]);
-  assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1]))[0][2], { ref: `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst` });
+  assert.deepEqual(unGen(writes(gh).filter((c) => /dispatches$/.test(c[1]))[0][2]), { ref: `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst` });
   // A workflow that takes a repeat count and a file filter: one run at each commit, of the failing file only.
   const repeat = rowsCase();
   await tick(repeat.gh, { ...CAUSE_CFG, repeatInput: "repeat", testInput: "files" });
-  assert.deepEqual(writes(repeat.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]), [
+  assert.deepEqual(writes(repeat.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => unGen(c[2])), [
     { ref: `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`, inputs: { repeat: "5", files: "test/rows.test.ts" } },
     { ref: `auto-revert/verify-${"p".repeat(12)}-cause-21-1-burst`, inputs: { repeat: "5", files: "test/rows.test.ts" } },
   ]);
@@ -2748,7 +2760,7 @@ test("cause: a check whose runs were all cancelled judged nothing: it runs again
   const { gh } = rowsCase({ cause: [...cancelled("g", 5), ...cancelled("p", 5)] });
   const lines = await tick(gh);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: .*its cause check at #21's parent .* judged nothing \(each run cancelled or failed on infrastructure only\), so it runs again$/.test(l)), lines.join("\n"));
-  assert.deepEqual(writes(gh).filter((c) => /\/actions\/workflows\/[^/]+\/dispatches$/.test(c[1])).map((c) => c[2].ref), [`auto-revert/verify-${"g".repeat(12)}-cause-21-6-burst`, `auto-revert/verify-${"p".repeat(12)}-cause-21-6-burst`], "one more pair, on new branches");
+  assert.deepEqual(writes(gh).filter((c) => /\/actions\/workflows\/[^/]+\/dispatches$/.test(c[1])).map((c) => plain(c[2].ref)), [`auto-revert/verify-${"g".repeat(12)}-cause-21-6-burst`, `auto-revert/verify-${"p".repeat(12)}-cause-21-6-burst`], "one more pair, on new branches");
   assert.ok(!writes(gh).some((c) => isReport(c)), "no report");
   const again = rowsCase({ cause: [...cancelled("g", 10), ...cancelled("p", 10)] });
   const said = await tick(again.gh);
@@ -2798,7 +2810,7 @@ test("cause: a check given its failures' files runs on branches named for them, 
   // Runs from a check without the files (or for fewer of them): not counted, so the check runs again on its own branches.
   const old = rowsCase({ cause: [...side("g", 0), ...side("p", 2)] });
   await tick(old.gh, cfg);
-  const sent = writes(old.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]).filter((b) => /-cause-/.test(b.ref));
+  const sent = writes(old.gh).filter((c) => /dispatches$/.test(c[1])).map((c) => unGen(c[2])).filter((b) => /-cause-/.test(b.ref));
   assert.ok(sent.length && sent.every((b) => b.ref.endsWith(`-${tagged}`) && b.inputs.tests === "test/rows.test.ts" && b.inputs.jobs === "npm test (ubuntu-latest)"), JSON.stringify(sent));
   // Its own runs, on its own branches, decide it.
   const own = rowsCase({ cause: [...side("g", 0), ...side("p", 2)], causeWf: tagged });
@@ -3025,7 +3037,7 @@ test("picked: a reproduced culprit picked from several runs once at its parent a
   const gh = pickCase();
   const lines = await pickTick(gh);
   assert.ok(lines.some((l) => /culprit #11 "Breaks y \(#11\)": report pending: #11 was picked from 3 pull requests in the range \(changed src\/y\.ts, 2 references from the failure\); a cause check runs it at #11's parent \(g{9}\) and at #11 \(b{9}\)$/.test(l)), lines.join("\n"));
-  assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), [`auto-revert/verify-${"g".repeat(12)}-cause-11-1-ci`, `auto-revert/verify-${"b".repeat(12)}-cause-11-1-ci`]);
+  assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => plain(c[2].ref)), [`auto-revert/verify-${"g".repeat(12)}-cause-11-1-ci`, `auto-revert/verify-${"b".repeat(12)}-cause-11-1-ci`]);
   assert.ok(!writes(gh).some((c) => isReport(c) || c[1] === "/repos/o/r/issues"), "neither a report nor an issue yet");
 });
 
@@ -3289,7 +3301,7 @@ test("scan: an open fixes-main pull request that names the failing test or job h
 
 // A consuming app's six bisect runs at once held 144 queued hosted jobs while its runners were short (2026-12-04).
 const probeRun = (status = "in_progress") => run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"z".repeat(12)}-cause-9-1-ci`, head_sha: sha("z"), status, conclusion: status === "completed" ? "success" : null });
-const dispatchedRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
+const dispatchedRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => plain(c[2].ref));
 
 test("scan: with maxProbes, a tick at the cap dispatches no bisect run, and below it only as many as there is room for, spread over the range", async () => {
   const sentFor = async (inflight) => {
@@ -3460,15 +3472,15 @@ test("dispatchCause and dispatchScan name the failed jobs through verifyInput, a
       return {};
     },
   };
-  await dispatchCause("o/r", red, [{ sha: parent, i: 2 }, { sha: culprit, i: 2 }], 11033, { n: 2, cfg, named, apply: true, a, log: (l) => lines.push(l) });
+  await dispatchCause("o/r", red, [{ sha: parent, i: 2 }, { sha: culprit, i: 2 }], 11033, { n: 2, cfg, named, apply: true, a, log: (l) => lines.push(l), now: NOW });
   const jobs = "npm test (windows-latest)\nrich, rich menu (windows-latest)";
-  const sent = posts.filter(([p]) => p.endsWith("/ci.yml/dispatches")).map(([, b]) => b);
+  const sent = posts.filter(([p]) => p.endsWith("/ci.yml/dispatches")).map(([, b]) => unGen(b));
   assert.deepEqual(sent, [
     { ref: causeBranch(parent, 11033, 2, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 11033, 2, "ci") },
     { ref: causeBranch(culprit, 11033, 2, "ci"), inputs: { jobs } },
   ], "one try at each side, on its branch");
   assert.ok(lines[0].includes("its failed jobs only (npm test (windows-latest); rich, rich menu (windows-latest))"), lines[0]);
-  assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 2, "ci")} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 2, "ci", causeGen(NOW))} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
   // A bisect run takes them too, and the parent's, from before the input, runs whole.
   posts.length = 0;
   await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, named });
@@ -3500,7 +3512,7 @@ test("a filesOnly workflow's verify, cause and bisect runs are given the failing
       return {};
     },
   };
-  const sent = () => posts.filter(([p]) => p.endsWith("/webkit-burst.yml/dispatches")).map(([, b]) => b);
+  const sent = () => posts.filter(([p]) => p.endsWith("/webkit-burst.yml/dispatches")).map(([, b]) => unGen(b));
   const tests = "test/a-window.test.ts test/b-window.test.ts";
   const scanned = bisectBranch(culprit, files).ref;
   await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, files, alone: takesFiles(cfg, red) });
@@ -3544,20 +3556,20 @@ test("causeRepeats: one run of n repeats only for test failures in files; a comm
   const deleted = [];
   a.del = async (p) => deleted.push(p);
   await dispatchCause("o/r", red, [{ sha: parent, i: 1, repeat: true }, { sha: culprit, i: 1, repeat: true }], 7, { n: 3, cfg, tests: ["test/a.test.ts"], named, apply: true, a, log: (l) => lines.push(l) });
-  const sent = posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b);
+  const sent = posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => unGen(b));
   const jobs = "npm test (windows-latest)";
   assert.deepEqual(sent, [
     { ref: causeBranch(parent, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
     { ref: causeBranch(parent, 7, 2, "ci"), inputs: { jobs } },
     { ref: causeBranch(culprit, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
   ], "one run of 3 repeats at the culprit; at the parent, refused, one try of its failed jobs on the next branch, not 3 at once");
-  assert.deepEqual(deleted, [`/repos/o/r/git/refs/heads/${causeBranch(parent, 7, 1, "ci")}`], "the refused branch made no run: deleted, so it never reads as one in flight");
+  assert.deepEqual(deleted.map(plainPath), [`/repos/o/r/git/refs/heads/${causeBranch(parent, 7, 1, "ci")}`], "the refused branch made no run: deleted, so it never reads as one in flight");
   assert.match(lines[0], /dispatch ci\.yml once with 3 repeats at each of p{9} and c{9} \(test\/a\.test\.ts\)/);
   assert.ok(lines.some((l) => l.includes(`ci.yml at ${parent.slice(0, 9)} takes no repeat input yet: single tries there instead, one at a time`)), lines.join("\n"));
   // Without repeat: one try on its branch, never the repeats or the files.
   posts.length = 0;
   await dispatchCause("o/r", red, [{ sha: culprit, i: 3 }], 7, { n: 2, cfg, tests: ["test/a.test.ts"], named, apply: true, a, log() {} });
-  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: causeBranch(culprit, 7, 3, "ci"), inputs: { jobs } }]);
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => unGen(b)), [{ ref: causeBranch(culprit, 7, 3, "ci"), inputs: { jobs } }]);
 });
 
 // #558's review: a side of n single tries (a commit that refused the repeats) needs all n, even beside a side of one run.
@@ -3583,8 +3595,11 @@ test("causeVerdict: each side needs its own count of runs, so one passing try of
 });
 
 // #625's helpers: a cause branch of culprit #21's for burst, at a commit by its letter, and the workflow dispatches sent.
-const cref = (c, i) => `auto-revert/verify-${c.repeat(12)}-cause-21-${i}-burst`;
-const sentOf = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]);
+// With `t`, the branch of the generation a tick at `t` makes (causeGen); without, one made before generations.
+const cref = (c, i, t = null) => `auto-revert/verify-${c.repeat(12)}-cause-21-${i}-${t == null ? "" : `${causeGen(t)}-`}burst`;
+const sentOf = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => unGen(c[2]));
+// Each cause branch's whole name as sent, generation and all.
+const sentRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1]) && c[2].ref?.includes("-cause-")).map((c) => c[2].ref);
 // The repository's verify branches, as GitHub lists them (a function: its own answer, or a throw).
 const withCauseRefs = (gh, names) => Object.assign(gh, { get: ((get) => async (p) => {
   if (!p.includes("/git/matching-refs/heads/auto-revert/verify-")) return get(p);
@@ -3684,7 +3699,7 @@ test("cause (#625): with repeats, one run of n repeats at each side; a parent th
   };
   const lines = await tick(refused.gh, cfg);
   assert.deepEqual(sentOf(refused.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 1), inputs: repeat }], lines.join("\n"));
-  assert.ok(writes(refused.gh).some((c) => c[0] === "del" && c[1].endsWith(`/git/refs/heads/${cref("g", 1)}`)), "the refused branch is deleted");
+  assert.ok(writes(refused.gh).some((c) => c[0] === "del" && plainPath(c[1]).endsWith(`/git/refs/heads/${cref("g", 1)}`)), "the refused branch is deleted");
   // Its next sweep: the parent's single try passed, and the culprit's run of repeats failed. The parent needs 5 tries, by
   // its branches; the culprit has its one run: only the parent's next try goes, without the repeats.
   const next = rowsCase({ cause: [pass("g", 2), fail("p", 1)] });
@@ -3805,7 +3820,8 @@ test("cause (#625): a branch with no run is in flight for LIST_FRESH_MS from whe
 // A branch with no listed run below a side's newest listed one is in flight too: only branches past the newest listed run were,
 // so parent branches 1-5 with runs listed at 1, 2, 4 and 5 sent a sixth while the third's run could still be on its way.
 const gap = { g: [1, 2, 3, 4, 5], p: [1, 2, 3, 4, 5] };
-const gapRefs = (refs = gap) => Object.entries(refs).flatMap(([c, ks]) => ks.map((k) => cref(c, k)));
+// Each side's branches by index (one made before generations), or by whole name.
+const gapRefs = (refs = gap) => Object.entries(refs).flatMap(([c, ks]) => ks.map((k) => (typeof k === "string" ? k : cref(c, k))));
 const gapRuns = (g = [1, 2, 4, 5]) => [...g.map((k) => pass("g", k)), ...[1, 2, 3, 4, 5].map((k) => fail("p", k))];
 const deleted = (gh) => gh.calls.filter((c) => c[0] === "del").map((c) => c[1].split("/heads/")[1]).sort();
 const gapTick = async ({ g, now = NOW, cache } = {}) => {
@@ -4053,38 +4069,54 @@ test("cause: a stale pre-retry cache restored (the originals' dispatch kept, a l
   }
 });
 // This tool's own pairs (one at a time, each on a branch it made): `k` of them sent, each cancelled once listed. Returns the
-// runs and the cache as each dispatch left it.
+// runs (on the branches as made, generation and all) and the cache as each dispatch left it.
 const ownPairs = async (k, cache = {}) => {
   const runs = [];
   const snaps = [];
+  const names = (c) => runs.filter((x) => x[0] === c).map((x) => x[5].head_branch);
   for (let i = 1; i <= k; i++) {
     const now = NOW - (6 - i) * 3 * 60_000;
     // The dispatch reads the clock itself (its probeHold): the tick's.
     const clock = Date.now;
     Date.now = () => now;
-    const { gh, lines } = await retryTick(runs, { cache, now, refs: { g: runs.filter((x) => x[0] === "g").map((x) => x[4]), p: runs.filter((x) => x[0] === "p").map((x) => x[4]) } }).finally(() => (Date.now = clock));
+    const { gh, lines } = await retryTick(runs, { cache, now, refs: { g: names("g"), p: names("p") } }).finally(() => (Date.now = clock));
     assert.deepEqual(sentOf(gh), [{ ref: cref("g", i) }, { ref: cref("p", i) }], `pair ${i}\n${lines.join("\n")}`);
+    assert.deepEqual(sentRefs(gh), [cref("g", i, now), cref("p", i, now)], `pair ${i}: of its tick's generation`);
     snaps.push(structuredClone(cache));
     // GitHub's time, to the second, a moment after the dispatch.
-    const made = { created_at: new Date(now + 5000).toISOString().replace(/\.\d+Z$/, "Z") };
-    runs.push([...cancel("g", i), made], [...cancel("p", i), made]);
+    const made = (c) => ({ created_at: new Date(now + 5000).toISOString().replace(/\.\d+Z$/, "Z"), head_branch: cref(c, i, now) });
+    runs.push([...cancel("g", i), made("g")], [...cancel("p", i), made("p")]);
   }
   return { runs, cache, snaps };
 };
+// The same pairs as the version before generations made and kept them: each name, and each key of its cache, without one.
+const legacyRuns = (runs) => runs.map((x) => [...x.slice(0, 5), { ...x[5], head_branch: plain(x[5].head_branch) }]);
+const legacyCache = (cache) => ({ ...structuredClone(cache), causeSent: Object.fromEntries(Object.entries(cache.causeSent ?? {}).map(([k, v]) => [plainPath(k), v])) });
 test("cause: this tool's own pairs, cancelled, send the next pair at once from the dispatch it kept; one a stale cache lost waits bounded", async () => {
-  const { runs, cache, snaps } = await ownPairs(5);
+  const { runs: made, cache: kept, snaps } = await ownPairs(5);
+  // As the version before generations made them: one a stale cache lost waits bounded (#665).
+  const runs = legacyRuns(made);
+  const cache = legacyCache(kept);
   const next = await retryTick(runs, { cache: structuredClone(cache) });
   assert.deepEqual(sentOf(next.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], next.lines.join("\n"));
   assert.deepEqual(deleted(next.gh), []);
   const bare = await retryTick(runs);
   assert.deepEqual(sentOf(bare.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], `no cache\n${bare.lines.join("\n")}`);
   // The cache saved before the fifth pair went, restored: the fifth pair's record is gone, so its two wait from first sight.
-  const restored = snaps[3];
+  const restored = legacyCache(snaps[3]);
   holds(await retryTick(runs, { cache: restored }), "the fifth pair's record lost");
   assert.deepEqual(unlistedOf(restored), [cref("g", 5), cref("p", 5)].sort());
   const lost = await retryTick(runs, { cache: restored, now: NOW + LIST_FRESH_MS });
   assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], lost.lines.join("\n"));
   assert.deepEqual(deleted(lost.gh), [cref("g", 5), cref("p", 5)].sort());
+  // With generations: a branch that carries one was made by this path, one run each, so the restored cache's lost record
+  // holds nothing: the next pair goes at once, and nothing is pruned.
+  const refs = { g: made.filter((x) => x[0] === "g").map((x) => x[5].head_branch), p: made.filter((x) => x[0] === "p").map((x) => x[5].head_branch) };
+  for (const [why, c] of [["its dispatch kept", structuredClone(kept)], ["the fifth pair's record lost", structuredClone(snaps[3])], ["no cache", undefined]]) {
+    const t = await retryTick(made, { cache: c, refs });
+    assert.deepEqual(sentOf(t.gh), [{ ref: cref("g", 6) }, { ref: cref("p", 6) }], `${why}\n${t.lines.join("\n")}`);
+    assert.deepEqual(deleted(t.gh), [], why);
+  }
 });
 
 // Generation reuse: a cause branch lost and pruned, then made again at the same index (both sides empty, so the check starts
@@ -4120,7 +4152,8 @@ const genTick = async ({ cache, now, refs = {}, cause = [], yielding = false, di
   }
   return { gh, lines };
 };
-const madeOf = (gh) => writes(gh).filter((c) => c[0] === "post" && c[1].endsWith("/git/refs")).map((c) => c[2].ref.slice("refs/heads/".length)).sort();
+const madeRefs = (gh) => writes(gh).filter((c) => c[0] === "post" && c[1].endsWith("/git/refs")).map((c) => c[2].ref.slice("refs/heads/".length)).sort();
+const madeOf = (gh) => madeRefs(gh).map(plain).sort();
 const pair = (k) => ({ g: [k], p: [k] });
 const REFUSED = (ref) => new Error(`POST /repos/o/r/actions/workflows/burst.yml/dispatches: Workflow does not have 'workflow_dispatch' trigger (HTTP 422) [${ref}]`);
 const UNKNOWN = (ref) => new Error(`POST /repos/o/r/actions/workflows/burst.yml/dispatches: HTTP 502: Bad Gateway [${ref}] (outcome unknown: a write isn't sent again blindly)`);
@@ -4133,20 +4166,21 @@ const losePair1 = async (cache, T, last = {}) => {
   return lost;
 };
 // Pair 1 made again at `R` (nothing listed at either side), then unlisted: held from a fresh first sight until lost after a
-// fresh LIST_FRESH_MS, when it is pruned and pair 2 goes.
+// fresh LIST_FRESH_MS, when it is pruned and pair 2 goes. Made again, it is a new generation: its own names (cref at R).
 const remakePair1 = async (cache, R, why) => {
   const remade = await genTick({ cache, now: R });
   assert.deepEqual(sentOf(remade.gh), [{ ref: cref("g", 1) }, { ref: cref("p", 1) }], `${why}: pair 1 made again\n${remade.lines.join("\n")}`);
-  assert.deepEqual(madeOf(remade.gh), [cref("g", 1), cref("p", 1)], `${why}: a new creation`);
-  for (const c of ["g", "p"]) assert.equal(cache.causeSent?.[`o/r|${cref(c, 1)}`], R, `${why}: ${c}'s creation recorded`);
+  assert.deepEqual(madeRefs(remade.gh), [cref("g", 1, R), cref("p", 1, R)], `${why}: a new creation, of its own generation`);
+  for (const c of ["g", "p"]) assert.equal(cache.causeSent?.[`o/r|${cref(c, 1, R)}`], R, `${why}: ${c}'s creation recorded`);
+  const again = { g: [cref("g", 1, R)], p: [cref("p", 1, R)] };
   const S = R + 60_000;
-  holds(await genTick({ cache, now: S, refs: pair(1) }), `${why}: the new pair's first sight, not the old one's`);
-  assert.deepEqual(unlistedOf(cache), [cref("g", 1), cref("p", 1)], why);
-  for (const c of ["g", "p"]) assert.equal(cache.unlisted[`o/r|${cref(c, 1)}`], S, `${why}: ${c}'s window starts at its own first sight`);
-  holds(await genTick({ cache, now: S + LIST_FRESH_MS - 1, refs: pair(1) }), `${why}: within the new window`);
-  const gone = await genTick({ cache, now: S + LIST_FRESH_MS, refs: pair(1) });
+  holds(await genTick({ cache, now: S, refs: again }), `${why}: the new pair's first sight, not the old one's`);
+  assert.deepEqual(unlistedOf(cache), [cref("g", 1, R), cref("p", 1, R)], why);
+  for (const c of ["g", "p"]) assert.equal(cache.unlisted[`o/r|${cref(c, 1, R)}`], S, `${why}: ${c}'s window starts at its own first sight`);
+  holds(await genTick({ cache, now: S + LIST_FRESH_MS - 1, refs: again }), `${why}: within the new window`);
+  const gone = await genTick({ cache, now: S + LIST_FRESH_MS, refs: again });
   assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], `${why}: lost after a fresh window\n${gone.lines.join("\n")}`);
-  assert.deepEqual(deleted(gone.gh), [cref("g", 1), cref("p", 1)], `${why}: only the lost pair is pruned`);
+  assert.deepEqual(deleted(gone.gh), [cref("g", 1, R), cref("p", 1, R)], `${why}: only the lost pair is pruned`);
 };
 test("cause: a pair lost under a yield, pruned and made again, waits a fresh LIST_FRESH_MS at both sides, never the old pair's", async () => {
   const cache = {};
@@ -4190,32 +4224,35 @@ test("cause: pair 2's dispatch refused outright, its branch deleted: pair 1 made
   const cache = {};
   const lost = await losePair1(cache, NOW, { dispatch: REFUSED });
   assert.deepEqual(sentOf(lost.gh), [], lost.lines.join("\n"));
-  assert.deepEqual(madeOf(lost.gh), [cref("g", 2)], "the parent's refused first: nothing more tried");
-  assert.deepEqual(deleted(lost.gh), [cref("g", 1), cref("g", 2), cref("p", 1)], "the refused branch is cleaned up with the lost pair");
+  const T = NOW + LIST_FRESH_MS;
+  assert.deepEqual(madeRefs(lost.gh), [cref("g", 2, T)], "the parent's refused first: nothing more tried");
+  assert.deepEqual(deleted(lost.gh), [cref("g", 1), cref("g", 2, T), cref("p", 1)], "the refused branch is cleaned up with the lost pair");
   assert.ok(lost.lines.some((l) => /could not dispatch #21's cause check for burst .*workflow_dispatch' trigger/.test(l)), lost.lines.join("\n"));
-  assert.equal(cache.causeSent?.[`o/r|${cref("g", 2)}`], undefined, "a refused branch made no run: no creation is kept");
+  assert.equal(cache.causeSent?.[`o/r|${cref("g", 2, T)}`], undefined, "a refused branch made no run: no creation is kept");
   await remakePair1(cache, NOW + LIST_FRESH_MS + 60_000, "after a refusal");
 });
 test("cause: pair 2's dispatch outcome unknown keeps its branch in flight; it is never read as absent, and pair 1 isn't made again under it", async () => {
   const cache = {};
   const T = NOW + LIST_FRESH_MS;
   const lost = await losePair1(cache, NOW, { dispatch: UNKNOWN });
-  assert.deepEqual(madeOf(lost.gh), [cref("g", 2)]);
+  assert.deepEqual(madeRefs(lost.gh), [cref("g", 2, T)]);
   assert.deepEqual(deleted(lost.gh), [cref("g", 1), cref("p", 1)], "the unknown dispatch's branch stays");
-  assert.equal(cache.causeSent?.[`o/r|${cref("g", 2)}`], T, "its creation is kept");
+  assert.equal(cache.causeSent?.[`o/r|${cref("g", 2, T)}`], T, "its creation is kept");
   // Its branch there, no run listed: in flight from its first sight; nothing made again at either side.
   const S = T + 60_000;
-  holds(await genTick({ cache, now: S, refs: { g: [2] } }), "the unknown dispatch's first sight");
-  assert.deepEqual(unlistedOf(cache), [cref("g", 2)]);
-  holds(await genTick({ cache, now: S + LIST_FRESH_MS - 1, refs: { g: [2] } }), "within its window");
+  const g2 = { g: [cref("g", 2, T)] };
+  holds(await genTick({ cache, now: S, refs: g2 }), "the unknown dispatch's first sight");
+  assert.deepEqual(unlistedOf(cache), [cref("g", 2, T)]);
+  holds(await genTick({ cache, now: S + LIST_FRESH_MS - 1, refs: g2 }), "within its window");
   // Never listed: lost, bounded. The culprit's side, empty, starts over at 1: a new creation, its own fresh window.
-  const gone = await genTick({ cache, now: S + LIST_FRESH_MS, refs: { g: [2] } });
-  assert.deepEqual(deleted(gone.gh), [cref("g", 2)]);
+  const gone = await genTick({ cache, now: S + LIST_FRESH_MS, refs: g2 });
+  const V = S + LIST_FRESH_MS;
+  assert.deepEqual(deleted(gone.gh), [cref("g", 2, T)]);
   assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 3) }, { ref: cref("p", 1) }], gone.lines.join("\n"));
-  assert.deepEqual(madeOf(gone.gh), [cref("g", 3), cref("p", 1)]);
-  const U = S + LIST_FRESH_MS + 60_000;
-  holds(await genTick({ cache, now: U, refs: { g: [3], p: [1] } }), "p1 made again: a fresh first sight, not pair 1's");
-  assert.equal(cache.unlisted[`o/r|${cref("p", 1)}`], U);
+  assert.deepEqual(madeRefs(gone.gh), [cref("g", 3, V), cref("p", 1, V)]);
+  const U = V + 60_000;
+  holds(await genTick({ cache, now: U, refs: { g: [cref("g", 3, V)], p: [cref("p", 1, V)] } }), "p1 made again: a fresh first sight, not pair 1's");
+  assert.equal(cache.unlisted[`o/r|${cref("p", 1, V)}`], U);
 });
 test("cause: a stale cache restored from after the prune (the remaking tick's save lost) still gives the new pair a fresh window", async () => {
   const cache = {};
@@ -4233,18 +4270,146 @@ test("cause: a stale cache restored from after the prune (the remaking tick's sa
   assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], gone.lines.join("\n"));
 });
 test("cause: a dispatch onto a branch already there is no new creation: its window goes on from the first sight", async () => {
+  // Only a tick of the same generation (the same millisecond) can find its name taken: each other tick names its own.
   const cache = {};
-  holds(await genTick({ cache, now: NOW, refs: pair(1) }), "pair 1's first sight");
+  const own = { g: [cref("g", 1, NOW)], p: [cref("p", 1, NOW)] };
+  holds(await genTick({ cache, now: NOW, refs: own }), "pair 1's first sight");
   // The branch list missed pair 1 for a tick: the check sends it again, and finds both refs already there.
-  const again = await genTick({ cache, now: NOW + 60_000, collide: [cref("g", 1), cref("p", 1)] });
-  assert.deepEqual(sentOf(again.gh), [{ ref: cref("g", 1) }, { ref: cref("p", 1) }], again.lines.join("\n"));
-  assert.deepEqual(madeOf(again.gh), [], "neither made");
-  assert.equal(cache.causeSent?.[`o/r|${cref("g", 1)}`], undefined);
-  for (const c of ["g", "p"]) assert.equal(cache.unlisted[`o/r|${cref(c, 1)}`], NOW, `${c}1's first sight is kept`);
-  holds(await genTick({ cache, now: NOW + LIST_FRESH_MS - 1, refs: pair(1) }), "within the first window");
-  const lost = await genTick({ cache, now: NOW + LIST_FRESH_MS, refs: pair(1) });
+  const again = await genTick({ cache, now: NOW, collide: [cref("g", 1, NOW), cref("p", 1, NOW)] });
+  assert.deepEqual(sentRefs(again.gh), [cref("g", 1, NOW), cref("p", 1, NOW)], again.lines.join("\n"));
+  assert.deepEqual(madeRefs(again.gh), [], "neither made");
+  assert.equal(cache.causeSent?.[`o/r|${cref("g", 1, NOW)}`], undefined);
+  for (const c of ["g", "p"]) assert.equal(cache.unlisted[`o/r|${cref(c, 1, NOW)}`], NOW, `${c}1's first sight is kept`);
+  holds(await genTick({ cache, now: NOW + LIST_FRESH_MS - 1, refs: own }), "within the first window");
+  const lost = await genTick({ cache, now: NOW + LIST_FRESH_MS, refs: own });
   assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], lost.lines.join("\n"));
-  assert.deepEqual(deleted(lost.gh), [cref("g", 1), cref("p", 1)]);
+  assert.deepEqual(deleted(lost.gh), [cref("g", 1, NOW), cref("p", 1, NOW)]);
+});
+
+// #667's limit: a cache restored from before the tick that pruned a lost pair (the prune's save and the remaking tick's lost)
+// still holds the old pair's first sight, expired. Before generations the remade pair had the old one's names, so it read as
+// lost at once: it was pruned and pair 2 went while its runs could still be on the way, and with pair 2 judged and pair 1's
+// runs still unlisted nothing was outstanding, so 3 to 6 could follow one after another. Each made again is its own
+// generation now: no first sight of the old pair's applies to it.
+// Side `c`'s runs at indices `ks` (pass, fail, cancel), on branches made before generations or, with `t`, of t's generation.
+const sideRuns = (c, ks, f, t = null) => ks.map((k) => (t == null ? f(c, k) : [...f(c, k), { head_branch: cref(c, k, t) }]));
+test("cause: a cache restored from before the prune (the prune's and the remaking tick's saves lost) never makes the remade pair lost: no second pair while it is pending", async () => {
+  // Pair 1 as the version before generations made it, or as this one makes it (its own generation, at T0).
+  for (const old of ["before generations", "a generation"]) {
+    const cache = {};
+    const T0 = NOW - 60_000;
+    let first = pair(1);
+    if (old === "a generation") {
+      await genTick({ cache, now: T0 });
+      first = { g: [cref("g", 1, T0)], p: [cref("p", 1, T0)] };
+    }
+    holds(await genTick({ cache, now: NOW, refs: first }), `${old}: pair 1's first sight`);
+    holds(await genTick({ cache, now: NOW + LIST_FRESH_MS - 1, refs: first }), `${old}: pair 1 within its window`);
+    // The last save that survives: pair 1's first sight, about to expire.
+    const prePrune = structuredClone(cache);
+    const lost = await genTick({ cache, now: NOW + LIST_FRESH_MS, refs: first, yielding: true });
+    assert.deepEqual(deleted(lost.gh), gapRefs(first).sort(), `${old}: pair 1 lost and pruned`);
+    const R = NOW + LIST_FRESH_MS + 60_000;
+    const remade = await genTick({ cache, now: R });
+    assert.deepEqual(madeRefs(remade.gh), [cref("g", 1, R), cref("p", 1, R)], `${old}: pair 1 made again, its own generation`);
+    // Both saves lost: the cache from before the prune comes back, pair 1's old first sight expired in it.
+    const restored = structuredClone(prePrune);
+    const again = { g: [cref("g", 1, R)], p: [cref("p", 1, R)] };
+    const S = R + 60_000;
+    // Where 2 went and the fresh 1 was pruned: held, nothing sent, nothing pruned.
+    holds(await genTick({ cache: restored, now: S, refs: again }), `${old}: the remade pair, under the restored cache`);
+    for (const c of ["g", "p"]) assert.equal(restored.unlisted[`o/r|${cref(c, 1, R)}`], S, `${old}: ${c}1's window starts at its own first sight`);
+    assert.deepEqual(unlistedOf(restored), [cref("g", 1, R), cref("p", 1, R)], `${old}: the old pair's expired first sights are forgotten`);
+    // The next saves normal. Even with 2 judged before 1 (the parent passed, the culprit failed: as an older version, which sent
+    // 2 there, left it), the remade 1 is in flight until its run is listed or its own window ends: no 3, and 1 is kept.
+    const two = { g: [cref("g", 1, R), cref("g", 2, S)], p: [cref("p", 1, R), cref("p", 2, S)] };
+    const judged2 = [...sideRuns("g", [2], pass, S), ...sideRuns("p", [2], fail, S)];
+    for (const t of [S + 60_000, S + LIST_FRESH_MS - 1]) holds(await genTick({ cache: restored, now: t, refs: two, cause: judged2 }), `${old}: 2 judged, 1 unlisted at +${t - S} ms`);
+    const unlisted1 = structuredClone(restored);
+    // Its run listed and judged: the next pair goes, at 3.
+    const listed = await genTick({ cache: restored, now: S + 120_000, refs: two, cause: [...judged2, ...sideRuns("g", [1], pass, R), ...sideRuns("p", [1], fail, R)] });
+    assert.deepEqual(sentOf(listed.gh), [{ ref: cref("g", 3) }, { ref: cref("p", 3) }], `${old}: 1 listed\n${listed.lines.join("\n")}`);
+    assert.ok(listed.lines.some((l) => /has 2 of 5 runs at #21's parent and 2 of 5 at #21: one more pair goes/.test(l)), listed.lines.join("\n"));
+    assert.deepEqual(deleted(listed.gh), [], `${old}: nothing pruned`);
+    // Never listed: lost after its own window, bounded, pruned, and only then the next pair.
+    const gone = await genTick({ cache: unlisted1, now: S + LIST_FRESH_MS, refs: two, cause: judged2 });
+    assert.deepEqual(deleted(gone.gh), [cref("g", 1, R), cref("p", 1, R)], `${old}: the remade 1 lost after its own window`);
+    assert.deepEqual(sentOf(gone.gh), [{ ref: cref("g", 3) }, { ref: cref("p", 3) }], gone.lines.join("\n"));
+  }
+});
+test("cause: a side's lost branch made again under a cache restored from before its prune waits its own window, then its run decides", async () => {
+  for (const [miss, full] of [["p", "g"], ["g", "p"]]) {
+    const runs = [...sideRuns(full, [1, 2, 3, 4, 5], full === "g" ? pass : fail), ...sideRuns(miss, [1, 2, 3, 4], miss === "g" ? pass : fail)];
+    const refs = (last) => ({ [full]: [1, 2, 3, 4, 5], [miss]: [1, 2, 3, 4, ...(last ? [last] : [])] });
+    const cache = {};
+    holds(await genTick({ cache, now: NOW, refs: refs(5), cause: runs }), `${miss}5's first sight`);
+    const prePrune = structuredClone(cache);
+    const lost = await genTick({ cache, now: NOW + LIST_FRESH_MS, refs: refs(5), cause: runs, yielding: true });
+    assert.deepEqual(deleted(lost.gh), [cref(miss, 5)], `${miss}5 alone is lost`);
+    const R = NOW + LIST_FRESH_MS + 60_000;
+    const remade = await genTick({ cache, now: R, refs: refs(), cause: runs });
+    assert.deepEqual(madeRefs(remade.gh), [cref(miss, 5, R)], `${miss}5 made again, and only it`);
+    const restored = structuredClone(prePrune);
+    const S = R + 60_000;
+    holds(await genTick({ cache: restored, now: S, refs: refs(cref(miss, 5, R)), cause: runs }), `${miss}5 remade, under the restored cache`);
+    assert.deepEqual(unlistedOf(restored), [cref(miss, 5, R)]);
+    holds(await genTick({ cache: restored, now: S + LIST_FRESH_MS - 1, refs: refs(cref(miss, 5, R)), cause: runs }), `${miss}5 within its own window`);
+    const done = await genTick({ cache: restored, now: S + 120_000, refs: refs(cref(miss, 5, R)), cause: [...runs, ...sideRuns(miss, [5], miss === "g" ? pass : fail, R)] });
+    assert.deepEqual(sentOf(done.gh), [], done.lines.join("\n"));
+    assert.ok(done.lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.lines.join("\n"));
+    assert.deepEqual(unlistedOf(restored), []);
+  }
+});
+test("cause: branches made before generations and with one, mixed at each side, are one check's: held while one is unlisted, decided once it is listed", async () => {
+  const T = NOW - 600_000;
+  const refs = { g: [1, 2, cref("g", 3, T), cref("g", 4, T), cref("g", 5, T)], p: [1, 2, 3, cref("p", 4, T), cref("p", 5, T)] };
+  const runs = [...sideRuns("g", [1, 2], pass), ...sideRuns("g", [3, 4], pass, T), ...sideRuns("p", [1, 2, 3], fail), ...sideRuns("p", [4, 5], fail, T)];
+  for (const cache of [undefined, {}]) holds(await genTick({ cache, now: NOW, refs, cause: runs }), `g5's run unlisted (${cache ? "a cache" : "no cache"})`);
+  const done = await genTick({ cache: {}, now: NOW, refs, cause: [...runs, ...sideRuns("g", [5], pass, T)] });
+  assert.deepEqual(sentOf(done.gh), [], done.lines.join("\n"));
+  assert.ok(done.lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 5 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.lines.join("\n"));
+  // Short one at the parent: the next goes past both kinds, at 5, of this tick's generation; every branch is kept.
+  const short = await genTick({ cache: {}, now: NOW, refs: { ...refs, g: refs.g.slice(0, 4) }, cause: runs });
+  assert.deepEqual(sentRefs(short.gh), [cref("g", 5, NOW)], short.lines.join("\n"));
+  assert.deepEqual(deleted(short.gh), []);
+});
+test("cause: two generations at one index: the older, unlisted past its window, is lost and pruned; the newer waits its own, and counts once listed", async () => {
+  const A = NOW - 2 * LIST_FRESH_MS, B = NOW;
+  const both = { g: [cref("g", 1, A), cref("g", 1, B)], p: [cref("p", 1, B)] };
+  const cache = { unlisted: { [`o/r|${cref("g", 1, A)}`]: A } };
+  const first = await genTick({ cache, now: B + 60_000, refs: both });
+  assert.deepEqual(sentOf(first.gh), [], first.lines.join("\n"));
+  assert.deepEqual(deleted(first.gh), [cref("g", 1, A)], "the older alone is lost");
+  assert.ok(first.lines.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), first.lines.join("\n"));
+  assert.deepEqual(unlistedOf(cache), [cref("g", 1, B), cref("p", 1, B)]);
+  // The older one's run listed late, cancelled, while the newer's isn't: one run at its branch is no legacy retry, and the
+  // newer still waits.
+  const newer = { g: [cref("g", 1, B)], p: [cref("p", 1, B)] };
+  holds(await genTick({ cache, now: B + 120_000, refs: newer, cause: sideRuns("g", [1], cancel, A) }), "the older's run listed, the newer's not");
+  // The newer's runs listed: they count, the older's cancelled one judged nothing, and the next pair goes at 2.
+  const listed = await genTick({ cache, now: B + 180_000, refs: newer, cause: [...sideRuns("g", [1], cancel, A), ...sideRuns("g", [1], pass, B), ...sideRuns("p", [1], fail, B)] });
+  assert.deepEqual(sentOf(listed.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], listed.lines.join("\n"));
+  assert.ok(listed.lines.some((l) => /has 1 of 5 runs at #21's parent and 1 of 5 at #21: one more pair goes/.test(l)), listed.lines.join("\n"));
+  assert.deepEqual(unlistedOf(cache), []);
+});
+test("causeOf and causeBranch: a generation is digits after the index, under the same prefix; a branch without one reads as before", () => {
+  const g = sha("g");
+  const legacy = causeBranch(g, 21, 3, "burst");
+  const made = causeBranch(g, 21, 3, "burst", causeGen(NOW));
+  assert.equal(legacy, cref("g", 3));
+  assert.equal(made, cref("g", 3, NOW));
+  assert.ok(made.startsWith(causePrefix(g, 21)) && made.split("/").length === legacy.split("/").length, made);
+  assert.match(made.slice(causePrefix(g, 21).length), /^3-\d{13}-burst$/);
+  assert.equal(made.length - legacy.length, 14);
+  assert.deepEqual(causeOf(legacy, g, 21, "burst"), { k: 3, gen: null });
+  assert.deepEqual(causeOf(made, g, 21, "burst"), { k: 3, gen: causeGen(NOW) });
+  for (const other of [causeBranch(g, 21, 3, "burst-fdeadbeef"), causeBranch(g, 21, 3, "burst2", causeGen(NOW)), causeBranch(g, 22, 3, "burst"), causeBranch(sha("p"), 21, 3, "burst"), `${causePrefix(g, 21)}3-123456789012-burst`, `${causePrefix(g, 21)}3-x795135200000-burst`, `${causePrefix(g, 21)}-burst`, verifyBranch(g)]) {
+    assert.equal(causeOf(other, g, 21, "burst"), null, other);
+  }
+  // A workflow whose name starts with digits is never read as a generation, nor another's branch as its.
+  assert.deepEqual(causeOf(causeBranch(g, 21, 1, "2024-ci"), g, 21, "2024-ci"), { k: 1, gen: null });
+  assert.equal(causeOf(causeBranch(g, 21, 1, "2024-ci"), g, 21, "ci"), null);
+  assert.deepEqual(causeOf(causeBranch(g, 21, 1, "2024-ci", causeGen(NOW)), g, 21, "2024-ci"), { k: 1, gen: causeGen(NOW) });
 });
 
 // #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
@@ -4274,7 +4439,7 @@ test("main (#625): ten cause checks in one tick dispatch one pair; none goes whi
   const ten = burstCase(10);
   let lines = await mainTick(ten, cfg);
   const sent = writes(ten).filter((c) => /dispatches$/.test(c[1]));
-  assert.deepEqual(sent.map((c) => [c[1], c[2].ref]), [
+  assert.deepEqual(sent.map((c) => [c[1], plain(c[2].ref)]), [
     ["/repos/o/r/actions/workflows/burst0.yml/dispatches", "auto-revert/verify-gggggggggggg-cause-21-1-burst0"],
     ["/repos/o/r/actions/workflows/burst0.yml/dispatches", "auto-revert/verify-pppppppppppp-cause-21-1-burst0"],
   ], lines.join("\n"));
@@ -4293,11 +4458,11 @@ test("main (#625): ten cause checks in one tick dispatch one pair; none goes whi
     return post(p, b);
   };
   lines = await mainTick(refused, cfg);
-  assert.deepEqual(writes(refused).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-1-burst1", "auto-revert/verify-pppppppppppp-cause-21-1-burst1"], lines.join("\n"));
+  assert.deepEqual(writes(refused).filter((c) => /dispatches$/.test(c[1])).map((c) => plain(c[2].ref)), ["auto-revert/verify-gggggggggggg-cause-21-1-burst1", "auto-revert/verify-pppppppppppp-cause-21-1-burst1"], lines.join("\n"));
   assert.ok(lines.some((l) => /could not dispatch #21's cause check for burst0 .*workflow_dispatch' trigger/.test(l)), lines.join("\n"));
   const next = burstCase(10, { cause: { burst5: [pass("g", 1), fail("p", 1)] } });
   lines = await mainTick(next, cfg);
-  assert.deepEqual(writes(next).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-2-burst5", "auto-revert/verify-pppppppppppp-cause-21-2-burst5"], lines.join("\n"));
+  assert.deepEqual(writes(next).filter((c) => /dispatches$/.test(c[1])).map((c) => plain(c[2].ref)), ["auto-revert/verify-gggggggggggg-cause-21-2-burst5", "auto-revert/verify-pppppppppppp-cause-21-2-burst5"], lines.join("\n"));
 });
 
 // A parent that fails every failure settles the check (a race on main), but a branch of it with no listed run may still get
@@ -4306,7 +4471,7 @@ test("main: a check its parent settled, with a branch whose run isn't listed yet
   const cfg = { minRedMinutes: 0, rerun: false, flakeIssue: CAUSE_CFG.flakeIssue };
   const bref = (c, w) => `auto-revert/verify-${c.repeat(12)}-cause-21-1-${w}`;
   const race = (lines) => lines.some((l) => /culprit #21 .*not reporting: .*failed in 1 of 1 run at #21's parent \(ggggggggg\).*: a race on main, not #21's/.test(l));
-  const sentRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref);
+  const sentRefs = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => plain(c[2].ref));
   const cache = {};
   const at = async (now, cause) => {
     const gh = burstCase(2, { cause: { burst0: cause }, refs: [bref("g", "burst0"), bref("p", "burst0")] });
