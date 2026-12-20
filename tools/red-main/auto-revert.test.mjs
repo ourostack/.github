@@ -299,7 +299,7 @@ test("check: a bisect run narrows a red range by commit order, and a green one n
   assert.ok(lines.some((l) => /failing since u+ \(run \d+\), passing at b+, 2 runs -> #12/.test(l)), lines.join("\n"));
   // Named by the bisect, yet nothing #12 changed reaches the test: its parent and it are run against each other first.
   assert.ok(lines.some((l) => /culprit #12 .*report pending: #12 is blamed for `w works` \(.+?\) only as the range's one pull request: nothing it changed reaches it; a cause check runs it at #12's parent \(b{9}\) and at #12 \(u{9}\)/.test(l)), lines.join("\n"));
-  assert.ok(lines.some((l) => /would dispatch ci\.yml 5 times at each of b{9} and u{9}/.test(l)) && !lines.some((l) => /would report #/.test(l)), lines.join("\n"));
+  assert.ok(lines.some((l) => /would dispatch ci\.yml once at each of b{9} and u{9}, one try of the 5 each needs/.test(l)) && !lines.some((l) => /would report #/.test(l)), lines.join("\n"));
 });
 
 test("parseLog: node:test's failing tests with their location and error, the YAML's own '...' ending the block", async () => {
@@ -2610,8 +2610,9 @@ function rowsCase({ later = {}, job = "success", laterLog = [`ok 7 - ${ROWS}`], 
     jobsOf[d.id] = [{ id: d.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: job }];
     logs[d.id] = laterLog;
   }
-  const causeRuns = cause.map(([c, failed, status = "completed", conclusion], i) => {
-    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${i % 5 + 1}-${causeWf}`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
+  // index: the run's cause branch's (by default its place among the five of a side).
+  const causeRuns = cause.map(([c, failed, status = "completed", conclusion, index], i) => {
+    const r = run({ ...BURST, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${index ?? i % 5 + 1}-${causeWf}`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
     if (failed) logs[r.id] = fail;
     return r;
   });
@@ -2630,20 +2631,19 @@ const tick = async (gh, cfg = CAUSE_CFG, pFiles = undefined, over = {}) => {
 // A report this tool made: its issue or its comment on the culprit.
 const isReport = (c) => c[0] === "post" && String(c[2]?.body ?? "").includes(REPORT_MARKER);
 const writes = (gh) => gh.calls.filter((c) => !["get", "lines", "query"].includes(c[0]));
-test("cause: a reproduced failure a later main run passed, at a commit with the culprit, is run 5 times at the culprit's parent and at the culprit, not reported", async () => {
+test("cause: a reproduced failure a later main run passed, at a commit with the culprit, is run at the culprit's parent and at the culprit, a pair at a time, not reported", async () => {
   // The reproduction rule holds first: before the verify run at the red commit fails it, the culprit waits, and no cause check runs.
   const unverified = rowsCase({ verified: false });
   let lines = await tick(unverified.gh);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: not yet reproduced/.test(l)), lines.join("\n"));
   assert.ok(!writes(unverified.gh).some((c) => isReport(c) || /-cause-/.test(JSON.stringify(c))), "neither a report nor a cause check");
-  // Reproduced, and passed at d since: a cause check, 5 runs on their own branches at each commit, and no revert.
+  // Reproduced, and passed at d since: a cause check, its first pair on branches of their own (#625), and no revert.
   const { gh, d } = rowsCase();
   lines = await tick(gh);
   assert.ok(lines.some((l) => l.includes(`culprit #21 "Promote releases (#21)": report pending: \`${ROWS}\` (test/rows.test.ts) passed in https://x/run/${d.id} at ddddddddd on main since, which contains #21; a cause check runs it at #21's parent (ggggggggg) and at #21 (ppppppppp)`)), lines.join("\n"));
   assert.ok(!writes(gh).some((c) => isReport(c)), "no report");
   const refs = writes(gh).filter((c) => c[1] === "/repos/o/r/git/refs").map((c) => c[2].ref);
-  assert.equal(refs.length, 10);
-  assert.deepEqual([refs[0], refs[9]], [`refs/heads/auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`, `refs/heads/auto-revert/verify-${"p".repeat(12)}-cause-21-5-burst`]);
+  assert.deepEqual(refs, [`refs/heads/auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst`, `refs/heads/auto-revert/verify-${"p".repeat(12)}-cause-21-1-burst`]);
   assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1]))[0][2], { ref: `auto-revert/verify-${"g".repeat(12)}-cause-21-1-burst` });
   // A workflow that takes a repeat count and a file filter: one run at each commit, of the failing file only.
   const repeat = rowsCase();
@@ -2734,7 +2734,8 @@ test("laterPass: the failures judged together read a passing job's log once, eac
 });
 
 test("cause: still running, it reports nothing and dispatches nothing again", async () => {
-  const { gh } = rowsCase({ cause: [...side("g", 1), ...side("p", 0, "in_progress")] });
+  // The parent passing so far: a parent that failed it would stop the check (#625).
+  const { gh } = rowsCase({ cause: [...side("g", 0), ...side("p", 0, "in_progress")] });
   const lines = await tick(gh);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: .*; its cause check is running$/.test(l)), lines.join("\n"));
   assert.deepEqual(writes(gh), [], "no revert, no dispatch, no branch deleted");
@@ -2742,12 +2743,12 @@ test("cause: still running, it reports nothing and dispatches nothing again", as
 
 // 2026-12-03: every run of a cause check was cancelled, so it judged nothing; reading its verdict's key threw, and every check of a
 // consuming app said "could not check" for six hours.
-test("cause: a check whose runs were all cancelled judged nothing: it runs once more at each side, then is inconclusive, never a crash", async () => {
+test("cause: a check whose runs were all cancelled judged nothing: it runs again a pair at a time, then is inconclusive, never a crash", async () => {
   const cancelled = (c, k) => Array.from({ length: k }, () => [c, false, "completed", "cancelled"]);
   const { gh } = rowsCase({ cause: [...cancelled("g", 5), ...cancelled("p", 5)] });
   const lines = await tick(gh);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: .*its cause check at #21's parent .* judged nothing \(each run cancelled or failed on infrastructure only\), so it runs again$/.test(l)), lines.join("\n"));
-  assert.equal(writes(gh).filter((c) => /\/actions\/workflows\/[^/]+\/dispatches$/.test(c[1])).length, 10, "5 more at each side");
+  assert.deepEqual(writes(gh).filter((c) => /\/actions\/workflows\/[^/]+\/dispatches$/.test(c[1])).map((c) => c[2].ref), [`auto-revert/verify-${"g".repeat(12)}-cause-21-6-burst`, `auto-revert/verify-${"p".repeat(12)}-cause-21-6-burst`], "one more pair, on new branches");
   assert.ok(!writes(gh).some((c) => isReport(c)), "no report");
   const again = rowsCase({ cause: [...cancelled("g", 10), ...cancelled("p", 10)] });
   const said = await tick(again.gh);
@@ -2936,11 +2937,11 @@ test("lone: a burst red blamed only as the range's one pull request, which chang
 
 test("lone: a culprit nothing of which reaches the failure is reported only when its parent passes every cause run and it fails one; a reachable one as before", async () => {
   const code = ["release/promote.ts"];
-  // Reproducing at the culprit is not enough: 5 runs at its parent and 5 at it, and no revert yet.
+  // Reproducing at the culprit is not enough: the first pair of the 5 runs each side needs (#625), and no revert yet.
   const first = rowsCase({ later: null });
   let lines = await tick(first.gh, CAUSE_CFG, code);
   assert.ok(lines.some((l) => /culprit #21 .*report pending: #21 is blamed for .* only as the range's one pull request: nothing it changed reaches it; a cause check runs it at #21's parent \(g{9}\) and at #21 \(p{9}\)/.test(l)), lines.join("\n"));
-  assert.equal(writes(first.gh).filter((c) => /dispatches$/.test(c[1])).length, 10);
+  assert.equal(writes(first.gh).filter((c) => /dispatches$/.test(c[1])).length, 2);
   assert.ok(!writes(first.gh).some((c) => isReport(c)));
   // The parent passed 5 of 5 and the culprit failed 2: reverted.
   const caused = rowsCase({ later: null, cause: [...side("g", 0), ...side("p", 2)] });
@@ -3327,14 +3328,14 @@ test("check: with maxProbes, a verify run and a cause check wait while the cap's
   await check("o/r", { ...SCAN_CFG, maxProbes: 2 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   assert.ok(lines.some((l) => /culprit #3 .*a cause check runs it at #3's parent \(d{9}\) and at #3 \(k{9}\) when there is room/.test(l)), lines.join("\n"));
   assert.ok(!writes(gh).some((c) => /-cause-/.test(JSON.stringify(c))), "no cause run");
-  // Its ten runs (5 at each side) never fit a cap of 2: with one going it waits, and with none going it starts alone.
+  // Its pair (one run at each side, #625) needs 2 of a cap of 2: with one going it waits, and with none going it goes.
   const causeRuns = async (inflight, maxProbes = 2) => {
     const one = scanCase({ bisect: [["b", false], ["d", false], ["k", true], ["e", true], ["s", true]], inflight });
     await check("o/r", { ...SCAN_CFG, maxProbes }, { a: one, now: NOW, apply: true, log() {}, source: async () => scanSrc() });
     return writes(one).filter((c) => /dispatches$/.test(c[1]) && /-cause-/.test(c[2].ref)).length;
   };
   assert.equal(await causeRuns([probeRun()]), 0, "1 going and 10 more: over the cap");
-  assert.equal(await causeRuns([]), 10, "alone");
+  assert.equal(await causeRuns([]), 2, "one pair");
   assert.equal(await causeRuns([], 0), 0, "maxProbes 0 dispatches none");
 });
 
@@ -3459,16 +3460,15 @@ test("dispatchCause and dispatchScan name the failed jobs through verifyInput, a
       return {};
     },
   };
-  await dispatchCause("o/r", red, [parent, culprit], 11033, { n: 2, cfg, named, apply: true, a, log: (l) => lines.push(l) });
+  await dispatchCause("o/r", red, [{ sha: parent, i: 2 }, { sha: culprit, i: 2 }], 11033, { n: 2, cfg, named, apply: true, a, log: (l) => lines.push(l) });
   const jobs = "npm test (windows-latest)\nrich, rich menu (windows-latest)";
   const sent = posts.filter(([p]) => p.endsWith("/ci.yml/dispatches")).map(([, b]) => b);
   assert.deepEqual(sent, [
-    { ref: causeBranch(parent, 11033, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 11033, 1, "ci") },
     { ref: causeBranch(parent, 11033, 2, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 11033, 2, "ci") },
-    { ref: causeBranch(culprit, 11033, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(culprit, 11033, 2, "ci"), inputs: { jobs } },
-  ]);
+    { ref: causeBranch(culprit, 11033, 2, "ci"), inputs: { jobs } },
+  ], "one try at each side, on its branch");
   assert.ok(lines[0].includes("its failed jobs only (npm test (windows-latest); rich, rich menu (windows-latest))"), lines[0]);
-  assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 1, "ci")} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
+  assert.ok(lines.some((l) => l.includes(`ci.yml on ${causeBranch(parent, 11033, 2, "ci")} takes no jobs input yet: dispatched without it`)), lines.join("\n"));
   // A bisect run takes them too, and the parent's, from before the input, runs whole.
   posts.length = 0;
   await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }, { sha: parent, pr: 4 }], { apply: true, a, log() {}, named });
@@ -3478,7 +3478,7 @@ test("dispatchCause and dispatchScan name the failed jobs through verifyInput, a
   assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}` }], "no verifyInput: whole, as before");
   // Any refusal but "Unexpected inputs" is no fallback: it stays the dispatch's error, as before.
   const other = { post: async (p) => { if (p.endsWith("/dispatches")) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`); return {}; } };
-  await assert.rejects(dispatchCause("o/r", red, [culprit], 11033, { n: 1, cfg, named, apply: true, a: other, log() {} }), /workflow_dispatch' trigger/);
+  await assert.rejects(dispatchCause("o/r", red, [{ sha: culprit, i: 1 }], 11033, { n: 1, cfg, named, apply: true, a: other, log() {} }), /workflow_dispatch' trigger/);
 });
 
 // A consuming app's WebKit burst takes no jobs input: each probe of a red burst ran the whole burst, 38 jobs, and two held 75
@@ -3507,7 +3507,7 @@ test("a filesOnly workflow's verify, cause and bisect runs are given the failing
   assert.deepEqual(sent(), [{ ref: scanned, inputs: { tests } }, { ref: bisectBranch(parent, files).ref, inputs: { tests } }, { ref: bisectBranch(parent, files).ref }]);
   assert.equal(scanned, `auto-revert/bisect-${culprit.slice(0, 12)}-files-test+a-window.test.ts,test+b-window.test.ts`, "its branch names its files, so it judges only those");
   posts.length = 0;
-  await dispatchCause("o/r", red, [culprit], 7, { n: 1, cfg, files, apply: true, a, log() {} });
+  await dispatchCause("o/r", red, [{ sha: culprit, i: 1 }], 7, { n: 1, cfg, files, apply: true, a, log() {} });
   assert.deepEqual(sent(), [{ ref: causeBranch(culprit, 7, 1, causeWf(red, files)), inputs: { tests } }]);
   posts.length = 0;
   await dispatchVerify("o/r", red, { apply: true, a, log() {}, files, alone: true });
@@ -3515,14 +3515,14 @@ test("a filesOnly workflow's verify, cause and bisect runs are given the failing
   // Not in filesOnly: whole runs, as before.
   posts.length = 0;
   await dispatchScan("o/r", red, [{ sha: culprit, pr: 5 }], { apply: true, a, log() {}, files });
-  await dispatchCause("o/r", red, [culprit], 7, { n: 1, cfg: { filesInput: "tests" }, files, apply: true, a, log() {} });
+  await dispatchCause("o/r", red, [{ sha: culprit, i: 1 }], 7, { n: 1, cfg: { filesInput: "tests" }, files, apply: true, a, log() {} });
   await dispatchVerify("o/r", red, { apply: true, a, log() {}, files });
   assert.deepEqual(sent(), [{ ref: `auto-revert/bisect-${culprit.slice(0, 12)}` }, { ref: causeBranch(culprit, 7, 1, "webkit-burst") }, { ref: verifyBranch(red.head_sha) }]);
 });
 
 // A cause check runs once at each commit with the failing files repeated only when every failure is a test in a file: a job's
 // own failure repeats only by running the workflow again, and one run would try it once (63dc56ab, 2026-12-03).
-test("causeRepeats: one run of n repeats only for test failures in files; a commit from before the repeats gets n runs", async () => {
+test("causeRepeats: one run of n repeats only for test failures in files; a commit from before the repeats gets single tries, one at a time", async () => {
   const cfg = { repeatInput: "repeat", testInput: "tests", verifyInput: { ci: { input: "jobs" } } };
   const t = (file, test = "x works") => ({ key: `${file} :: ${test}`, test, file, job: "npm test (windows-latest)" });
   const step = { key: "job smoke, compose (windows-latest) :: Run journeys", test: null, file: null, job: "smoke, compose (windows-latest)" };
@@ -3541,20 +3541,23 @@ test("causeRepeats: one run of n repeats only for test failures in files; a comm
       return {};
     },
   };
-  await dispatchCause("o/r", red, [parent, culprit], 7, { n: 3, cfg, tests: ["test/a.test.ts"], named, repeat: true, apply: true, a, log: (l) => lines.push(l) });
+  const deleted = [];
+  a.del = async (p) => deleted.push(p);
+  await dispatchCause("o/r", red, [{ sha: parent, i: 1, repeat: true }, { sha: culprit, i: 1, repeat: true }], 7, { n: 3, cfg, tests: ["test/a.test.ts"], named, apply: true, a, log: (l) => lines.push(l) });
   const sent = posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b);
   const jobs = "npm test (windows-latest)";
   assert.deepEqual(sent, [
     { ref: causeBranch(parent, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
-    { ref: causeBranch(parent, 7, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 7, 2, "ci"), inputs: { jobs } }, { ref: causeBranch(parent, 7, 3, "ci"), inputs: { jobs } },
+    { ref: causeBranch(parent, 7, 2, "ci"), inputs: { jobs } },
     { ref: causeBranch(culprit, 7, 1, "ci"), inputs: { repeat: "3", tests: "test/a.test.ts", jobs } },
-  ], "one run of 3 repeats at the culprit; at the parent, refused, 3 runs of its failed jobs");
+  ], "one run of 3 repeats at the culprit; at the parent, refused, one try of its failed jobs on the next branch, not 3 at once");
+  assert.deepEqual(deleted, [`/repos/o/r/git/refs/heads/${causeBranch(parent, 7, 1, "ci")}`], "the refused branch made no run: deleted, so it never reads as one in flight");
   assert.match(lines[0], /dispatch ci\.yml once with 3 repeats at each of p{9} and c{9} \(test\/a\.test\.ts\)/);
-  assert.ok(lines.some((l) => l.includes(`ci.yml at ${parent.slice(0, 9)} takes no repeat input yet: 3 runs there instead`)), lines.join("\n"));
-  // Without repeat: n runs, never the repeats or the files.
+  assert.ok(lines.some((l) => l.includes(`ci.yml at ${parent.slice(0, 9)} takes no repeat input yet: single tries there instead, one at a time`)), lines.join("\n"));
+  // Without repeat: one try on its branch, never the repeats or the files.
   posts.length = 0;
-  await dispatchCause("o/r", red, [culprit], 7, { n: 2, cfg, tests: ["test/a.test.ts"], named, repeat: false, apply: true, a, log() {} });
-  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: causeBranch(culprit, 7, 1, "ci"), inputs: { jobs } }, { ref: causeBranch(culprit, 7, 2, "ci"), inputs: { jobs } }]);
+  await dispatchCause("o/r", red, [{ sha: culprit, i: 3 }], 7, { n: 2, cfg, tests: ["test/a.test.ts"], named, apply: true, a, log() {} });
+  assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b), [{ ref: causeBranch(culprit, 7, 3, "ci"), inputs: { jobs } }]);
 });
 
 // #558's review: a side of n single tries (a commit that refused the repeats) needs all n, even beside a side of one run.
@@ -3579,6 +3582,36 @@ test("causeVerdict: each side needs its own count of runs, so one passing try of
   assert.equal(causeVerdict([...keys, other], [{ ...raceOnB, passes: new Set(keys) }], [both], 1).verdict, "caused");
 });
 
+// #625's helpers: a cause branch of culprit #21's for burst, at a commit by its letter, and the workflow dispatches sent.
+const cref = (c, i) => `auto-revert/verify-${c.repeat(12)}-cause-21-${i}-burst`;
+const sentOf = (gh) => writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2]);
+// The repository's verify branches, as GitHub lists them (a function: its own answer, or a throw).
+const withCauseRefs = (gh, names) => Object.assign(gh, { get: ((get) => async (p) => {
+  if (!p.includes("/git/matching-refs/heads/auto-revert/verify-")) return get(p);
+  gh.calls.push(["get", p]);
+  return typeof names === "function" ? names() : names.map((n) => ({ ref: `refs/heads/${n}` }));
+})(gh.get) });
+const pass = (c, i) => [c, false, "completed", undefined, i];
+const fail = (c, i) => [c, true, "completed", undefined, i];
+const cancel = (c, i) => [c, false, "completed", "cancelled", i];
+const going = (c, i) => [c, false, "in_progress", undefined, i];
+// One tick of main --self o/r --apply with `cfg` as its row.
+const mainTick = async (gh, cfg = CAUSE_CFG) => {
+  const lines = [];
+  const orig = console.log;
+  console.log = (l) => lines.push(String(l));
+  const prev = process.exitCode;
+  CONFIG.repos["o/r"] = cfg;
+  try {
+    await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => rowsSrc() });
+  } finally {
+    console.log = orig;
+    process.exitCode = prev;
+    delete CONFIG.repos["o/r"];
+  }
+  return lines;
+};
+
 // #558's review: with repeatInput, a parent that refused the repeats got 5 single tries. One of them passing, the other four
 // not listed yet, never reads as "caused" beside the culprit's one run of repeats.
 test("cause: with repeatInput, a side of n single tries needs all n, by its branches; a side of one run of repeats needs one", async () => {
@@ -3594,10 +3627,231 @@ test("cause: with repeatInput, a side of n single tries needs all n, by its bran
   const fallback = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 5, p: 1 });
   const lines = await tick(fallback, cfg);
   assert.ok(!lines.some((l) => /so #21 caused it/.test(l)), lines.join("\n"));
-  assert.ok(lines.some((l) => /runs missing: 5 and 1 needed/.test(l)), lines.join("\n"));
-  const repeated = withRefs(rowsCase({ cause: [["g", false], ["p", true]] }).gh, { g: 1, p: 1 });
+  // Four of its five branches with no run listed yet: in flight (#625).
+  assert.ok(lines.some((l) => /its cause check is running$/.test(l)), lines.join("\n"));
+  // Its newest branch's run listed: one judged of the five it needs, so one more single try goes there, without the repeats.
+  const one = rowsCase({ cause: [pass("g", 5), fail("p", 1)] });
+  const tried = await tick(withRefs(one.gh, { g: 5, p: 1 }), cfg);
+  assert.ok(tried.some((l) => /has 1 of 5 runs at #21's parent and 1 of 1 at #21: one more run at its parent goes/.test(l)), tried.join("\n"));
+  assert.deepEqual(sentOf(one.gh), [{ ref: cref("g", 6) }]);
+  const repeated = withRefs(rowsCase({ cause: [pass("g", 1), fail("p", 1)] }).gh, { g: 1, p: 1 });
   const ok = await tick(repeated, cfg);
   assert.ok(ok.some((l) => /failed in 0 of 1 run of 5 repeats at #21's parent \(ggggggggg\) and in 1 of 1 run of 5 repeats at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), ok.join("\n"));
+});
+
+// #625: a cause check sent its workflow 5 times at each side at once, and a consuming app's ten cause checks went out within
+// 20 seconds, six Mac jobs each, while its release guards waited. One pair at a time, and one pair in flight per repository.
+test("cause (#625): without repeats, one run at the parent and one at the culprit; the next pair goes only once both finish", async () => {
+  const fresh = rowsCase();
+  await tick(fresh.gh);
+  assert.deepEqual(sentOf(fresh.gh), [{ ref: cref("g", 1) }, { ref: cref("p", 1) }], "one pair, not five runs at each side");
+  // Dispatched and not listed yet: its branches say the pair is in flight.
+  const flying = withCauseRefs(rowsCase().gh, [cref("g", 1), cref("p", 1)]);
+  let lines = await tick(flying);
+  assert.ok(lines.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(flying), []);
+  // The first pair passed at the parent and failed at the culprit: one pair is no five-run result, so the next pair goes.
+  const one = rowsCase({ cause: [pass("g", 1), fail("p", 1)] });
+  withCauseRefs(one.gh, [cref("g", 1), cref("p", 1)]);
+  lines = await tick(one.gh);
+  assert.deepEqual(sentOf(one.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], lines.join("\n"));
+  assert.ok(lines.some((l) => /culprit #21 .*report pending: .*its cause check .* has 1 of 5 runs at #21's parent and 1 of 5 at #21: one more pair goes/.test(l)), lines.join("\n"));
+  assert.ok(!writes(one.gh).some((c) => isReport(c)) && !lines.some((l) => /not reporting|so #21 caused it/.test(l)), "no verdict from one pair");
+  // One of the second pair still running: nothing more.
+  const half = rowsCase({ cause: [pass("g", 1), fail("p", 1), going("g", 2), fail("p", 2)] });
+  lines = await tick(half.gh);
+  assert.deepEqual(sentOf(half.gh), [], lines.join("\n"));
+  // The failed jobs alone, through verifyInput: each try runs only the affected job.
+  const named = rowsCase({ cause: [pass("g", 1), fail("p", 1)] });
+  await tick(named.gh, { ...CAUSE_CFG, verifyInput: { burst: { input: "jobs" } } });
+  assert.deepEqual(sentOf(named.gh), [{ ref: cref("g", 2), inputs: { jobs: "npm test (ubuntu-latest)" } }, { ref: cref("p", 2), inputs: { jobs: "npm test (ubuntu-latest)" } }]);
+});
+
+test("cause (#625): with repeats, one run of n repeats at each side; a parent that refuses them gets single tries, one at a time", async () => {
+  const cfg = { ...CAUSE_CFG, repeatInput: "repeat", testInput: "files" };
+  const repeat = { repeat: "5", files: "test/rows.test.ts" };
+  const fresh = rowsCase();
+  await tick(fresh.gh, cfg);
+  assert.deepEqual(sentOf(fresh.gh), [{ ref: cref("g", 1), inputs: repeat }, { ref: cref("p", 1), inputs: repeat }]);
+  // The parent's workflow is from before the repeats: one try there, on branch 2, never 5 at once. Branch 1 made nothing, so
+  // it goes.
+  const refused = rowsCase();
+  const post = refused.gh.post;
+  refused.gh.post = async (p, b) => {
+    if (/dispatches$/.test(p) && b.inputs?.repeat && b.ref.startsWith(causePrefix(sha("g"), 21))) throw new Error(`POST ${p}: Unexpected inputs provided: ["repeat", "files"] (HTTP 422)`);
+    return post(p, b);
+  };
+  const lines = await tick(refused.gh, cfg);
+  assert.deepEqual(sentOf(refused.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 1), inputs: repeat }], lines.join("\n"));
+  assert.ok(writes(refused.gh).some((c) => c[0] === "del" && c[1].endsWith(`/git/refs/heads/${cref("g", 1)}`)), "the refused branch is deleted");
+  // Its next sweep: the parent's single try passed, and the culprit's run of repeats failed. The parent needs 5 tries, by
+  // its branches; the culprit has its one run: only the parent's next try goes, without the repeats.
+  const next = rowsCase({ cause: [pass("g", 2), fail("p", 1)] });
+  withCauseRefs(next.gh, [cref("g", 2), cref("p", 1)]);
+  const said = await tick(next.gh, cfg);
+  assert.deepEqual(sentOf(next.gh), [{ ref: cref("g", 3) }], said.join("\n"));
+  assert.ok(!said.some((l) => /so #21 caused it/.test(l)), said.join("\n"));
+  // A run of repeats cancelled: its retry goes past the single tries' branches, so the side still needs one run.
+  const retry = rowsCase({ cause: [cancel("g", 1), fail("p", 1)] });
+  withCauseRefs(retry.gh, [cref("g", 1), cref("p", 1)]);
+  await tick(retry.gh, cfg);
+  assert.deepEqual(sentOf(retry.gh), [{ ref: cref("g", 6), inputs: repeat }]);
+  const retried = rowsCase({ cause: [cancel("g", 1), pass("g", 6), fail("p", 1)] });
+  withCauseRefs(retried.gh, [cref("g", 1), cref("g", 6), cref("p", 1)]);
+  const done = await tick(retried.gh, cfg);
+  assert.ok(done.some((l) => /failed in 0 of 1 run of 5 repeats at #21's parent \(ggggggggg\) and in 1 of 1 run of 5 repeats at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), done.join("\n"));
+  assert.deepEqual(sentOf(retried.gh), []);
+});
+
+test("cause (#625): a sweep with cancelled runs resumes on new branches, never counts a run twice or a cancelled one as a pass, and five of each decide", async () => {
+  const parent = [pass("g", 1), cancel("g", 2), pass("g", 3), cancel("g", 4), pass("g", 5)];
+  const culprit = [fail("p", 1), pass("p", 2), fail("p", 3), pass("p", 4), pass("p", 5)];
+  const first = rowsCase({ cause: [...parent, ...culprit] });
+  let lines = await tick(first.gh);
+  assert.deepEqual(sentOf(first.gh), [{ ref: cref("g", 6) }], `the parent's next try only: the culprit has its five\n${lines.join("\n")}`);
+  assert.ok(lines.some((l) => /has 3 of 5 runs at #21's parent and 5 of 5 at #21/.test(l)), lines.join("\n"));
+  assert.ok(!writes(first.gh).some((c) => isReport(c)));
+  const second = rowsCase({ cause: [...parent, cancel("g", 6), ...culprit] });
+  await tick(second.gh);
+  assert.deepEqual(sentOf(second.gh), [{ ref: cref("g", 7) }]);
+  const third = rowsCase({ cause: [...parent, cancel("g", 6), pass("g", 7), ...culprit] });
+  await tick(third.gh);
+  assert.deepEqual(sentOf(third.gh), [{ ref: cref("g", 8) }]);
+  // The complete verdict: five passes at the parent, two failures in five at the culprit.
+  const done = rowsCase({ cause: [...parent, cancel("g", 6), pass("g", 7), pass("g", 8), ...culprit] });
+  lines = await tick(done.gh);
+  assert.ok(lines.some((l) => /culprit #21 .*: report: .*failed in 0 of 5 runs at #21's parent \(ggggggggg\) and in 2 of 5 runs at #21 \(ppppppppp\).*, so #21 caused it/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(done.gh), []);
+  assert.ok(writes(done.gh).some((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Main red: #21 broke main's burst"), "reported");
+  // A side out of tries (twice the runs it needs listed) short of five judged: no cause found, and nothing more runs.
+  const spent = rowsCase({ cause: [pass("g", 1), ...[2, 3, 4, 5, 6, 7, 8, 9, 10].map((i) => cancel("g", i)), ...culprit] });
+  lines = await tick(spent.gh);
+  assert.ok(lines.some((l) => /not reported, no cause found: #21/.test(l)) && lines.some((l) => /runs missing: 5 and 5 needed/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(spent.gh), []);
+});
+
+test("cause (#625): a parent that fails the failure stops the check: a race on main, with no more runs at either side", async () => {
+  const lead = rowsCase({ cause: [fail("g", 1), going("p", 1)] });
+  let lines = await tick(lead.gh);
+  assert.ok(lines.some((l) => /culprit #21 .*not reporting: .*failed in 1 of 1 run at #21's parent \(ggggggggg\).*: a race on main, not #21's/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(lead.gh), []);
+  assert.ok(!writes(lead.gh).some((c) => isReport(c)), "no report");
+  assert.ok(writes(lead.gh).some((c) => c[1] === "/repos/o/r/issues" && c[2].title === "Flakes auto-revert declined"), "a line in the flake issue");
+  const both = rowsCase({ cause: [fail("g", 1), fail("p", 1)] });
+  lines = await tick(both.gh);
+  assert.ok(lines.some((l) => /a race on main, not #21's/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(both.gh), [], "no second pair");
+});
+
+test("main (#625): a pair in flight is never dispatched again while its branches or runs can't be told", async () => {
+  // The ref list malformed, or unread: the pair may be in flight, so nothing is sent and nothing is pruned.
+  for (const [why, refs] of [["a ref without its name", () => [{}]], ["a ref list that can't be read", () => { throw new Error("HTTP 502"); }]]) {
+    const { gh } = rowsCase();
+    withCauseRefs(gh, refs);
+    const lines = await mainTick(gh);
+    assert.deepEqual(sentOf(gh), [], `${why}\n${lines.join("\n")}`);
+    assert.ok(lines.some((l) => /culprit #21 .*report pending: .*its cause check waits: its branches can't be read, so a run there may be in flight/.test(l)), `${why}\n${lines.join("\n")}`);
+    assert.ok(!gh.calls.some((c) => c[0] === "del"), `${why}: nothing pruned`);
+  }
+  // The pair's runs listed without their branch: unknown, so held.
+  const blank = rowsCase({ extra: [run({ ...BURST, event: "workflow_dispatch", head_branch: null, head_sha: sha("g"), status: "queued", conclusion: null })] });
+  withCauseRefs(blank.gh, [cref("g", 1), cref("p", 1)]);
+  const lines = await mainTick(blank.gh);
+  assert.deepEqual(sentOf(blank.gh), [], lines.join("\n"));
+  // Its branches there and its runs not listed yet: running.
+  const listedNot = withCauseRefs(rowsCase().gh, [cref("g", 1), cref("p", 1)]);
+  const said = await mainTick(listedNot);
+  assert.deepEqual(sentOf(listedNot), [], said.join("\n"));
+  assert.ok(said.some((l) => /culprit #21 .*; its cause check is running$/.test(l)), said.join("\n"));
+});
+
+// #625's review: a tick that skipped the check (an infra-only red) let its branches be pruned. A side of single tries is told
+// by its runs' branches too, so it never reads as one run of repeats, and one pass never clears the parent.
+test("cause (#625): a side of single tries whose branches were pruned still needs all n, by its runs' branches", async () => {
+  const cfg = { ...CAUSE_CFG, repeatInput: "repeat", testInput: "files" };
+  const pruned = rowsCase({ cause: [pass("g", 2), fail("p", 1)] });
+  const lines = await tick(withCauseRefs(pruned.gh, []), cfg);
+  assert.ok(!lines.some((l) => /so #21 caused it/.test(l)), lines.join("\n"));
+  assert.deepEqual(sentOf(pruned.gh), [{ ref: cref("g", 3) }], lines.join("\n"));
+});
+
+// #625's review: a branch made and never given its run (its dispatch lost, or its job stopped between the two) read as a run
+// in flight forever, and with one check in flight per repository held every other. In flight for LIST_FRESH_MS from when a
+// tick first saw it without a run (kept in --cache), then lost: pruned, and the check goes on past it.
+test("cause (#625): a branch with no run is in flight for LIST_FRESH_MS from when a tick first saw it, then pruned, and the next pair goes", async () => {
+  const cache = {};
+  const at = async (now) => {
+    const { gh } = rowsCase();
+    withCauseRefs(gh, [cref("g", 1), cref("p", 1)]);
+    const lines = [];
+    await check("o/r", CAUSE_CFG, { a: gh, now, apply: true, cache, log: (l) => lines.push(l), source: async () => rowsSrc() });
+    return { gh, lines };
+  };
+  const first = await at(NOW);
+  assert.deepEqual(sentOf(first.gh), [], first.lines.join("\n"));
+  assert.ok(first.lines.some((l) => /its cause check is running$/.test(l)), first.lines.join("\n"));
+  const later = await at(NOW + LIST_FRESH_MS - 60000);
+  assert.deepEqual(sentOf(later.gh), [], "still in flight within the window");
+  const lost = await at(NOW + LIST_FRESH_MS);
+  assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], lost.lines.join("\n"));
+  assert.deepEqual(lost.gh.calls.filter((c) => c[0] === "del").map((c) => c[1].split("/heads/")[1]).sort(), [cref("g", 1), cref("p", 1)], "the lost branches are pruned");
+  // Without a cache there is no first sight to count from: unknown, so in flight.
+  const { gh } = rowsCase();
+  await check("o/r", CAUSE_CFG, { a: withCauseRefs(gh, [cref("g", 1), cref("p", 1)]), now: NOW + 10 * LIST_FRESH_MS, apply: true, log() {}, source: async () => rowsSrc() });
+  assert.deepEqual(sentOf(gh), []);
+});
+
+// #625's burst: ten workflows red at #21, each a cause check, in one tick of main. Commits as rowsCase's: g, p (#21), d.
+function burstCase(k, { cause = {}, refs = [] } = {}) {
+  const fail = TAP(ROWS, "test/rows.test.ts");
+  const runs = [], dispatched = [], logs = {}, jobsOf = {};
+  const wfs = Array.from({ length: k }, (_, i) => ({ name: `burst${i}`, path: `.github/workflows/burst${i}.yml`, workflow_id: 10 + i }));
+  for (const w of wfs) {
+    const g = run({ ...w, conclusion: "success", head_sha: sha("g"), created_at: at(70) });
+    const red = run({ ...w, head_sha: sha("p"), updated_at: at(20) });
+    const d = run({ ...w, head_sha: sha("d"), status: "in_progress", conclusion: null });
+    const verify = run({ ...w, event: "workflow_dispatch", head_branch: `auto-revert/verify-${"p".repeat(12)}`, head_sha: sha("p") });
+    jobsOf[d.id] = [{ id: d.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }];
+    Object.assign(logs, { [d.id]: [`ok 7 - ${ROWS}`], [red.id]: fail, [verify.id]: fail });
+    runs.push(d, red, g);
+    dispatched.push(verify);
+    for (const [c, failed, status = "completed", conclusion, index] of cause[w.name] ?? []) {
+      const r = run({ ...w, event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-21-${index}-${w.name}`, head_sha: sha(c), status, conclusion: status === "completed" ? (conclusion ?? (failed ? "failure" : "success")) : null });
+      if (failed) logs[r.id] = fail;
+      dispatched.push(r);
+    }
+  }
+  return withCauseRefs(fakeGitHub(runs, logs, { dispatched, jobsOf }), refs);
+}
+test("main (#625): ten cause checks in one tick dispatch one pair; none goes while one is in flight, and a started one finishes first", async () => {
+  const cfg = { minRedMinutes: 0, rerun: false, flakeIssue: CAUSE_CFG.flakeIssue };
+  const ten = burstCase(10);
+  let lines = await mainTick(ten, cfg);
+  const sent = writes(ten).filter((c) => /dispatches$/.test(c[1]));
+  assert.deepEqual(sent.map((c) => [c[1], c[2].ref]), [
+    ["/repos/o/r/actions/workflows/burst0.yml/dispatches", "auto-revert/verify-gggggggggggg-cause-21-1-burst0"],
+    ["/repos/o/r/actions/workflows/burst0.yml/dispatches", "auto-revert/verify-pppppppppppp-cause-21-1-burst0"],
+  ], lines.join("\n"));
+  assert.equal(lines.filter((l) => /culprit #21 .*report pending: .*a cause check runs it/.test(l)).length, 10, lines.join("\n"));
+  assert.ok(lines.some((l) => /#21's cause check for burst9 waits: 1 cause check of the repository's is in flight, the cap \(causePairs 1\)/.test(l)), lines.join("\n"));
+  // The next tick: burst0's pair dispatched, not listed yet. Nothing more goes.
+  const flying = burstCase(10, { refs: ["auto-revert/verify-gggggggggggg-cause-21-1-burst0", "auto-revert/verify-pppppppppppp-cause-21-1-burst0"] });
+  lines = await mainTick(flying, cfg);
+  assert.deepEqual(writes(flying).filter((c) => /dispatches$/.test(c[1])), [], lines.join("\n"));
+  // burst5's first pair finished: its next pair goes before any other check starts.
+  // A check whose dispatch was refused outright sent nothing: the slot goes to the next one, the same tick.
+  const refused = burstCase(3);
+  const post = refused.post;
+  refused.post = async (p, b) => {
+    if (/burst0\.yml\/dispatches$/.test(p)) throw new Error(`POST ${p}: Workflow does not have 'workflow_dispatch' trigger (HTTP 422)`);
+    return post(p, b);
+  };
+  lines = await mainTick(refused, cfg);
+  assert.deepEqual(writes(refused).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-1-burst1", "auto-revert/verify-pppppppppppp-cause-21-1-burst1"], lines.join("\n"));
+  assert.ok(lines.some((l) => /could not dispatch #21's cause check for burst0 .*workflow_dispatch' trigger/.test(l)), lines.join("\n"));
+  const next = burstCase(10, { cause: { burst5: [pass("g", 1), fail("p", 1)] } });
+  lines = await mainTick(next, cfg);
+  assert.deepEqual(writes(next).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["auto-revert/verify-gggggggggggg-cause-21-2-burst5", "auto-revert/verify-pppppppppppp-cause-21-2-burst5"], lines.join("\n"));
 });
 
 test("a tick's REST reads tally by endpoint, ids, shas and the query left out, for the summary's most-read list", async () => {
