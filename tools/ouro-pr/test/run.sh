@@ -94,7 +94,7 @@ not_pushed() { ! pushed "$1" "$2"; }
 # claim7 <session> [epoch created_at]: a claim on issue 7 by session's account alice, made ten minutes ago unless told otherwise.
 claim7() { ev claim "$1" alice "${2:-$RECENT}" "${3:-$RECENT_ISO}" https://example.test/c1; }
 body="$work/body.md"
-printf 'Fixes #7\n' >"$body"
+printf 'Fixes #7\n\nCaught by: the unit test this PR adds\n' >"$body"
 
 # claim and release.
 new_repo "$work/c1"
@@ -393,6 +393,74 @@ check "the taker is assigned" logged "issue edit 7 --repo ourostack/example --ad
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 check "no separate claim is posted" lacks "Claimed by session-b"
 
+# A PR that fixes something names the check that now notices the break first: a "Caught by:" line, refused without one
+# before anything is pushed.
+fix_of() { lib fix_reason "$1" "$2" "$3"; } # fix_of <title> <branch> <body file>
+printf 'Build the thing.\n' >"$work/plain.md"
+printf 'Fixes #12\n' >"$work/fixes.md"
+printf 'This fixes ourostack/example#12 for good.\n' >"$work/fixes-other.md"
+printf 'Closes #12\n' >"$work/closes.md"
+same "a plain title, branch and body fix nothing" "" "$(fix_of "Build the thing" feature "$work/plain.md")"
+same "a title that starts with Fix is a fix" "the title starts with a fix word" "$(fix_of "Fix the crash on launch" feature "$work/plain.md")"
+same "a conventional fix: title is a fix" "the title starts with a fix word" "$(fix_of "fix(ui): wheel off its circle" feature "$work/plain.md")"
+same "a Hotfix title is a fix" "the title starts with a fix word" "$(fix_of "Hotfix the release" feature "$work/plain.md")"
+same "a fix/ branch is a fix" "the branch is named for a fix" "$(fix_of "Wheel stays on its circle" fix/wheel "$work/plain.md")"
+same "a fix- segment in a branch is a fix" "the branch is named for a fix" "$(fix_of "Wheel stays on its circle" ari/fix-wheel "$work/plain.md")"
+same "fixture and prefix in a branch are not fixes" "" "$(fix_of "Update the fixture" ari/fixture-prefix "$work/plain.md")"
+same "a body that fixes an issue is a fix" "the body fixes an issue" "$(fix_of "Wheel stays on its circle" feature "$work/fixes.md")"
+same "fixing another repository's issue is a fix too" "the body fixes an issue" "$(fix_of "Wheel stays on its circle" feature "$work/fixes-other.md")"
+same "closing an issue is not by itself a fix" "" "$(fix_of "Add the dark theme" feature "$work/closes.md")"
+caught() { printf '%s\n' "$1" >"$work/caught.md"; if lib caught_by_ok "$work/caught.md"; then echo yes; else echo no; fi; }
+same "a Caught by line naming a check passes" yes "$(caught $'Fixes #12\n\nCaught by: rotation rule in the UI check')"
+same "Caught by: none with a reason passes" yes "$(caught 'Caught by: none, the copy was hand-written and no test reads it')"
+same "the line is matched without regard to case" yes "$(caught 'caught by: corpus row in the media tests')"
+same "no Caught by line fails" no "$(caught 'Fixes #12')"
+same "an empty Caught by line fails" no "$(caught 'Caught by:   ')"
+same "Caught by: none without a reason fails" no "$(caught 'Caught by: none')"
+same "Caught by: none. without a reason fails" no "$(caught 'Caught by: None.')"
+same "Caught by inside a sentence does not count" no "$(caught 'It is not Caught by: anything yet')"
+
+printf 'Fixes #7\n' >"$work/no-caught.md"
+new_repo "$work/k1"
+stub ""
+expect 1 "a fix without a Caught by line is refused" ouro "$work/k1/clone" "" --body-file "$work/no-caught.md"
+check "the refusal says why it is a fix and teaches the line" outputs "ouro-pr: this PR fixes something (the body fixes an issue), so its body needs a line naming the check that now notices this break before a person does:"
+check "it shows both forms of the line" bash -c "grep -qF 'Caught by: <the test or check, and where it runs>' '$work/out' && grep -qF 'Caught by: none, <why no check can notice it>' '$work/out'"
+check "nothing was pushed for a fix without the line" not_pushed "$work/k1" feature
+check "no PR was opened for a fix without the line" lacks "pr create"
+new_repo "$work/k2"
+stub ""
+expect 1 "a Fix title without the line is refused" ouro "$work/k2/clone" "" --title "Fix the crash" --body-file "$work/plain.md"
+check "the title is named as the reason" outputs "(the title starts with a fix word)"
+new_repo "$work/k3"
+git -C "$work/k3/clone" branch -q -m fix/crash
+stub ""
+expect 1 "a fix/ branch without the line is refused" ouro "$work/k3/clone" "" --body-file "$work/plain.md"
+new_repo "$work/k4"
+stub ""
+printf 'Fixes #7\n\nCaught by: none\n' >"$work/none.md"
+expect 1 "Caught by: none without a reason is refused" ouro "$work/k4/clone" "" --body-file "$work/none.md"
+check "nothing was pushed for a bare none" not_pushed "$work/k4" feature
+new_repo "$work/k5"
+stub ""
+printf 'Fixes #7\n\nCaught by: none, only a person can judge the wording\n' >"$work/none-why.md"
+expect 0 "Caught by: none with a reason opens the PR" ouro "$work/k5/clone" "" --body-file "$work/none-why.md"
+check "the fix with a reason is pushed" pushed "$work/k5" feature
+new_repo "$work/k6"
+stub ""
+expect 1 "a dry run of a fix without the line refuses too" ouro "$work/k6/clone" "" --dry-run --body-file "$work/no-caught.md"
+new_repo "$work/k7"
+stub ""
+expect 0 "a probe needs no Caught by line" ouro "$work/k7/clone" "" --probe --body-file "$work/no-caught.md"
+new_repo "$work/k8"
+git -C "$work/k8/clone" commit -q --amend --allow-empty -m "Fix the crash" -m "Fixes #7"
+stub ""
+expect 1 "a fix whose body comes from its commit is refused without the line" ouro "$work/k8/clone" ""
+new_repo "$work/k9"
+git -C "$work/k9/clone" commit -q --amend --allow-empty -m "Fix the crash" -m "Caught by: crash test in launch.test.ts"
+stub ""
+expect 0 "a fix whose commit carries the line opens the PR" ouro "$work/k9/clone" ""
+
 # A session name is plain: it goes into comments and markers.
 stub ""
 expect 2 "a session name with a space is refused" ouro "$work/c1/clone" "bad name" claim 7
@@ -426,7 +494,7 @@ GH
   export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1
 
   dup='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"Closes #7."}]'
-  printf 'Fixes #7 and fixes #8.\n' >"$tmp/body"
+  printf 'Fixes #7 and fixes #8.\n\nCaught by: the one-writer test\n' >"$tmp/body"
   FAKE_OPEN_PRS=$dup bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "a second PR for #7 was blocked: $(cat "$tmp/out")"
   grep -q "pull/3 is already open and closes #7" "$tmp/out" || fail "the other PR is not named: $(cat "$tmp/out")"
   grep -q "Relates to #7 and fixes #8" "$tmp/out" || fail "the body was not relaxed for #7 only: $(cat "$tmp/out")"
