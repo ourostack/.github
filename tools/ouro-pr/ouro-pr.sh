@@ -27,6 +27,9 @@
 # One writer per issue: when another open PR already closes an issue this one closes (Fixes #n), it still opens this PR,
 # turns the keyword into "Relates to #n" in its body, and prints the other PR's link to coordinate or close one.
 #
+# One writer per advisory: a new PR that names a GHSA or RUSTSEC advisory another open PR names is refused before anything
+# is pushed, unless --take-over "<reason>" says it is different work.
+#
 # A fix says what catches it next time: a new PR whose title starts with a fix word (Fix..., Hotfix..., fix:), whose branch
 # has a fix segment (fix/..., .../fix-...) or whose body fixes an issue (Fixes #n) is refused before anything is pushed
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
@@ -515,6 +518,20 @@ if [ -z "$url" ]; then
         body_file=$relaxed
       fi
     done
+  fi
+fi
+
+# One writer per advisory: a new advisory fails every open branch's audit at once and has no issue to claim, so two
+# sessions can each find no fix open and build the same one. The open PRs are read again here, before anything is pushed.
+if [ -z "$url" ] && [ "$probe" != 1 ]; then
+  ids=$({ printf '%s\n' "$title"; cat "$body_file"; git log --format=%B "$range"; } | grep -o -i -E 'GHSA(-[0-9a-z]{4}){3}|RUSTSEC-[0-9]{4}-[0-9]{4}' | tr '[:lower:]' '[:upper:]' | sort -u | paste -sd '|' - || true)
+  if [ -n "$ids" ]; then
+    other=$(gh pr list --repo "$name" --state open --limit 100 --json url,title,body,headRefName 2>/dev/null | jq -r --arg b "$branch" --arg ids "$ids" '[.[] | select(.headRefName != $b) | select((.title + " " + (.body // "")) | test($ids; "i"))] | first | .url // empty' || true)
+    if [ -n "$other" ] && [ -z "$take_over" ]; then
+      say "$other is already open and names the same advisory (${ids//|/, }). If it is the same fix, wait for it to merge and update your branch. If yours is different work, rerun with --take-over \"<reason>\"."
+      say "nothing was pushed or opened."
+      exit 1
+    fi
   fi
 fi
 

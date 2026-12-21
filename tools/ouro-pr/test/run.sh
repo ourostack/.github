@@ -507,6 +507,16 @@ GH
     bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "dry run failed"
   grep -q "Fixes #7 and fixes #8" "$tmp/out" || fail "the branch's own PR counted as a duplicate"
   echo "ok   one writer per issue (#330): the other PR is named, the body relaxed for that issue, nothing refused"
+
+  printf 'Clears GHSA-2m3w-6mh6-8j3w and GHSA-wp8c-jm64-5g84.\n\nCaught by: npm audit\n' >"$tmp/body"
+  adv() { FAKE_OPEN_PRS='[{"url":"https://github.com/o/r/pull/3","headRefName":"'"$1"'","title":"Patch","body":"'"$2"'"}]' bash "$script" --dry-run --body-file "$tmp/body" "${@:3}" >"$tmp/out" 2>&1; }
+  if adv other "Patches ghsa-WP8C-jm64-5g84"; then fail "a second PR for the same advisory was not refused"; fi
+  grep -q "pull/3 is already open and names the same advisory" "$tmp/out" || fail "the advisory's PR is not named: $(cat "$tmp/out")"
+  if grep -q "git push\|gh pr create" "$tmp/out"; then fail "the refused PR got as far as a push: $(cat "$tmp/out")"; fi
+  adv other "Patches GHSA-aaaa-bbbb-cccc" || fail "another advisory's PR refused this one: $(cat "$tmp/out")"
+  adv fix "Patches GHSA-wp8c-jm64-5g84" || fail "the branch's own PR refused it: $(cat "$tmp/out")"
+  adv other "Patches GHSA-wp8c-jm64-5g84" --as s --take-over "different work" || fail "--take-over did not pass: $(cat "$tmp/out")"
+  echo "ok   one writer per advisory: a second PR naming the same one is refused before a push, --take-over passes"
 )
 one_writer_tests || fails=1
 
