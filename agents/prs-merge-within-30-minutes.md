@@ -28,6 +28,8 @@ Then, from a finished branch, run `gh ouro-pr`. It pushes the branch (never with
 
 Put a `Desk-Task: <track>/<task>` line in a commit body or the PR body: the PR clock uses it to name the owner.
 
+A pull request that fixes something says what would now notice the break before a person does, on a line of its own in the body: `Caught by: <the test or check, and where it runs>`, or `Caught by: none, <why no check can>`. `gh ouro-pr` counts a PR as a fix when its title starts with a fix word (`Fix`, `Fixes`, `Fixed`, `Fixing`, `Hotfix`, or a conventional `fix:`), its branch has a fix segment (`fix/…`, `…/fix-…`, `hotfix/…`) or its body fixes an issue (`Fixes #n`); `Closes` and `Resolves` alone don't count, since they close feature issues too. Without the line it refuses before pushing anything.
+
 Some repositories (ouro-ui, spoonjoy-v2) check the PR's title and body for unsourced claims, and the body `gh ouro-pr` builds from commit messages can trip them (a number, an "every", even a `Desk-Task` path). There, write the body yourself and pass `--body-file`; keep a `Desk-Task` line in it, or in the latest commit's message, which is the one the clock reads. In a repository whose `package.json` has a `claims:lint` script (ouro-ui), `gh ouro-pr` runs that lint on the title and body before it pushes or opens anything, and stops with the lint's findings when it fails, so open new pull requests there with `gh ouro-pr`, not a bare `gh pr create`.
 
 Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says so, and you merge the PR yourself the moment it is green.

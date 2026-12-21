@@ -27,6 +27,10 @@
 # One writer per issue: when another open PR already closes an issue this one closes (Fixes #n), it still opens this PR,
 # turns the keyword into "Relates to #n" in its body, and prints the other PR's link to coordinate or close one.
 #
+# A fix says what catches it next time: a new PR whose title starts with a fix word (Fix..., Hotfix..., fix:), whose branch
+# has a fix segment (fix/..., .../fix-...) or whose body fixes an issue (Fixes #n) is refused before anything is pushed
+# unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
+#
 # Every merge it asks for carries an explicit message: "<PR title> (#n)" and the PR body with any AI or bot
 # credit line (Co-authored-by, Assisted-by, ...) removed. Without one GitHub copies the branch commits' co-author
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
@@ -134,6 +138,41 @@ closing_issues() {
   local esc=${1//./\\.}
   grep -Eio "(^|[^[:alnum:]_])((close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[[:space:]]+to)[[:space:]]+(${esc})?#[0-9]+)" \
     | grep -Eo '[0-9]+$' | sort -un || true
+}
+
+# Why a pull request fixes something, or nothing when it does not: its title starts with a fix word (Fix, Fixes, Fixed,
+# Fixing, Hotfix, or a conventional "fix:" / "fix(scope):"), its branch has a fix segment (fix/..., .../fix-..., hotfix/...),
+# or its body fixes an issue (Fix, Fixes or Fixed #n, owner/repo#n or an issue URL). Closes and Resolves alone do not
+# count: they close feature issues too. $1 title, $2 branch, $3 body file.
+fix_reason() {
+  if printf '%s\n' "$1" | grep -qiE '^[[:space:]]*(hot)?fix(e[sd]|ing)?([[:space:]:(!]|$)'; then
+    echo "the title starts with a fix word"
+  elif printf '%s\n' "$2" | grep -qiE '(^|[/_.-])(hot)?fix(e[sd])?([/_.-]|$)'; then
+    echo "the branch is named for a fix"
+  elif grep -qiE '(^|[^[:alnum:]_])fix(e[sd])?:?[[:space:]]+([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)?(#[0-9]+|https://github\.com/[^[:space:]]+/issues/[0-9]+)' "$3"; then
+    echo "the body fixes an issue"
+  fi
+}
+
+# A fix's body names the check that now notices the break before a person does, on a line of its own:
+# "Caught by: <check>", or "Caught by: none, <why no check can>". A bare "none" says nothing, so it fails.
+caught_by_ok() {
+  local value
+  value=$(grep -iE '^[[:space:]]*(\*\*)?caught by:' "$1" | head -n 1 | sed -E 's/^[[:space:]]*(\*\*)?[Cc][Aa][Uu][Gg][Hh][Tt] [Bb][Yy]:(\*\*)?//') || return 1
+  [ -n "${value//[[:space:]]/}" ] || return 1
+  ! printf '%s\n' "$value" | grep -qiE '^[[:space:][:punct:]]*none[[:space:][:punct:]]*$'
+}
+
+# Refuses (exit 1) a new pull request that fixes something and has no Caught by line, before anything is pushed.
+check_caught_by() {
+  local why
+  why=$(fix_reason "$1" "$2" "$3")
+  [ -n "$why" ] || return 0
+  caught_by_ok "$3" && return 0
+  say "this PR fixes something ($why), so its body needs a line naming the check that now notices this break before a person does:"
+  say "  Caught by: <the test or check, and where it runs>   or   Caught by: none, <why no check can notice it>"
+  say "nothing was pushed or opened."
+  exit 1
 }
 
 # The clock the claim rules read: OURO_PR_NOW (epoch seconds, set by the tests) or the time now.
@@ -444,6 +483,12 @@ if [ -z "$body_file" ]; then
   } >"$body_file"
   # Never publish an empty body: GitHub shows "No description provided", which helps no one.
   [ -s "$body_file" ] && grep -q '[^[:space:]]' "$body_file" || echo "$title." >"$body_file"
+fi
+
+# A fix names the check that now notices the break first (its Caught by line). A probe fixes nothing and skips it, and an
+# open pull request was already published.
+if [ -z "$url" ] && [ "$probe" != 1 ]; then
+  check_caught_by "$title" "$branch" "$body_file"
 fi
 
 # A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
