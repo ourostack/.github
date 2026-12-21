@@ -1,0 +1,41 @@
+# The organization's default escape form: every ourostack repository without its own .github/ISSUE_TEMPLATE folder offers
+# it. An escape is a bug a person found before a machine did. The rule: agents/escapes-become-checks.md. The weekly
+# rollup (tools/escape-rollup) counts these issues by the stage below.
+name: Escape
+description: A bug a person found before any check did. Record it so the fix adds the check that notices first.
+title: "Escape: "
+labels: [escape]
+body:
+  - type: textarea
+    id: what-broke
+    attributes:
+      label: What broke
+      description: What the person saw, in their words, and what should have happened.
+    validations:
+      required: true
+  - type: textarea
+    id: who-noticed
+    attributes:
+      label: Who noticed, and where
+      description: Who found it, and the surface they were on (a phone, a chat, a release, a review).
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Should have been caught at
+      description: "The first check that could have noticed it: unit (a unit test), corpus (a fixture or corpus row), ui-check (a UI check), canary (a scheduled contract or health canary), review (code review)."
+      options:
+        - unit
+        - corpus
+        - ui-check
+        - canary
+        - review
+    validations:
+      required: true
+  - type: input
+    id: fix
+    attributes:
+      label: Fix
+      description: The pull request that fixes it and adds the check (its Caught by line names the check). Add it when it opens.
+      placeholder: https://github.com/ourostack/<repo>/pull/<n>

@@ -1,0 +1,32 @@
+name: Escape rollup
+# Counts escapes (bugs a person found before a machine did: issues labelled `escape`, or filed with the escape form)
+# across ourostack, by the stage that should have caught them and by week, and writes the table to the job summary.
+# Read-only. The workflow token searches every public repository; private ones are not counted. The rule:
+# agents/escapes-become-checks.md. The script and its tests: tools/escape-rollup.
+on:
+  schedule:
+    # Monday morning, off the hour.
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths: ["tools/escape-rollup/**", ".github/workflows/escape-rollup.yml"]
+permissions:
+  contents: read
+  issues: read
+jobs:
+  rollup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: ""
+      - run: bash tools/escape-rollup/test/run.sh
+      - name: Count escapes by stage and week
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/escape-rollup/rollup.mjs --org ourostack --weeks 12 | tee -a "$GITHUB_STEP_SUMMARY"
