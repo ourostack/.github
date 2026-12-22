@@ -179,17 +179,17 @@
       ]
     },
     {
-      "id": "readme:gatefold",
-      "url": "https://github.com/ourostack/gatefold#readme",
+      "id": "readme:anyhoo",
+      "url": "https://github.com/ourostack/anyhoo#readme",
       "text": {
-        "repo": "ourostack/gatefold",
+        "repo": "ourostack/anyhoo",
         "paths": [
           "README.md"
         ]
       },
       "sources": [
         {
-          "repo": "ourostack/gatefold",
+          "repo": "ourostack/anyhoo",
           "paths": [
             "changelog.d/"
           ],
@@ -415,7 +415,7 @@
           "threshold": 3
         },
         {
-          "repo": "ourostack/gatefold",
+          "repo": "ourostack/anyhoo",
           "paths": [
             "changelog.d/"
           ],
