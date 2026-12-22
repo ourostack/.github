@@ -11,16 +11,16 @@
   "org": "ourostack",
   "excluded": {
     "playwright": "Fork of microsoft/playwright. Its main mirrors upstream exactly as the base for upstream PR branches, so it keeps upstream's README; its About line (labs) says why we fork it.",
-    "swift-toolkit": "Fork of readium/swift-toolkit, the reader engine Anyhoo uses. Its default branch (develop) mirrors upstream exactly as the base for the branches where we prepare Anyhoo's reader fixes to send upstream, so it keeps upstream's README; its About line (labs) says why we fork it.",
+    "swift-toolkit": "Fork of readium/swift-toolkit, the reader engine Anyhoo (formerly Gatefold) uses. Its default branch (develop) mirrors upstream exactly as the base for the branches where we prepare Anyhoo's reader fixes to send upstream, so it keeps upstream's README; its About line (labs) says why we fork it.",
     "hyperellipse": "Fork of mikhailmogilnikov/hyperellipse, the corner-shape polyfill Ouro UI's squircles use where a browser has no native corner-shape (ourostack/ouro-ui-core docs/decisions/2026-11-13-squircles-switch-avatars.md). Its main mirrors upstream exactly until we need to tweak it, so it keeps upstream's README; its About line (labs) says why we fork it.",
-    "ourostack.github.io": "Forwards Pages addresses that a repository rename would otherwise break, such as /gatefold/ to Anyhoo. Nobody browses it, so it carries no README header or social preview; its About line says what it is.",
     "image-gen-mcp": "Archived.",
     "npm:ouro.bot": "The ouro.bot npm wrapper ships no README; its page says so. If it ever ships one, add it here.",
     "my-agent": "The companion to the blog post \"Just give the model a keyboard\" (https://ouroboros.bot/blog/build-ai-agent-from-scratch/): a tiny agent a reader studies line by line. Its own AGENTS.md allows no extra files, so it has no README and no header; its social preview carries the brand (social:my-agent).",
     "ouro-current-fixture-android": "Test repository for Ouro Current: it pins Ouro UI for Android at an old release so Ouro Current has something to update. It carries no README header or social preview on purpose; its About line says what it is.",
     "ouro-ui-nav-lab": "Throwaway mockups of ui.ouroboros.bot's header, to try on a phone (its README says it is not the site). It is archived once a design ships in ouro-ui, so it carries no README header or social preview.",
     "ouro-current-fixture-windows": "Test repository for Ouro Current: it pins Ouro UI for Windows at an old release so Ouro Current has something to update. It carries no README header or social preview on purpose; its About line says what it is.",
-    "adoption-evidence": "Data repository for the Ouro UI adoption ledger (https://ui.ouroboros.bot/adoption/): private products' CI writes one JSON file each with its own deploy key, and the ledger reads them. Nobody browses it, so it carries no README header or social preview; its About line says what it is."
+    "adoption-evidence": "Data repository for the Ouro UI adoption ledger (https://ui.ouroboros.bot/adoption/): private products' CI writes one JSON file each with its own deploy key, and the ledger reads them. Nobody browses it, so it carries no README header or social preview; its About line says what it is.",
+    "ourostack.github.io": "The organization's Pages site, created 2026-12-22 only to forward ourostack.github.io addresses that moved when gatefold was renamed anyhoo (Anyhoo 1.0's App Store listing links to them). Nobody browses it, so it carries no README header or social preview; its About line says what it is."
   },
   "outOfScope": "App icons (Ouro MD's icon, the Apple apps' icons) are product identity, not brand surfaces; they are not changed by a brand update. GitHub organization avatar is the approved rich Ouro render (2026-10-14); the Ouro Labs enterprise shows the same render and is registered below as enterprise:avatar so the audit notices if they drift apart.",
   "surfaces": [
@@ -75,6 +75,13 @@
       "repo": "ourostack/ouro-apps-site",
       "family": "home",
       "homepage": "https://ouroboros.bot/apps/"
+    },
+    {
+      "id": "about:ourostack.github.io",
+      "kind": "github-about",
+      "repo": "ourostack/ourostack.github.io",
+      "family": "home",
+      "homepage": "https://ouroboros.bot/"
     },
     {
       "id": "about:ouroboros",
@@ -175,6 +182,22 @@
       "homepage": "https://ouroboros.bot/anyhoo/"
     },
     {
+      "id": "about:poopalz",
+      "kind": "github-about",
+      "repo": "ourostack/poopalz",
+      "family": "apps",
+      "homepage": "https://poopalz.com/",
+      "held": "New repository (2026-12-20): its owner sets the ourostack topic and the homepage (gh api -X PATCH repos/ourostack/poopalz -f homepage=https://poopalz.com/; gh api -X PUT repos/ourostack/poopalz/topics -f 'names[]=ourostack') and family=apps, then drops this hold."
+    },
+    {
+      "id": "about:theonlywaytocook",
+      "kind": "github-about",
+      "repo": "ourostack/theonlywaytocook",
+      "family": "apps",
+      "homepage": "https://theonlywaytocook.com/",
+      "held": "New repository (2026-12-20): its owner sets the ourostack topic and the homepage (gh api -X PATCH repos/ourostack/theonlywaytocook -f homepage=https://theonlywaytocook.com/; gh api -X PUT repos/ourostack/theonlywaytocook/topics -f 'names[]=ourostack') and family=apps, then drops this hold."
+    },
+    {
       "id": "about:flow-review",
       "kind": "github-about",
       "repo": "ourostack/flow-review",
@@ -254,12 +277,6 @@
       "kind": "github-about",
       "repo": "ourostack/adoption-evidence",
       "family": "ouro-ui"
-    },
-    {
-      "id": "about:ourostack.github.io",
-      "kind": "github-about",
-      "repo": "ourostack/ourostack.github.io",
-      "family": "home"
     },
     {
       "id": "about:playwright",
@@ -386,7 +403,22 @@
       "id": "readme:anyhoo",
       "kind": "github-readme",
       "repo": "ourostack/anyhoo",
-      "header": "headers/gatefold.webp"
+      "header": "headers/gatefold.webp",
+      "note": "ourostack/gatefold was renamed ourostack/anyhoo. Its scene keeps the name gatefold: the art is unchanged, and ouroboros.bot/blog/ serves the same files under that name."
+    },
+    {
+      "id": "readme:poopalz",
+      "kind": "github-readme",
+      "repo": "ourostack/poopalz",
+      "header": "headers/ourostack.webp",
+      "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/poopalz adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:theonlywaytocook",
+      "kind": "github-readme",
+      "repo": "ourostack/theonlywaytocook",
+      "header": "headers/ourostack.webp",
+      "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/theonlywaytocook adds the header block, then this hold goes."
     },
     {
       "id": "readme:hackamore",
@@ -555,7 +587,22 @@
       "id": "social:anyhoo",
       "kind": "github-social-preview",
       "repo": "ourostack/anyhoo",
-      "image": "social/gatefold.jpg"
+      "image": "social/gatefold.jpg",
+      "note": "ourostack/gatefold was renamed ourostack/anyhoo. Its scene keeps the name gatefold: the art is unchanged, and ouroboros.bot/blog/ serves the same files under that name."
+    },
+    {
+      "id": "social:poopalz",
+      "kind": "github-social-preview",
+      "repo": "ourostack/poopalz",
+      "image": "social/ourostack.jpg",
+      "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/poopalz.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:theonlywaytocook",
+      "kind": "github-social-preview",
+      "repo": "ourostack/theonlywaytocook",
+      "image": "social/ourostack.jpg",
+      "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/theonlywaytocook.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "social:hackamore",
