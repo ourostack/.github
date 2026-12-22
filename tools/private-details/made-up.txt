@@ -1,0 +1,8 @@
+# Coordinates the check lets through (check.mjs), one "lat, lon" a line, written as they appear in the text.
+# Need another? Add one that is nobody's: open ocean or a landmark, never the place you are testing from.
+0.0000, 0.0000
+1.0000, 2.0000
+10.0000, -30.0000
+12.3456, -65.4321
+37.3347, -122.0090  # Apple Park, the example Apple's own tools use
+39.5000, -89.2500   # a field in Illinois

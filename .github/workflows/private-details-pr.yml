@@ -1,0 +1,52 @@
+name: No real phone numbers or places on the pull request
+
+# Our repositories are public. Fails a pull request whose title, body, commit messages or added lines hold what looks
+# like a real phone number or a real place's coordinates (tools/private-details says what passes). It reads the check
+# from main, so one file serves every repository. Call it from a workflow of its own:
+#   name: private-details
+#   on:
+#     pull_request:
+#       types: [opened, edited, synchronize, reopened]
+#     merge_group:
+#   permissions:
+#     contents: read
+#   jobs:
+#     private-details:
+#       uses: ourostack/.github/.github/workflows/private-details-pr.yml@main
+# and require "private-details / guard". In a merge queue it is skipped, which counts as a pass: the pull request
+# already passed it.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ourostack/.github
+          path: guard-tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Title and body
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: printf '%s\n\n%s\n' "$TITLE" "$BODY" | node guard-tools/tools/private-details/check.mjs --text
+      - name: Added lines and commit messages
+        if: ${{ !cancelled() }}
+        working-directory: repo
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: node ../guard-tools/tools/private-details/check.mjs "$BASE...$HEAD"
