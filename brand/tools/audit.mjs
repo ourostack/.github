@@ -141,8 +141,8 @@ function imageSize(buf) {
 async function sameBytes(url, path) {
   const want = asset(path).sha256;
   let res = await get(url);
-  // A mismatch may be the site mid-deploy: read it again, past the caches, before calling it stale.
-  if (res.status !== 200 || sha(res.body) !== want) res = await slot(() => settledFetch(url, (body) => sha(body) === want));
+  // A mismatch may be the site mid-deploy: read it again, past the caches, before calling it stale. An --origin build never changes.
+  if (!originOverride && (res.status !== 200 || sha(res.body) !== want)) res = await slot(() => settledFetch(url, (body) => sha(body) === want));
   if (res.status !== 200) return `${url} answered ${res.status || res.error}`;
   const have = sha(res.body);
   return have === want ? null : `${url} is not brand/${path} (sha256 ${have.slice(0, 12)}, want ${want.slice(0, 12)})`;
