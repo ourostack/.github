@@ -53,4 +53,6 @@ expect 1 "a number in a commit message fails" node "$check" "$clean...HEAD"
 cd "$here"
 expect 2 "no mode is a usage error" node "$check"
 expect 1 "an unreadable range fails rather than passing" node "$check" "nope...HEAD"
+expect 1 "an empty range end fails rather than passing" node "$check" "...nope"
+cp "$check" "$tmp/check.mjs"; expect 1 "a missing made-up list fails rather than passing" node "$tmp/check.mjs" --text < /dev/null
 exit $fails

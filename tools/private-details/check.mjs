@@ -9,7 +9,7 @@
 //
 // It says where each one is and never prints it, so the log repeats nothing.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -102,4 +102,5 @@ function main([mode]) {
   return 2;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));
+// Through a symlink the two paths differ, and comparing them unresolved would run nothing and pass.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) process.exit(main(process.argv.slice(2)));

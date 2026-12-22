@@ -13,8 +13,8 @@ name: No real phone numbers or places on the pull request
 #   jobs:
 #     private-details:
 #       uses: ourostack/.github/.github/workflows/private-details-pr.yml@main
-# and require "private-details / guard". In a merge queue it is skipped, which counts as a pass: the pull request
-# already passed it.
+# and require "private-details / guard". In a merge queue it checks what the queued commits add and their messages. A
+# run it can't finish (a failed checkout, an unreadable range) is red, never a pass.
 on:
   workflow_call:
 
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   guard:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -39,6 +39,7 @@ jobs:
           filter: blob:none
           persist-credentials: false
       - name: Title and body
+        if: github.event_name == 'pull_request'
         env:
           TITLE: ${{ github.event.pull_request.title }}
           BODY: ${{ github.event.pull_request.body }}
@@ -47,6 +48,6 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: repo
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: node ../guard-tools/tools/private-details/check.mjs "$BASE...$HEAD"
