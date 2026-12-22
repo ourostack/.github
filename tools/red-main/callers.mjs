@@ -1,13 +1,13 @@
 // Checks that every repository calling the shared auto-revert workflow grants what its job asks for. GitHub fails a
 // caller that grants less at startup, before any step runs, so nothing in its runs says why: #578 added issues: write to
-// the job, and gatefold's, flow-review's and m365crawl's callers ended every run in startup_failure from then on.
+// the job, and anyhoo's, flow-review's and m365crawl's callers ended every run in startup_failure from then on.
 // Run on every pull request (brand-audit.yml's red-main-tests), so a change that asks for more can't merge before its
 // callers grant it. A new caller adds its file to CALLERS.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
 export const CALLERS = [
-  "ourostack/gatefold/.github/workflows/auto-revert.yml",
+  "ourostack/anyhoo/.github/workflows/auto-revert.yml",
   "ourostack/flow-review/.github/workflows/auto-revert.yml",
   "ourostack/m365crawl/.github/workflows/auto-revert-rerun.yml",
 ];
