@@ -11,8 +11,9 @@
   "org": "ourostack",
   "excluded": {
     "playwright": "Fork of microsoft/playwright. Its main mirrors upstream exactly as the base for upstream PR branches, so it keeps upstream's README; its About line (labs) says why we fork it.",
-    "swift-toolkit": "Fork of readium/swift-toolkit, the reader engine Gatefold uses. Its default branch (develop) mirrors upstream exactly as the base for the branches where we prepare Gatefold's reader fixes to send upstream, so it keeps upstream's README; its About line (labs) says why we fork it.",
+    "swift-toolkit": "Fork of readium/swift-toolkit, the reader engine Anyhoo uses. Its default branch (develop) mirrors upstream exactly as the base for the branches where we prepare Anyhoo's reader fixes to send upstream, so it keeps upstream's README; its About line (labs) says why we fork it.",
     "hyperellipse": "Fork of mikhailmogilnikov/hyperellipse, the corner-shape polyfill Ouro UI's squircles use where a browser has no native corner-shape (ourostack/ouro-ui-core docs/decisions/2026-11-13-squircles-switch-avatars.md). Its main mirrors upstream exactly until we need to tweak it, so it keeps upstream's README; its About line (labs) says why we fork it.",
+    "ourostack.github.io": "Forwards Pages addresses that a repository rename would otherwise break, such as /gatefold/ to Anyhoo. Nobody browses it, so it carries no README header or social preview; its About line says what it is.",
     "image-gen-mcp": "Archived.",
     "npm:ouro.bot": "The ouro.bot npm wrapper ships no README; its page says so. If it ever ships one, add it here.",
     "my-agent": "The companion to the blog post \"Just give the model a keyboard\" (https://ouroboros.bot/blog/build-ai-agent-from-scratch/): a tiny agent a reader studies line by line. Its own AGENTS.md allows no extra files, so it has no README and no header; its social preview carries the brand (social:my-agent).",
@@ -49,7 +50,7 @@
         "ouroboros",
         "ouro-ui",
         "ouro-md",
-        "gatefold",
+        "anyhoo",
         "m365crawl"
       ],
       "note": "The org page header and pins. No API sets these; a signed-in owner does (settings/profile, Customize pins)."
@@ -167,11 +168,11 @@
       "homepage": "https://ouroboros.bot/ouro-md/"
     },
     {
-      "id": "about:gatefold",
+      "id": "about:anyhoo",
       "kind": "github-about",
-      "repo": "ourostack/gatefold",
+      "repo": "ourostack/anyhoo",
       "family": "apps",
-      "homepage": "https://ourostack.github.io/gatefold/"
+      "homepage": "https://ouroboros.bot/anyhoo/"
     },
     {
       "id": "about:flow-review",
@@ -253,6 +254,12 @@
       "kind": "github-about",
       "repo": "ourostack/adoption-evidence",
       "family": "ouro-ui"
+    },
+    {
+      "id": "about:ourostack.github.io",
+      "kind": "github-about",
+      "repo": "ourostack/ourostack.github.io",
+      "family": "home"
     },
     {
       "id": "about:playwright",
@@ -376,9 +383,9 @@
       "header": "headers/friends-relay.webp"
     },
     {
-      "id": "readme:gatefold",
+      "id": "readme:anyhoo",
       "kind": "github-readme",
-      "repo": "ourostack/gatefold",
+      "repo": "ourostack/anyhoo",
       "header": "headers/gatefold.webp"
     },
     {
@@ -545,9 +552,9 @@
       "image": "social/friends-relay.jpg"
     },
     {
-      "id": "social:gatefold",
+      "id": "social:anyhoo",
       "kind": "github-social-preview",
-      "repo": "ourostack/gatefold",
+      "repo": "ourostack/anyhoo",
       "image": "social/gatefold.jpg"
     },
     {
