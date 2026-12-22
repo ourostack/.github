@@ -2570,7 +2570,7 @@
  },
  {
   "file": "headers/gatefold.webp",
-  "for": "https://ouroboros.bot/blog/ (hero and card), and ourostack/gatefold (README header and social preview)",
+  "for": "https://ouroboros.bot/blog/ (hero and card), and ourostack/anyhoo, formerly gatefold (README header and social preview)",
   "model": "GitHub Copilot app image_generation, quality high, 1536x1024; then locked-geometry edits of the picked candidate (below)",
   "generated": "2026-12-11, a full redraw in the one-universe glass, brass and oak style: In the sunlit window seat of a snowy mountain cabin, a small rose-glass agent reads a slim current-generation e-reader in its lap while Ouro, curled beside it, bows his head over the very same page on a current-generation tablet lying flat on the cushion.",
   "approval": "Ari, 2026-12-11, the go to replace the old storybook scenes that still carry glowing light paths: \"do it all!!!!!! there's also still old graphics with the old storybook style + the light paths we got rid of ... will want you to surprise and delight me!!\" Redrawn as crisp frosted-glass, brass and oak scenes in the one universe (agents/art-one-universe.md), each with a night twin, with no glowing path.",
@@ -20534,7 +20534,7 @@
  },
  {
   "file": "headers/gatefold-dark.webp",
-  "for": "https://ouroboros.bot/blog/ (hero and card), and ourostack/gatefold (README header and social preview), in dark mode",
+  "for": "https://ouroboros.bot/blog/ (hero and card), and ourostack/anyhoo, formerly gatefold (README header and social preview), in dark mode",
   "model": "GitHub Copilot app image_generation, quality high; a relight of the day, then its light transferred onto the day's drawing",
   "generated": "2026-12-11, the night twin of the redrawn day: the same drawing at night, the reading lamp lit warm on the sill, faint stars over the snowy slope, and the glass agent and Ouro glowing softly",
   "approval": "Ari, 2026-12-11, the go to replace the old storybook scenes that still carry glowing light paths: \"do it all!!!!!! there's also still old graphics with the old storybook style + the light paths we got rid of ... will want you to surprise and delight me!!\" Redrawn as crisp frosted-glass, brass and oak scenes in the one universe (agents/art-one-universe.md), each with a night twin, with no glowing path.",
