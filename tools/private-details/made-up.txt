@@ -4,5 +4,6 @@
 1.0000, 2.0000
 10.0000, -30.0000
 12.3456, -65.4321
+12.35, -65.43       # the same place, rounded
 37.3347, -122.0090  # Apple Park, the example Apple's own tools use
 39.5000, -89.2500   # a field in Illinois
