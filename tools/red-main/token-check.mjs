@@ -51,22 +51,30 @@ const api = async (path) => {
   return r.json();
 };
 
-const post = (path, body) => fetch(`https://api.github.com${path}`, {
-  method: "POST",
+const send = (method, path, body) => fetch(`https://api.github.com${path}`, {
+  method,
   headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" },
   body: JSON.stringify(body),
 });
 
 // Creating a ref from an impossible sha is refused with 422 when the token may write and 403/404 when it may not; nothing is created.
 const probeWrite = async (repo) => {
-  const r = await post(`/repos/${repo}/git/refs`, { ref: "refs/heads/auto-revert/token-probe", sha: "0".repeat(40) });
+  const r = await send("POST", `/repos/${repo}/git/refs`, { ref: "refs/heads/auto-revert/token-probe", sha: "0".repeat(40) });
   return r.status !== 403 && r.status !== 404;
 };
 
-// An issue with no title is refused with 422 when the token may write issues and 403/404 when it may not; nothing is created.
-// Any other answer (410 when the repository has issues off, a 5xx) is neither, so it is said as "could not tell".
-export const probeIssueWrite = async (repo, send = post) => {
-  const { status } = await send(`/repos/${repo}/issues`, {});
+// Opening an issue is no test: on a public repository GitHub lets a fine-grained token do that without the Issues permission.
+// Editing one needs it. So this edits the newest issue to a milestone that can't exist: 422 when the token may write issues, 403/404
+// when it may not, and nothing changes. A pull request won't do, since Pull requests write covers those. Any other answer, or a
+// repository with no issue to ask about, is "could not tell".
+export const NO_SUCH_MILESTONE = 99999999;
+export const probeIssueWrite = async (repo, call = send) => {
+  const [owner, name] = repo.split("/");
+  const query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(last:1){nodes{number}}}}";
+  const found = await (await call("POST", "/graphql", { query, variables: { owner, name } })).json();
+  const number = found.data?.repository?.issues.nodes[0]?.number;
+  if (!number) throw new Error("no issue to ask about");
+  const { status } = await call("PATCH", `/repos/${repo}/issues/${number}`, { milestone: NO_SUCH_MILESTONE });
   if (status === 422) return true;
   if (status === 403 || status === 404) return false;
   throw new Error(`HTTP ${status}`);

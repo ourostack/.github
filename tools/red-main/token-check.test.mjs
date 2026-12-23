@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check, probeIssueWrite } from "./token-check.mjs";
+import { check, NO_SUCH_MILESTONE, probeIssueWrite } from "./token-check.mjs";
 
 test("reports write access and warns where the token cannot revert or cannot read", async () => {
   const get = async (p) => {
@@ -45,12 +45,19 @@ test("issues write is reported on its own, since a token can have contents witho
   assert.equal(out.length, 5);
 });
 
-test("the issues probe sends no title, so it can never open an issue, and reads the refusal", async () => {
+test("the issues probe makes one edit GitHub must refuse, and reads the refusal", async () => {
   const sent = [];
-  const answer = (status) => async (path, body) => { sent.push([path, body]); return { status }; };
+  const answer = (status, nodes = [{ number: 7 }]) => async (method, path, body) => {
+    if (path === "/graphql") return { json: async () => ({ data: { repository: { issues: { nodes } } } }) };
+    sent.push([method, path, body]);
+    return { status };
+  };
   assert.equal(await probeIssueWrite("o/a", answer(422)), true);
   assert.equal(await probeIssueWrite("o/a", answer(403)), false);
   assert.equal(await probeIssueWrite("o/a", answer(404)), false);
   await assert.rejects(probeIssueWrite("o/a", answer(503)), /HTTP 503/);
-  assert.deepEqual(sent[0], ["/repos/o/a/issues", {}]);
+  assert.deepEqual(sent[0], ["PATCH", "/repos/o/a/issues/7", { milestone: NO_SUCH_MILESTONE }]);
+  sent.length = 0;
+  await assert.rejects(probeIssueWrite("o/a", answer(422, [])), /no issue to ask about/);
+  assert.deepEqual(sent, []);
 });
