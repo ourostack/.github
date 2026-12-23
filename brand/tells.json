@@ -126,6 +126,23 @@
       ]
     },
     {
+      "id": "readme:butler",
+      "url": "https://github.com/ourostack/butler#readme",
+      "text": {
+        "repo": "ourostack/butler",
+        "paths": [
+          "README.md"
+        ]
+      },
+      "sources": [
+        {
+          "repo": "ourostack/butler",
+          "releases": true,
+          "threshold": 1
+        }
+      ]
+    },
+    {
       "id": "readme:flow-review",
       "url": "https://github.com/ourostack/flow-review#readme",
       "text": {
