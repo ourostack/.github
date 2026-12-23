@@ -219,6 +219,13 @@
       "homepage": "https://ouroboros.bot/housesitter/"
     },
     {
+      "id": "about:butler",
+      "kind": "github-about",
+      "repo": "ourostack/butler",
+      "family": "ouroboros",
+      "homepage": "https://ouroboros.bot/butler/"
+    },
+    {
       "id": "about:shepherd",
       "kind": "github-about",
       "repo": "ourostack/shepherd",
@@ -446,6 +453,12 @@
       "header": "headers/housesitter.webp"
     },
     {
+      "id": "readme:butler",
+      "kind": "github-readme",
+      "repo": "ourostack/butler",
+      "header": "headers/butler.webp"
+    },
+    {
       "id": "readme:shepherd",
       "kind": "github-readme",
       "repo": "ourostack/shepherd",
@@ -628,6 +641,12 @@
       "kind": "github-social-preview",
       "repo": "ourostack/housesitter",
       "image": "social/housesitter.jpg"
+    },
+    {
+      "id": "social:butler",
+      "kind": "github-social-preview",
+      "repo": "ourostack/butler",
+      "image": "social/butler.jpg"
     },
     {
       "id": "social:shepherd",
