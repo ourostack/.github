@@ -10,6 +10,7 @@ import {
   NO_CHECKS_GRACE_MS,
   RESTART_MARKER,
   readyWithoutAutoMerge,
+  MERGE_LABEL,
   isUnmergeable,
   withRetry,
   readableData,
@@ -104,6 +105,36 @@ function withTransport(reread) {
     return reread;
   });
 }
+
+test("merges a green Dependabot PR only when its repository labels it, and nobody else's", () => {
+  const merged = [];
+  setTransport((query, vars) => {
+    if (query.includes("mergePullRequest")) {
+      if (vars.id === "moved") throw new Error("Head branch was modified. Review and try the merge again.");
+      merged.push([vars.id, vars.o, vars.b]);
+    }
+    return {};
+  });
+  const pr = (id, login, labels, state = "SUCCESS") => ({
+    id, number: 1, title: "Bump x", body: "Release notes", mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" },
+    author: { login }, labels: { nodes: labels.map((name) => ({ name })) },
+    commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+  });
+  try {
+    const { failed } = processPrs([
+      pr("labelled", "dependabot", [MERGE_LABEL]),
+      pr("moved", "dependabot", [MERGE_LABEL]),
+      pr("red", "dependabot", [MERGE_LABEL], "FAILURE"),
+      pr("running", "dependabot", [MERGE_LABEL], "PENDING"),
+      pr("unlabelled", "dependabot", ["dependencies"]),
+      pr("person", "someone", [MERGE_LABEL]),
+    ], new Set());
+    assert.deepEqual(merged, [["labelled", "sha-labelled", ""]]);
+    assert.equal(failed, 0);
+  } finally {
+    setTransport(null);
+  }
+});
 
 test("a write that lost a race with a merge counts as done", () => {
   withTransport({ node: { state: "MERGED", autoMergeRequest: null } });
