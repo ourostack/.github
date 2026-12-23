@@ -89,7 +89,8 @@
 // Then it reports each culprit (report): one comment on its pull request naming each failure it earned (reproduced, or
 // found by its cause check), its job and file, the runs it failed and passed in, and how to fix it forward, and one open
 // issue labelled fixes-main and with its lane labels, assigned to its author, naming its commits' sessions when it has no
-// lane label. An open report for the culprit is never repeated. It opens no revert, no revert branch and no proof run.
+// lane label. An open report for the culprit is never repeated, and a green run closes its workflow's (closeGreen). It opens
+// no revert, no revert branch and no proof run.
 // It prints the API calls it spent. Reads use READ_TOKEN when set (the caller's GITHUB_TOKEN, which can read Checks); a new issue
 // uses ISSUE_TOKEN when set (the caller's GITHUB_TOKEN with issues: write); other writes, comments on pull requests and the
 // dispatches among them, use GH_TOKEN (contents, pull-requests and actions write).
@@ -3251,11 +3252,13 @@ export function reportLines(c) {
 // (#643): one that can't be told throws Unlisted, and nothing is written for the report this tick.
 // `cache.commented` (--cache) keeps each issue whose comment was posted, seen or refused, so a red main doesn't read for it
 // (or send it) every tick.
+// Found by its title and marker, never by label: GitHub drops the labels of an issue whose author can't set them, and each
+// tick then opened another (ouro-ui-apple, 2026-12: 19 reports of two failures).
 export async function report(repo, c, { run, minutes, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
   const title = reportTitle(c.pr, run);
   log(`  ${apply ? "" : "would "}report #${c.pr}: the issue "${title}" and a comment on it`);
   if (!apply) return null;
-  const open = await openList(a, `/repos/${repo}/issues?state=open&labels=fixes-main&per_page=100`, lists);
+  const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
   const lines = reportLines(c);
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
@@ -3299,7 +3302,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
   const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   let made;
-  const found = { made: openIssue(a, repo, title, REPORT_MARKER, "&labels=fixes-main") };
+  const found = { made: openIssue(a, repo, title, REPORT_MARKER) };
   lists?.clear();
   try {
     made = await a.post(`/repos/${repo}/issues`, { title, body, labels, ...(author ? { assignees: [author] } : {}) }, found);
@@ -3311,6 +3314,25 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   log(`  opened ${made?.html_url ?? "the issue"}`);
   await comment(made);
   return made;
+}
+
+// A workflow whose newest verdict on main is green has its suspect and report issues closed, each with a comment linking
+// that run (#585). Read once per green run: `cache.closedAt` (--cache) keeps the last one whose issues were all closed.
+export async function closeGreen(repo, greens, { apply, a = api, log = console.log, lists = null, cache = null }) {
+  for (const { workflow, green } of greens) {
+    const key = `${repo}|${workflow}`;
+    if (cache?.closedAt?.[key] === green.id) continue;
+    const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
+    const done = open.filter((i) => !i.pull_request && [SUSPECT_MARKER, REPORT_MARKER].some((m) => String(i.body ?? "").includes(m)) && i.title.startsWith("Main red: #") && i.title.endsWith(` main's ${workflow}`));
+    for (const i of done) {
+      log(`  ${apply ? "" : "would "}close #${i.number}: main's ${workflow} is green (${green.html_url})`);
+      if (!apply) continue;
+      lists?.clear();
+      await a.patch(`/repos/${repo}/issues/${i.number}`, { state: "closed", state_reason: "completed" });
+      await a.post(`/repos/${repo}/issues/${i.number}/comments`, { body: `Main's \`${workflow}\` is green again: ${green.html_url} (${short(green.head_sha)}).` }).catch((e) => log(`  closed #${i.number} without its comment: ${e.message.slice(0, 160)}`));
+    }
+    if (apply && cache) (cache.closedAt ??= {})[key] = green.id;
+  }
 }
 
 function describe(r) {
@@ -3509,6 +3531,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // A red tick may make a branch: only a read that ends it (below) says again that there is none.
   if (red.length) delete cache?.noVerifyRefs?.[repo];
   try {
+    if (!asOf) await closeGreen(repo, vs.filter((v) => v.state === "green"), { apply, a, log, lists: issueLists, cache }).catch((e) => {
+      if (isRateLimit(e)) throw e;
+      return held(e, "closing its green workflows' issues") || log(`  could not close its green workflows' issues: ${e.message}`);
+    });
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
   } finally {
