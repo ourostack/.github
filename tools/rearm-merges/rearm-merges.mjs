@@ -112,10 +112,30 @@ export function ghArgs(query, vars) {
   return args;
 }
 
+// A token that can't read part of an answer (a repository created since it was granted: ourostack/butler, 2026-12-23) gets the rest
+// with FORBIDDEN errors, and gh exits non-zero. That says nothing about the PRs it can read, so they still get re-armed; the ones it
+// can't come back as null fields, which every reader here already skips.
+export function readableData(stdout, log = console.error) {
+  let body;
+  try { body = JSON.parse(stdout); } catch { return null; }
+  const errors = body?.errors ?? [];
+  if (!body?.data || !errors.length || !errors.every((e) => e.type === "FORBIDDEN" || /^Resource not accessible/.test(e.message ?? ""))) return null;
+  log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Grant REARM_MERGES_TOKEN every ourostack repository.`);
+  return body.data;
+}
+
 function gql(query, vars) {
   if (transport) return transport(query, vars);
   const args = ghArgs(query, vars);
-  return JSON.parse(withRetry(() => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }))).data;
+  return withRetry(() => {
+    try {
+      return JSON.parse(execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).data;
+    } catch (err) {
+      const data = readableData(err.stdout ?? "");
+      if (data) return data;
+      throw err;
+    }
+  });
 }
 
 export function openPrs() {
