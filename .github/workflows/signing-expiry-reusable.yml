@@ -1,0 +1,43 @@
+name: Signing certificate expiry (reusable)
+
+# Warns 60 days before the Developer ID certificate a repository signs its Mac releases with expires: the run fails and one
+# issue stays open in that repository until the certificate is replaced. The caller file is in tools/signing-expiry/README.md.
+on:
+  workflow_call:
+    secrets:
+      certificate-base64:
+        description: "The .p12 the releases sign with, base64."
+        required: true
+      certificate-password:
+        description: "The .p12's password."
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: ""
+      - name: When does the signing certificate expire?
+        shell: bash
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.certificate-base64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.certificate-password }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: node .ouro-tools/tools/signing-expiry/check.mjs | tee -a "$GITHUB_STEP_SUMMARY"
