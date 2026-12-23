@@ -120,7 +120,7 @@ export function readableData(stdout, log = console.error) {
   try { body = JSON.parse(stdout); } catch { return null; }
   const errors = body?.errors ?? [];
   if (!body?.data || !errors.length || !errors.every((e) => e.type === "FORBIDDEN" || /^Resource not accessible/.test(e.message ?? ""))) return null;
-  log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Grant REARM_MERGES_TOKEN every ourostack repository.`);
+  log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Give the Ouro Merge Keeper app (or REARM_MERGES_TOKEN, when it stands in) every ourostack repository.`);
   return body.data;
 }
 

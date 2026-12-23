@@ -9,7 +9,7 @@ name: Re-arm merges with a clean message
 #
 # It signs in as the Ouro Merge Keeper app (contents, pull requests and issues write on every ourostack repository; the
 # workflow's own token reaches this repository only). The app has its own hourly API allowance. Every sign-in of arimendelow
-# shares one, and a busy hour used it up and stopped this job. A merge the app armed credits no bot (ourostack/queue-probe#2, #3).
+# shares one, which a busy hour uses up. A merge the app armed credits no bot (ourostack/queue-probe#2, #3).
 # If the app can't sign in, the job uses REARM_MERGES_TOKEN. With neither it says so in a notice and does nothing.
 on:
   schedule:
