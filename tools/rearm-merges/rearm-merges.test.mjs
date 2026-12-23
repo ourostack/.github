@@ -12,6 +12,7 @@ import {
   readyWithoutAutoMerge,
   isUnmergeable,
   withRetry,
+  readableData,
   processPrs,
   setTransport,
   ghArgs,
@@ -420,4 +421,17 @@ test("processQueue closes and reopens a dequeued PR after updateBranch if 0 chec
   } finally {
     setTransport(null);
   }
+});
+
+test("readableData keeps what a token can read when the rest is FORBIDDEN, and nothing else", () => {
+  const logs = [];
+  const forbidden = { type: "FORBIDDEN", path: ["search", "nodes", 3, "commits"], message: "Resource not accessible by personal access token" };
+  const data = { search: { nodes: [{ number: 1 }, null] } };
+  assert.deepEqual(readableData(JSON.stringify({ data, errors: [forbidden] }), (m) => logs.push(m)), data);
+  assert.match(logs[0], /search\.nodes\.3/);
+  assert.equal(readableData(JSON.stringify({ data, errors: [forbidden, { type: "NOT_FOUND", path: ["x"] }] }), () => {}), null);
+  assert.deepEqual(readableData(JSON.stringify({ data, errors: [{ message: forbidden.message, path: ["search"] }] }), () => {}), data);
+  assert.equal(readableData(JSON.stringify({ data: null, errors: [forbidden] }), () => {}), null);
+  assert.equal(readableData(JSON.stringify({ data }), () => {}), null);
+  assert.equal(readableData("gh: Resource not accessible by personal access token", () => {}), null);
 });
