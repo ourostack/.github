@@ -24,6 +24,11 @@ test("a token that may push by account but is refused at the ref door is reporte
   assert.match(out[2], /^::warning::o\/b: .*no write access/);
 });
 
+test("an app's token is judged by the ref door, since GitHub's permissions say false for it", async () => {
+  const get = async () => ({ permissions: { pull: false, push: false } });
+  assert.deepEqual(await check(["o/a"], get, async () => true), ["o/a: read yes, write (contents and pull requests) yes"]);
+});
+
 test("a write probe that loses its connection warns and goes on to the next repository", async () => {
   const get = async () => ({ permissions: { pull: true, push: true } });
   const probe = async (r) => { if (r === "o/a") throw Object.assign(new TypeError("fetch failed"), { cause: new Error("other side closed") }); return true; };

@@ -282,7 +282,8 @@ test("a GitHub transient failure on one PR warns and is not counted as a failure
 
 test("a workflow-scope refusal comments once, is skipped not failed, and a genuine error still fails", () => {
   const refusal = "gh: Pull request refusing to allow a Personal Access Token to create or update workflow .github/workflows/ci.yml without workflow scope";
-  for (const [msg, failed] of [[refusal, 0], ["boom", 1]]) {
+  const app = "gh: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission";
+  for (const [msg, failed] of [[refusal, 0], [app, 0], ["boom", 1]]) {
     for (const path of ["queue", "prs"]) {
       const added = [];
       let prior = [];
