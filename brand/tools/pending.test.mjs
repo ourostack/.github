@@ -97,6 +97,13 @@ test("a live social preview with byte lag needs an upload (never red); a website
   assert.equal(needsUploadFor({ ...o, autoSync: [] }), false);
 });
 
+test("a newly registered social preview with no custom image yet needs an upload on main, never red", () => {
+  const o = { id: "social:butler", autoSync: ["social:"], kind: "github-social-preview", problems: ["no custom social preview"], live: true };
+  assert.equal(needsUploadFor(o), true);
+  assert.equal(needsUploadFor({ ...o, live: false }), false);
+  assert.equal(needsUploadFor({ ...o, problems: ["no custom social preview", "404"] }), false);
+});
+
 test("on main, a repository created under 24 hours ago with no registration is pending; at 25 hours it is red", () => {
   const hoursAgo = (h) => new Date(now - h * 3600000);
   assert.equal(unregisteredFor({ pr: false, registry: reg(), main: null, name: "new", createdAt: hoursAgo(2), now }), "unregistered-pending");

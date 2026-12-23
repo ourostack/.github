@@ -29,12 +29,14 @@ export function pendingFor({ id, autoSync, kind, problems, mergedAt, now = new D
 // A social preview that is still byte-stale on main past its window means Shepherd's `brand social previews` job (the Mac mini, every
 // 30 minutes, source in the personal desk's caretakers/shepherd) has failed to upload it; CI cannot drive a signed-in browser
 // (GitHub has no API for it). So it is "needs-upload" (listed, not failed, so main stays green), the convergence issue carries
-// it, and that job wakes the tooling coordinator on a failed upload. A pull request's own brand change that leaves one stale is
-// never this: it is after-merge there.
+// it, and that job wakes the tooling coordinator on a failed upload. A newly registered repository that has no custom preview
+// yet is the same case: the upload is all it lacks. A pull request's own brand change that leaves one stale is never this: it is
+// after-merge there.
+const NO_CUSTOM_PREVIEW = "no custom social preview";
 export function needsUploadFor({ id, autoSync, kind, problems, live }) {
   if (!live || kind !== "github-social-preview" || !problems.length) return false;
   if (!autoSync?.some((prefix) => id?.startsWith(prefix))) return false;
-  return problems.every(isByteLag);
+  return problems.every((p) => isByteLag(p) || p === NO_CUSTOM_PREVIEW);
 }
 
 // A pull request's audit checks what the pull request can make true: its bytes, masters, derived files and gates. A surface
