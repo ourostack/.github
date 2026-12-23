@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
-  CONFIG, REPORT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
@@ -2177,13 +2177,13 @@ test("check: rerunOnly re-runs the failed jobs of a first red and does nothing e
   assert.deepEqual(gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), [`/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`]);
 });
 
-test("check: a newer completed green run means main is not red, in one call", async () => {
+test("check: a newer completed green run means main is not red, in one call and a read of the open issues", async () => {
   const red = run({});
   const gh = fakeGitHub([run({ conclusion: "success" }), red], {});
   const lines = [];
   await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src() });
   assert.deepEqual(lines, ["o/r: main is not red"]);
-  assert.equal(gh.calls.length, 1);
+  assert.equal(gh.calls.length, 2);
 });
 
 test("passedIn: a file under Not run is skipped, and where a log says which file a passing case is in, it must be the failure's", async () => {
@@ -2269,7 +2269,7 @@ test("git log parsing: each first-parent commit's files, and its PR when it is a
   assert.deepEqual([moved.files, moved.added, moved.deleted], [["test/b.test.ts", "test/c.test.ts"], ["test/b.test.ts"], ["test/a.test.ts", "test/c.test.ts"]], "a rename adds its new path and removes its old one");
 });
 
-test("main --self checks only that repo; a green ci and green Mac guards are one call each; --as-of never acts", async () => {
+test("main --self checks only that repo; a green ci and green Mac guards are one call each, and the open issues one; --as-of never acts", async () => {
   const lines = [];
   const orig = console.log;
   console.log = (l) => lines.push(l);
@@ -2278,7 +2278,7 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   } finally {
     console.log = orig;
   }
-  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 2 API calls (2 read, 0 write); most read: 1 actions/workflows/ci.yml/runs, 1 actions/workflows/mac-guards.yml/runs"]);
+  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 3 API calls (3 read, 0 write); most read: 1 actions/workflows/ci.yml/runs, 1 actions/workflows/mac-guards.yml/runs, 1 issues"]);
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
@@ -5580,6 +5580,7 @@ function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs
       }
       const c = /^\/issues\/(\d+)\/comments$/.exec(rest);
       if (c) (w.comments[c[1]] ??= []).push({ body: body.body, created_at: new Date(NOW).toISOString() });
+      if (method === "PATCH" && body?.state === "closed") w.issues = w.issues.filter((i) => `/issues/${i.number}` !== rest);
       if (method === "DELETE") w.refs = w.refs.filter((r) => `/git/${r.ref}` !== rest);
       w.after?.(method, path);
       return {};
@@ -5732,8 +5733,8 @@ test("tick spend (#583): an unchanged tick and its repeat read each list once, a
   const logs = { graphql: 2, "GET actions/jobs/N/logs": 8 };
   const reported = { "GET pulls/N": 2, "POST issues": 2, "POST issues/N/comments": 2 };
   const want = {
-    // Green: no open pull requests, and verify branches only until a read finds none.
-    green: [{ ...lists, "GET git/matching-refs/heads/auto-revert/verify-": 1 }, lists],
+    // Green: no open pull requests, the open issues once per green run, and verify branches only until a read finds none.
+    green: [{ ...lists, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 }, lists],
     // Red: each list once, the open pull requests once, and the open fixes-main issues once for both culprits when nothing
     // was opened since (the first tick opens two, so the second report reads it again and finds the first).
     tandem: [
@@ -5763,7 +5764,7 @@ test("tick spend (#583): a new head, a new failure and a rate limit's refusal ar
   // A new head: a green ci run at m, newer than every red, clears main.
   const head = await ticked("tandem", { between: (w, m) => w.ci.unshift(m.runAt("m", 10, "success")) });
   assert.ok(head.two.lines.includes("teams-microsoft/tandem: main is not red"), head.two.lines.join("\n"));
-  assert.equal(head.w.writes.length, 4, "nothing more written");
+  assert.deepEqual(head.w.writes.slice(4).map(([m, p]) => `${m} ${p}`), ["PATCH /issues/901", "POST /issues/901/comments", "PATCH /issues/900", "POST /issues/900/comments"], "only its two reports closed");
 
   // A new failure: a red run at m (#14 changed src/w.ts) fails test/w.test.ts too. Failed once, it is verified at m first.
   const commits = [{ sha: sha("m"), parent: sha("n"), subject: "Adds w (#14)", pr: 14, files: ["src/w.ts"] }, ...COMMITS];
@@ -5792,6 +5793,32 @@ test("tick spend (#583): a new head, a new failure and a rate limit's refusal ar
     assert.ok(limited.two.lines.some((l) => /^::warning::GitHub's API rate limit is exhausted/.test(l)), limited.two.lines.join("\n"));
     assert.equal(limited.w.writes.length, 4, "nothing more written");
   }
+});
+
+// #585, and ouro-ui-apple's 19 reports of two failures (2026-12): GitHub dropped the labels of issues whose author couldn't set
+// them, so a look for the label never found the open report.
+test("main: a report GitHub made without its labels is opened once; a green run closes its workflow's report and suspect issues, and no other", async () => {
+  await inTmp(async (dir) => {
+    const world = tandemMain();
+    const suspect = (number, wf) => ({ number, title: `Main red: #7 is one suspect of several for main's ${wf}`, body: `x ${SUSPECT_MARKER}`, labels: [] });
+    const w = tickWorld({ ...world, repo: "ourostack/desk", issues: [suspect(1, "ci"), suspect(2, "other ci"), { ...suspect(3, "ci"), body: "a person's" }] });
+    w.after = () => w.issues.forEach((i) => (i.labels = []));
+    const cache = join(dir, "c.json");
+    await tickOf(w, cache);
+    const reports = () => w.issues.filter((i) => i.body.includes(REPORT_MARKER));
+    const made = reports().length;
+    assert.ok(made > 0);
+    await tickOf(w, cache);
+    assert.equal(reports().length, made, "found without its label");
+    assert.ok(w.issues.some((i) => i.number === 1), "open while red");
+
+    const green = world.runAt("m", 10, "success");
+    w.ci.unshift(green);
+    const t = await tickOf(w, cache);
+    assert.deepEqual(w.issues.map((i) => i.number), [2, 3], t.lines.join("\n"));
+    assert.ok(w.comments["1"][0].body.includes(green.html_url));
+    assert.equal((await tickOf(w, cache)).calls["GET issues"], undefined, "read once per green run");
+  });
 });
 
 test("tick spend (#583): a green main reads its verify branches until a read finds none, then again after LIST_FRESH_MS", async () => {
@@ -5852,7 +5879,7 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
           fail(new Error(`POST ${p}: Post "https://api.github.com${p}": unexpected EOF`));
         }
       };
-      w.before = (m, p) => (m === "GET" && posted && /\/issues\?state=open&per_page=100&labels=fixes-main$/.test(p) ? fail(new Error(`GET ${p}: HTTP 403: Forbidden`)) : undefined);
+      w.before = (m, p) => (m === "GET" && posted && /\/issues\?state=open&per_page=100$/.test(p) ? fail(new Error(`GET ${p}: HTTP 403: Forbidden`)) : undefined);
     },
     "the comment failed": (w) => {
       w.before = (m, p) => (m === "POST" && /\/issues\/11\/comments$/.test(p) ? fail(new Error(`POST ${p}: HTTP 403: Resource not accessible by integration`)) : undefined);
@@ -5963,13 +5990,13 @@ test("main: after a report issue's lost answer, a next tick's null or malformed 
     const cache = join(dir, "c.json");
     // The issue lands, its answer is lost, and the lookup for it fails: its outcome is unknown.
     lostOnce(w, (m, p) => m === "POST" && p.endsWith("/issues"));
-    w.before = (m, p) => (m === "GET" && w.issues.length && /\/issues\?state=open&per_page=100&labels=fixes-main$/.test(p) ? (() => { throw new Error(`GET ${p}: HTTP 403: Forbidden`); })() : undefined);
+    w.before = (m, p) => (m === "GET" && w.issues.length && /\/issues\?state=open&per_page=100$/.test(p) ? (() => { throw new Error(`GET ${p}: HTTP 403: Forbidden`); })() : undefined);
     await tickOf(w, cache);
     assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 0]);
     w.after = null;
     let minutes = 5;
     for (const bad of [null, {}, [{}], [{ number: 900 }], "a malformed list", { items: [] }]) {
-      w.before = (m, p) => (m === "GET" && /\/issues\?state=open&labels=fixes-main&per_page=100$/.test(p) ? bad : undefined);
+      w.before = (m, p) => (m === "GET" && /\/issues\?state=open&per_page=100$/.test(p) ? bad : undefined);
       const t = await tickOf(w, cache, { now: NOW + minutes++ * 60000 });
       assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 0], `${JSON.stringify(bad)}: nothing written\n${t.lines.join("\n")}`);
       assert.ok(t.lines.some((l) => /open issues .*can't be told from what GitHub listed/.test(l)), t.lines.join("\n"));
@@ -6047,14 +6074,14 @@ test("main: a lost report issue or comment whose confirmation lists records with
   const issues = (n) => Array.from({ length: n }, (_, i) => ({ number: i + 1, title: `Issue ${i}`, body: "", labels: [{ name: "fixes-main" }] }));
   const comments = (n) => Array.from({ length: n }, (_, i) => ({ id: i + 1, body: `comment ${i}` }));
   for (const [what, write, lookup, shapes] of [
-    ["issue", (m, p) => m === "POST" && p.endsWith("/issues"), /\/issues\?state=open&per_page=100&labels=fixes-main$/, { "[{}]": () => [{}], "a full first page without it": () => issues(100) }],
+    ["issue", (m, p) => m === "POST" && p.endsWith("/issues"), /\/issues\?state=open&per_page=100$/, { "[{}]": () => [{}], "a full first page without it": () => issues(100) }],
     ["comment", (m, p) => m === "POST" && p.endsWith("/issues/11/comments"), /\/issues\/11\/comments\?per_page=100&since=/, { "[{}]": () => [{}], "a full first page without it": () => comments(100) }],
   ]) {
     for (const [why, shape] of Object.entries(shapes)) {
       await inTmp(async (dir) => {
         const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
         lostOnce(w, write);
-        w.before = (m, p) => (m === "GET" && lookup.test(p) ? shape() : undefined);
+        w.before = (m, p) => (m === "GET" && lookup.test(p) && w.writes.length ? shape() : undefined);
         const t = await tickOf(w, join(dir, "c.json"));
         const sent = w.writes.filter(([m, p]) => write(m, `/repos/ourostack/desk${p}`)).length;
         assert.equal(sent, 1, `${what}, ${why}: one effect\n${t.lines.join("\n")}`);
