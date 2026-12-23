@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check, NO_SUCH_MILESTONE, probeIssueWrite } from "./token-check.mjs";
+import { check, NO_SUCH_MILESTONE, probeIssueWrite, probeWrite } from "./token-check.mjs";
 
 test("reports write access and warns where the token cannot revert or cannot read", async () => {
   const get = async (p) => {
@@ -50,7 +50,7 @@ test("the issues probe makes one edit GitHub must refuse, and reads the refusal"
   const answer = (status, nodes = [{ number: 7 }]) => async (method, path, body) => {
     if (path === "/graphql") return { json: async () => ({ data: { repository: { issues: { nodes } } } }) };
     sent.push([method, path, body]);
-    return { status };
+    return { status, headers: new Headers() };
   };
   assert.equal(await probeIssueWrite("o/a", answer(422)), true);
   assert.equal(await probeIssueWrite("o/a", answer(403)), false);
@@ -60,4 +60,16 @@ test("the issues probe makes one edit GitHub must refuse, and reads the refusal"
   sent.length = 0;
   await assert.rejects(probeIssueWrite("o/a", answer(422, [])), /no issue to ask about/);
   assert.deepEqual(sent, []);
+});
+
+test("a 403 because the account's API calls are used up is no answer about the token, for either probe", async () => {
+  const answer = (status, headers) => async (method, path) =>
+    path === "/graphql" ? { json: async () => ({ data: { repository: { issues: { nodes: [{ number: 7 }] } } } }) } : { status, headers: new Headers(headers) };
+  for (const probe of [probeWrite, probeIssueWrite]) {
+    await assert.rejects(probe("o/a", answer(403, { "x-ratelimit-remaining": "0" })), /used up its API calls/);
+    await assert.rejects(probe("o/a", answer(403, { "retry-after": "60" })), /used up its API calls/);
+    await assert.rejects(probe("o/a", answer(429, { "retry-after": "60" })), /used up its API calls/);
+    assert.equal(await probe("o/a", answer(403, { "x-ratelimit-remaining": "4000" })), false);
+    assert.equal(await probe("o/a", answer(422, { "x-ratelimit-remaining": "4000" })), true);
+  }
 });
