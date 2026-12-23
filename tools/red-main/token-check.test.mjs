@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check, NO_SUCH_MILESTONE, probeIssueWrite, probeWrite } from "./token-check.mjs";
+import { check, Limited, NO_SUCH_MILESTONE, probeIssueWrite, probeWrite } from "./token-check.mjs";
 
 test("reports write access and warns where the token cannot revert or cannot read", async () => {
   const get = async (p) => {
@@ -50,7 +50,7 @@ test("the issues probe makes one edit GitHub must refuse, and reads the refusal"
   const answer = (status, nodes = [{ number: 7 }]) => async (method, path, body) => {
     if (path === "/graphql") return { json: async () => ({ data: { repository: { issues: { nodes } } } }) };
     sent.push([method, path, body]);
-    return { status, headers: new Headers() };
+    return { status, headers: new Headers(), json: async () => ({}) };
   };
   assert.equal(await probeIssueWrite("o/a", answer(422)), true);
   assert.equal(await probeIssueWrite("o/a", answer(403)), false);
@@ -63,13 +63,25 @@ test("the issues probe makes one edit GitHub must refuse, and reads the refusal"
 });
 
 test("a 403 because the account's API calls are used up is no answer about the token, for either probe", async () => {
-  const answer = (status, headers) => async (method, path) =>
-    path === "/graphql" ? { json: async () => ({ data: { repository: { issues: { nodes: [{ number: 7 }] } } } }) } : { status, headers: new Headers(headers) };
+  const answer = (status, headers, message = "") => async (method, path) =>
+    path === "/graphql" ? { json: async () => ({ data: { repository: { issues: { nodes: [{ number: 7 }] } } } }) } : { status, headers: new Headers(headers), json: async () => ({ message }) };
   for (const probe of [probeWrite, probeIssueWrite]) {
-    await assert.rejects(probe("o/a", answer(403, { "x-ratelimit-remaining": "0" })), /used up its API calls/);
-    await assert.rejects(probe("o/a", answer(403, { "retry-after": "60" })), /used up its API calls/);
-    await assert.rejects(probe("o/a", answer(429, { "retry-after": "60" })), /used up its API calls/);
-    assert.equal(await probe("o/a", answer(403, { "x-ratelimit-remaining": "4000" })), false);
+    await assert.rejects(probe("o/a", answer(403, { "x-ratelimit-remaining": "0" })), Limited);
+    await assert.rejects(probe("o/a", answer(403, { "retry-after": "60" })), Limited);
+    await assert.rejects(probe("o/a", answer(429, { "retry-after": "60" })), Limited);
+    await assert.rejects(probe("o/a", answer(403, { "x-ratelimit-remaining": "4000" }, "You have exceeded a secondary rate limit. Please wait.")), Limited);
+    assert.equal(await probe("o/a", answer(403, { "x-ratelimit-remaining": "4000" }, "Resource not accessible by personal access token")), false);
     assert.equal(await probe("o/a", answer(422, { "x-ratelimit-remaining": "4000" })), true);
+  }
+});
+
+test("once GitHub limits the account, the check says so once and asks nothing more", async () => {
+  const get = async () => ({ permissions: { pull: true, push: true } });
+  const refuse = async () => { throw new Limited("You have exceeded a secondary rate limit"); };
+  for (const [reads, writes, issues, before] of [[refuse, async () => true, async () => true, 0], [get, refuse, async () => true, 0], [get, async () => true, refuse, 0], [get, async () => true, async (r) => r === "o/a" || refuse(), 1]]) {
+    const out = await check(["o/a", "o/b", "o/c"], reads, writes, issues);
+    assert.equal(out.length, before + 1);
+    assert.match(out.at(-1), /^::warning::GitHub is limiting the account's API calls \(You have exceeded a secondary rate limit\), so .* not checked from o\/[ab] on/);
+    assert.doesNotMatch(out.join("\n"), /cannot|no write access/);
   }
 });
