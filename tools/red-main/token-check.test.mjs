@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { check } from "./token-check.mjs";
+import { check, probeIssueWrite } from "./token-check.mjs";
 
 test("reports write access and warns where the token cannot revert or cannot read", async () => {
   const get = async (p) => {
@@ -31,4 +31,26 @@ test("a write probe that loses its connection warns and goes on to the next repo
   assert.match(out[0], /^::warning::o\/a: could not tell whether the token may write \(other side closed\)/);
   assert.equal(out[1], "o/b: read yes, write (contents and pull requests) yes");
   assert.equal(out.length, 2);
+});
+
+test("issues write is reported on its own, since a token can have contents without it", async () => {
+  const get = async () => ({ permissions: { pull: true, push: true } });
+  const issues = async (r) => { if (r === "o/c") throw new Error("HTTP 410"); return r === "o/a"; };
+  const out = await check(["o/a", "o/b", "o/c"], get, async () => true, issues);
+  assert.equal(out[0], "o/a: read yes, write (contents and pull requests) yes, write (issues) yes");
+  assert.equal(out[1], "o/b: read yes, write (contents and pull requests) yes, write (issues) no");
+  assert.match(out[2], /^::warning::o\/b: the token cannot write issues/);
+  assert.equal(out[3], "o/c: read yes, write (contents and pull requests) yes, write (issues) unknown");
+  assert.match(out[4], /^::warning::o\/c: could not tell whether the token may write issues \(HTTP 410\)/);
+  assert.equal(out.length, 5);
+});
+
+test("the issues probe sends no title, so it can never open an issue, and reads the refusal", async () => {
+  const sent = [];
+  const answer = (status) => async (path, body) => { sent.push([path, body]); return { status }; };
+  assert.equal(await probeIssueWrite("o/a", answer(422)), true);
+  assert.equal(await probeIssueWrite("o/a", answer(403)), false);
+  assert.equal(await probeIssueWrite("o/a", answer(404)), false);
+  await assert.rejects(probeIssueWrite("o/a", answer(503)), /HTTP 503/);
+  assert.deepEqual(sent[0], ["/repos/o/a/issues", {}]);
 });
