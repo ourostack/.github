@@ -205,7 +205,8 @@ export function mergeNow(pr, { dryRun = false, log = console.log } = {}) {
 }
 
 // The bot's token has no `workflow` scope, so it cannot update a branch that changes a workflow file.
-export const NO_WORKFLOW_SCOPE = /without .?workflow.? scope/i;
+// A personal token is refused "without `workflow` scope", an app "without `workflows` permission".
+export const NO_WORKFLOW_SCOPE = /without .?workflows?.? (scope|permission)/i;
 // Updating a branch that is already current (another updater got there between the read and the write) is refused this way.
 export const ALREADY_CURRENT = /no new commits on the base branch/i;
 
