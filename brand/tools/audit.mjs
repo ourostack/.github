@@ -138,11 +138,12 @@ function imageSize(buf) {
     return [1 + buf.readUIntLE(24, 3), 1 + buf.readUIntLE(27, 3)];
   return null;
 }
-async function sameBytes(url, path) {
+async function sameBytes(url, path, { settle = true } = {}) {
   const want = asset(path).sha256;
   let res = await get(url);
-  // A mismatch may be the site mid-deploy: read it again, past the caches, before calling it stale. An --origin build never changes.
-  if (!originOverride && (res.status !== 200 || sha(res.body) !== want)) res = await slot(() => settledFetch(url, (body) => sha(body) === want));
+  // A mismatch may be the site mid-deploy: read it again, past the caches, before calling it stale. An --origin build never changes,
+  // and neither does an uploaded social preview (settle: false): each upload gets a new URL, so rereading one only costs 60 s.
+  if (settle && !originOverride && (res.status !== 200 || sha(res.body) !== want)) res = await slot(() => settledFetch(url, (body) => sha(body) === want));
   if (res.status !== 200) return `${url} answered ${res.status || res.error}`;
   const have = sha(res.body);
   return have === want ? null : `${url} is not brand/${path} (sha256 ${have.slice(0, 12)}, want ${want.slice(0, 12)})`;
@@ -203,7 +204,7 @@ const checks = {
     const problems = [];
     if (!r.usesCustomOpenGraphImage) problems.push("no custom social preview");
     else {
-      const p = await sameBytes(r.openGraphImageUrl, s.image);
+      const p = await sameBytes(r.openGraphImageUrl, s.image, { settle: false });
       if (p) problems.push(`social preview ${p.replace(r.openGraphImageUrl, "image")}`);
     }
     return {
