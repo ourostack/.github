@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHash, pbkdf2Sync } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keychainCookieKey, transcodeCookies, blockSignOut, isSignOut, lockProfile, profileDirFor, promoteProfile, restoreAccount, seedProfile, ssoUrlFor, stageProfile, signInAs, startBudgetMs, switchTo, openAs } from "./browser.mjs";
+import { blockSignOut, isSignOut, lockProfile, profileDirFor, promoteProfile, restoreAccount, seedProfile, ssoUrlFor, stageProfile, signInAs, startBudgetMs, switchTo, openAs } from "./browser.mjs";
 
 // A page whose GitHub is signed in as `active`, with a switcher that lists `saved`.
 const fakePage = (active, saved) => ({
@@ -53,7 +53,7 @@ test("a run as one account and a sign-out leave the person's profile untouched",
   const source = makeSource();
   const before = hashTree(join(source, ".."));
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "profiles", "arimendelow");
-  assert.equal(seedProfile({ source, dest, cookieKey: null }), true);
+  assert.equal(seedProfile({ source, dest }), true);
   // Everything the tool does happens in the copy: a switch and a sign-out rewrite its cookies.
   const page = fakePage("arimendelow_microsoft", ["arimendelow", "arimendelow_microsoft"]);
   await switchTo(page, "arimendelow");
@@ -65,26 +65,26 @@ test("a run as one account and a sign-out leave the person's profile untouched",
 test("a seeded profile is kept: the second open does not copy again, so it never reads or rewrites the source", () => {
   const source = makeSource();
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "p");
-  seedProfile({ source, dest, cookieKey: null });
+  seedProfile({ source, dest });
   writeFileSync(join(dest, "Default", "Cookies"), "this account's own");
   writeFileSync(join(source, "Cookies"), "changed in Edge since");
-  assert.equal(seedProfile({ source, dest, cookieKey: null }), false);
+  assert.equal(seedProfile({ source, dest }), false);
   assert.equal(readFileSync(join(dest, "Default", "Cookies"), "utf8"), "this account's own");
 });
 
 test("the copy carries the device-bound session keys, without which the copied cookies are dropped", () => {
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "p");
-  seedProfile({ source: makeSource(), dest, cookieKey: null });
+  seedProfile({ source: makeSource(), dest });
   assert.equal(readFileSync(join(dest, "Default", "Device Bound Sessions"), "utf8"), "Device Bound Sessions of the person");
 });
 
 test("a fresh copy that signed in replaces the profile whole, and keeps the run's lock", () => {
   const source = makeSource();
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "p");
-  seedProfile({ source, dest, cookieKey: null });
+  seedProfile({ source, dest });
   writeFileSync(join(dest, ".lock"), "123");
   writeFileSync(join(source, "Cookies"), "renewed in Edge");
-  const staging = stageProfile({ source, dest, cookieKey: null });
+  const staging = stageProfile({ source, dest });
   assert.equal(promoteProfile({ staging, dest, signedIn: true }), true);
   assert.equal(readFileSync(join(dest, "Default", "Cookies"), "utf8"), "renewed in Edge");
   assert.equal(readFileSync(join(dest, ".lock"), "utf8"), "123");
@@ -94,10 +94,10 @@ test("a fresh copy that signed in replaces the profile whole, and keeps the run'
 test("a fresh copy that did not sign in is discarded and the profile that was there is kept", () => {
   const source = makeSource();
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "p");
-  seedProfile({ source, dest, cookieKey: null });
+  seedProfile({ source, dest });
   writeFileSync(join(dest, "Default", "Cookies"), "signed in, still");
   writeFileSync(join(source, "Cookies"), "signed out in Edge");
-  const staging = stageProfile({ source, dest, cookieKey: null });
+  const staging = stageProfile({ source, dest });
   assert.equal(promoteProfile({ staging, dest, signedIn: false }), false);
   assert.equal(readFileSync(join(dest, "Default", "Cookies"), "utf8"), "signed in, still");
   assert.equal(existsSync(`${dest}.reseed`), false);
@@ -110,7 +110,7 @@ test("an enterprise account signs in at its enterprise's single sign-on page; ot
 
 test("refuses to use the person's own profile as the isolated one", () => {
   const source = makeSource();
-  assert.throws(() => seedProfile({ source, dest: join(source, ".."), cookieKey: null }), /same folder/);
+  assert.throws(() => seedProfile({ source, dest: join(source, "..") }), /same folder/);
   assert.ok(existsSync(join(source, "Cookies")));
 });
 
@@ -160,47 +160,19 @@ test("openAs(user, {via}) uses the via profile's folder, so it fails on that pro
   }
 });
 
-test("seeding stores copied cookie values as plain values for a newer Edge and leaves the source alone", async () => {
-  const { DatabaseSync } = await import("node:sqlite");
-  const { createCipheriv, pbkdf2Sync } = await import("node:crypto");
+test("seeding leaves the copied cookies as Edge encrypted them", () => {
   const source = makeSource();
-  const key = Buffer.alloc(16, 7);
-  const seal = (host, value) => {
-    const c = createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
-    return Buffer.concat([Buffer.from("v10"), c.update(Buffer.concat([createHash("sha256").update(host).digest(), Buffer.from(value)])), c.final()]);
-  };
-  const cookies = join(source, "Cookies");
-  rmSync(cookies);
-  const db = new DatabaseSync(cookies);
-  db.exec("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB)");
-  const ins = db.prepare("INSERT INTO cookies VALUES (?, ?, ?, ?)");
-  ins.run("github.com", "user_session", "", seal("github.com", "secret-session"));
-  const bare = createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
-  ins.run("old.example", "bare", "", Buffer.concat([Buffer.from("v10"), bare.update("plain-no-digest-prefix-padding-xx"), bare.final()]));
-  ins.run("x.example", "broken", "", Buffer.from("v10not-decryptable-bytes"));
-  ins.run("v11.example", "v11", "", Buffer.from("v11-something-longer-than-19"));
-  ins.run("n.example", "none", "", null);
-  db.close();
-  const before = readFileSync(cookies);
+  const sealed = Buffer.from("v11-sealed-by-edge");
+  writeFileSync(join(source, "Cookies"), sealed);
   const dest = join(mkdtempSync(join(tmpdir(), "gb-home-")), "profiles", "arimendelow");
-  assert.equal(seedProfile({ source, dest, cookieKey: key }), true);
-  const copy = new DatabaseSync(join(dest, "Default", "Cookies"));
-  const rows = copy.prepare("SELECT name, value, length(encrypted_value) AS n FROM cookies ORDER BY name").all();
-  copy.close();
-  assert.deepEqual(rows.map((r) => [r.name, r.value, r.n]), [["bare", "plain-no-digest-prefix-padding-xx", 0], ["broken", "", 24], ["none", "", null], ["user_session", "secret-session", 0], ["v11", "", 28]]);
-  assert.deepEqual(readFileSync(cookies), before);
-  writeFileSync(join(dest, "Default", "Cookies"), "not a database");
-  transcodeCookies(join(dest, "Default", "Cookies"), key);
-  assert.equal(readFileSync(join(dest, "Default", "Cookies"), "utf8"), "not a database");
+  assert.equal(seedProfile({ source, dest }), true);
+  assert.deepEqual(readFileSync(join(dest, "Default", "Cookies")), sealed);
 });
 
-test("keychainCookieKey derives Edge's cookie key on macOS, gives none elsewhere, and names the keychain prompt when it gets no answer", () => {
-  const seen = [];
-  const run = (...args) => { seen.push(args.slice(0, 2)); return Buffer.from("secret\n"); };
-  assert.deepEqual(keychainCookieKey({ platform: "darwin", run }), pbkdf2Sync("secret", "saltysalt", 1003, 16, "sha1"));
-  assert.equal(seen.length, 1);
-  assert.equal(keychainCookieKey({ platform: "linux", run }), null);
-  assert.throws(() => keychainCookieKey({ platform: "darwin", run: () => { throw new Error("ETIMEDOUT"); } }), (e) => e.exit === 3 && /couldn't read Edge's cookie key/.test(e.message) && /doesn't mean the account is signed out/.test(e.message) && e.cause.message === "ETIMEDOUT");
+test("no tool here asks the macOS keychain for a secret, which could put a password box on an empty screen", () => {
+  for (const file of readdirSync(import.meta.dirname).filter((f) => f.endsWith(".mjs") && !f.endsWith(".test.mjs"))) {
+    assert.doesNotMatch(readFileSync(join(import.meta.dirname, file), "utf8"), /find-generic-password|find-internet-password|["']security["']|Safe Storage/, file);
+  }
 });
 
 test("only the account with the shared passkey signs in with it, and only when its profile reads signed out", async () => {
@@ -220,6 +192,6 @@ test("only this macOS user can open a profile folder, including one made before 
   mkdirSync(dest, { recursive: true, mode: 0o755 });
   lockProfile(dest)();
   assert.equal(statSync(dest).mode & 0o777, 0o700);
-  seedProfile({ source: makeSource(), dest, cookieKey: Buffer.alloc(16) });
+  seedProfile({ source: makeSource(), dest });
   assert.equal(statSync(dest).mode & 0o777, 0o700);
 });

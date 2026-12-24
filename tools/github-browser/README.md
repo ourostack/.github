@@ -13,7 +13,7 @@ Needs Edge, `playwright` (`npm i -g playwright`) and `gh` signed in for the repo
 
 ## Another account in a signed-in profile
 
-`openAs("arimendelow_microsoft", { via: "arimendelow" })` opens the `arimendelow` profile (whose switcher lists the work account) and switches to the work account, so `s.page` is signed in as `arimendelow_microsoft`; `close()` switches back. A plain `openAs("arimendelow_microsoft")` looks in its own, never-signed-in profile and exits 3. Seeding decrypts the copied `Cookies` into plaintext (macOS keychain key), because an Edge that self-updated past the running one cannot read the old `v10` cookies and drops them (the 2026-11-19 signed-out seed). Reseed with `GITHUB_BROWSER_RESEED=1`.
+`openAs("arimendelow_microsoft", { via: "arimendelow" })` opens the `arimendelow` profile (whose switcher lists the work account) and switches to the work account, so `s.page` is signed in as `arimendelow_microsoft`; `close()` switches back. A plain `openAs("arimendelow_microsoft")` looks in its own, never-signed-in profile and exits 3. Seeding leaves the copied `Cookies` encrypted and Edge reads them with its own key, so no tool asks the keychain for it and no password box appears. If Edge has updated but the person's running one hasn't restarted, the copy can read signed out (seen on 2026-11-19); seed again after that restart. Reseed with `GITHUB_BROWSER_RESEED=1`.
 
 ## Web-only actions as the personal account `arimendelow`
 
