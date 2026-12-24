@@ -6,7 +6,7 @@ name: Report what broke main
 # (tools/red-main/auto-revert.json) are in tools/red-main/auto-revert.mjs. The tests run with red-main's.
 #
 # It signs in as the Ouro Merge Keeper app (contents, pull requests and issues write), which has its own hourly API allowance.
-# If the app can't sign in, it uses REARM_MERGES_TOKEN. With neither it says so in a notice and does nothing.
+# If the app can't sign in, the run fails.
 on:
   schedule:
     - cron: "4-59/10 * * * *"
@@ -32,7 +32,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -41,15 +40,11 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
-      - name: Say so when the app could not sign in
-        if: steps.app.outcome == 'failure'
-        run: echo "::warning::The Ouro Merge Keeper app could not sign in, so this run uses REARM_MERGES_TOKEN, which shares arimendelow's hourly API allowance."
       - name: Check what the token can do
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.REARM_MERGES_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
         run: |
-          [ -n "$GH_TOKEN" ] || exit 0
           gh api rate_limit -q '"API allowance before: \(.resources.core.remaining) of \(.resources.core.limit) left"' | tee -a "$GITHUB_STEP_SUMMARY"
           node tools/red-main/token-check.mjs | tee -a "$GITHUB_STEP_SUMMARY"
       # The blobless clone of each red repository and every finished job's parsed failures, so a tick reads only what is new.
@@ -60,21 +55,19 @@ jobs:
           restore-keys: auto-revert-
       - name: Report what keeps main red
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.REARM_MERGES_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
           # Every repository here is public, so reads use this workflow's own token (its own quota) and the app's quota is
           # kept for the writes.
           READ_TOKEN: ${{ github.token }}
           APPLY: ${{ github.event_name != 'workflow_dispatch' || inputs.apply }}
         shell: bash
         run: |
-          [ -n "$GH_TOKEN" ] || { echo "::notice::Neither the app nor REARM_MERGES_TOKEN gave a token; nothing was checked."; exit 0; }
           flag=""; [ "$APPLY" = "true" ] && flag="--apply"
           node tools/red-main/auto-revert.mjs $flag --cache "$RUNNER_TEMP/auto-revert/jobs.json" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: API allowance left
-        if: always()
+        if: always() && steps.app.outcome == 'success'
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.REARM_MERGES_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
         run: |
-          [ -n "$GH_TOKEN" ] || exit 0
           gh api rate_limit -q '"API allowance after: \(.resources.core.remaining) of \(.resources.core.limit) left"' | tee -a "$GITHUB_STEP_SUMMARY"
