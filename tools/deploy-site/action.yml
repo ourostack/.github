@@ -37,4 +37,5 @@ runs:
         path: |
           .live-site
           .live-site-version
-        key: live-site-${{ github.run_id }}-${{ github.run_attempt }}
+        # The version too, so a second deploy job in one run can save as well.
+        key: live-site-${{ github.run_id }}-${{ github.run_attempt }}-${{ hashFiles('.live-site-version') }}
