@@ -11,6 +11,7 @@ import {
   RESTART_MARKER,
   readyWithoutAutoMerge,
   MERGE_LABEL,
+  openPrs,
   isUnmergeable,
   withRetry,
   readableData,
@@ -131,6 +132,41 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
     ], new Set());
     assert.deepEqual(merged, [["labelled", "sha-labelled", ""]]);
     assert.equal(failed, 0);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("queues a green Dependabot PR where the branch has a merge queue that doesn't squash, and gives up after two rejections", () => {
+  const calls = [];
+  setTransport((query, vars) => (calls.push([/\{(\w+)\(input/.exec(query)?.[1], vars]), {}));
+  const pr = (id, more, removed = []) => ({
+    id, number: 1, title: "Bump x", body: "Release notes", mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, mergeQueue: { configuration: { mergeMethod: "REBASE" } },
+    author: { login: "dependabot" }, labels: { nodes: [{ name: MERGE_LABEL }] }, ...more,
+    timelineItems: { nodes: removed.map((createdAt) => ({ createdAt })) },
+    commits: { nodes: [{ commit: { oid: `sha-${id}`, committedDate: "2026-12-24T02:00:00Z", statusCheckRollup: { state: "SUCCESS" } } }] },
+  });
+  const before = "2026-12-24T01:00:00Z";
+  const after = "2026-12-24T03:00:00Z";
+  try {
+    processPrs([
+      pr("green"), pr("queued", { isInMergeQueue: true }),
+      pr("squashed", { mergeQueue: { configuration: { mergeMethod: "SQUASH" } } }),
+      pr("once", {}, [before, after]), pr("twice", {}, [after, after]),
+    ], new Set());
+    const armed = (id) => ["enablePullRequestAutoMerge", { id, m: "SQUASH", h: "Bump x (#1)", b: "" }];
+    assert.deepEqual(calls, [armed("green"), armed("once")]);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("reads what the merge-queue rules need", () => {
+  let asked;
+  setTransport((query) => ((asked = query), { search: { nodes: [], pageInfo: { hasNextPage: false } } }));
+  try {
+    openPrs();
+    for (const field of ["mergeMethod}} mergeable", "isInMergeQueue", "REMOVED_FROM_MERGE_QUEUE_EVENT", "committedDate"]) assert.ok(asked.includes(field), field);
   } finally {
     setTransport(null);
   }
