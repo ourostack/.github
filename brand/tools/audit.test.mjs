@@ -42,3 +42,30 @@ globalThis.fetch = async (url) => {
   assert.match(item.problems[0], /image is not brand\/social\/shepherd\.jpg/);
   assert.equal(reads.length, 1);
 });
+
+// Reading every page and picture of the live sites every 30 minutes sent them about 400,000 requests a day (2026-12-23).
+test("without --origin a website is read at its home page, and its repository's art is compared by git hash", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brand-audit-live-"));
+  const log = path.join(dir, "reads.txt");
+  const preload = path.join(dir, "fake-site.mjs");
+  fs.writeFileSync(preload, `import fs from "node:fs";
+const brand = ${JSON.stringify(fileURLToPath(new URL("..", import.meta.url)))};
+globalThis.fetch = async (url) => {
+  url = String(url);
+  fs.appendFileSync(${JSON.stringify(log)}, url + "\\n");
+  const at = new URL(url);
+  if (at.host === "api.github.com" && at.pathname.includes("/git/trees/")) return Response.json({ truncated: false, tree: [{ type: "blob", path: "icons/ouro.svg", sha: "0".repeat(40) }, { type: "blob", path: "made-up.webp", sha: "0".repeat(40) }] });
+  if (at.host === "ouroboros.bot" && at.pathname === "/") return Object.defineProperty(new Response('<link rel="icon" href="/brand/storybook/icons/ouro.svg"><img src="/brand/storybook/scenes/butler-1536.avif">'), "url", { value: url });
+  if (at.host === "ouroboros.bot" && at.pathname.startsWith("/brand/storybook/")) return new Response(fs.readFileSync(brand + at.pathname.slice("/brand/storybook/".length)));
+  return Response.json([]);
+};
+`);
+  const args = ["--import", preload, fileURLToPath(new URL("./audit.mjs", import.meta.url)), "--only", "site:ouroboros.bot", "--format", "json"];
+  const { stdout } = await new Promise((r) => execFile("node", args, { timeout: 15000, env: { ...process.env, BRAND_REF: "", GH_TOKEN: "unused" } }, (err, stdout) => r({ err, stdout })));
+  const live = fs.readFileSync(log, "utf8").trim().split("\n").filter((u) => u.startsWith("https://ouroboros.bot"));
+  fs.rmSync(dir, { recursive: true });
+  const { problems } = JSON.parse(stdout).items.find((i) => i.id === "site:ouroboros.bot");
+  assert.deepEqual(live, ["https://ouroboros.bot/", "https://ouroboros.bot/brand/storybook/icons/ouro.svg"]);
+  assert.ok(problems.some((p) => /public\/brand\/storybook\/icons\/ouro\.svg is not brand\/icons\/ouro\.svg \(git blob/.test(p)), problems.join("\n"));
+  assert.ok(problems.some((p) => /made-up\.webp, which is not a brand file/.test(p)));
+});
