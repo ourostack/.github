@@ -1,0 +1,32 @@
+name: Deploy a site to Cloudflare, keeping every page's files
+description: >-
+  Deploys a built site with wrangler so that no page is ever served without its scripts and styles while the deploy
+  spreads, or when it was already open. tools/deploy-site/README.md says how.
+inputs:
+  site:
+    description: The built site's folder, the one wrangler's config names as its assets directory.
+    required: true
+  hashed:
+    description: The folder inside it whose file names change with their contents, e.g. assets or _astro.
+    required: true
+  wrangler:
+    description: The command that deploys the site.
+    default: npx wrangler deploy
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v4
+      with:
+        path: .live-site
+        key: live-site-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: live-site-
+    - shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        HASHED: ${{ inputs.hashed }}
+        DEPLOY: ${{ inputs.wrangler }}
+      run: bash "$GITHUB_ACTION_PATH/deploy.sh"
+    - uses: actions/cache/save@v4
+      with:
+        path: .live-site
+        key: live-site-${{ github.run_id }}-${{ github.run_attempt }}
