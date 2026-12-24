@@ -190,6 +190,13 @@
       "held": "New repository (2026-12-20): its owner sets the ourostack topic and the homepage (gh api -X PATCH repos/ourostack/poopalz -f homepage=https://poopalz.com/; gh api -X PUT repos/ourostack/poopalz/topics -f 'names[]=ourostack') and family=apps, then drops this hold."
     },
     {
+      "id": "about:get-the-app",
+      "kind": "github-about",
+      "repo": "ourostack/get-the-app",
+      "family": "tools",
+      "held": "New repository (2026-12-23): its owner sets the ourostack topic (gh api -X PUT repos/ourostack/get-the-app/topics -f 'names[]=ourostack') and family=tools, then drops this hold."
+    },
+    {
       "id": "about:theonlywaytocook",
       "kind": "github-about",
       "repo": "ourostack/theonlywaytocook",
@@ -421,6 +428,13 @@
       "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/poopalz adds the header block, then this hold goes."
     },
     {
+      "id": "readme:get-the-app",
+      "kind": "github-readme",
+      "repo": "ourostack/get-the-app",
+      "header": "headers/ourostack.webp",
+      "held": "New repository (2026-12-23) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/get-the-app adds the header block, then this hold goes."
+    },
+    {
       "id": "readme:theonlywaytocook",
       "kind": "github-readme",
       "repo": "ourostack/theonlywaytocook",
@@ -609,6 +623,13 @@
       "repo": "ourostack/poopalz",
       "image": "social/ourostack.jpg",
       "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/poopalz.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:get-the-app",
+      "kind": "github-social-preview",
+      "repo": "ourostack/get-the-app",
+      "image": "social/ourostack.jpg",
+      "held": "New repository (2026-12-23) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/get-the-app.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "social:theonlywaytocook",
