@@ -39,8 +39,8 @@ export function needsRearm(pr) {
   return Boolean(a) && !a.commitHeadline;
 }
 
-// Auto-merge is on but the branch is behind main. With "require branches to be up to date" (rulesets/) GitHub waits
-// for the branch to be updated and never does it itself, so the job brings the merged tree up to date and CI reruns on it.
+// With "require branches to be up to date" (rulesets/) GitHub waits for the branch to catch up.
+// The queue method decides whether the keeper can do that safely.
 export function needsUpdate(pr) {
   return Boolean(pr.autoMergeRequest) && pr.mergeStateStatus === "BEHIND";
 }
@@ -133,12 +133,19 @@ export function ghArgs(query, vars) {
 
 // A token that can't read part of an answer (a repository created since it was granted: ourostack/butler, 2026-12-23) gets the rest
 // with FORBIDDEN errors, and gh exits non-zero. That says nothing about the PRs it can read, so they still get re-armed; the ones it
-// can't come back as null fields, which every reader here already skips.
+// can't come back as null fields.
 export function readableData(stdout, log = console.error) {
   let body;
   try { body = JSON.parse(stdout); } catch { return null; }
   const errors = body?.errors ?? [];
   if (!body?.data || !errors.length || !errors.every((e) => e.type === "FORBIDDEN" || /^Resource not accessible/.test(e.message ?? ""))) return null;
+  // GitHub also returns mergeQueue: null for a branch with no queue. Don't mistake a denied read for that answer.
+  for (const { path } of errors) {
+    const [root, field, index, denied] = path ?? [];
+    if (root === "search" && field === "nodes" && denied === "mergeQueue" && body.data.search?.nodes?.[index]) {
+      body.data.search.nodes[index] = null;
+    }
+  }
   log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Give the Ouro Merge Keeper app (or REARM_MERGES_TOKEN, when it stands in) every ourostack repository.`);
   return body.data;
 }
@@ -239,6 +246,13 @@ export const NO_WORKFLOW_SCOPE = /without .?workflows?.? (scope|permission)/i;
 // Updating a branch that is already current (another updater got there between the read and the write) is refused this way.
 export const ALREADY_CURRENT = /no new commits on the base branch/i;
 
+// updatePullRequestBranch merges the base into the head. Decide before dequeuing or disabling auto-merge.
+function queueUpdateBlocker(method) {
+  if (method === "MERGE" || method === "SQUASH") return null;
+  if (method === "REBASE") return "the REBASE queue skips merge commits; rebase onto the current base if needed";
+  return "the merge queue method is unknown";
+}
+
 // Brings a branch up to date; a branch that already is counts as done, not as a failure (ouro-ui#4276, 2026-11-28).
 function updateBranch(pr, log = console.log, name = label(pr)) {
   try {
@@ -278,20 +292,27 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
 }
 
 export function processPrs(prs, args, opts = {}) {
+  const log = opts.log ?? console.log;
   let acted = 0;
   let failed = 0;
   const unmergeable = [];
   const skipped = [];
   for (const pr of prs) {
+    const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
+      ? null
+      : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
     try {
       if (isUnmergeable(pr)) {
         unmergeable.push(label(pr));
+      } else if (blocker && needsUpdate(pr)) {
+        log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} alone: ${blocker}`);
+      } else if (blocker && pr.isInMergeQueue) {
+        // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
+        continue;
       } else if (needsUpdate(pr)) {
         acted++;
-        if (opts.dryRun) console.log(`would update the branch of ${label(pr)}`);
-        else {
-          if (updateBranch(pr)) console.log(`updated the branch of ${label(pr)} so its checks run on the current main`);
-        }
+        if (opts.dryRun) log(`would update the branch of ${label(pr)}`);
+        else if (updateBranch(pr, log)) log(`updated the branch of ${label(pr)} so its checks run on the current main`);
         if (needsRearm(pr)) rearm(pr, opts);
       } else if (needsChecksRestart(pr, opts.now) && restartChecks(pr, opts)) {
         acted++;
@@ -309,7 +330,8 @@ export function processPrs(prs, args, opts = {}) {
         unmergeable.push(`${label(pr)} (${msg})`);
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
-        if (!opts.dryRun) comment(pr, "This PR is behind its base and changes a workflow file, which this bot's token may not update. Merge the base branch into it (your token has the `workflow` scope); auto-merge then continues once green.", opts.log ?? console.log);
+        const action = blocker ? "Rebase onto the base branch" : "Merge the base branch into it";
+        if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
       } else if (TRANSIENT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
@@ -330,7 +352,7 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
-  nodes{nameWithOwner defaultBranchRef{name} mergeQueue{entries(first:50){nodes{id state enqueuedAt headCommit{oid}
+  nodes{nameWithOwner defaultBranchRef{name} mergeQueue{configuration{mergeMethod} entries(first:50){nodes{id state enqueuedAt headCommit{oid}
     pullRequest{id number title mergeable mergeStateStatus headRefName
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
@@ -364,7 +386,11 @@ export function queueEntries() {
     const d = gql(QUEUES_QUERY, { org: ORG, ...(after ? { after } : {}) }).organization.repositories;
     for (const repo of d.nodes) {
       for (const e of repo.mergeQueue?.entries?.nodes ?? []) {
-        out.push({ ...e, pullRequest: e.pullRequest && withRequiredContexts(e.pullRequest), repo: repo.nameWithOwner, base: repo.defaultBranchRef?.name ?? "main" });
+        out.push({
+          ...e, pullRequest: e.pullRequest && withRequiredContexts(e.pullRequest),
+          repo: repo.nameWithOwner, base: repo.defaultBranchRef?.name ?? "main",
+          queueMethod: repo.mergeQueue.configuration?.mergeMethod,
+        });
       }
     }
     if (!d.pageInfo.hasNextPage) return out;
@@ -431,6 +457,11 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
     const why = stuckReason(entry, now);
     if (!why) continue;
     const name = `${entry.repo}#${pr.number}`;
+    const blocker = queueUpdateBlocker(entry.queueMethod);
+    if (why === "unmergeable" && blocker) {
+      log(`${dryRun ? "would leave" : "left"} ${name} in the queue (${why}): ${blocker}`);
+      continue;
+    }
     if (dryRun) {
       log(`would dequeue ${name} (${why})`);
       continue;
@@ -442,7 +473,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       if (why === "failed-checks") {
         comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; auto-merge re-queues it once green.`, log);
       } else if (why === "conflict") {
-        comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. Rebase or merge \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
+        const action = blocker ? "Rebase onto" : "Rebase or merge";
+        comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
       } else {
         // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
         // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
@@ -457,7 +489,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         comment(pr, `Taken out of the merge queue: it cannot be updated from \`${entry.base}\` (${msg}). Resolve the conflict and push.`, log);
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${name} (behind ${entry.base} and changes a workflow file; the token lacks the workflow scope)`);
-        comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. Merge \`${entry.base}\` into the branch (your token has the \`workflow\` scope); auto-merge re-queues it once green.`, log);
+        const action = blocker ? `Rebase onto \`${entry.base}\`` : `Merge \`${entry.base}\` into the branch`;
+        comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge re-queues it once green.`, log);
       } else if (TRANSIENT.test(msg)) {
         log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
       } else {

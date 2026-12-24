@@ -210,7 +210,104 @@ import { stuckReason, failedChecks, processQueue, queueEntries } from "./rearm-m
 
 const failing = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
 const T0 = Date.parse("2026-11-19T15:00:00Z");
-const entry = (over = {}, pr = {}) => ({ id: "E1", repo: "o/r", base: "main", state: "QUEUED", enqueuedAt: "2026-11-19T15:00:00Z", pullRequest: { id: "P1", number: 7, title: "T", mergeable: "MERGEABLE", ...pr }, ...over });
+const entry = (over = {}, pr = {}) => ({ id: "E1", repo: "o/r", base: "main", queueMethod: "MERGE", state: "QUEUED", enqueuedAt: "2026-11-19T15:00:00Z", pullRequest: { id: "P1", number: 7, title: "T", mergeable: "MERGEABLE", ...pr }, ...over });
+
+function recordMutations(t, read) {
+  const writes = [];
+  setTransport((query, vars) => {
+    if (!/^\s*mutation\b/.test(query)) return read(query, vars);
+    writes.push([query.match(/\{\s*(\w+)\s*\(input/)?.[1] ?? query, vars]);
+    return {};
+  });
+  t.after(() => setTransport(null));
+  return writes;
+}
+
+test("behind PRs: never merge the base or toggle auto-merge on a REBASE or unreadable queue", (t) => {
+  const behind = { ...racing, mergeStateStatus: "BEHIND", isInMergeQueue: false };
+  const queue = (mergeMethod) => ({ configuration: { mergeMethod } });
+  const prs = [
+    { ...behind, number: 1, id: "linear", mergeQueue: queue("REBASE") },
+    { ...behind, number: 2, id: "unknown", mergeQueue: { configuration: null } },
+    { ...behind, number: 3, id: "new-method", mergeQueue: queue("OTHER") },
+    { ...behind, number: 4, id: "missing" },
+    { ...behind, number: 5, id: "queued", isInMergeQueue: true, mergeQueue: null },
+    ...[null, queue("MERGE"), queue("SQUASH")].map((mergeQueue, i) => ({
+      ...behind, number: 6 + i, id: `ok${i}`, mergeQueue, autoMergeRequest: { mergeMethod: "REBASE", commitHeadline: "T" },
+    })),
+  ];
+  const writes = recordMutations(t, () => assert.fail("unexpected read"));
+  const logs = [];
+  const log = (m) => logs.push(m);
+  const preview = processPrs(prs, new Set(), { dryRun: true, log });
+  assert.deepEqual(writes, []);
+  const result = processPrs(prs, new Set(), { log: () => {} });
+  assert.deepEqual(writes, ["ok0", "ok1", "ok2"].map((id) => ["updatePullRequestBranch", { id }]));
+  assert.equal(result.failed, 0);
+  assert.equal(result.acted, 3);
+  assert.equal(preview.acted, result.acted);
+  assert.ok(logs.some((m) => /#1\b.*REBASE/.test(m)));
+  assert.ok(logs.some((m) => /#2\b.*unknown/i.test(m)));
+  assert.ok(logs.some((m) => /would update.*#6/.test(m)));
+  assert.ok(!logs.some((m) => /would (update|re-arm).*#[1-5]\b/.test(m)));
+});
+
+test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
+  const nodes = ["denied", "ordinary"].map((id) => ({ ...racing, id, mergeStateStatus: "BEHIND", mergeQueue: null, isInMergeQueue: false }));
+  const errors = [{ type: "FORBIDDEN", path: ["search", "nodes", 0, "mergeQueue"] }];
+  const writes = recordMutations(t, () => readableData(JSON.stringify({ data: { search: { nodes, pageInfo: {} } }, errors }), () => {}));
+  processPrs(openPrs(), new Set(), { log: () => {} });
+  assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
+    ["updatePullRequestBranch", "ordinary"], ["disablePullRequestAutoMerge", "ordinary"], ["enablePullRequestAutoMerge", "ordinary"],
+  ]);
+});
+
+test("a stale REBASE queue entry stays queued and unchanged through both passes, even with a SQUASH auto-merge request", (t) => {
+  const nodes = ["REBASE", undefined, "MERGE", "SQUASH"].map((mergeMethod, i) => ({
+    nameWithOwner: `o/r${i}`, defaultBranchRef: { name: "trunk" },
+    mergeQueue: {
+      configuration: mergeMethod && { mergeMethod },
+      entries: { nodes: [{ state: "UNMERGEABLE", pullRequest: { ...racing, id: `p${i}`, mergeable: "MERGEABLE" } }] },
+    },
+  }));
+  let asked;
+  const writes = recordMutations(t, (q) => {
+    if (q.includes("organization(")) {
+      asked = q;
+      return { organization: { repositories: { nodes, pageInfo: {} } } };
+    }
+    if (q.includes("commits(last:1)")) return { node: green };
+    assert.fail(q);
+  });
+  const entries = queueEntries();
+  const logs = [];
+  const log = (m) => logs.push(m);
+  processQueue(entries, { dryRun: true, log });
+  assert.deepEqual(writes, []);
+  const result = processQueue(entries, { log: () => {} });
+  processPrs([{ ...racing, id: "p0", isInMergeQueue: true, mergeQueue: { configuration: { mergeMethod: "REBASE" } } }], new Set(), { log: () => {} });
+  assert.deepEqual(writes.map(([op, v]) => [op, v.id]), ["p2", "p3"].flatMap((id) => [
+    ["dequeuePullRequest", id], ["updatePullRequestBranch", id], ["enablePullRequestAutoMerge", id],
+  ]));
+  assert.match(asked, /mergeQueue\s*\{\s*configuration\s*\{\s*mergeMethod/);
+  assert.equal(result.dequeued, 2);
+  assert.equal(result.failed, 0);
+  assert.ok(!logs.some((m) => /would dequeue o\/r[01]/.test(m)));
+  assert.ok(logs.some((m) => /o\/r0#.*REBASE/.test(m)));
+  assert.ok(logs.some((m) => /o\/r1#.*unknown/i.test(m)));
+});
+
+test("confirmed conflicts and failed checks still leave a REBASE queue without suggesting a merge", (t) => {
+  const writes = recordMutations(t, () => ({ node: { comments: { nodes: [] } } }));
+  const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk" };
+  processQueue([entry(queue, { mergeable: "CONFLICTING" }), entry(queue, { id: "P2", ...failing })], { log: () => {} });
+  assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
+    ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
+  ]);
+  assert.match(writes[1][1].b, /rebase onto `trunk`/i);
+  assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
+  assert.match(writes[3][1].b, /required checks failed/);
+});
 
 test("failedChecks reports a failing rollup", () => {
   assert.deepEqual(failedChecks(failing), ["required checks"]);
@@ -304,6 +401,8 @@ test("an exhausted quota is told apart from a transient failure", () => {
   assert.match("unexpected end of JSON input", TRANSIENT);
 });
 
+const behindWithoutQueue = { ...racing, id: "P9", number: 9, mergeStateStatus: "BEHIND", mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } };
+
 test("a branch already up to date with its base is not a failure: the PR is still re-armed", () => {
   for (const path of ["queue", "prs"]) {
     const enabled = [];
@@ -316,7 +415,7 @@ test("a branch already up to date with its base is not a failure: the PR is stil
     try {
       const r = path === "queue"
         ? processQueue([entry({ state: "UNMERGEABLE" })], { now: T0, log: () => {} })
-        : processPrs([{ id: "P9", number: 9, title: "T", body: "", mergeStateStatus: "BEHIND", repository: { nameWithOwner: "o/r" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } }], new Set(), { log: () => {} });
+        : processPrs([behindWithoutQueue], new Set(), { log: () => {} });
       assert.equal(r.failed, 0, path);
     } finally {
       setTransport(null);
@@ -337,7 +436,7 @@ test("a GitHub transient failure on one PR warns and is not counted as a failure
     try {
       const r = path === "queue"
         ? processQueue([entry({ state: "UNMERGEABLE" })], { now: T0, log: (l) => lines.push(l) })
-        : processPrs([{ id: "P9", number: 9, title: "T", body: "", mergeStateStatus: "BEHIND", repository: { nameWithOwner: "o/r" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } }], new Set(), { log: (l) => lines.push(l) });
+        : processPrs([behindWithoutQueue], new Set(), { log: (l) => lines.push(l) });
       assert.equal(r.failed, 0, path);
       assert.ok(lines.some((l) => l.startsWith("::warning title=infra::")), path);
     } finally {
@@ -362,7 +461,7 @@ test("a workflow-scope refusal comments once, is skipped not failed, and a genui
       });
       const run = () => path === "queue"
         ? processQueue([entry({ state: "UNMERGEABLE" })], { now: T0, log: () => {} })
-        : processPrs([{ id: "P9", number: 9, title: "T", body: "", mergeStateStatus: "BEHIND", repository: { nameWithOwner: "o/r" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#9)" } }], new Set(), { log: () => {} });
+        : processPrs([behindWithoutQueue], new Set(), { log: () => {} });
       try {
         const r = run();
         assert.equal(r.failed, failed, `${path} ${msg}`);
