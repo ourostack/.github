@@ -14,8 +14,7 @@ The first deploy of a repository, or one whose cache is gone, is a single ordina
   with:
     site: dist
     hashed: assets
-  env:
-    CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
 ```
 
 Put the job in a concurrency group that never runs two deploys at once. For a moment the live pages run on the new Worker code, so a change to that code has to work with the pages before it.

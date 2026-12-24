@@ -9,6 +9,9 @@ inputs:
   hashed:
     description: The folder inside it whose file names change with their contents, e.g. assets or _astro.
     required: true
+  api-token:
+    description: A Cloudflare API token that may edit the site's Worker.
+    required: true
   wrangler:
     description: The command that deploys the site.
     default: npx wrangler deploy
@@ -25,6 +28,7 @@ runs:
         SITE: ${{ inputs.site }}
         HASHED: ${{ inputs.hashed }}
         DEPLOY: ${{ inputs.wrangler }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.api-token }}
       run: bash "$GITHUB_ACTION_PATH/deploy.sh"
     - uses: actions/cache/save@v4
       with:
