@@ -11,7 +11,7 @@ if [ -d .live-site ]; then
   # First the live pages, with every file only the new build has beside theirs. Only when Cloudflare says that folder is
   # still what is live: after a rollback, a deploy by hand or a lost record it isn't, and must not come back.
   if now=$(live) && [ "$now" = "$(cat .live-site-version 2>/dev/null)" ] && cp -Rp .new-site "$SITE" && cp -Rp .live-site/. "$SITE"/; then
-    echo "::notice::To undo this deploy: wrangler rollback $now. Without that id, wrangler goes back to the first of its two deploys."
+    echo "::notice::To undo this deploy: $WRANGLER rollback $now. Without that id, wrangler goes back to the first of its two deploys."
     $WRANGLER deploy
     sleep "${WAIT:-30}"
   else

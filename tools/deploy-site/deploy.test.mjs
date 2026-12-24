@@ -89,7 +89,7 @@ test("a file that becomes a folder is an ordinary deploy, and undoing a deploy n
   const { deploy } = workspace(t);
   deploy("one", ["assets/x"]);
   const undo = deploy("two", ["assets/a2.js"]);
-  assert.match(undo.run.stdout, /wrangler rollback 1\./);
+  assert.match(undo.run.stdout, /: bash wrangler\.sh rollback 1\./);
   assert.deepEqual(deploy("three", ["assets/a2.js/y.js"]).pages, ["three"]);
 });
 
