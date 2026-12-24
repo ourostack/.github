@@ -17,7 +17,7 @@ const fakePage = ({ offers, number = "42", shown = true }) => {
   };
   return p;
 };
-const fast = { pollMs: 2, probeMs: 20, waitMs: 500, log: () => {}, live: true };
+const fast = { account: "someone", pollMs: 2, probeMs: 20, waitMs: 500, log: () => {}, live: true, confirm: async () => assert.fail("used the shared passkey") };
 
 test("offers GitHub Mobile first when GitHub lists it, even beside a passkey", async () => {
   assert.equal(await pickSudoPath(fakePage({ offers: ["mobile", "passkey"] })), "mobile");
@@ -49,6 +49,24 @@ test("passkey-only path: reopens Edge visibly, repeats the step there, then wait
   assert.deepEqual(redone, [visible]);
   assert.match(said[0], /passkey/);
   assert.equal(first.clicked.length, 0);
+});
+
+test("the account with the shared passkey answers by itself: nothing is queued, sent or shown, in or out of the sitting", async () => {
+  for (const live of [false, true]) {
+    const page = fakePage({ offers: ["mobile", "passkey"] });
+    const confirmed = [];
+    const never = () => assert.fail("asked a person");
+    const session = { user: "arimendelow", page, relaunchHeadful: never };
+    const path = await awaitSudo(session, { ...fast, account: undefined, live, what: "delete a repository", queue: never, notify: never, confirm: async (p, user) => { confirmed.push([p, user]); } });
+    assert.equal(path, "passkey");
+    assert.deepEqual(confirmed, [[page, "arimendelow"]]);
+    assert.deepEqual(page.clicked, []);
+  }
+});
+
+test("a refused passkey reaches the caller and is never queued", async () => {
+  const page = fakePage({ offers: ["passkey"] });
+  await assert.rejects(awaitSudo({ page }, { ...fast, account: "arimendelow", live: false, what: "x", queue: () => assert.fail("queued"), confirm: async () => { throw new Error("GitHub said no"); } }), /GitHub said no/);
 });
 
 test("no prompt means nothing is sent", async () => {
