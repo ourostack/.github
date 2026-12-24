@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -3074,6 +3074,16 @@ test("rate limit: a refused call waits for the reset and is tried once more when
   assert.equal(late.reset, NOW + 4 * 60000);
   assert.equal(await untilReset(new Error("GET x: gh: Not Found (HTTP 404)"), { ...opts, deadline: NOW + 10 * 60000 }), false);
   assert.equal(slept.length, 1);
+  // The refusal's own headers name the reset, whatever /rate_limit shows: it can be the reset of GitHub's other count.
+  await untilReset(Object.assign(refused(), { resetAt: NOW + 60000 }), { ...opts, deadline: NOW + 10 * 60000 });
+  assert.equal(slept[1], 60000 + 1000);
+});
+
+test("rate limit: a refusal's headers give the reset once its count is spent, and a minute on for a secondary limit or no headers", () => {
+  const said = (left) => `HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: ${left}\r\nX-Ratelimit-Reset: ${NOW / 1000 + 240}\r\n\r\n{"message":"x"}`;
+  assert.equal(resetIn(said(0), NOW), NOW + 240000);
+  assert.equal(resetIn(said(12), NOW), NOW + 60000);
+  assert.equal(resetIn(undefined, NOW), NOW + 60000);
 });
 
 test("rate limit: a refused log or annotations read ends the tick and asks for a run after the reset, not a red judged infrastructure or a log kept as empty", async () => {

@@ -206,6 +206,9 @@ export class QuotaFloor extends Error {
 
 export function makeGet(cache = null) {
   const calls = { total: 0, notModified: 0, remaining: null, reset: null };
+  // GitHub keeps two core counts for one token, told apart by their resets, and answers carry one or the other. Which one it
+  // enforces is not known, so `calls` holds the lower: each count's last answer is kept until its reset passes.
+  let counts = [];
   const seen = new Set();
   async function get(path) {
     const tagged = cache && /\/actions\/runs\?/.test(path) ? ((cache.etags ??= {}), cache.etags[path]) : null;
@@ -216,8 +219,9 @@ export function makeGet(cache = null) {
     const res = await request(path, headers);
     const left = res.headers?.get?.("x-ratelimit-remaining");
     if (left !== null && left !== undefined) {
-      calls.remaining = Number(left);
-      calls.reset = Number(res.headers.get("x-ratelimit-reset"));
+      const told = { remaining: Number(left), reset: Number(res.headers.get("x-ratelimit-reset")) };
+      counts = [...counts.filter((c) => Math.abs(c.reset - told.reset) > 5 && c.reset * 1000 > Date.now()), told];
+      Object.assign(calls, counts.reduce((low, c) => (c.remaining < low.remaining ? c : low)));
     }
     if (res.status === 304 && tagged) {
       calls.notModified++;

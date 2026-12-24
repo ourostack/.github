@@ -2869,7 +2869,7 @@ export const dispatchedSince = (a, repo, file, ref, since) => async () => {
 // 15 minutes while main stayed red.
 export async function untilReset(e, { reset, deadline, now = Date.now, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!isRateLimit(e)) return false;
-  const at = await reset().catch(() => null);
+  const at = e.resetAt ?? (await reset().catch(() => null));
   if (at === null) return false;
   if (at + 1000 > deadline) {
     e.reset = at;
@@ -2878,24 +2878,38 @@ export async function untilReset(e, { reset, deadline, now = Date.now, sleep = (
   await sleep(Math.max(0, at + 1000 - now()));
   return true;
 }
-// When the quota that refused a call comes back: its reset, or a minute on for a secondary limit (some calls still left).
+// When the quota that refused a call comes back (epoch ms), by the refusal's own headers (`gh api -i`): its reset, or a minute
+// on for a secondary limit (some calls still left, or no headers). GitHub keeps two core counts for one token, with different
+// resets, and /rate_limit shows only one; which one GitHub enforces is not known, so the answer that refused the call decides.
+export const resetIn = (out, now = Date.now()) => {
+  const [left, reset] = ["remaining", "reset"].map((k) => new RegExp(`^x-ratelimit-${k}:[ \\t]*(\\d+)`, "im").exec(headOf(out)[0])?.[1]);
+  return left === "0" && reset ? reset * 1000 : now + 60000;
+};
+// An answer of `gh api -i` as [its headers, its body].
+const headOf = (out) => {
+  const [head, ...rest] = String(out ?? "").split(/\r?\n\r?\n/);
+  return [head, rest.join("\n\n")];
+};
+const failed = (method, path, stderr, out, message = "") =>
+  Object.assign(new Error(`${method} ${path}: ${ghError(stderr) || String(message).trim().slice(0, 200)}`), { resetAt: resetIn(out) });
+// GraphQL's HTTP 200 refusal reaches graphqlData without its headers, so its reset is read from /rate_limit.
 const quota = (method, path) => ({
   deadline: Number(process.env.AUTO_REVERT_DEADLINE) || 0,
   reset: async () => {
-    const r = JSON.parse((await run("gh", ["api", "rate_limit"], { env: envFor(method, path) })).stdout).resources[path === "/graphql" ? "graphql" : "core"];
+    const r = JSON.parse((await run("gh", ["api", "rate_limit"], { env: envFor(method, path) })).stdout).resources.graphql;
     return r.remaining > 0 ? Date.now() + 60000 : r.reset * 1000;
   },
 });
 async function http1(method, path, body) {
-  const args = ["api", "-X", method === "QUERY" ? "POST" : method, path.replace(/^\/graphql$/, "graphql"), ...(body ? ["--input", "-"] : [])];
+  const args = ["api", "-i", "-X", method === "QUERY" ? "POST" : method, path.replace(/^\/graphql$/, "graphql"), ...(body ? ["--input", "-"] : [])];
   const child = run("gh", args, { maxBuffer: 64 * 1024 * 1024, env: envFor(method, path) });
   if (body) child.child.stdin.end(JSON.stringify(body));
   else child.child.stdin.end();
   let out;
   try {
-    out = (await child).stdout;
+    out = headOf((await child).stdout)[1];
   } catch (err) {
-    throw new Error(`${method} ${path}: ${ghError(err.stderr) || String(err.message).trim().slice(0, 200)}`);
+    throw failed(method, path, err.stderr, err.stdout, err.message);
   }
   try {
     return JSON.parse(out);
@@ -2914,12 +2928,18 @@ async function* lines(path) {
   }
 }
 async function* lines1(path) {
-  const child = spawn("gh", ["api", path, "--allow-escape-sequences"], { env: envFor("GET", path), stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("gh", ["api", "-i", path, "--allow-escape-sequences"], { env: envFor("GET", path), stdio: ["ignore", "pipe", "pipe"] });
   let err = "";
   child.stderr.on("data", (d) => (err += d));
   const done = new Promise((res) => child.on("close", res));
-  yield* createInterface({ input: child.stdout, crlfDelay: Infinity });
-  if ((await done) !== 0) throw new Error(`GET ${path}: ${ghError(err)}`);
+  let head = "";
+  let inHead = true;
+  for await (const l of createInterface({ input: child.stdout, crlfDelay: Infinity })) {
+    if (!inHead) yield l;
+    else if (l) head += `${l}\n`;
+    else inHead = false;
+  }
+  if ((await done) !== 0) throw failed("GET", path, err, head);
 }
 // A run list asked with the ETag it had (`gh api -i`, If-None-Match): GitHub answers 304, which its rate limit doesn't count,
 // while the list is unchanged. { notModified } then, else { etag, body }; a fault is tried again as any read is (retried).
@@ -2930,10 +2950,9 @@ export async function getTagged(path, etag, { gh = (args, env) => run("gh", args
       out = String((await gh(["api", "-i", ...(etag ? ["-H", `If-None-Match: ${etag}`] : []), path], envFor("GET", path))).stdout);
     } catch (err) {
       if (etag && /HTTP 304\b/.test(String(err.stderr))) return { notModified: true };
-      throw new Error(`GET ${path}: ${ghError(err.stderr) || String(err.message).trim().slice(0, 200)}`);
+      throw failed("GET", path, err.stderr, err.stdout, err.message);
     }
-    const [head, ...rest] = out.split(/\r?\n\r?\n/);
-    const text = rest.join("\n\n");
+    const [head, text] = headOf(out);
     try {
       return { etag: /^etag:[ \t]*(\S[^\r\n]*?)[ \t]*$/im.exec(head)?.[1] ?? null, body: JSON.parse(text) };
     } catch {
