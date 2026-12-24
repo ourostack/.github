@@ -1,14 +1,16 @@
 // A headless Edge on its own persistent profile for one GitHub account, for the few GitHub settings that have no API.
-// The profile is seeded once from a copy of the person's Edge sign-in files and never written back, and the tool blocks
-// every sign-out, so nothing it does can sign the person out or switch the account their own browser uses. It never
-// signs in and never types a password.
+// The account whose passkey is shared with the agent (PASSKEY_USER) signs in to its profile with that passkey. Any other
+// account's profile is seeded once from a copy of the person's Edge sign-in files and never written back. The tool blocks
+// every sign-out, so nothing it does can sign the person out or switch the account their own browser uses, and it never
+// types a password.
 import { execFileSync, spawn } from "node:child_process";
 import { createDecipheriv, createHash, pbkdf2Sync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { PASSKEY_USER, signInWithPasskey } from "./passkey.mjs";
 
 export const loginOf = async (page) => { await page.goto("https://github.com/", { waitUntil: "domcontentloaded" }); return page.evaluate(() => document.querySelector('meta[name="user-login"]')?.content ?? ""); };
 
@@ -67,13 +69,18 @@ export const blockSignOut = (context) => context.route((url) => { try { return i
  * Edge on macOS stores cookie values encrypted (v10) under a key in the keychain, and a newer Edge than the one that wrote
  * them (158 reading 157's) cannot read them and drops every one, so the copy reads signed out. Decrypting the copied
  * cookie file into plain values, which any version reads, keeps the copy signed in. Same approach as Desk's `mine` copy.
+ * macOS may ask a person before it hands the key over; with nobody there this stops and says so, since a copy with
+ * unreadable cookies would only look signed out.
  */
 export function keychainCookieKey({ platform = process.platform, run = execFileSync } = {}) {
   if (platform !== "darwin") return null;
+  let secret;
   try {
-    const secret = run("security", ["find-generic-password", "-w", "-s", "Microsoft Edge Safe Storage", "-a", "Microsoft Edge"], { timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
-    return pbkdf2Sync(secret.toString("utf8").trim(), "saltysalt", 1003, 16, "sha1");
-  } catch { return null; }
+    secret = run("security", ["find-generic-password", "-w", "-s", "Microsoft Edge Safe Storage", "-a", "Microsoft Edge"], { timeout: 10000, stdio: ["ignore", "pipe", "ignore"] });
+  } catch (cause) {
+    throw Object.assign(new Error("couldn't read Edge's cookie key from the keychain, so its sign-in can't be copied. This doesn't mean the account is signed out. macOS asks for the login password before it hands over \"Microsoft Edge Safe Storage\", and nobody answered within 10 s or the answer was no. Someone at this Mac can choose Always Allow; don't rerun until then, because each run asks again", { cause }), { exit: 3 });
+  }
+  return pbkdf2Sync(secret.toString("utf8").trim(), "saltysalt", 1003, 16, "sha1");
 }
 
 function decryptCookie(key, host, value) {
@@ -100,16 +107,25 @@ export function transcodeCookies(file, key) {
   } catch { /* leave the bytes as copied */ }
 }
 
+/** Makes `dir` if needed and lets only this macOS user into it: a profile holds a signed-in session. */
+function privateFolder(dir) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+}
+
 /**
  * Copies the person's sign-in files into `dest` once (a marker file records it) and returns whether it copied. The copy
  * only ever reads `source`; nothing runs the other way. It never replaces an existing copy: see reseedProfile.
  */
-export function seedProfile({ source, dest, cookieKey = keychainCookieKey() }) {
+export function seedProfile({ source, dest, cookieKey }) {
   const marker = join(dest, ".seeded");
   if (resolve(source) === resolve(dest, "Default")) throw new Error("the seed source and the isolated profile are the same folder");
   if (existsSync(marker)) return false;
+  // Read before anything is replaced, and only when there is something to copy: reading it can raise a macOS prompt.
+  if (cookieKey === undefined) cookieKey = keychainCookieKey();
   rmSync(dest, { recursive: true, force: true });
-  mkdirSync(join(dest, "Default"), { recursive: true });
+  privateFolder(dest);
+  mkdirSync(join(dest, "Default"));
   copyFileSync(join(source, "..", "Local State"), join(dest, "Local State"));
   for (const f of SIGN_IN_FILES) if (existsSync(join(source, f))) copyFileSync(join(source, f), join(dest, "Default", f));
   if (cookieKey && existsSync(join(dest, "Default", "Cookies"))) transcodeCookies(join(dest, "Default", "Cookies"), cookieKey);
@@ -146,7 +162,7 @@ export function promoteProfile({ staging, dest, signedIn }) {
 /** One run per profile at a time: Edge locks its profile folder. Returns a release function. */
 export function lockProfile(dest, { alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } } } = {}) {
   const file = join(dest, ".lock");
-  mkdirSync(dest, { recursive: true });
+  privateFolder(dest);
   for (let tries = 0; ; tries++) {
     try { writeFileSync(file, String(process.pid), { flag: "wx" }); break; }
     catch (e) {
@@ -184,7 +200,18 @@ async function launch({ chromium, edge, dir, headful }) {
 
 const stopEdge = async ({ browser, proc }) => { await browser?.close().catch(() => {}); proc.kill(); await new Promise((r) => setTimeout(r, 1000)); };
 
-/** Opens Edge on `user`'s own isolated profile (or on `via`'s, when that profile's switcher already lists `user`), copied from the person's Edge profile and never written back. A profile that reads signed out is replaced for the run by a fresh copy, which becomes the profile once it is signed in; a copy that is no better is discarded and the old profile kept. {page, close, relaunchHeadful}: `page` changes when relaunchHeadful() reopens the same profile in a visible window (GitHub's passkey prompt needs one). */
+/** Signs `page` in as `user` by whatever this profile offers, then by the shared passkey for the one account that has one. Returns the login it ended on. */
+export async function signInAs(page, user, { started = () => {}, withPasskey = signInWithPasskey } = {}) {
+  let who = await loginOf(page);
+  started(who);
+  // Another account may already be signed in alongside: GitHub's switcher lists it with a Select button.
+  if (who !== user) who = await switchTo(page, user);
+  if (who !== user) who = await signInViaSso(page, user).catch(() => "");
+  if (who !== user && user === PASSKEY_USER) who = await withPasskey(page, user);
+  return who;
+}
+
+/** Opens Edge on `user`'s own isolated profile (or on `via`'s, when that profile's switcher already lists `user`). PASSKEY_USER's profile signs in with the shared passkey and never reads the person's Edge profile. Any other account's is copied from that Edge profile and never written back: one that reads signed out is replaced for the run by a fresh copy, which becomes the profile once it is signed in; a copy that is no better is discarded and the old profile kept. {page, close, relaunchHeadful}: `page` changes when relaunchHeadful() reopens the same profile in a visible window (GitHub's passkey prompt needs one). */
 export async function openAs(user = process.env.GITHUB_USER ?? "arimendelow", { headful = false, via = user } = {}) {
   const profile = process.env.EDGE_PROFILE ?? join(homedir(), "Library/Application Support/Microsoft Edge/Default");
   const edge = process.env.EDGE_BIN ?? "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge";
@@ -231,14 +258,7 @@ export async function openAs(user = process.env.GITHUB_USER ?? "arimendelow", { 
     try { execFileSync("osascript", ["-e", 'tell application "Microsoft Edge" to activate']); } catch {}
     return session.page;
   };
-  const signIn = async () => {
-    let who = await loginOf(session.page);
-    original ||= who;
-    // Another account may already be signed in alongside: GitHub's switcher lists it with a Select button.
-    if (who !== user) who = await switchTo(session.page, user);
-    if (who !== user) who = await signInViaSso(session.page, user).catch(() => "");
-    return who;
-  };
+  const signIn = () => signInAs(session.page, user, { started: (who) => { original ||= who; } });
   const fresh = async () => {
     staging = stageProfile({ source: profile, dest: home });
     dir = staging;
@@ -247,7 +267,12 @@ export async function openAs(user = process.env.GITHUB_USER ?? "arimendelow", { 
   };
   let who = "";
   try {
-    if (process.env.GITHUB_BROWSER_RESEED) who = await fresh();
+    if (user === PASSKEY_USER) {
+      await start(headful);
+      who = await signIn();
+      // Marked as set up, so a run for another account keeps this profile unless its own copy signs in.
+      writeFileSync(join(home, ".seeded"), `${new Date().toISOString()}\n`);
+    } else if (process.env.GITHUB_BROWSER_RESEED) who = await fresh();
     else {
       seedProfile({ source: profile, dest: home });
       await start(headful);
