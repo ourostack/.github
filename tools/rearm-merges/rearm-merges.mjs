@@ -3,6 +3,7 @@
 // default message. The default squash message carries the branch commits' AI co-author lines, which the org ruleset
 // "No AI co-author credit" rejects, so the PR shows BLOCKED with every check green and never merges.
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
+// It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
 //   node tools/rearm-merges/rearm-merges.mjs --dry-run   # only say what it would do
@@ -25,8 +26,11 @@ export function cleanBody(body) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+const isDependabot = (pr) => pr.author?.login === "dependabot";
+
 export function messageFor(pr) {
-  return { headline: `${pr.title} (#${pr.number})`, body: cleanBody(pr.body) };
+  // Dependabot's description is pages of release notes; the title says what changed.
+  return { headline: `${pr.title} (#${pr.number})`, body: isDependabot(pr) ? "" : cleanBody(pr.body) };
 }
 
 // Auto-merge is on and will use GitHub's default message.
@@ -47,6 +51,13 @@ export function readyWithoutAutoMerge(pr) {
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
+}
+
+// A Dependabot PR whose repository opted in: its dependabot.yml puts this label on every PR it opens.
+// A fix someone with write access pushes to that branch merges on the same terms.
+export const MERGE_LABEL = "merge-when-green";
+export function wantsMergeWhenGreen(pr) {
+  return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
 }
 
 // PR cannot be merged due to conflicts or unmergeable state.
@@ -75,6 +86,7 @@ export function needsChecksRestart(pr, now = Date.now()) {
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
   nodes{... on PullRequest{id number title body url isDraft mergeable mergeStateStatus reviewDecision
+    author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
@@ -155,7 +167,9 @@ const REOPEN = `mutation($id:ID!){reopenPullRequest(input:{pullRequestId:$id}){c
 const HEAD_CHECKS = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}`;
 const DISABLE = `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`;
 const ENABLE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
-const MERGE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
+// $o is the commit whose checks were read: GitHub refuses the merge if anything was pushed since.
+const HEAD_MOVED = /head (branch|sha).*(modified|match)/i;
+const MERGE = `mutation($id:ID!,$o:GitObjectID,$m:PullRequestMergeMethod!,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 
 const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state autoMergeRequest{commitHeadline}}}}`;
 
@@ -192,7 +206,7 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
       log(`could not re-arm ${label(pr)}: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
       return;
     }
-    gql(MERGE, { id: pr.id, m: method, h: headline, b: body });
+    gql(MERGE, { id: pr.id, o: pr.commits?.nodes?.[0]?.commit?.oid, m: method, h: headline, b: body });
     log(`merged ${label(pr)} (${method}) as "${headline}"`);
   }
 }
@@ -200,7 +214,7 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
 export function mergeNow(pr, { dryRun = false, log = console.log } = {}) {
   const { headline, body } = messageFor(pr);
   if (dryRun) return log(`would merge ${label(pr)} as "${headline}"`);
-  gql(MERGE, { id: pr.id, m: "SQUASH", h: headline, b: body });
+  gql(MERGE, { id: pr.id, o: pr.commits?.nodes?.[0]?.commit?.oid, m: "SQUASH", h: headline, b: body });
   log(`merged ${label(pr)} as "${headline}"`);
 }
 
@@ -269,7 +283,7 @@ export function processPrs(prs, args, opts = {}) {
       } else if (needsRearm(pr)) {
         acted++;
         rearm(pr, opts);
-      } else if (args.has("--merge-ready") && readyWithoutAutoMerge(pr)) {
+      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr)) && readyWithoutAutoMerge(pr)) {
         acted++;
         mergeNow(pr, opts);
       }
@@ -281,7 +295,7 @@ export function processPrs(prs, args, opts = {}) {
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         if (!opts.dryRun) comment(pr, "This PR is behind its base and changes a workflow file, which this bot's token may not update. Merge the base branch into it (your token has the `workflow` scope); auto-merge then continues once green.", opts.log ?? console.log);
-      } else if (TRANSIENT.test(msg)) {
+      } else if (TRANSIENT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, already armed or disarmed by someone else, so nothing to do`);
