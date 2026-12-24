@@ -18,7 +18,7 @@ rulesets/require-up-to-date.sh --apply ourostack/desk ourostack/shepherd ourosta
 ### teams-microsoft/tandem
 
 1. In Tandem's `main` ruleset (Settings > Rules > Rulesets), on **Require status checks to pass** tick **Require branches to be up to date before merging**. Or run `rulesets/require-up-to-date.sh --apply teams-microsoft/tandem` with an admin token. (If the rule is a classic branch protection rule, the same box is "Require branches to be up to date before merging".)
-2. Give the `rearm-merges` token (`REARM_MERGES_TOKEN`) access to the repository (pull requests write), and add `teams-microsoft` as an org to the job's scope, so behind PRs are updated automatically. Until then a behind PR needs "Update branch".
+2. Press "Update branch" on a behind PR. `rearm-merges` can't do it there: it signs in as the Ouro Merge Keeper app, for `ourostack` only.
 3. Keep Tandem's whole-tree inventory tests among the required checks: with up-to-date branches they run on the merged tree.
 
 ## Auto-revert of red main

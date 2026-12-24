@@ -10,7 +10,7 @@ name: Re-arm merges with a clean message
 # It signs in as the Ouro Merge Keeper app (contents, pull requests and issues write on every ourostack repository; the
 # workflow's own token reaches this repository only). The app has its own hourly API allowance. Every sign-in of arimendelow
 # shares one, which a busy hour uses up. A merge the app armed credits no bot (ourostack/queue-probe#2, #3).
-# If the app can't sign in, the job uses REARM_MERGES_TOKEN. With neither it says so in a notice and does nothing.
+# If the app can't sign in, the run fails.
 on:
   schedule:
     - cron: "9-59/10 * * * *"
@@ -39,7 +39,6 @@ jobs:
       - name: Sign in as the Ouro Merge Keeper app
         id: app
         if: github.event_name != 'pull_request'
-        continue-on-error: true
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -48,14 +47,9 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
-      - name: Say so when the app could not sign in
-        if: github.event_name != 'pull_request' && steps.app.outcome == 'failure'
-        run: echo "::warning::The Ouro Merge Keeper app could not sign in, so this run uses REARM_MERGES_TOKEN, which shares arimendelow's hourly API allowance."
       - name: Re-arm
         if: github.event_name != 'pull_request'
         env:
-          GH_TOKEN: ${{ steps.app.outputs.token || secrets.REARM_MERGES_TOKEN }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
-        run: |
-          [ -n "$GH_TOKEN" ] || { echo "::notice::Neither the app nor REARM_MERGES_TOKEN gave a token; nothing was re-armed."; exit 0; }
-          node tools/rearm-merges/rearm-merges.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+        run: node tools/rearm-merges/rearm-merges.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

@@ -146,7 +146,7 @@ export function readableData(stdout, log = console.error) {
       body.data.search.nodes[index] = null;
     }
   }
-  log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Give the Ouro Merge Keeper app (or REARM_MERGES_TOKEN, when it stands in) every ourostack repository.`);
+  log(`::notice::The token can't read ${errors.length} part(s) of GitHub's answer (${[...new Set(errors.map((e) => e.path?.slice(0, 3).join(".")))].join(", ")}); those pull requests are skipped. Give the Ouro Merge Keeper app every ourostack repository.`);
   return body.data;
 }
 
