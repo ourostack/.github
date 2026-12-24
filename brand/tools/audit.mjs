@@ -12,6 +12,9 @@
 //                                              # also hash every file the build ships under the site's brand
 //                                              # folder, so a copied file no page links to is checked too
 //
+// Without --origin a website is read lightly: its repository's copy of the art by git hash, and its live home page. Its
+// own CI audits every page of the build with --origin.
+//
 // Exit codes: 0 every surface is current (held, waiting, pending, after-merge, unregistered-pending and manual surfaces are listed, not failed),
 // 1 at least one surface is stale or unregistered, 2 usage, 3 environment not ready (no GitHub token, network).
 // A website or social preview that is stale only on bytes within a window after the newest brand art commit on main is "pending"
@@ -255,8 +258,11 @@ const checks = {
     const registered = s.origin;
     const rehost = (u) => (originOverride && u.startsWith(registered) ? originOverride + u.slice(registered.length) : u);
     if (originOverride) s = { ...s, origin: originOverride, sitemap: s.sitemap && rehost(s.sitemap), base: s.base.startsWith("http") ? rehost(s.base) : s.base };
-    const pages = new Set(Object.keys(s.pages ?? {}));
-    if (s.sitemap) {
+    // Every page is checked on a build (--origin), in the site's own CI. Production is read at its home page only, which
+    // shows the deploy landed; the art its repository ships is compared by git hash, so no picture is downloaded for it.
+    const pages = new Set(originOverride ? Object.keys(s.pages ?? {}) : ["/"]);
+    if (!originOverride && s.copies) problems.push(...(await copiedArt(s)));
+    if (originOverride && s.sitemap) {
       const locs = await sitemapLocs(s.sitemap, problems);
       for (const loc of locs) pages.add(new URL(loc).pathname);
     }
@@ -324,7 +330,7 @@ const checks = {
             if (!html.includes(base + want) && !html.includes(new URL(base + want).pathname)) problems.push(`${where}: hero does not use brand/${want}`);
           }
         }
-        // Every storybook file the page references must be the canonical bytes.
+        // Every storybook file the page references must be the canonical bytes: all of them on a build, the hero's two live.
         const basePath = new URL(base).pathname.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         const refs = new Set([...html.matchAll(new RegExp(`(?:https?://[^"'\\s,)]+)?${basePath}[^"'\\s,)?#]+`, "g"))].map((m) => m[0]));
         for (const ref of refs) {
@@ -332,7 +338,7 @@ const checks = {
           if (new URL(url).pathname.startsWith(new URL(base).pathname) && new URL(url).origin === new URL(base).origin) {
             const rel = new URL(url).pathname.slice(new URL(base).pathname.length);
             if (!provenance.has(rel)) problems.push(`${where}: references ${url}, which is not a brand file`);
-            else {
+            else if (originOverride || rel === `scenes/${scene}-1536.avif` || rel === `phone/${scene}-768.avif`) {
               const p = await check(url, rel);
               if (p) problems.push(`${where}: ${p}`);
             }
@@ -372,6 +378,20 @@ const checks = {
     };
   },
 };
+
+// The art a website's repository carries on its default branch, against brand/, by git blob hash: one API request.
+async function copiedArt(s) {
+  const { tree, truncated } = await ghJson(`/repos/${s.repo}/git/trees/HEAD:${s.copies}?recursive=1`);
+  if (truncated) throw new EnvError(`GitHub cut short the file list of ${s.repo} ${s.copies}`);
+  const files = tree.filter((f) => f.type === "blob" && f.path !== "provenance.json");
+  if (!files.length) return [`${s.repo} ${s.copies} has no brand files`];
+  return files.flatMap((f) => {
+    if (!provenance.has(f.path)) return [`${s.repo} ships ${s.copies}/${f.path}, which is not a brand file`];
+    const body = readFileSync(join(BRAND, f.path));
+    const want = createHash("sha1").update(`blob ${body.length}\0`).update(body).digest("hex");
+    return f.sha === want ? [] : [`${s.repo} ${s.copies}/${f.path} is not brand/${f.path} (git blob ${f.sha.slice(0, 12)}, want ${want.slice(0, 12)})`];
+  });
+}
 
 async function sitemapLocs(url, problems, depth = 0) {
   const res = await get(url);
