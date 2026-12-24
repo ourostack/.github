@@ -275,6 +275,26 @@ test("a run stops at the shared floor, read from X-RateLimit-Remaining, and says
   }
 });
 
+test("a run stops at the shared floor when either of GitHub's two counts is under it, though the last answer showed the other", async () => {
+  const real = globalThis.fetch;
+  const soon = Math.floor(Date.now() / 1000) + 600;
+  const answers = [[499, soon], [9000, soon + 1800]];
+  globalThis.fetch = async () => {
+    const [left, reset] = answers.shift();
+    return { status: 200, ok: true, headers: new Headers({ "x-ratelimit-remaining": String(left), "x-ratelimit-reset": String(reset) }), text: async () => "{}" };
+  };
+  process.env.GH_TOKEN = "x";
+  try {
+    answers.unshift([9001, soon + 1800]);
+    const get = makeGet(null);
+    await get("/a");
+    await get("/b");
+    await assert.rejects(get("/c"), (e) => e instanceof QuotaFloor && e.reset === soon);
+  } finally {
+    globalThis.fetch = real;
+  }
+});
+
 test("today's run-list URL is the same on every run, so its ETag answers 304 and costs nothing", async () => {
   const NOW3 = Date.UTC(2026, 10, 17, 12, 0);
   const real = globalThis.fetch;

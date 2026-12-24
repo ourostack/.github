@@ -110,17 +110,26 @@ export async function run({
   }
 }
 
-function rateLeft() {
+// The API calls left, for the log: GitHub keeps two counts for one token and which one it enforces is not known, so the lower
+// of the one /rate_limit shows and the one the last answer carried.
+export function rateLeft(last, exec = execFileSync) {
+  const counts = [last];
   try {
-    return JSON.parse(execFileSync("gh", ["api", "rate_limit"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).resources?.core?.remaining ?? "";
+    counts.push(JSON.parse(exec("gh", ["api", "rate_limit"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })).resources.core.remaining);
   } catch {
-    return "";
+    // Unread: the last answer's count stands.
   }
+  const known = counts.filter(Number.isFinite);
+  return known.length ? Math.min(...known) : "";
 }
 
+let lastLeft;
 function gh(path) {
   try {
-    return JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
+    const out = execFileSync("gh", ["api", "-i", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+    const at = out.search(/\r?\n\r?\n/);
+    lastLeft = Number.parseInt(/^x-ratelimit-remaining:\s*(\d+)/im.exec(out.slice(0, at))?.[1], 10);
+    return JSON.parse(out.slice(at));
   } catch (err) {
     throw new Error(String(err.stderr ?? err.message).trim() || "gh api failed");
   }
@@ -139,7 +148,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     capMs: Number(process.env.YIELD_CAP_MINUTES || 20) * 60_000,
     hardCapMs: Number(process.env.YIELD_HARD_CAP_MINUTES || 90) * 60_000,
     call: gh,
-    rate: rateLeft,
+    rate: () => rateLeft(lastLeft),
     log,
   });
   if (process.env.GITHUB_STEP_SUMMARY) {

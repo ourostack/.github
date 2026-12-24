@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
+import { rateLeft, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
 
 const NOW = Date.parse("2026-11-22T20:00:00Z");
 const old = "2026-11-22T19:50:00Z";
@@ -139,6 +139,15 @@ test("past the cap a main push's queued job does not hold the pull request", asy
   let t = NOW;
   const r = await run({ repo: "o/own", repos: [], call: fake(base("o/own", mainRun, queuedJob)), capMs: 5 * 60_000, hardCapMs: 12 * 60_000, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
   assert.ok(r.waitedMs <= 5 * 60_000);
+});
+
+test("the API calls left are the lower of GitHub's two counts, or the one it could read", () => {
+  const shown = (remaining) => () => JSON.stringify({ resources: { core: { remaining } } });
+  assert.equal(rateLeft(700, shown(900)), 700);
+  assert.equal(rateLeft(900, shown(700)), 700);
+  assert.equal(rateLeft(undefined, shown(700)), 700);
+  assert.equal(rateLeft(700, () => "no"), 700);
+  assert.equal(rateLeft(undefined, () => "no"), "");
 });
 
 test("past the first cap it polls every two minutes, and logs the API calls left", async () => {
