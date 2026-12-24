@@ -9,9 +9,9 @@ This action keeps the folder that is live in the Actions cache between runs, and
 
 The first deploy happens only when Cloudflare says the kept folder is still the live version, so a version someone rolled back never returns. Otherwise, as on the first run or after a week without one, when GitHub drops the cache, there is one ordinary deploy.
 
-Both the steps and the wait follow [Cloudflare's guidance on version skew](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/): a change takes up to a few seconds to reach every location, and no fixed wait proves that it has. On ouroboros.bot one location still lacked a file 17 seconds after the deploy that added it (2026-12-24).
+Both the steps and the wait follow [Cloudflare's guidance on version skew](https://developers.cloudflare.com/workers/versions-and-deployments/version-skew/): a change takes up to a few seconds to reach every location, and no fixed wait proves that it has. On ouroboros.bot one location still lacked a file 17 seconds after the deploy that added it ([measured on 2026-12-24](https://github.com/ourostack/ouroboros-website/pull/1007)).
 
-**To undo a deploy, name the version:** the run prints the command. Without an id, wrangler goes back to the first of the two deploys: the old pages on the new Worker code. The site stays in that state too if the second deploy fails.
+**To undo a deploy, name the version:** the run prints the command (after a retry in the same run, use the first deploy's). Without an id, wrangler goes back to the first of the two deploys: the old pages on the new Worker code. The site stays in that state too if the second deploy fails.
 
 ```yaml
 - uses: ourostack/.github/tools/deploy-site@main
