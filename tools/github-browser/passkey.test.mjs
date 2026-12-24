@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { sharedPasskey, signInWithPasskey } from "./passkey.mjs";
+import { confirmWithPasskey, sharedPasskey, signInWithPasskey } from "./passkey.mjs";
 
 // A GitHub sign-in page and a virtual key, recording the order of everything that touches the passkey.
 const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: "" }, saveFails = false, settleFails = false } = {}) => {
   const log = [];
+  const opened = [];
   let held;
   const cdp = {
     send: async (method, params) => {
@@ -19,7 +20,7 @@ const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: ""
   };
   const page = {
     context: () => ({ newCDPSession: async () => cdp }),
-    goto: async () => {},
+    goto: async (url) => { opened.push(url); },
     url: () => "https://github.com/login?x=1",
     waitForTimeout: async () => {},
     evaluate: async (code) => {
@@ -34,7 +35,7 @@ const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: ""
     next: async () => { if (saveFails) throw new Error("the count did not save"); log.push("saved 8"); return 8; },
     settle: async (n) => { log.push(`settled ${n}`); if (settleFails) throw new Error("vault away"); },
   };
-  return { page, log, options: { passkey: async () => key, timeoutMs: 20 } };
+  return { page, log, opened, options: { passkey: async () => key, timeoutMs: 20 } };
 };
 
 test("saves the next count before the key goes in, presses once, then settles the count and unplugs the key", async () => {
@@ -69,6 +70,21 @@ test("a page with no passkey button, or a passkey for someone else, stops", asyn
   const other = setup();
   await assert.rejects(signInWithPasskey(other.page, "hubot", other.options), /signs in Octo, not hubot/);
   assert.deepEqual(other.log, []);
+});
+
+test("Confirm access: answers on the page it is on, saves the count first, and presses once", async () => {
+  const { page, log, opened, options } = setup({ after: { login: "octo", path: "/settings", trouble: "", confirming: false } });
+  assert.equal(await confirmWithPasskey(page, "octo", options), "octo");
+  assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
+  assert.deepEqual(opened, []);
+});
+
+test("Confirm access: being signed in is not enough while GitHub still asks, and the error names the prompt", async () => {
+  const { page, log, options } = setup({ after: { login: "octo", path: "/sessions/sudo", trouble: "", confirming: true } });
+  await assert.rejects(confirmWithPasskey(page, "octo", options), (e) => e.exit === 3 && /passkey for "Confirm access" as octo: the page stayed at \/sessions\/sudo\. Don't retry/.test(e.message));
+  assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
+  const none = setup({ offered: false });
+  await assert.rejects(confirmWithPasskey(none.page, "octo", none.options), /"Confirm access" page offered no passkey button/);
 });
 
 test("without an Ouro CLI that can do it, the error says what to run", async () => {

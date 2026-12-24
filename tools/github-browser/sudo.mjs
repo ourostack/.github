@@ -1,4 +1,5 @@
-// GitHub's sudo mode ("Confirm access") before a sensitive step. Nobody is guaranteed to be watching a headless Edge, and Ari
+// GitHub's sudo mode ("Confirm access") before a sensitive step. The account whose passkey is shared with the agent answers it
+// with that passkey, so nobody is asked. The rest of this file is for every other account. Nobody is guaranteed to be watching a headless Edge, and Ari
 // is never prompted live outside the morning sitting: the step is queued with `shepherd signin queue` (one batch message each
 // morning) and the call throws `signinQueued` so the flow carries on with other work and is rerun after the sitting. With
 // SIGNIN_LIVE=1 (the sitting itself) the prompt is live: GitHub Mobile first (a push to their phone, no window needed; the
@@ -10,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { ssoUrlFor } from "./browser.mjs";
+import { confirmWithPasskey, PASSKEY_USER } from "./passkey.mjs";
 
 const CHAT = process.env.SUDO_TEAMS_CHAT ?? "19:e1ac21e4-c653-4dab-848f-2d8edb449c6b_7f3cdd24-4dd3-4278-81f4-cad2711c4b31@unq.gbl.spaces";
 
@@ -120,11 +122,13 @@ export function queueSignin({ what, resume, account }, run = execFileSync) {
  * `what` is the waiting step, in words, for the live line; `account` is the GitHub login the session is signed in as, which picks
  * where the line goes (see routeLine).
  */
-export async function awaitSudo(session, { what, redo, account = session.user ?? process.env.GITHUB_USER ?? "arimendelow", resume = process.argv.map((a) => JSON.stringify(a)).join(" "), live = process.env.SIGNIN_LIVE === "1", queue = queueSignin, waitMs = 15 * 60_000, notify = (line) => routeLine({ account, line, waitMs }), probeMs = 10_000, pollMs = 1000, log = console.log } = {}) {
+export async function awaitSudo(session, { what, redo, account = session.user ?? process.env.GITHUB_USER ?? "arimendelow", resume = process.argv.map((a) => JSON.stringify(a)).join(" "), live = process.env.SIGNIN_LIVE === "1", queue = queueSignin, waitMs = 15 * 60_000, notify = (line) => routeLine({ account, line, waitMs }), probeMs = 10_000, pollMs = 1000, log = console.log, confirm = confirmWithPasskey } = {}) {
   let page = session.page;
   let seen = false;
   for (let t = 0; t <= probeMs && !seen; t += pollMs) { seen = await onSudoPage(page); if (!seen) await sleep(pollMs); }
   if (!seen) return "none";
+  // A refusal is thrown, never queued: the owner has to hear that the shared passkey stopped working.
+  if (account.toLowerCase() === PASSKEY_USER) { await confirm(page, account); return "passkey"; }
   if (!live) {
     queue({ what, resume, account });
     throw Object.assign(new Error(`GitHub needs approval to ${what}: queued for the morning (shepherd signin); rerun after it is done`), { exit: 5, signinQueued: true });
