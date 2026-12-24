@@ -47,11 +47,17 @@ export function needsUpdate(pr) {
 
 // Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
 export function readyWithoutAutoMerge(pr) {
-  if (pr.isDraft || pr.autoMergeRequest) return false;
+  if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
 }
+
+// The queue took this head out twice: its checks stay green, so without this it would be queued again for ever.
+const queueGaveUp = (pr) => {
+  const pushed = pr.commits?.nodes?.[0]?.commit?.committedDate;
+  return (pr.timelineItems?.nodes ?? []).filter((removed) => removed.createdAt > pushed).length > 1;
+};
 
 // A Dependabot PR whose repository opted in: its dependabot.yml puts this label on every PR it opens.
 // A fix someone with write access pushes to that branch merges on the same terms.
@@ -85,10 +91,11 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url isDraft mergeable mergeStateStatus reviewDecision
+  nodes{... on PullRequest{id number title body url isDraft isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
+    timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
@@ -171,9 +178,9 @@ const ENABLE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String
 const HEAD_MOVED = /head (branch|sha).*(modified|match)/i;
 const MERGE = `mutation($id:ID!,$o:GitObjectID,$m:PullRequestMergeMethod!,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 
-const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state autoMergeRequest{commitHeadline}}}}`;
+const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{commitHeadline}}}}`;
 
-// A write that failed may have lost a race with a merge. Re-read the PR: merged or closed, or auto-merge already
+// A write that failed may have lost a race with a merge. Re-read the PR: merged, closed or queued, or auto-merge already
 // carrying an explicit message, means the wanted state holds and the failure is not one.
 export function settledAfterFailure(pr) {
   let now;
@@ -183,7 +190,7 @@ export function settledAfterFailure(pr) {
     return false;
   }
   if (!now) return false;
-  if (now.state === "MERGED" || now.state === "CLOSED") return true;
+  if (now.state === "MERGED" || now.state === "CLOSED" || now.isInMergeQueue) return true;
   // Armed when read and disarmed now: someone (or the queue) took auto-merge off, so there is nothing left to re-arm.
   // GitHub then answers the disable with "Failed to remove PR" (ourostack/ouro-ui#5480, 2026-12-08).
   if (pr.autoMergeRequest && !now.autoMergeRequest) return true;
@@ -214,6 +221,14 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
 export function mergeNow(pr, { dryRun = false, log = console.log } = {}) {
   const { headline, body } = messageFor(pr);
   if (dryRun) return log(`would merge ${label(pr)} as "${headline}"`);
+  // A branch with a merge queue refuses a direct merge; auto-merge queues it. The queue ignores this message, and one
+  // that squashes credits the bot, which the organization's commit rule rejects (ourostack/ouro-ui#6896).
+  const queue = pr.mergeQueue?.configuration?.mergeMethod;
+  if (queue === "SQUASH") return log(`left ${label(pr)} alone: its merge queue squashes, so it would be rejected`);
+  if (queue) {
+    gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
+    return log(`queued ${label(pr)}`);
+  }
   gql(MERGE, { id: pr.id, o: pr.commits?.nodes?.[0]?.commit?.oid, m: "SQUASH", h: headline, b: body });
   log(`merged ${label(pr)} as "${headline}"`);
 }
@@ -298,7 +313,7 @@ export function processPrs(prs, args, opts = {}) {
       } else if (TRANSIENT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
-        console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, already armed or disarmed by someone else, so nothing to do`);
+        console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, queued, already armed or disarmed by someone else, so nothing to do`);
       } else {
         console.log(`failed on ${label(pr)}: ${msg}`);
         failed++;

@@ -5,7 +5,7 @@ name: Re-arm merges with a clean message
 # message shows BLOCKED with every check green and never merges. Every 10 minutes this finds each open ourostack PR
 # whose auto-merge has no explicit message and turns it on again with one (the title plus its number, and the body
 # without AI or bot credit lines). Idempotent: a PR already armed with a message is left alone, and what it did is in
-# the run's log and summary. It also merges green Dependabot PRs labelled merge-when-green. The rule: agents/prs-merge-within-30-minutes.md.
+# the run's log and summary. It also merges green Dependabot PRs labelled merge-when-green, through the merge queue where there is one. The rule: agents/prs-merge-within-30-minutes.md.
 #
 # It signs in as the Ouro Merge Keeper app (contents, pull requests and issues write on every ourostack repository; the
 # workflow's own token reaches this repository only). The app has its own hourly API allowance. Every sign-in of arimendelow
