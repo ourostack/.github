@@ -10,15 +10,14 @@ if [ -d .live-site ]; then
   mv "$SITE" .new-site
   # First the live pages, with every file only the new build has beside theirs. Only when Cloudflare says that folder is
   # still what is live: after a rollback, a deploy by hand or a lost record it isn't, and must not come back.
-  if now=$(live) && [ "$now" = "$(cat .live-site-version 2>/dev/null)" ]; then
-    cp -Rp .new-site "$SITE"
-    cp -Rp .live-site/. "$SITE"/
+  if now=$(live) && [ "$now" = "$(cat .live-site-version 2>/dev/null)" ] && cp -Rp .new-site "$SITE" && cp -Rp .live-site/. "$SITE"/; then
+    echo "::notice::To undo this deploy: wrangler rollback $now. Without that id, wrangler goes back to the first of its two deploys."
     $WRANGLER deploy
     sleep "${WAIT:-30}"
-    rm -rf "$SITE"
   else
-    echo "::notice::The folder kept from the last deploy isn't the version that is live, so its pages stay down"
+    echo "::notice::Deploying once: the folder kept from the last deploy couldn't be confirmed as the live version, or combined with this one"
   fi
+  rm -rf "$SITE"
   # Then the new pages, with the newest 2,000 earlier files beside theirs.
   cp -Rp .new-site "$SITE"
   [ ! -d ".live-site/$HASHED" ] || (cd ".live-site/$HASHED" && find . -type f -exec ls -t {} + | awk -v keep="${KEEP:-2000}" 'NR <= keep') | while IFS= read -r file; do

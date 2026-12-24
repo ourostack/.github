@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 const script = new URL("deploy.sh", import.meta.url).pathname;
 
@@ -26,7 +26,10 @@ function workspace(t) {
     rmSync(join(dir, "dist"), { recursive: true, force: true });
     mkdirSync(join(dir, "dist", hashed), { recursive: true });
     writeFileSync(join(dir, "dist/index.html"), JSON.stringify({ page, files }));
-    for (const file of files) writeFileSync(join(dir, "dist", file), page);
+    for (const file of files) {
+      mkdirSync(dirname(join(dir, "dist", file)), { recursive: true });
+      writeFileSync(join(dir, "dist", file), page);
+    }
     const run = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { ...process.env, SITE: "dist", HASHED: hashed, WRANGLER: "bash wrangler.sh", WAIT: "0", ...env } });
     const versions = readdirSync(dir).filter((name) => name.startsWith("live-") && !seen.has(name)).sort();
     const live = versions.map((name) => {
@@ -67,6 +70,27 @@ test("pages that are no longer live never come back", (t) => {
   const { live, pages } = deploy("two", ["assets/a2.js"]);
   assert.deepEqual(pages, ["two"]);
   assert.ok(live[0].has.includes("assets/a1.js"), "the earlier files are still kept");
+});
+
+test("old pages stay down when Cloudflare can't say which one version is live, even with nothing on record", (t) => {
+  for (const answer of ['{"versions":[{"version_id":"1"},{"version_id":"2"}]}', "", "not json"]) {
+    const { dir, deploy } = workspace(t);
+    deploy("one", ["assets/a1.js"]);
+    rmSync(join(dir, ".live-site-version"));
+    writeFileSync(join(dir, "wrangler.sh"), WRANGLER.replace("[ -e now ] && printf", `printf '%s' '${answer}'; false && printf`));
+    const { run, pages } = deploy("two", ["assets/a2.js"]);
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(pages, ["two"]);
+    assert.ok(!existsSync(join(dir, ".live-site-version")));
+  }
+});
+
+test("a file that becomes a folder is an ordinary deploy, and undoing a deploy names the version before it", (t) => {
+  const { deploy } = workspace(t);
+  deploy("one", ["assets/x"]);
+  const undo = deploy("two", ["assets/a2.js"]);
+  assert.match(undo.run.stdout, /wrangler rollback 1\./);
+  assert.deepEqual(deploy("three", ["assets/a2.js/y.js"]).pages, ["three"]);
 });
 
 test("a deploy that fails stops there, whichever it is, and the next one is ordinary", (t) => {
