@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+// Cancels a closed pull request's runs that are still waiting or running: its pull_request runs, and the runs started by
+// hand on its branch of the workflows the caller names (a release or deploy started there is never touched).
+// Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name GITHUB_RUN_ID=... BRANCH=... CLOSED_AT=... [DISPATCHED=ci.yml,x.yml] node closed-pr.mjs [--dry-run]
+import { cancelRuns, gh } from "./cancel.mjs";
+
+// GitHub empties a run's pull_requests once its pull request merges, so the branch says whose run it is. A run made after
+// the close is a reopened pull request's, another pull request's from the same branch, or one someone wants.
+export function closedRuns(runs, { repo, ownRun, closedAt, dispatched = [] }) {
+  return runs.filter((r) => r.status !== "completed" && String(r.id) !== String(ownRun) && r.head_repository?.full_name === repo
+    && Date.parse(r.created_at) < Date.parse(closedAt)
+    && (r.event === "pull_request" || (r.event === "workflow_dispatch" && dispatched.includes(r.path?.split("@")[0].split("/").at(-1)))));
+}
+
+export function run({ repo, branch, ownRun, closedAt, dispatched = [], dryRun = false, call = gh, log = console.log }) {
+  const runs = ["pull_request", ...(dispatched.length ? ["workflow_dispatch"] : [])].flatMap(
+    (e) => JSON.parse(call(["api", `repos/${repo}/actions/runs?event=${e}&branch=${encodeURIComponent(branch)}&per_page=100`])).workflow_runs ?? [],
+  );
+  const done = cancelRuns(closedRuns(runs, { repo, ownRun, closedAt, dispatched }), { repo, why: "its pull request is closed", dryRun, call, log });
+  log(`${done.cancelled} run${done.cancelled === 1 ? "" : "s"} of the closed pull request cancelled.`);
+  return done;
+}
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
+  const { GITHUB_REPOSITORY: repo, BRANCH: branch, GITHUB_RUN_ID: ownRun, CLOSED_AT: closedAt, DISPATCHED = "" } = process.env;
+  if (!repo || !branch || !closedAt) throw new Error("GITHUB_REPOSITORY, BRANCH and CLOSED_AT must be set");
+  const dispatched = DISPATCHED.split(",").map((w) => w.trim()).filter(Boolean);
+  if (run({ repo, branch, ownRun, closedAt, dispatched, dryRun: process.argv.includes("--dry-run") }).failed > 0) process.exitCode = 1;
+}

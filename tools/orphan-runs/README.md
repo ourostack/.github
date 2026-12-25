@@ -23,4 +23,29 @@ jobs:
     uses: ourostack/.github/.github/workflows/orphan-runs-reusable.yml@main
 ```
 
-Test: `node --test tools/orphan-runs/cancel.test.mjs`.
+## Cancel a closed pull request's runs
+
+A pull request that merges or closes leaves its runs going, and they hold runners `main` and other pull requests wait for.
+`.github/workflows/closed-pr-runs-reusable.yml` cancels them the moment it closes. Add this as
+`.github/workflows/closed-pr-runs.yml`:
+
+```yaml
+name: Cancel a closed pull request's runs
+on:
+  pull_request:
+    types: [closed]
+permissions: {}
+jobs:
+  cancel:
+    permissions:
+      actions: write
+      contents: read
+    uses: ourostack/.github/.github/workflows/closed-pr-runs-reusable.yml@main
+    with:
+      dispatched: ci.yml   # only if agents start CI by hand on a branch; leave out release and deploy workflows
+```
+
+A run made after the close is left alone. GitHub starts no `pull_request` run for a pull request with conflicts, so one
+closed that way keeps its runs.
+
+Test: `node --test tools/orphan-runs/*.test.mjs`.
