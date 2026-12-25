@@ -22,12 +22,7 @@ Three kinds need something else in that comment:
 - **You can't try it**, because it needs a machine or an account you don't have: say what's missing.
 - **A release can't show it**, like a test that failed at random: say what you looked at instead, such as that test's runs since the fix.
 
-For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs, and end with these two lines, so a script can find it when it's due:
-
-    Look again by: YYYY-MM-DDTHH:MMZ
-    <what ends the wait, and who looks>
-
-Give a UTC time at most a week away. Whoever looks then deletes the line or moves its time.
+For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs. Give it a line of its own that says \`Look again by: YYYY-MM-DDTHH:MMZ\`, in UTC and at most a week away, so a script finds this list when it's due. On the next line, say what ends the wait and who looks. Whoever looks then deletes that line or moves its time.
 
 Read the comments again before you finish. Close this issue once every fix has been seen working, reopened, or can't be shown by a release.`;
 

@@ -94,6 +94,7 @@ test("it looks back far enough to list what a failed run missed, past a page of 
   assert.equal(repo({ releases: [] }).wrote.length, 0);
 });
 
-test("the text gives a wait a time a script can read", () => {
-  assert.match(BODY, /^ *Look again by: YYYY-MM-DDTHH:MMZ$/m);
+test("the text asks for a time a script can read, and isn't itself read as one", () => {
+  assert.match(BODY, /`Look again by: YYYY-MM-DDTHH:MMZ`/);
+  assert.doesNotMatch(BODY, /^\W*look again by/im);
 });
