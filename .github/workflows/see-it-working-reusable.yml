@@ -1,0 +1,44 @@
+name: See released fixes working (reusable)
+
+# After a release, lists the fixes in it on one open issue, for an agent who made none of them to try. It never holds up a
+# release: the caller runs it afterwards, as its own run. How to call it: tools/see-it-working/README.md.
+on:
+  workflow_call:
+    inputs:
+      ships:
+        description: "Only for a repository that ships more than one thing: a line for each, with how its tags start and then the folders that go into it, such as 'v2- engine/'."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  list:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+    # Two at once would each open a list. GitHub drops a run that waits behind a newer one, and the newer one lists its fixes.
+    concurrency:
+      group: see-it-working-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: tools/see-it-working
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: ""
+      - name: List the fixes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHIPS: ${{ inputs.ships }}
+        run: node tools/see-it-working/see-it-working.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
