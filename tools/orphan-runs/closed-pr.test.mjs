@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { closedRuns, run } from "./closed-pr.mjs";
 
 const mk = (id, over = {}) => ({ id, name: "CI", event: "pull_request", status: "queued", head_branch: "fix", path: ".github/workflows/ci.yml",
@@ -19,6 +23,29 @@ test("a run started by hand only when its workflow is named, so a release on the
     mk(3, { event: "workflow_dispatch", path: ".github/workflows/ci.yml@refs/heads/fix" }), mk(4, { event: "schedule" })];
   assert.deepEqual(ids(runs), []);
   assert.deepEqual(ids(runs, { dispatched: ["ci.yml"] }), [1, 3]);
+});
+
+test("a kept workflow's run finishes", () => {
+  const runs = [mk(1), mk(2, { path: ".github/workflows/two-phones.yml" }), mk(3, { event: "workflow_dispatch", path: ".github/workflows/two-phones.yml@refs/heads/fix" })];
+  assert.deepEqual(ids(runs, { dispatched: ["two-phones.yml"] }), [1, 2, 3]);
+  assert.deepEqual(ids(runs, { dispatched: ["two-phones.yml"], keep: ["two-phones.yml"] }), [1]);
+  const cancelled = [];
+  const call = (args) => (args.includes("POST") ? cancelled.push(args.at(-1)) : args.at(-1).includes("/pulls?") ? "[]" : JSON.stringify({ workflow_runs: runs.slice(0, 2) }));
+  run({ ...closed, branch: "fix", number: 7, keep: ["two-phones.yml"], call, log: () => {} });
+  assert.deepEqual(cancelled, ["repos/o/r/actions/runs/1/cancel"]);
+});
+
+test("the names it is given may be full paths, with spaces", () => {
+  const dir = mkdtempSync(join(tmpdir(), "closed-pr-"));
+  try {
+    const all = JSON.stringify({ workflow_runs: [mk(1), mk(2, { path: ".github/workflows/walk.yml" }), mk(3, { path: ".github/workflows/site.yml" })] });
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$*" in *pulls*) echo '[]';; *) echo '${all}';; esac\n`, { mode: 0o755 });
+    const out = execFileSync(process.execPath, [new URL("./closed-pr.mjs", import.meta.url).pathname, "--dry-run"], { encoding: "utf8", env: { ...process.env,
+      PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: "o/r", GITHUB_RUN_ID: "9", BRANCH: "fix", NUMBER: "7", CLOSED_AT: closed.closedAt, KEEP: ".github/workflows/walk.yml, site.yml" } });
+    assert.deepEqual([...out.matchAll(/run (\d+)/g)].map((m) => m[1]), ["1"]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("it asks for the branch's runs, cancels them, and takes one that just finished as done", () => {
