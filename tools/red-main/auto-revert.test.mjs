@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
+  pruneVerify,
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
 } from "./auto-revert.mjs";
@@ -4995,7 +4996,8 @@ test("cause: main green a minute after A's pair went, its runs not listed yet: A
   assert.ok(once.lines.some((l) => /^o\/r: main is not red$/.test(l)), once.lines.join("\n"));
   assert.deepEqual(deleted(once.gh), [STALE], `only the stale verify branch\n${once.lines.join("\n")}`);
   assert.deepEqual(writes(once.gh).filter((c) => c[0] !== "del"), [], "nothing else written");
-  assert.deepEqual(once.gh.calls.filter((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])).length, 2, "one read of each branch's runs");
+  const runReads = (gh) => gh.calls.filter((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])).map((c) => decodeURIComponent(c[1].match(/branch=([^&]+)/)[1])).sort();
+  assert.deepEqual(runReads(once.gh), [...refs].sort(), "one read of each branch's runs: the kept ones' to judge them, the pruned one's to stop them");
   for (const b of both) assert.ok(once.lines.includes(`o/r: ${b}, dispatched or first seen 1m ago, has no run listed yet and no red judged its check: in flight, kept`), once.lines.join("\n"));
   assert.deepEqual(deleted((await greenAt(R + LIST_FRESH_MS - 1)).gh), [STALE], "within its window");
   assert.deepEqual(deleted((await greenAt(R + 60_000, cache, { cause: aRuns(R, going) })).gh), [STALE], "its runs going");
@@ -5010,10 +5012,10 @@ test("cause: main green a minute after A's pair went, its runs not listed yet: A
   // So is one first seen with no run (cache.unlisted).
   const seen = { unlisted: { [`o/r|${both[0]}`]: R } };
   assert.deepEqual(deleted((await greenAt(R + 60_000, seen)).gh), [both[1], STALE].sort(), "first seen: kept within its window");
-  // No witness: a stale verify branch and an unrecorded cause branch are pruned, with no read of their runs.
+  // No witness: a stale verify branch and an unrecorded cause branch are pruned, their runs read once, to stop them.
   const bare = await greenAt(R + 60_000, {});
   assert.deepEqual(deleted(bare.gh), [...refs].sort());
-  assert.ok(!bare.gh.calls.some((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])), "no witness, no read");
+  assert.deepEqual(runReads(bare.gh), [...refs].sort(), "no witness, no read but the one that stops them");
 });
 test("cause: B red after A's workflow went green, A's pair not listed yet: A holds the cause slot until its window ends; settled, B goes", async () => {
   const cache = {};
@@ -6210,4 +6212,35 @@ test("main: a malformed yieldTo run list dispatches no probe; a queued release b
       }
     });
   }
+});
+
+test("a verify branch main no longer needs has its unfinished runs cancelled before it goes", async () => {
+  const [gone, kept] = ["auto-revert/verify-aaaaaaaaaaaa-cause-7-1-app", "auto-revert/verify-bbbbbbbbbbbb-app"];
+  const make = (over = {}) => {
+    const calls = [];
+    return { calls, a: {
+      get: async (p) => {
+        if (p.includes("/git/matching-refs/")) return [gone, kept].map((n) => ({ ref: `refs/heads/${n}` }));
+        calls.push(["get", p]);
+        return { workflow_runs: [
+          { id: 1, head_branch: gone, status: "queued" }, { id: 2, head_branch: gone, status: "in_progress" },
+          { id: 3, head_branch: gone, status: "completed" }, { id: 4, head_branch: "main", status: "in_progress" },
+        ] };
+      },
+      post: async (p) => { calls.push(["post", p]); },
+      del: async (p) => { calls.push(["del", p]); },
+      ...over,
+    } };
+  };
+  const writesOf = (calls) => calls.filter((c) => c[0] !== "get").map((c) => c.join(" "));
+  const del = `del /repos/o/r/git/refs/heads/${gone}`;
+  const one = make();
+  await pruneVerify("o/r", new Set([kept]), { apply: true, a: one.a, log: () => {} });
+  assert.deepEqual(writesOf(one.calls), ["post /repos/o/r/actions/runs/1/cancel", "post /repos/o/r/actions/runs/2/cancel", del]);
+  const refused = make({ post: async () => { throw new Error("HTTP 409"); } });
+  await pruneVerify("o/r", new Set([kept]), { apply: true, a: refused.a, log: () => {} });
+  assert.deepEqual(writesOf(refused.calls), [del], "a run that can't be cancelled doesn't keep the branch");
+  const dry = make();
+  await pruneVerify("o/r", new Set([kept]), { apply: false, a: dry.a, log: () => {} });
+  assert.deepEqual(dry.calls, [], "a dry tick stops nothing");
 });

@@ -2197,7 +2197,23 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
   }
 }
 
-// Verify branches for commits main no longer needs verified are deleted.
+// Cancels the unfinished runs on verify branch `name`, which nothing will read. Deleting a branch leaves its runs going: two
+// checks dropped once main was green again still had 64 jobs queued for a Mac ahead of every pull request (2026-12-25). Best
+// effort: a run that can't be read or cancelled ends by itself, and the branch is deleted all the same.
+async function stopRuns(repo, name, { a, log }) {
+  try {
+    const body = await a.get(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(name)}&event=workflow_dispatch&per_page=20`);
+    for (const r of body?.workflow_runs ?? []) {
+      if (r.head_branch !== name || r.status === "completed") continue;
+      await a.post(`/repos/${repo}/actions/runs/${r.id}/cancel`, {});
+      log(`${repo}: cancelled run ${r.id} on ${name}`);
+    }
+  } catch (e) {
+    log(`${repo}: could not stop the runs on ${name} (${e.message.slice(0, 120)})`);
+  }
+}
+
+// Verify branches for commits main no longer needs verified are deleted, their unfinished runs cancelled first.
 // Returns the branches it found, or null when they couldn't be read. A branch deleted takes its first sight (cache.unlisted)
 // with it, so a cache saved now never gives it to a later branch of that name.
 export async function pruneVerify(repo, keep, { apply, a = api, log = console.log, cache = null } = {}) {
@@ -2207,6 +2223,7 @@ export async function pruneVerify(repo, keep, { apply, a = api, log = console.lo
     if (keep.has(name)) continue;
     log(`${repo}: ${apply ? "" : "would "}delete ${name}, no longer needed`);
     if (apply) {
+      await stopRuns(repo, name, { a, log });
       forgetVerifyRefs(a, repo);
       await a.del(`/repos/${repo}/git/refs/heads/${name}`).then(() => delete cache?.unlisted?.[`${repo}|${name}`], () => {});
     }
