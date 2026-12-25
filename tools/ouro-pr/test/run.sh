@@ -36,8 +36,13 @@ same "no event: no claim stands" "" "$(printf '' | status $B $LAPSE)"
 same "a live claim by another session stands" "live|session-a|C1|u1|C1" "$(ev claim session-a alice $B C1 u1 | status $((B+60)) $LAPSE)"
 same "a claim then a release by the same session: no claim" "" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+1)) R2 u2; } | status $((B+2)) $LAPSE)"
 same "a release by a different session does not release" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev release session-b bob $((B+1)) R2 u2; } | status $((B+2)) $LAPSE)"
-same "of two claims the latest stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; } | status $((B+6)) $LAPSE)"
-same "an earlier claimant releasing does not drop a later claim" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev release session-a alice $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
+same "of two claims made together the first stands" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b alice $B C2 u2; } | status $((B+6)) $LAPSE)"
+same "the second claimant releasing leaves the first claim standing" "live|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev release session-b bob $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
+same "a claim made after the first is two hours old stands, whatever a push says later" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7800)) C2 u2; ev push "" "" $((B+6600)) P5 pr5; } | status $((B+7801)) $LAPSE)"
+same "a claim that lost never comes back" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+5)) C2 u2; ev push "" "" $((B+9000)) P9 pr9; } | status $((B+9001)) $LAPSE)"
+same "of two sessions replacing a lapsed claim the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7300)) C2 u2; ev claim session-c bob $((B+7301)) C3 u3; } | status $((B+7302)) $LAPSE)"
+same "a takeover replaces a live claim" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev release session-a alice $((B+6)) R3 u3; } | status $((B+7)) $LAPSE)"
+same "of two takeovers from the same session the first stands" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+5)) C2 u2; ev takeover session-c session-a $((B+6)) C3 u3; } | status $((B+7)) $LAPSE)"
 same "a claim made after a release stands" "live|session-b|C3|u3|C3" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+5)) R2 u2; ev claim session-b bob $((B+6)) C3 u3; } | status $((B+7)) $LAPSE)"
 same "a claim with no sign of life for two hours lapses" "lapsed|session-a|C1|u1|C1" "$(ev claim session-a alice $B C1 u1 | status $((B+7201)) $LAPSE)"
 same "a claim exactly two hours old still stands" "live|session-a|C1|u1|C1" "$(ev claim session-a alice $B C1 u1 | status $((B+7200)) $LAPSE)"
@@ -47,6 +52,12 @@ same "a comment by the claimant from before the claim does not" "lapsed|session-
 same "a push to a referencing PR after the claim keeps it alive" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+5000)) P5 pr5; } | status $((B+9000)) $LAPSE)"
 same "a push before the claim does not" "lapsed|session-a|C1|u1|C1" "$({ ev push "" "" $((B-500)) P0 pr0; ev claim session-a alice $B C1 u1; } | status $((B+9000)) $LAPSE)"
 same "a later comment does not move the last sign of life past a push" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+3000)) P5 pr5; ev note "" alice $((B+6000)) N6 u6; } | status $((B+9000)) $LAPSE)"
+
+# claim_events' own filter, on comments as GitHub returns them.
+comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","user":{"login":"alice"}}' "$1"; }
+kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
+  jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
+same "a claim, a takeover, a release and a note are told apart" "claim|a|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
   'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
@@ -75,7 +86,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/commit-date"
-  rm -f "$work/stub/fail"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head sha>: what the stub gh lists as the open PRs that reference issue 7; commit_date <epoch|created_at>:
 # the committer date it answers for a head commit.
@@ -84,7 +95,7 @@ commit_date() { printf '%s\n' "$1" >"$work/stub/commit-date"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
   local clone=$1 sess=$2; shift 2
-  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
@@ -112,6 +123,18 @@ stub ""
 expect 0 "claiming a free issue assigns the claimant and comments the marker" ouro "$work/c1/clone" session-b claim 7
 check "the claimant is assigned to the issue" logged "issue edit 7 --repo ourostack/example --add-assignee @me"
 check "the comment says so, with the hidden marker" logged "<!-- ouro-claim: session-b -->"
+stub ""
+{ claim7 session-a; claim7 session-b; } >"$work/stub/after-comment"
+expect 1 "of two sessions claiming together, the second stops" ouro "$work/c1/clone" session-b claim 7
+check "it names the first" outputs "session-a claimed #7 first"
+check "it releases nothing" lacks "ouro-claim-release"
+stub ""
+{ claim7 session-b; claim7 session-a; } >"$work/stub/after-comment"
+expect 0 "and the first goes on" ouro "$work/c1/clone" session-b claim 7
+stub ""
+: >"$work/stub/after-comment"
+expect 1 "a claim that can't be read back is not reported as made" ouro "$work/c1/clone" session-b claim 7
+check "it says to claim again" outputs "could not read it back. Claim it again before you build."
 stub "$(claim7 session-b)"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
 check "it says so" outputs "#7 is already claimed by session-b"
@@ -392,6 +415,10 @@ expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-
 check "the taker is assigned" logged "issue edit 7 --repo ourostack/example --add-assignee @me"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 check "no separate claim is posted" lacks "Claimed by session-b"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now u3; } >"$work/stub/after-comment"
+expect 1 "of two sessions taking an issue over together, the second stops" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+check "it names the first" outputs "session-c claimed #7 first"
 
 # A PR that fixes something names the check that now notices the break first: a "Caught by:" line, refused without one
 # before anything is pushed.

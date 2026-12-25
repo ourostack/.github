@@ -181,21 +181,23 @@ check_caught_by() {
 # The clock the claim rules read: OURO_PR_NOW (epoch seconds, set by the tests) or the time now.
 now_epoch() { printf '%s' "${OURO_PR_NOW:-$(date +%s)}"; }
 
-# A claim with no sign of life for this long lapses and no longer refuses. A sign of life is a comment by the claimant's
-# account after the claim, or a push since then to an open PR that references the issue (its head commit's date).
+# A claim with no sign of life for this long lapses and no longer refuses. A sign of life is a push since the claim
+# to an open PR that references the issue (its head commit's date).
 claim_lapse_seconds=7200
 
-# The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first. A marker (<!-- ouro-claim:
-# name --> to claim, <!-- ouro-claim-release: name --> to release, each a line of its own) makes a claim or release line;
-# any other comment makes a note. gh's own jq reads the JSON and turns the dates into epoch seconds, so the script needs
-# nothing else installed.
+# The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
+# session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
+# <!-- ouro-claim-release: name --> to release, each a line of its own) makes a claim or release line, and a claim in a
+# comment that opens "Taken over by <session> from <session>:" a takeover line; any other comment makes a note. gh's own
+# jq reads the JSON and turns the dates into epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
     .[] | . as $c | ($c.user.login // "") as $who | ($c.created_at | fromdateiso8601) as $t
     | [($c.body // "") | split("\n")[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
-      else $ms[] | [(if .r then "release" else "claim" end), .s, $who, $t, $c.created_at, $c.html_url] | join("|") end'
+      else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end'
 }
 
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|||epoch|date|url"
@@ -226,38 +228,60 @@ issue_events() {
   fi
 }
 
-# The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. A claim
-# stands until a release from its own session follows it; a later claim replaces it. Its last sign of life is the latest
-# of: the claim and a push after it. Comments never count. Prints nothing when no claim stands,
+# The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
+# claim stands until a release from its own session, a takeover that names it, or a claim made more than the lapse after
+# it. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
+# decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
+# the latest of: the claim and a push after it. Comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse.
 claim_status() {
-  local now=$1 lapse=$2 kind sess login epoch iso url events
-  local hs="" hlogin="" hep="" hiso="" hurl="" last_ep last_iso claim_state
+  local now=$1 lapse=$2 kind sess from epoch iso url events
+  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state
   events=$(cat)
-  while IFS='|' read -r kind sess login epoch iso url; do
+  while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
-      claim) hs=$sess; hlogin=$login; hep=$epoch; hiso=$iso; hurl=$url ;;
-      release) if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; fi ;;
+      claim|takeover)
+        if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url
+        fi ;;
+      release) if [ "$sess" = "$hs" ]; then hs=""; fi ;;
     esac
   done <<<"$events"
   [ -n "$hs" ] || return 0
   last_ep=$hep; last_iso=$hiso
-  while IFS='|' read -r kind sess login epoch iso url; do
-    case $epoch in ''|*[!0-9]*) continue ;; esac
-    [ "$epoch" -gt "$hep" ] || continue
-    if [ "$kind" = push ]; then
-      if [ "$epoch" -gt "$last_ep" ]; then last_ep=$epoch; last_iso=$iso; fi
-    fi
+  while IFS='|' read -r kind _ _ epoch iso _; do
+    if [ "$kind" = push ] && [ "$epoch" -gt "$last_ep" ]; then last_ep=$epoch; last_iso=$iso; fi
   done <<<"$events"
   if [ $((now - last_ep)) -le "$lapse" ]; then claim_state=live; else claim_state=lapsed; fi
   printf '%s|%s|%s|%s|%s\n' "$claim_state" "$hs" "$hiso" "$hurl" "$last_iso"
+}
+
+# Reads issue $2 again after session $3 claimed it or took it over, since another session may have done the same between
+# the read and the comment. Stops this run (exit 1) unless $3 has it. GitHub can be a moment behind, so it looks three times.
+confirm_claim() {
+  local name=$1 n=$2 session=$3 try events claim_state="" who="" since="" url=""
+  for try in 1 2 3; do
+    [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
+    events=$(claim_events "$name" "$n") || continue
+    IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+    [ "$who" != "$session" ] || return 0
+    [ "$claim_state" != live ] || break
+  done
+  if [ "$claim_state" = live ]; then
+    say "$who claimed #$n first ($since, $url). Leave it to them and take another issue; there is nothing to release."
+  else
+    say "claimed #$n as $session, but could not read it back. Claim it again before you build."
+  fi
+  exit 1
 }
 
 # Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
 take_over_issue() {
   local name=$1 n=$2 session=$3 from=$4 reason=$5
   run gh issue comment "$n" --repo "$name" --body "$(printf 'Taken over by %s from %s: %s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "$session")"
-  if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; else say "took #$n over from $from."; fi
+  if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
+  confirm_claim "$name" "$n" "$session"
+  say "took #$n over from $from."
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -299,7 +323,7 @@ check_claims() {
 }
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
-# refuses, unless --take-over takes it over; a lapsed one is said and replaced.
+# refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins.
 do_claim() {
   local name=$1 n=$2 session=$3 now issue_state events status claim_state who since url last
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
@@ -324,7 +348,9 @@ do_claim() {
   fi
   run gh issue edit "$n" --repo "$name" --add-assignee @me
   run gh issue comment "$n" --repo "$name" --body "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")"
-  if [ "$dry" = 1 ]; then say "dry run: #$n is not claimed."; else say "claimed #$n as $session."; fi
+  if [ "$dry" = 1 ]; then say "dry run: #$n is not claimed."; return 0; fi
+  confirm_claim "$name" "$n" "$session"
+  say "claimed #$n as $session."
 }
 
 # gh ouro-pr release <issue>: says this session has stopped. Only the session that holds the claim can release it, lapsed or not.

@@ -2,7 +2,8 @@
 # A stub gh for ouro-pr's tests: test/run.sh puts it first on PATH. It logs every call to $STUB_DIR/log and answers only
 # what the script reads: the repository, the state and comments of issue 7 (from $STUB_DIR/state and $STUB_DIR/events,
 # where events are the "kind|session|login|epoch|created_at|url" lines that gh's own jq prints), the open PRs that reference
-# it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A $STUB_DIR/fail file makes every read fail.
+# it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A claim it is asked to post joins the events,
+# unless a $STUB_DIR/after-comment file says what they are then. A $STUB_DIR/fail file makes every read fail.
 # Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
 case "$*" in
@@ -39,6 +40,13 @@ case "$*" in
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
   "api repos/ourostack/example --jq "*) echo "--squash" ;;
+  "issue comment "*"<!-- ouro-claim: "*)
+    if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
+    else
+      all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
+      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
+    fi ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0
