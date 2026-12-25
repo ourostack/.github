@@ -16,12 +16,13 @@ Assign this issue to yourself first, because more fixes are added in comments un
 3. **Comment on that issue** with the release, what you did and what you saw.
 4. **If it still goes wrong, even in part, reopen it:** \`gh issue reopen <number>\`. If you find a different fault, open an issue of its own.
 
-Two kinds need something else in that comment:
+Three kinds need something else in that comment:
 
 - **It only shows in daily use**, like a crash nobody can repeat: give the count before the release, the count since, how much it was used in each, and the date to look again. That issue stays closed. Keep this one open, unassign yourself, and label it \`waiting\` (create the label if there's none), so somebody looks again on that date.
+- **You can't try it**, because it needs a machine or an account you don't have: say what's missing. Keep this one open, unassign yourself, label it \`waiting\`, and comment here with what's left and what it needs.
 - **A release can't show it**, like a test that failed at random: say what you looked at instead, such as that test's runs since the fix.
 
-Read the comments again before you finish. Close this issue once every fix has its answer.`;
+Read the comments again before you finish. Close this issue once every fix has been seen working, reopened, or can't be shown by a release.`;
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const lines = (text) => text.split("\n").filter((line) => line.trim());
