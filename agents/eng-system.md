@@ -21,7 +21,7 @@ It prints the median and p90 from PR opened to merged, merged to live (the first
 **Count outcomes, never activity.** Show the numbers where the team already looks (the product's own site), computed by a scheduled script, never reported by hand, and never a count of PRs or commits, which splitting work games. Each keeps another honest:
 - **Change lead time:** from a change's first push to that change being live for users, at p90. Counting from the first push means opening a PR late doesn't game it.
 - **Release freshness:** the age of the oldest change on the default branch that isn't live yet. Holding back candidates doesn't game it.
-- **Outcomes live:** a reported bug or roadmap goal counts only when its acceptance check (for a bug, a check that reproduces the report) passes on the live build. A regression against the previous release, a revert or a bug reported twice counts against it.
+- **Outcomes live:** a reported bug or roadmap goal counts only when its acceptance check (for a bug, a check that reproduces the report) passes on the live build. [`see-it-working`](../tools/see-it-working/README.md) asks an agent who didn't make the fix to run that check after each release. A regression against the previous release, a revert or a bug reported twice counts against it.
 - **Quality floor:** the live build's own measured experience (launch, typing, freezes) is never worse than the previous release's, so speed can't be bought by cutting quality.
 
 Then find where the minutes go, and keep the numbers honest:

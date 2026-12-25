@@ -4,8 +4,8 @@ import { run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
-const pr = (number, over = {}) => ({ number, merged: true, repository: { nameWithOwner: "o/r" }, mergeCommit: { oid: `c${number}` }, ...over });
-const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", closedAt: at(9), labels: { nodes: [] },
+const pr = (number, over = {}) => ({ number, mergedAt: at(8), repository: { nameWithOwner: "o/r" }, mergeCommit: { oid: `c${number}` }, ...over });
+const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", createdAt: at(6), closedAt: at(9), labels: { nodes: [] },
   timelineItems: { nodes: prs.map((p, i) => (i % 2 ? { closer: p } : { source: p })) }, ...over });
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
@@ -17,7 +17,8 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
     asked.push(all);
     if (args[0] !== "api") return wrote.push(args), "";
     if (all.includes("/releases?")) return JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
-    if (all.includes("/files")) return (files[all.match(/pulls\/(\d+)/)[1]] ?? []).join("\n");
+    const changed = all.match(/(?:pulls|commits)\/(\w+)/);
+    if (changed) return (files[changed[1]] ?? []).join("\n");
     if (all.includes("/compare/")) {
       const [, tag, oid] = all.match(/compare\/(.+)\.\.\.(\w+)/);
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
@@ -35,10 +36,23 @@ test("a release opens one list of the fixes it holds, however each issue was clo
 });
 
 test("nothing to see: not fixed, no merged change here, or one of our own lists", () => {
-  const r = repo({ inside: { v2: ["c11"] }, issues: [issue(1, [pr(11)], { stateReason: "NOT_PLANNED" }), issue(2, []), issue(3, [pr(11, { merged: false })]),
+  const r = repo({ inside: { v2: ["c11"] }, issues: [issue(1, [pr(11)], { stateReason: "NOT_PLANNED" }), issue(2, []), issue(3, [pr(11, { mergedAt: null })]),
     issue(4, [pr(11, { repository: { nameWithOwner: "o/other" } })]), issue(5, [pr(11)], { labels: { nodes: [{ name: "see-it-working" }] } }), issue(6, [pr(11)], { closedAt: "2026-12-01T00:00:00Z" })] });
   assert.deepEqual(r.wrote, []);
   assert.match(r.logged.join("\n"), /no merged pull request.*#2, #3, #4/);
+});
+
+test("a pull request merged before the issue was opened is what broke it, never its fix", () => {
+  const r = repo({ issues: [issue(1, [pr(11, { mergedAt: at(5) })])], inside: { v2: ["c11"] } });
+  assert.deepEqual(r.wrote, []);
+  assert.match(r.logged.join("\n"), /#1/);
+});
+
+test("a commit that closed the issue counts as its fix", () => {
+  const commit = { oid: "abc", committedDate: at(8), repository: { nameWithOwner: "o/r" } };
+  const closed = { issues: [issue(1, [], { timelineItems: { nodes: [{ closer: commit }] } })], inside: { v2: ["abc"] } };
+  assert.deepEqual(repo(closed).wrote[0].fixes, ["- #1 in v2"]);
+  assert.deepEqual(repo({ ...closed, ships: "v src/", files: { abc: ["src/a.ts"] } }).wrote[0].fixes, ["- #1 in v2"]);
 });
 
 test("a fix in several parts waits until the release holds them all", () => {
@@ -59,7 +73,7 @@ test("a second run lists nothing twice, and a fix that was reopened and fixed ag
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #1 in v2", { state: "CLOSED" })] }).wrote, []);
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { comments: { nodes: [{ createdAt: at(10), body: "- #1 in v2" }] } })] }).wrote, []);
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
-  assert.equal(repo({ ...more, lists: [list(50, "- #12 in v2")] }).wrote.length, 1);
+  for (const other of ["- #12 in v2", "This looks the same as #1."]) assert.equal(repo({ ...more, lists: [list(50, other)] }).wrote.length, 1);
 });
 
 test("a repository that ships two things: each fix waits for the one it's in", () => {
@@ -67,6 +81,7 @@ test("a repository that ships two things: each fix waits for the one it's in", (
     issues: [1, 2, 3, 4].map((n) => issue(n, [pr(10 + n)])), files: { 11: ["engine/a.rs", "README.md"], 12: ["src/a.ts"], 13: [".github/x.yml"], 14: ["engine/b.rs", "src/b.ts"] } };
   const r = repo({ ...two, inside: { "cli.2": ["c11", "c12", "c13", "c14"], "engine-1": [] } });
   assert.deepEqual(r.wrote[0].fixes, ["- #2 in cli.2"]);
+  assert.match(r.logged.join("\n"), /nothing that ships.*#3$/m);
   assert.deepEqual(repo({ ...two, inside: { "cli.2": ["c12", "c14"], "engine-1": ["c11", "c14"] } }).wrote[0].fixes, ["- #1 in engine-1", "- #2 in cli.2", "- #4 in engine-1 and cli.2"]);
 });
 

@@ -16,7 +16,7 @@ on:
 permissions: {}
 jobs:
   list:
-    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request')
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && !contains('pull_request merge_group', github.event.workflow_run.event))
     permissions:
       contents: read
       issues: write
@@ -32,9 +32,11 @@ A repository that ships two things under different tags says which folders go in
     with:
       ships: |
         v2- engine/
-        v0. src/ skills/
+        v0. src/ skills/ package.json
 ```
 
-It reads GitHub Releases, so a repository that only tags, or ships from `main`, gets no list. It finds a fix through any merged pull request in the same repository that names the issue. The run's summary names the closed issues that have none.
+Name everything a release is built from. The run's summary lists the fixes that touch none of it, and nobody is asked to try those.
+
+It reads GitHub Releases, so a repository that only tags, or ships from `main`, gets no list. It finds a fix through the commit that closed the issue, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
 
 See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`. Test: `node --test tools/see-it-working/*.test.mjs`.
