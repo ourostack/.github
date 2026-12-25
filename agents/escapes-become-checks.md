@@ -15,7 +15,7 @@ An escape is a bug a person found before a machine did: Ari saw it on his phone,
 
    The first line makes the label if the repository lacks it, and changes nothing if it has it. The stage is the first check that could have noticed: `unit` (a unit test), `corpus` (a fixture or corpus row), `ui-check` (a UI check), `canary` (a scheduled contract or health canary) or `review` (code review).
 
-2. **The fix adds the check.** The pull request that fixes it adds the check that would now notice this break first, names it on a `Caught by:` line in its body (`gh ouro-pr` refuses a fix without one), and links the escape (`Fixes #n`). If no check can notice it, the line says why: `Caught by: none, <reason>`.
+2. **The fix adds the check.** The pull request that fixes it adds the check that would now notice this break first, names it on a `Caught by:` line in its body (`gh ouro-pr` refuses a fix without one), and links the escape (`Fixes #n`). Leave the reported case as it was, so the shipped fix turns it green: that is the proof ([rule 4](keep-the-work-moving.md#the-rules)). If no check can notice it, the line says why: `Caught by: none, <reason>`.
 
 3. **Ask it of every change, not only escapes.** Before you build or fix something, ask "How would a person first notice this broke?" and add the check that notices first.
 
