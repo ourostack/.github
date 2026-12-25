@@ -6,21 +6,19 @@ on:
   workflow_call:
     inputs:
       ships:
-        description: "Only for a repository that ships more than one thing: a line for each, with how its tags start and then the folders that go into it, such as 'v2- engine/'."
+        description: "What the repository ships, a line each: how it reaches people, then the folders that go into it. Leave it out when everything goes into one GitHub Release. The README lists the ways."
+        type: string
+        default: ""
+      from:
+        description: "Leave out everything closed before this time, so a repository's first list isn't its whole history."
         type: string
         default: ""
 
-permissions:
-  contents: read
-
+# No permissions here: the job gets what the caller gives it. One this file asked for would stop every caller that doesn't give it.
 jobs:
   list:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: read
     # Two at once would each open a list. GitHub drops a run that waits behind a newer one, and the newer one lists its fixes.
     concurrency:
       group: see-it-working-${{ github.repository }}
@@ -41,4 +39,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SHIPS: ${{ inputs.ships }}
+          FROM: ${{ inputs.from }}
         run: node tools/see-it-working/see-it-working.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
