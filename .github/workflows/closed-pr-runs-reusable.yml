@@ -1,0 +1,46 @@
+name: Cancel a closed pull request's runs (reusable)
+
+# A pull request that merges or closes leaves its runs going, and they hold runners (macOS ones above all) that main and
+# other pull requests wait for. This cancels them with the calling repository's own GITHUB_TOKEN. The caller, on
+# `pull_request: types: [closed]`, is the whole opt-in: tools/orphan-runs/README.md.
+on:
+  workflow_call:
+    inputs:
+      dispatched:
+        description: "Workflow files, comma-separated, whose runs started by hand on the branch are cancelled too, such as ci.yml. Never a release or deploy."
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  cancel:
+    # A fork's pull request gets a read-only token, which can't cancel runs.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: ""
+      - name: Cancel its runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+          DISPATCHED: ${{ inputs.dispatched }}
+        run: node .ouro-tools/tools/orphan-runs/closed-pr.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

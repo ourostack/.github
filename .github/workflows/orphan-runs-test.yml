@@ -2,7 +2,7 @@ name: Orphan-runs tests
 
 on:
   pull_request:
-    paths: ["tools/orphan-runs/**", ".github/workflows/orphan-runs*.yml"]
+    paths: ["tools/orphan-runs/**", ".github/workflows/orphan-runs*.yml", ".github/workflows/closed-pr-runs*.yml"]
 
 permissions:
   contents: read
@@ -19,4 +19,4 @@ jobs:
         with:
           node-version: 24
           cache: ""
-      - run: node --test tools/orphan-runs/cancel.test.mjs
+      - run: node --test tools/orphan-runs/*.test.mjs

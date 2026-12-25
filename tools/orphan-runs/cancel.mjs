@@ -15,8 +15,35 @@ export function orphanRuns(runs, liveShas) {
   return runs.filter((r) => r.head_branch?.startsWith("gh-readonly-queue/") && !live.has(r.head_sha));
 }
 
-function gh(args) {
+export function gh(args) {
   return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+}
+
+export function cancelRuns(runs, { repo, why, dryRun, call, log }) {
+  let cancelled = 0;
+  let failed = 0;
+  for (const r of runs) {
+    const what = `${repo} run ${r.id} (${r.name}) for ${r.head_branch}`;
+    if (dryRun) {
+      log(`would cancel ${what}: ${why}`);
+      continue;
+    }
+    try {
+      call(["api", "-X", "POST", `repos/${repo}/actions/runs/${r.id}/cancel`]);
+      cancelled++;
+      log(`cancelled ${what}: ${why}`);
+    } catch (err) {
+      const reason = String(err.stderr ?? err.message).trim().split("\n")[0];
+      // It finished after it was listed, so there is nothing left to cancel.
+      if (/run that is completed/.test(reason)) {
+        log(`${what} had already finished`);
+        continue;
+      }
+      failed++;
+      log(`::error title=cancel failed::${what}: ${reason}`);
+    }
+  }
+  return { cancelled, failed };
 }
 
 export function run({ repo, dryRun = false, call = gh, log = console.log }) {
@@ -27,23 +54,7 @@ export function run({ repo, dryRun = false, call = gh, log = console.log }) {
   const runs = ["queued", "in_progress"].flatMap(
     (s) => JSON.parse(call(["api", `repos/${repo}/actions/runs?event=merge_group&status=${s}&per_page=100`])).workflow_runs ?? [],
   );
-  let cancelled = 0;
-  let failed = 0;
-  for (const r of orphanRuns(runs, live)) {
-    const what = `${repo} run ${r.id} (${r.name}) for ${r.head_branch}`;
-    if (dryRun) {
-      log(`would cancel ${what}: its merge group is gone`);
-      continue;
-    }
-    try {
-      call(["api", "-X", "POST", `repos/${repo}/actions/runs/${r.id}/cancel`]);
-      cancelled++;
-      log(`cancelled ${what}: its merge group is gone`);
-    } catch (err) {
-      failed++;
-      log(`::error title=cancel failed::${what}: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
-    }
-  }
+  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log });
   log(`${cancelled} orphaned merge-group run${cancelled === 1 ? "" : "s"} cancelled.`);
   return { cancelled, failed };
 }
