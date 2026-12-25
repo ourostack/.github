@@ -10,6 +10,8 @@ Two sessions that build the same fix at once waste both of them, and the pull re
 2. **Claim before you branch.** From a clone of the repository, run `gh ouro-pr claim <issue>`. It assigns your gh user to the issue and comments `Claimed by <session>: building this now.`, followed by a hidden marker that `gh ouro-pr` reads. Your session's name is `OURO_SESSION`, or `--as <name>` for one run.
 3. **Release when you stop.** If you stop without finishing, run `gh ouro-pr release <issue>`. It comments `Released by <session>.` with its own marker and leaves the assignee alone. Only the session that holds a claim can release it. A claim stands until that session releases it, or until it lapses after two hours with no activity.
 
+When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, and tells the second session to take another issue.
+
 ## What `gh ouro-pr` refuses
 
 Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. For each one that is open and carries another session's live claim, it stops and publishes nothing:
@@ -21,7 +23,7 @@ ouro-pr: nothing was pushed or opened.
 
 With no session name set, it refuses the same way and asks for `OURO_SESSION` or `--as`. A claim your own session holds passes. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped: a failed read never blocks a publish.
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if the claimant's account has commented on the issue since the claim (a later claim, a status comment, anything), or if a PR that references the issue has been pushed to since (its head commit's date). A lapsed claim no longer refuses; `gh ouro-pr` says so in one line and goes on:
+A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). A lapsed claim no longer refuses; `gh ouro-pr` says so in one line and goes on:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
