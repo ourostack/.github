@@ -40,12 +40,13 @@ jobs:
     permissions:
       actions: write
       contents: read
+      pull-requests: read
     uses: ourostack/.github/.github/workflows/closed-pr-runs-reusable.yml@main
     with:
       dispatched: ci.yml   # only if agents start CI by hand on a branch; leave out release and deploy workflows
 ```
 
-A run made after the close is left alone. GitHub starts no `pull_request` run for a pull request with conflicts, so one
+A run made after the close is left alone, and nothing is cancelled while another pull request is open from the same branch. GitHub starts no `pull_request` run for a pull request with conflicts, so one
 closed that way keeps its runs.
 
 Test: `node --test tools/orphan-runs/*.test.mjs`.

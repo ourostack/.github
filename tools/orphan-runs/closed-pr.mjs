@@ -5,14 +5,19 @@
 import { cancelRuns, gh } from "./cancel.mjs";
 
 // GitHub empties a run's pull_requests once its pull request merges, so the branch says whose run it is. A run made after
-// the close is a reopened pull request's, another pull request's from the same branch, or one someone wants.
+// the close is a reopened pull request's or one someone wants; a rerun counts from when it was rerun.
 export function closedRuns(runs, { repo, ownRun, closedAt, dispatched = [] }) {
   return runs.filter((r) => r.status !== "completed" && String(r.id) !== String(ownRun) && r.head_repository?.full_name === repo
-    && Date.parse(r.created_at) < Date.parse(closedAt)
+    && Date.parse(r.run_started_at ?? r.created_at) < Date.parse(closedAt)
     && (r.event === "pull_request" || (r.event === "workflow_dispatch" && dispatched.includes(r.path?.split("@")[0].split("/").at(-1)))));
 }
 
 export function run({ repo, branch, ownRun, closedAt, dispatched = [], dryRun = false, call = gh, log = console.log }) {
+  const open = JSON.parse(call(["api", `repos/${repo}/pulls?state=open&head=${repo.split("/")[0]}:${encodeURIComponent(branch)}`]));
+  if (open.length > 0) {
+    log(`Nothing cancelled: #${open[0].number} is open from the same branch, and its runs can't be told apart.`);
+    return { cancelled: 0, failed: 0 };
+  }
   const runs = ["pull_request", ...(dispatched.length ? ["workflow_dispatch"] : [])].flatMap(
     (e) => JSON.parse(call(["api", `repos/${repo}/actions/runs?event=${e}&branch=${encodeURIComponent(branch)}&per_page=100`])).workflow_runs ?? [],
   );

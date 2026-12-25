@@ -35,7 +35,7 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log }) {
     } catch (err) {
       const reason = String(err.stderr ?? err.message).trim().split("\n")[0];
       // It finished after it was listed, so there is nothing left to cancel.
-      if (/HTTP 409/.test(reason)) {
+      if (/run that is completed/.test(reason)) {
         log(`${what} had already finished`);
         continue;
       }

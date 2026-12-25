@@ -35,3 +35,13 @@ test("a failed cancel is counted and reported as an error", () => {
   assert.equal(run({ repo: "o/r", call, log: (m) => logs.push(m) }).failed, 2);
   assert.match(logs[0], /^::error/);
 });
+
+test("a run that finished first is no failure, and any other refusal is", () => {
+  const refuse = (stderr) => (args) => {
+    if (args[1] === "graphql") return q("live");
+    if (args.includes("POST")) throw Object.assign(new Error("x"), { stderr });
+    return JSON.stringify({ workflow_runs: args[1].includes("status=queued") ? [mk(2, "gone")] : [] });
+  };
+  assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow run that is completed. (HTTP 409)"), log() {} }).failed, 0);
+  assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow re-run that has not yet queued. (HTTP 409)"), log() {} }).failed, 1);
+});
