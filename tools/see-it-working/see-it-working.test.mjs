@@ -71,7 +71,9 @@ test("later fixes join the list nobody has taken; a taken or waiting one is left
 test("a second run lists nothing twice, and a fix that was reopened and fixed again is listed again", () => {
   const more = { issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] } };
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #1 in v2", { state: "CLOSED" })] }).wrote, []);
-  assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { comments: { nodes: [{ createdAt: at(10), body: "- #1 in v2" }] } })] }).wrote, []);
+  assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { comments: { nodes: [{ createdAt: at(10), body: "More fixes are released:\n\n- #1 in v2" }] } })] }).wrote, []);
+  const tried = { comments: { nodes: [{ createdAt: at(10), body: "- #1 in v1 still goes wrong, reopened" }] } };
+  assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7), ...tried })] }).wrote.length, 1);
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
   for (const other of ["- #12 in v2", "This looks the same as #1."]) assert.equal(repo({ ...more, lists: [list(50, other)] }).wrote.length, 1);
 });
@@ -85,9 +87,9 @@ test("a repository that ships two things: each fix waits for the one it's in", (
   assert.deepEqual(repo({ ...two, inside: { "cli.2": ["c12", "c14"], "engine-1": ["c11", "c14"] } }).wrote[0].fixes, ["- #1 in engine-1", "- #2 in cli.2", "- #4 in engine-1 and cli.2"]);
 });
 
-test("it looks back to a day before the last release but one, past a page of the other thing's releases, and skips drafts", () => {
+test("it looks back far enough to list what a failed run missed, past a page of the other thing's releases, and skips drafts", () => {
   const busy = Array.from({ length: 100 }, (_, i) => release(`cli.${i}`, 10));
-  const r = repo({ ships: "engine- engine/\ncli. src/", releases: [release("engine-9", 23, { draft: true }), ...busy, release("engine-2", 9), release("engine-1", 5)] });
+  const r = repo({ ships: "engine- engine/\ncli. src/", releases: [release("engine-9", 23, { draft: true }), ...busy, release("engine-3", 9), release("engine-2", 7), release("engine-1", 5)] });
   assert.ok(r.asked.some((a) => a.includes("since=2026-12-24T05:00:00.000Z")));
   assert.equal(repo({ releases: [] }).wrote.length, 0);
 });
