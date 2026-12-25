@@ -10,6 +10,10 @@ on:
         description: "Workflow files, comma-separated, whose runs started by hand on the branch are cancelled too, such as ci.yml. Never a release or deploy."
         type: string
         default: ""
+      keep:
+        description: "Workflow files, comma-separated, whose runs finish anyway: checks that run only on pull requests, so no run on main would find what they find."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -43,4 +47,5 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           CLOSED_AT: ${{ github.event.pull_request.closed_at }}
           DISPATCHED: ${{ inputs.dispatched }}
+          KEEP: ${{ inputs.keep }}
         run: node .ouro-tools/tools/orphan-runs/closed-pr.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
