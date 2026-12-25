@@ -40,6 +40,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
           CLOSED_AT: ${{ github.event.pull_request.closed_at }}
           DISPATCHED: ${{ inputs.dispatched }}
         run: node .ouro-tools/tools/orphan-runs/closed-pr.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

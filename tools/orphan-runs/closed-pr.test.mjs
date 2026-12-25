@@ -30,11 +30,11 @@ test("it asks for the branch's runs, cancels them, and takes one that just finis
       if (args.at(-1).includes("/3/")) throw Object.assign(new Error("x"), { stderr: "gh: Forbidden (HTTP 403)" });
       return "{}";
     }
-    if (args.at(-1).includes("/pulls?")) return "[]";
+    if (args.at(-1).includes("/pulls?")) return JSON.stringify([{ number: 7 }]);
     return JSON.stringify({ workflow_runs: args.at(-1).includes("event=pull_request") ? [mk(1), mk(2), mk(3)] : [mk(4, { event: "workflow_dispatch" })] });
   };
   const logs = [];
-  const options = { ...closed, branch: "a/b&c", dispatched: ["ci.yml"], call, log: (m) => logs.push(m) };
+  const options = { ...closed, branch: "a/b&c", number: 7, dispatched: ["ci.yml"], call, log: (m) => logs.push(m) };
   assert.deepEqual(run({ ...options, dryRun: true }), { cancelled: 0, failed: 0 });
   assert.equal(calls.shift(), "repos/o/r/pulls?state=open&head=o:a%2Fb%26c");
   assert.deepEqual(calls.splice(0), ["pull_request", "workflow_dispatch"].map((e) => `repos/o/r/actions/runs?event=${e}&branch=a%2Fb%26c&per_page=100`));
@@ -53,6 +53,6 @@ test("nothing is cancelled while another pull request is open from the same bran
     return JSON.stringify([{ number: 12 }]);
   };
   const logs = [];
-  assert.deepEqual(run({ ...closed, branch: "fix", call, log: (m) => logs.push(m) }), { cancelled: 0, failed: 0 });
+  assert.deepEqual(run({ ...closed, branch: "fix", number: 7, call, log: (m) => logs.push(m) }), { cancelled: 0, failed: 0 });
   assert.match(logs[0], /#12 is open from the same branch/);
 });
