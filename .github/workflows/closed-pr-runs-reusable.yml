@@ -11,7 +11,7 @@ on:
         type: string
         default: ""
       keep:
-        description: "Workflow files, comma-separated, whose runs finish anyway: checks that run only on pull requests, so no run on main would find what they find."
+        description: "Workflow files, comma-separated, whose runs finish once the pull request merged: checks that run only on pull requests, so no run on main would find what they find."
         type: string
         default: ""
 
@@ -47,5 +47,5 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           CLOSED_AT: ${{ github.event.pull_request.closed_at }}
           DISPATCHED: ${{ inputs.dispatched }}
-          KEEP: ${{ inputs.keep }}
+          KEEP: ${{ github.event.pull_request.merged && inputs.keep || '' }}
         run: node .ouro-tools/tools/orphan-runs/closed-pr.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

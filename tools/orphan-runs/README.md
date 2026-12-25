@@ -48,7 +48,8 @@ jobs:
 ```
 
 Before you add it, look for checks that run only on pull requests and aren't required: a quick merge stops them, and no run on
-`main` finds what they would have. Keep those.
+`main` finds what they would have. `keep` lets a merged pull request's finish. It takes whole workflows: a job like that inside
+a bigger workflow should run on `main` too.
 
 A run made after the close is left alone, and nothing is cancelled while another pull request is open from the same branch. GitHub starts no `pull_request` run for a pull request with conflicts, so one
 closed that way keeps its runs.
