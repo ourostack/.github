@@ -24,19 +24,32 @@ jobs:
     uses: ourostack/.github/.github/workflows/see-it-working-reusable.yml@main
 ```
 
-`on: release` starts nothing when a workflow published the release with its own `GITHUB_TOKEN`, which is how most of ours are published.
+Tags pushed by a person or an app can start it too, with `on: push`. `on: release` starts nothing when a workflow published the release with its own `GITHUB_TOKEN`, which is how most of ours are published.
 
-A repository that ships two things under different tags says which folders go into each, so a fix isn't tried before the release that has it:
+## Say what you ship
+
+With nothing more, it reads GitHub Releases. A repository that ships another way, or ships several things, says so, a line each: how it reaches people, then the folders that go into it.
 
 ```yaml
     with:
+      from: 2026-12-25T22:00Z
       ships: |
-        v2- engine/
-        v0. src/ skills/ package.json
+        tags:testflight/ App/ Packages/
+        runs:deploy.yml api/ sites/
 ```
 
-Name everything a release is built from. The run's summary lists the fixes that touch none of it, and nobody is asked to try those.
+| Start the line with | Something is out when | Extra permission |
+|---|---|---|
+| `v2-` | a GitHub Release's tag starts with that | |
+| `tags:v` | a tag starts with that; the highest number is the newest | |
+| `deployments:testflight-builds` | a deployment to that environment worked | `deployments: read` |
+| `branch:release` | it's on that branch | |
+| `runs:deploy.yml` | that workflow passed on a push, or after another workflow | `actions: read` |
 
-It reads GitHub Releases, so a repository that only tags, or ships from `main`, gets no list. It finds a fix through the commit that closed the issue, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
+Pick the one that means a person can get it: a TestFlight build testers can install, not one that's still processing. The deployments GitHub makes for a job's `environment` name the commit the run started from, which can be older or newer than what went out, so record your own.
 
-See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`. Test: `node --test tools/see-it-working/*.test.mjs`.
+Name everything a release is built from. The run's summary lists the fixes that touch none of it, and nobody is asked to try those. `from` leaves out what was closed before you added this.
+
+It finds a fix through the commit that closed the issue, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
+
+See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`, with `SHIPS` and `FROM` set if you use them. Test: `node --test tools/see-it-working/*.test.mjs`.
