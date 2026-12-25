@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { run } from "./see-it-working.mjs";
+import { BODY, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
@@ -92,4 +92,8 @@ test("it looks back far enough to list what a failed run missed, past a page of 
   const r = repo({ ships: "engine- engine/\ncli. src/", releases: [release("engine-9", 23, { draft: true }), ...busy, release("engine-3", 9), release("engine-2", 7), release("engine-1", 5)] });
   assert.ok(r.asked.some((a) => a.includes("since=2026-12-24T05:00:00.000Z")));
   assert.equal(repo({ releases: [] }).wrote.length, 0);
+});
+
+test("the text gives a wait a time a script can read", () => {
+  assert.match(BODY, /^ *Look again by: YYYY-MM-DDTHH:MMZ$/m);
 });

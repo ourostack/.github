@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 const LABEL = "see-it-working";
 const DAY = 24 * 60 * 60 * 1000;
 const MORE = "More fixes are released:";
-const BODY = `These issues were closed as fixed, and the releases below have the fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
+export const BODY = `These issues were closed as fixed, and the releases below have the fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
 
 Assign this issue to yourself first, because more fixes are added in comments until somebody has it. Then, for each fix here and in the comments:
 
@@ -18,9 +18,16 @@ Assign this issue to yourself first, because more fixes are added in comments un
 
 Three kinds need something else in that comment:
 
-- **It only shows in daily use**, like a crash nobody can repeat: give the count before the release, the count since, how much it was used in each, and the date to look again. That issue stays closed. Keep this one open, unassign yourself, and label it \`waiting\` (create the label if there's none), so somebody looks again on that date.
-- **You can't try it**, because it needs a machine or an account you don't have: say what's missing. Keep this one open, unassign yourself, label it \`waiting\`, and comment here with what's left and what it needs.
+- **It only shows in daily use**, like a crash nobody can repeat: give the count before the release, the count since, and how much it was used in each. That issue stays closed.
+- **You can't try it**, because it needs a machine or an account you don't have: say what's missing.
 - **A release can't show it**, like a test that failed at random: say what you looked at instead, such as that test's runs since the fix.
+
+For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs, and end with these two lines, so a script can find it when it's due:
+
+    Look again by: YYYY-MM-DDTHH:MMZ
+    <what ends the wait, and who looks>
+
+Give a UTC time at most a week away. Whoever looks then deletes the line or moves its time.
 
 Read the comments again before you finish. Close this issue once every fix has been seen working, reopened, or can't be shown by a release.`;
 
