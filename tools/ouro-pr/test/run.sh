@@ -622,20 +622,31 @@ expect 1 "the hold that is left still holds" ouro "$clone" s merge 5
 check "the ended one is gone" silent "ten runs"
 expect 0 "a push still goes out" ouro "$clone" s
 check "with auto-merge left off for it" lacks "pr merge"
-expect 0 "once the last hold ends" ouro "$clone" s merge 5 --done-waiting "Support says yes"
+expect 0 "once the last hold ends" ouro "$clone" s merge 5 --hold 102 --done-waiting "Support says yes"
 check "it merges" logged "pr merge --squash"
 stub ""; waiting_pr "$runs" "$answer" "$(ended 102)" "$(ended 101)"
 expect 0 "two holds, both ended, in either order: it merges" ouro "$clone" s merge 5
-stub ""; waiting_pr "$runs" "$answer" "OWNER|No longer waiting: Support says yes"
-expect 1 "an end that names no hold ends the newest, the one that was showing" ouro "$clone" s merge 5
+stub ""; waiting_pr "$runs" "$answer" "OWNER|No longer waiting on ten runs: ten of ten passed"
+expect 1 "with two holds, an end that doesn't say which ends neither" ouro "$clone" s merge 5
 check "so the older one still holds" outputs "Waiting on ten runs"
+check "and so does the newer" outputs "Waiting on GitHub Support's answer"
+stub ""; waiting_pr "$runs" "OWNER|> No longer waiting: done" "OWNER|> Waiting on ten runs, because it failed once"
+expect 1 "quoting an end doesn't end the hold" ouro "$clone" s merge 5
+same "and quoting a hold doesn't add one" 1 "$(grep -c 'Waiting on ten runs' "$work/out")"
+stub ""; waiting_pr "$runs" "$answer" "$(ended 102)"
+expect 1 "repeating the command that ended one hold doesn't end the other" ouro "$clone" s merge 5 --done-waiting "Support says yes"
+check "so nothing is said on the pull request" lacks "pr comment"
+check "and nothing merges" lacks "pr merge"
 stub ""; waiting_pr "$runs" "$answer"
 expect 1 "a hold that isn't there can't be ended" ouro "$clone" s merge 5 --hold 999 --done-waiting "done"
 check "and nothing is said on the pull request" lacks "pr comment"
 expect 2 "--hold says what came of it" ouro "$clone" s merge 5 --hold 101
 stub ""; credited_pr "$runs" "$answer" "$(ended 102)"
-expect 0 "an answer about the credit still counts after another hold ends" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
+expect 0 "an answer about the credit still counts after another hold ends" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
 check "so it isn't asked again" lacks "Waiting on GitHub Support"
+stub ""; credited_pr "$runs" "OWNER|Waiting on two things: ten runs, and ourostack/.github#749, because nobody knows" "$(ended 102)"
+expect 1 "ending a hold that only mentions the credit question doesn't answer it" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
+check "so it's asked" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
 
 stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
 expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
@@ -645,6 +656,10 @@ stub ""; waiting_pr
 expect 0 "merge waits for the checks where none is required" ouro "$clone" s merge 5
 same "it watches them, then merges" "checks merge" "$(grep -oE '^pr (checks|merge)' "$work/stub/log" | cut -d' ' -f2 | uniq | tr '\n' ' ' | sed 's/ $//')"
 check "and never asks for auto-merge" lacks "pr merge --auto"
+stub ""; : >"$work/stub/no-checks"
+expect 0 "a pull request with no checks at all merges" env OURO_PR_CHECKS_WAIT=0 bash -c 'cd "$1" && PATH="$2/bin:$PATH" STUB_DIR="$2/stub" OURO_PR_MAIN=1 bash "$3" merge 5' _ "$clone" "$work" "$script"
+check "for real" logged "pr merge --squash"
+rm -f "$work/stub/no-checks"; stub ""
 jq '.statusCheckRollup = [{conclusion: "FAILURE"}]' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
 : >"$work/stub/checks-fail"; : >"$work/stub/log"
 expect 1 "a failed check stops it" ouro "$clone" s merge 5

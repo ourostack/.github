@@ -53,7 +53,7 @@ export function needsUpdate(pr) {
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
-  if (standingWaits(pr).length || creditsCopilot(pr)) return false;
+  if (standingWaits(pr).length || pr.comments?.totalCount > 100 || creditsCopilot(pr)) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
@@ -101,7 +101,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
     files(first:100){nodes{path}}
-    comments(last:30){nodes{body authorAssociation url}}
+    comments(last:100){totalCount nodes{body authorAssociation url}}
     messages:commits(last:50){nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}

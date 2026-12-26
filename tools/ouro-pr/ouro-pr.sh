@@ -296,18 +296,18 @@ take_over_issue() {
 
 # Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
 # A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
-# names (<!-- ouro-hold-ended: id -->), or the newest when it names none. The PR clock's standingWaits reads them the same
+# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none. A quoted line is neither. The PR clock's standingWaits reads them the same
 # way. A failed read is said and counts as nothing.
 holds() {
   local found
   # shellcheck disable=SC2016 # jq variables, not shell ones
   if ! found=$(gh pr view "$1" --json comments --jq '
     [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
-     | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_>*]+|\\s+$"; ""))}]
+     | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: []};
         if ($c.said | test("^waiting on"; "i")) then .on += [$c]
         elif ($c.said | test("^no longer waiting( on|:|$)"; "i")) then
-          ([$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] // .on[-1].id) as $id
+          ([$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] // (if (.on | length) == 1 then .on[0].id else null end)) as $id
           | .off += [.on[] | select(.id == $id)] | .on |= map(select(.id != $id))
         else . end)
     | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")' 2>/dev/null); then
@@ -317,18 +317,13 @@ holds() {
   printf '%s' "$found"
 }
 standing() { sed -n 's/^on //p' <<<"$1"; }
-# Whether $1, from holds, has an ended hold that answered the question about the credit line (#749).
-credit_answered() { grep '^off .*\.github#749' <<<"$1" >/dev/null; }
+# Whether $1, from holds, has an ended hold that was about the credit line (#749), not one that only mentions it.
+credit_answered() { grep -iE "^off [0-9]+ waiting on (github support's answer on )?ourostack/\.github#749" <<<"$1" >/dev/null; }
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each.
 say_holds() {
   local id text
-  if [ "$(wc -l <<<"$2")" -eq 1 ]; then
-    say "A comment on it says: ${2#* }"
-    say "When that has ended, run: gh ouro-pr merge $1 --done-waiting \"<what came of it>\""
-    return 0
-  fi
-  say "It merges once each of these has ended:"
+  say "It merges once everything it waits on has ended:"
   while read -r id text; do
     say "- $text"
     say "  When that has ended, run: gh ouro-pr merge $1 --hold $id --done-waiting \"<what came of it>\""
@@ -560,15 +555,17 @@ required_checks() {
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass.
 merge_after_checks() {
   local pr=$1 n; shift
+  # Read before it's matched: gh exits 1 when there are no checks, and pipefail would hide the match.
+  no_checks() { case $(gh pr checks "$pr" 2>&1) in *"no checks reported"*) ;; *) return 1 ;; esac; }
   # Give Actions up to a minute to register the PR's checks before deciding it has none.
   for _ in 1 2 3 4 5 6; do
-    gh pr checks "$pr" 2>&1 | grep -q "no checks reported" || break
-    sleep 10
+    no_checks || break
+    sleep "${OURO_PR_CHECKS_WAIT:-10}"
   done
   # Once a minute: every agent's calls come out of one GitHub quota.
   if gh pr checks "$pr" --watch --fail-fast --interval 60 >&2; then
     merge_with_message "$@" "$pr"
-  elif gh pr checks "$pr" 2>&1 | grep -q "no checks reported"; then
+  elif no_checks; then
     merge_with_message "$@" "$pr"
   else
     n=$(gh pr view "$pr" --json statusCheckRollup --jq '[.statusCheckRollup[] | select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED" or .conclusion == "STARTUP_FAILURE" or .conclusion == "ACTION_REQUIRED" or .state == "FAILURE" or .state == "ERROR")] | length' 2>/dev/null) || n=
@@ -592,8 +589,9 @@ if [ "${merge_pr:-}" ]; then
   held=$(holds "$pr_url")
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
-    # One hold needs no --hold. With more, whoever ends one says which, so the others aren't ended unseen.
-    if [ -z "$hold" ] && [ "$(wc -l <<<"$waits")" -eq 1 ]; then hold=${waits%% *}; fi
+    # A pull request that has only ever had one hold needs no --hold. After a second one, whoever ends one says which, so
+    # none is ended unseen and running the same command twice can't end two.
+    if [ -z "$hold" ] && [ "$(wc -l <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
     if ! grep "^$hold " <<<"$waits" >/dev/null; then
       say "not merged, and no hold ended. Say which one did, with --hold${hold:+ (none standing is $hold)}."
       say_holds "$pr_url" "$waits"

@@ -52,17 +52,17 @@ function namesOf(list, max = 2) {
 }
 
 // Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
-// waiting ..." one ends the hold its marker names, or the newest when it names none. `gh ouro-pr` writes both, and its
+// waiting ..." one ends the hold its marker names, or the only one standing when it names none. A quoted line is neither. `gh ouro-pr` writes both, and its
 // holds reads them the same way.
 export function standingWaits(pr) {
   let on = [];
   for (const { authorAssociation, body, url } of pr.comments?.nodes ?? []) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(authorAssociation)) continue;
-    const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_>]+|\s+$/g, "");
+    const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
     if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
     else if (/^no longer waiting( on|:|$)/i.test(said)) {
       const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
-      on = ended ? on.filter((h) => h.id !== ended) : on.slice(0, -1);
+      if (ended || on.length === 1) on = on.filter((h) => ended && h.id !== ended);
     }
   }
   return on.map((h) => h.said);
@@ -279,7 +279,7 @@ const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRe
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
-comments(last:30){nodes{body authorAssociation url}}
+comments(last:100){nodes{body authorAssociation url}}
 commits(last:1){nodes{commit{message statusCheckRollup{contexts(first:100){nodes{__typename
 ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}`;
 

@@ -51,7 +51,9 @@ case "$*" in
       case "$all" in *"Taken over by "*) kind=takeover ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
     fi ;;
-  "pr checks "*) [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
+  "pr checks "*)
+    if [ -f "$STUB_DIR/no-checks" ]; then echo "no checks reported on the 'feature' branch" >&2; exit 1; fi
+    [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0
