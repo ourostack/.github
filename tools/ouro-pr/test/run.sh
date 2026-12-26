@@ -575,6 +575,7 @@ published() { # published <name of a new repository> <body> <flags...>: publishe
   new_repo "$work/$name"; echo one >"$work/$name/clone/one"; git -C "$work/$name/clone" add one; git -C "$work/$name/clone" commit -q -m "Add one"
   stub ""; ouro "$work/$name/clone" s --title "Add one" --body-file "$work/read-body.md" "$@"
 }
+lacks_nobody() { ! grep -q 'nobody but' "$work/stub/created-body"; }
 said_who() { grep -ic 'read by:' "$work/stub/created-body"; }
 expect 0 "a pull request nobody else read is still published" published r1 "What it does."
 check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
@@ -584,6 +585,23 @@ same "the writer's own file is left alone" "What it does." "$(cat "$work/read-bo
 expect 0 "one that names its reader is published" published r2 "**Read by:** a fresh agent, which found nothing."
 same "with the line it came with" 1 "$(said_who)"
 check "and nothing more is said" silent "Read by"
+n=0
+for line in '**Read by**: a fresh agent' '- Read by: a fresh agent' $'## Read by\n\nA fresh agent.' 'Read by: [a fresh agent](https://example.test)'; do
+  n=$((n+1)); published "form$n" "$line" >"$work/out" 2>&1
+  check "a reader is seen in: ${line%%$'\n'*}" lacks_nobody
+done
+for line in '**Read by:**' 'Read by: <who, and what they found>'; do
+  n=$((n+1)); published "form$n" "$line" >"$work/out" 2>&1
+  check "nobody is named in: $line" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
+done
+printf 'What it does.\n\nRead by: a fresh agent.\n' >"$work/piped.md"
+new_repo "$work/r6"; clone="$work/r6/clone"
+for n in 1 2; do echo $n >"$clone/$n"; git -C "$clone" add $n; git -C "$clone" commit -q -m "Step $n" -m "Read by: a fresh agent, which found nothing in step $n."; done
+stub ""; expect 0 "a body on standard input is published" bash -c 'cd "$1" && PATH="$2/bin:$PATH" STUB_DIR="$2/stub" OURO_SESSION=s OURO_PR_MAIN=1 bash "$3" --title "Add steps" --body-file - <"$2/piped.md"' _ "$clone" "$work" "$script"
+same "whole" "$(cat "$work/piped.md")" "$(cat "$work/stub/created-body")"
+stub ""; expect 0 "a body made from several commits" ouro "$clone" s --title "Add steps"
+check "keeps who read each" grep -qx "Read by: a fresh agent, which found nothing in step 1." "$work/stub/created-body"
+check "and says nothing else about it" lacks_nobody
 expect 0 "an empty line names nobody" published r3 "Read by:"
 check "so it says nobody" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
 expect 0 "a sentence that mentions it isn't the line" published r4 "This was not read by: anyone."
