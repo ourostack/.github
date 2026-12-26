@@ -2197,16 +2197,36 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
   }
 }
 
-// Verify branches for commits main no longer needs verified are deleted.
+// Cancels the unfinished runs on verify branch `name`, which nothing will read. Deleting a branch leaves its runs going: two
+// checks dropped once main was green again still had 64 jobs queued for a Mac ahead of every pull request (2026-12-25). Best
+// effort: a run that can't be read or cancelled ends by itself, and the branch is deleted all the same. A rate limit ends the
+// tick, so the next one finds the branch and tries again. Needs `actions: write`, which the central cron's app token lacks:
+// there it only logs the refusal.
+async function stopRuns(repo, name, { a, log }) {
+  const missed = (what) => (e) => {
+    if (isRateLimit(e)) throw e;
+    log(`${repo}: could not ${what} on ${name} (${e.message.slice(0, 120)})`);
+  };
+  const body = await a.get(`/repos/${repo}/actions/runs?branch=${encodeURIComponent(name)}&event=workflow_dispatch&per_page=20`).catch(missed("read the runs"));
+  for (const r of body?.workflow_runs ?? []) {
+    if (r.head_branch !== name || r.status === "completed") continue;
+    await a.post(`/repos/${repo}/actions/runs/${r.id}/cancel`, {}).then(() => log(`${repo}: cancelled run ${r.id} on ${name}`), missed(`cancel run ${r.id}`));
+  }
+}
+
+// Verify branches for commits main no longer needs verified are deleted. With `stop`, their unfinished runs are cancelled first:
+// only for a main with no red left. While one is, a branch can be dropped whose runs a later tick still reads by commit (a red
+// whose newest run failed only on infrastructure keeps no branch), and a cancelled run would use up its side's repeats.
 // Returns the branches it found, or null when they couldn't be read. A branch deleted takes its first sight (cache.unlisted)
 // with it, so a cache saved now never gives it to a later branch of that name.
-export async function pruneVerify(repo, keep, { apply, a = api, log = console.log, cache = null } = {}) {
+export async function pruneVerify(repo, keep, { apply, stop = false, a = api, log = console.log, cache = null } = {}) {
   const names = await verifyRefs(a, repo);
   if (!names) return null;
   for (const name of names) {
     if (keep.has(name)) continue;
     log(`${repo}: ${apply ? "" : "would "}delete ${name}, no longer needed`);
     if (apply) {
+      if (stop) await stopRuns(repo, name, { a, log });
       forgetVerifyRefs(a, repo);
       await a.del(`/repos/${repo}/git/refs/heads/${name}`).then(() => delete cache?.unlisted?.[`${repo}|${name}`], () => {});
     }
@@ -3567,7 +3587,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const noRefs = now - (cache?.noVerifyRefs?.[repo] ?? -Infinity) < LIST_FRESH_MS;
   if (apply && !asOf && !judgeFailed && !unsure && (red.length || !noRefs)) {
     await holdWitnessed();
-    const names = await pruneVerify(repo, keep, { apply, a, log, cache });
+    const names = await pruneVerify(repo, keep, { apply, stop: !red.length, a, log, cache });
     if (cache && names) {
       if (names.length) delete cache.noVerifyRefs?.[repo];
       else (cache.noVerifyRefs ??= {})[repo] = now;
