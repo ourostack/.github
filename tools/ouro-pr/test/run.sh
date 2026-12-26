@@ -549,6 +549,7 @@ stub ""
 expect 0 "a branch with a merge is published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 same "the merge keeps its second parent" "$(git -C "$clone" rev-parse side)" "$(remote rev-parse 'feature^2')"
 : >"$work/stub/rules-fail"
+git -C "$clone" checkout -q -b unread main
 credited_commit four "Fourth change"
 stub ""
 expect 1 "when the rules can't be read the commits go out as they are, and GitHub's rule still decides" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
@@ -578,10 +579,13 @@ expect 0 "the first of a stack is published" ouro "$clone" session-b --title "Fi
 git -C "$clone" checkout -q main; credited_commit landed "Already on main"; git -C "$clone" push -q origin main
 git -C "$clone" checkout -q -b second feature
 GIT_COMMITTER_NAME=$(printf 'Andr\351') credited_commit two "Second of the stack"
-git -C "$clone" merge -q --no-ff -m "Merge main" main
 stub ""
 expect 0 "the second of a stack is published" ouro "$clone" session-b --base feature
 check "its title is its own commit's" logged "--title Second of the stack"
+same "an author name that isn't UTF-8 doesn't hide the credit line" "0" "$(git --git-dir="$work/stack/origin.git" log -1 --format=%B second | grep -ci co-authored-by)"
+git -C "$clone" merge -q --no-ff -m "Merge main" main
+stub ""
+expect 0 "and again after merging main" ouro "$clone" session-b --base feature
 same "a commit main has is not copied" "$(git -C "$clone" rev-parse main)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^2')"
 same "its first commit is the one already published" "$(git --git-dir="$work/stack/origin.git" rev-parse feature)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^1^')"
 rm -f "$work/stub/rules"
