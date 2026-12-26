@@ -84,6 +84,12 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "No longer waiting: ten of ten passed")), true);
 });
 
+test("a PR whose commits credit Copilot is neither armed nor merged, because our message leaves the credit out (#749)", () => {
+  const messages = { nodes: [{ commit: { message: "Fix it\n\nCo-authored-by: Copilot <c@example.com>" } }] };
+  assert.equal(needsRearm({ autoMergeRequest: { commitHeadline: null }, messages }), false);
+  assert.equal(readyWithoutAutoMerge({ ...green, mergeStateStatus: "CLEAN", messages }), false);
+});
+
 test("isUnmergeable detects conflicting or unmergeable state", () => {
   assert.equal(isUnmergeable({ mergeable: "CONFLICTING", mergeStateStatus: "CLEAN" }), true);
   assert.equal(isUnmergeable({ mergeable: "MERGEABLE", mergeStateStatus: "CONFLICTING" }), true);

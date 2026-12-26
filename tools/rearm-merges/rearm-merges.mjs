@@ -27,6 +27,9 @@ export function cleanBody(body) {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
+// Its commits credit Copilot, and our squash message would leave that out. Whether it may is being asked (#749).
+export const creditsCopilot = (pr) => Boolean(pr.messages?.nodes?.some((n) => /co-authored-by:[^\n]*copilot/i.test(n.commit.message)));
+
 const isDependabot = (pr) => pr.author?.login === "dependabot";
 
 export function messageFor(pr) {
@@ -37,7 +40,7 @@ export function messageFor(pr) {
 // Auto-merge is on and will use GitHub's default message.
 export function needsRearm(pr) {
   const a = pr.autoMergeRequest;
-  return Boolean(a) && !a.commitHeadline;
+  return Boolean(a) && !a.commitHeadline && !creditsCopilot(pr);
 }
 
 // With "require branches to be up to date" (rulesets/) GitHub waits for the branch to catch up.
@@ -50,7 +53,7 @@ export function needsUpdate(pr) {
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
-  if (standingWait(pr)) return false;
+  if (standingWait(pr) || creditsCopilot(pr)) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
@@ -99,6 +102,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     repository{nameWithOwner}
     files(first:100){nodes{path}}
     comments(last:30){nodes{body authorAssociation}}
+    messages:commits(last:50){nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
