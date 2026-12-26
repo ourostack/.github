@@ -246,7 +246,7 @@ replay_tests() (
     awk '/Warning:.*REBASE/ { warnings++ } /fixture: push|\[dry-run\] git push/ { if (warnings != 1) exit 1; pushed=1 }
          END { if (!pushed || warnings != 1) exit 1 }' "$work/out"
   }
-  echo '{"number":9,"url":"https://github.com/ourostack/example/pull/9","title":"Choice","body":"Keep the resolution."}' >"$work/stub/pr"
+  echo '{"number":9,"url":"https://github.com/ourostack/example/pull/9","title":"Choice","body":"Keep the resolution.","comments":[]}' >"$work/stub/pr"
   fixture() {
     git log --format='%H %P' release/stable..HEAD | jq -Rs --arg method "$1" --arg head "$head" --arg base "$(git rev-parse release/stable)" '
       split("\n") | map(select(length>0) | split(" ") | {commit:{oid:.[0],parents:{nodes:.[1:]|map({oid:.})}}}) | reverse as $nodes
