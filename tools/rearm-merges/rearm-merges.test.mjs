@@ -19,6 +19,7 @@ import {
   processPrs,
   setTransport,
   ghArgs,
+  main,
 } from "./rearm-merges.mjs";
 
 const green = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
@@ -633,4 +634,32 @@ test("readableData keeps what a token can read when the rest is FORBIDDEN, and n
   assert.equal(readableData(JSON.stringify({ data: null, errors: [forbidden] }), () => {}), null);
   assert.equal(readableData(JSON.stringify({ data }), () => {}), null);
   assert.equal(readableData("gh: Resource not accessible by personal access token", () => {}), null);
+});
+
+// What execFileSync throws: its message repeats the whole command, commit body included.
+const ghFailed = (stderr) => Object.assign(new Error(`Command failed: gh api graphql -f b=Retry on 502 Bad Gateway and API rate limit exceeded\n${stderr}`), { stderr });
+
+test("a refusal isn't retried because the commit body quotes a failure", () => {
+  for (const [stderr, tries] of [["gh: Pull request is in clean status", 1], ["", 1], ["gh: HTTP 502", 3]]) {
+    let calls = 0;
+    assert.throws(() => withRetry(() => { calls++; throw ghFailed(stderr); }, { delays: [1, 1], sleep: () => {}, log: () => {} }));
+    assert.equal(calls, tries, stderr);
+  }
+});
+
+test("a dropped answer that never reached gh's own error text is still retried", () => {
+  for (const err of [new SyntaxError("Unexpected end of JSON input"), Object.assign(new Error("spawnSync gh ETIMEDOUT"), { code: "ETIMEDOUT", stderr: "" })]) {
+    let calls = 0;
+    assert.equal(withRetry(() => { if (++calls < 2) throw err; return "ok"; }, { delays: [1], sleep: () => {}, log: () => {} }), "ok");
+  }
+});
+
+test("the run fails on a real error whose command quotes a failure, and only warns about GitHub's own", () => {
+  const lines = [];
+  assert.throws(() => main(() => { throw ghFailed("gh: Bad credentials"); }, (l) => lines.push(l)));
+  assert.deepEqual(lines, []);
+  main(() => { throw ghFailed("gh: HTTP 502"); }, (l) => lines.push(l));
+  main(() => { throw ghFailed("gh: API rate limit exceeded"); }, (l) => lines.push(l));
+  assert.match(lines[0], /^::warning title=infra::.*gh: HTTP 502/);
+  assert.match(lines[1], /rate limit is exhausted/);
 });

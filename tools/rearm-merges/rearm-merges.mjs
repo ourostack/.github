@@ -114,12 +114,15 @@ export const QUOTA_OUT = /API rate limit exceeded|rate limit already exceeded/i;
 export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000];
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+// What went wrong, without the command: Node's "Command failed: gh ..." repeats the commit body, which may quote these very failures.
+const errorText = (err) => String(err.stderr || String(err.message ?? "").replace(/^Command failed: [^]*/, "gh failed and gave no reason"));
+
 export function withRetry(call, { delays = RETRY_DELAYS_MS, sleep = sleepSync, log = console.error } = {}) {
   for (let attempt = 0; ; attempt++) {
     try {
       return call();
     } catch (err) {
-      const text = `${err.stderr ?? ""}\n${err.message ?? ""}`;
+      const text = errorText(err);
       if (attempt >= delays.length || !TRANSIENT.test(text)) throw err;
       log(`GitHub answered with a server error (${text.trim().split("\n")[0]}); retrying in ${delays[attempt] / 1000}s`);
       sleep(delays[attempt]);
@@ -525,15 +528,15 @@ function comment(pr, text, log) {
   gql(COMMENT, { id: pr.id, b: `${text}\n\n${MARKER}` });
 }
 
-function main() {
+export function main(work = run, log = console.log) {
   try {
-    run();
+    work();
   } catch (err) {
-    const text = `${err.stderr ?? ""}\n${err.message ?? ""}`;
-    if (QUOTA_OUT.test(text)) return console.log("::warning::GitHub's API rate limit is exhausted; nothing was re-armed this tick, the next one tries again.");
+    const text = errorText(err);
+    if (QUOTA_OUT.test(text)) return log("::warning::GitHub's API rate limit is exhausted; nothing was re-armed this tick, the next one tries again.");
     if (!TRANSIENT.test(text)) throw err;
     const id = /\b([0-9A-F]{4}:[0-9A-F:]{6,})\b/.exec(text)?.[1] ?? "unknown";
-    console.log(`::warning title=infra::GitHub transient failure persisted after retries: ${text.trim().split("\n")[0].slice(0, 200)} (GitHub request id ${id}); the next tick tries again`);
+    log(`::warning title=infra::GitHub transient failure persisted after retries: ${text.trim().split("\n")[0].slice(0, 200)} (GitHub request id ${id}); the next tick tries again`);
   }
 }
 
