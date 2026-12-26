@@ -146,6 +146,13 @@ test("closing or reopening an issue doesn't list the same pull request again", (
   assert.deepEqual(repo({ inside, open: [running([part(11)])], lists: [list(50, "- #9 in v2")] }).wrote, []);
 });
 
+test("an issue listed by its pull requests stays that way once it's closed, so nobody tries all of it again", () => {
+  const old = part(10, { mergedAt: at(7) }), closed = issue(9, [old, part(11), part(12)], { closedAt: at(11) });
+  const more = { issues: [closed], pullsFrom: "2026-12-25T07:30:00Z", lists: [list(50, "- #11 for #9 in v1")] };
+  assert.deepEqual(repo({ ...more, inside: { v2: ["c10", "c11"] } }).wrote, []);
+  assert.deepEqual(repo({ ...more, inside: { v2: ["c10", "c11", "c12"] } }).wrote[0].fixes, ["- #12 for #9 in v2"]);
+});
+
 test("an open issue lists only what names it, merged after the start", () => {
   const inside = { v2: ["c11"] };
   for (const [over, more] of [[{ body: "Update to v2" }], [{}, { pullsFrom: at(9) }], [{}, { ships: "v src/", files: { 11: ["docs/a.md"] } }]])
