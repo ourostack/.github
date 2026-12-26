@@ -12,7 +12,7 @@ Merging is only part of the clock: the change must also be live for users within
 
 Ari, 2026-11-07: "can we have auto merge on pass by default? and we keep it safe by having agents only publish prs once it passes all the reviews and non-ci validation etc".
 
-1. **Finish the work on your branch.** Run the independent review, the taste review, the device run and anything else CI doesn't do, locally, before the PR exists. Fix what they find.
+1. **Finish the work on your branch.** Run the independent review, the taste review, the device run and anything else CI doesn't do, locally, before the PR exists. Fix what they find. The independent reviewer is somebody who didn't write the change, such as a fresh agent given the issue and the diff without your conclusions.
 2. **Publish with auto-merge already on:** `gh ouro-pr` (below). Never open a draft to park work, and never open a PR you expect to change after review.
 3. **Green means merged.** Nobody, human or agent, has a step after that. If CI finds something, fix it on the branch; auto-merge stays on.
 
@@ -29,6 +29,8 @@ Then, from a finished branch, run `gh ouro-pr`. It pushes the branch (never with
 Put a `Desk-Task: <track>/<task>` line in a commit body or the PR body: the PR clock uses it to name the owner.
 
 A pull request that fixes something says what would now notice the break before a person does, on a line of its own in the body: `Caught by: <the test or check, and where it runs>`, or `Caught by: none, <why no check can>`. `gh ouro-pr` counts a PR as a fix when its title starts with a fix word (`Fix`, `Fixes`, `Fixed`, `Fixing`, `Hotfix`, or a conventional `fix:`), its branch has a fix segment (`fix/…`, `…/fix-…`, `hotfix/…`) or its body fixes an issue (`Fixes #n`); `Closes` and `Resolves` alone don't count, since they close feature issues too. Without the line it refuses before pushing anything.
+
+Every pull request also says who read it, on a line of its own: `Read by: <who, and what they found>`. Without the line `gh ouro-pr` adds `Read by: nobody but its writer.` and publishes all the same, so anyone can see which changes had a second reader.
 
 Some repositories (ouro-ui, spoonjoy-v2) check the PR's title and body for unsourced claims, and the body `gh ouro-pr` builds from commit messages can trip them (a number, an "every", even a `Desk-Task` path). There, write the body yourself and pass `--body-file`; keep a `Desk-Task` line in it, or in the latest commit's message, which is the one the clock reads. In a repository whose `package.json` has a `claims:lint` script (ouro-ui), `gh ouro-pr` runs that lint on the title and body before it pushes or opens anything, and stops with the lint's findings when it fails, so open new pull requests there with `gh ouro-pr`, not a bare `gh pr create`.
 

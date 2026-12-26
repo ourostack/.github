@@ -55,6 +55,8 @@ case "$*" in
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     if [ -f "$STUB_DIR/no-checks" ]; then echo "no checks reported on the 'feature' branch" >&2; exit 1; fi
     [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
-  "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
+  "pr create "*)
+    while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
+    echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0
