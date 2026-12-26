@@ -94,6 +94,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
   nodes{... on PullRequest{id number title body url isDraft isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
+    files(first:100){nodes{path}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
@@ -206,9 +207,16 @@ export function settledAfterFailure(pr) {
 
 const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 
+// GitHub refuses a workflow file's pull request from an app without the workflows permission, which this one doesn't have.
+export const changesWorkflows = (pr) => Boolean(pr.files?.nodes?.some((f) => f.path.startsWith(".github/workflows/")));
+
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
   const { headline, body } = messageFor(pr);
   const method = pr.autoMergeRequest?.mergeMethod ?? "SQUASH";
+  // Turning auto-merge off and then being refused left it off for good (ourostack/ouro-ui#4830), so it isn't touched.
+  if (changesWorkflows(pr)) {
+    return log(`left ${label(pr)} as it is: it changes a workflow file, which this app may not arm. If it's stuck, its owner runs: gh ouro-pr merge ${pr.url}`);
+  }
   if (dryRun) return log(`would re-arm ${label(pr)} (${method}) as "${headline}"`);
   gql(DISABLE, { id: pr.id });
   try {
