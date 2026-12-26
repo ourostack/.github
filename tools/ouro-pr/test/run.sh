@@ -648,6 +648,20 @@ stub ""; credited_pr "$runs" "OWNER|Waiting on two things: ten runs, and ourosta
 expect 1 "ending a hold that only mentions the credit question doesn't answer it" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
 check "so it's asked" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
 
+stub ""; waiting_pr "$runs" "$answer" "$(ended 102)" "OWNER|No longer waiting on Support: they said yes"
+expect 1 "a second note about a hold already ended doesn't end the other" ouro "$clone" s merge 5
+stub ""; credited_pr "OWNER|Waiting on ourostack/.github#749 and ten runs, because neither is settled"
+expect 1 "nor does a hold on the credit question and something else answer it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
+check "so that's asked too" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
+stub ""; waiting_pr; cp "$work/stub/pr" "$work/free-pr"; waiting_pr "$runs"; mv "$work/stub/pr" "$work/stub/pr-after-checks"; cp "$work/free-pr" "$work/stub/pr"
+expect 1 "a hold put on while its checks run stops the merge" ouro "$clone" s merge 5
+check "it says what it waits on" outputs "Waiting on ten runs"
+check "and nothing merges" lacks "pr merge"
+rm -f "$work/stub/pr-after-checks"
+stub ""; waiting_pr; jq 'del(.comments)' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
+expect 1 "comments that can't be read stop the merge, since one may be a hold" ouro "$clone" s merge 5
+check "so nothing merges" lacks "pr merge"
+
 stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
 expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
 

@@ -52,17 +52,19 @@ function namesOf(list, max = 2) {
 }
 
 // Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
-// waiting ..." one ends the hold its marker names, or the only one standing when it names none. A quoted line is neither. `gh ouro-pr` writes both, and its
+// waiting ..." one ends the hold its marker names, or the only one standing when it names none and no end before it did. A quoted line is neither. `gh ouro-pr` writes both, and its
 // holds reads them the same way.
 export function standingWaits(pr) {
-  let on = [];
+  let on = [], named = false;
   for (const { authorAssociation, body, url } of pr.comments?.nodes ?? []) {
     if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(authorAssociation)) continue;
     const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
     if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
     else if (/^no longer waiting( on|:|$)/i.test(said)) {
       const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
-      if (ended || on.length === 1) on = on.filter((h) => ended && h.id !== ended);
+      if (ended) on = on.filter((h) => h.id !== ended);
+      else if (on.length === 1 && !named) on = [];
+      named ||= Boolean(ended);
     }
   }
   return on.map((h) => h.said);

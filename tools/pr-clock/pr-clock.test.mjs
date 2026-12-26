@@ -72,6 +72,7 @@ test("every hold on a PR shows until it ends (housesitter#1625)", () => {
   assert.deepEqual(standingWaits(said(a, b, "No longer waiting: answered")), [a, b], "with two, an end has to say which");
   assert.deepEqual(standingWaits(said(a, "> No longer waiting: done", `> ${a}`)), [a], "a quote is neither");
   assert.deepEqual(standingWaits(said(a, ended(9))), [a]);
+  assert.deepEqual(standingWaits(said(a, b, ended(2), "No longer waiting on #749: they said yes")), [a], "a second note about b leaves a");
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {

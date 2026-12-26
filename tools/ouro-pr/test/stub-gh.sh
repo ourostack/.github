@@ -35,7 +35,7 @@ case "$*" in
       exit
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
-    jq -r "${@: -1}" "$STUB_DIR/pr" ;;
+    jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
@@ -52,6 +52,7 @@ case "$*" in
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
     fi ;;
   "pr checks "*)
+    if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     if [ -f "$STUB_DIR/no-checks" ]; then echo "no checks reported on the 'feature' branch" >&2; exit 1; fi
     [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
