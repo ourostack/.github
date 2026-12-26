@@ -14,6 +14,7 @@
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
+import { standingWait } from "../pr-clock/pr-clock.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 // A trailer-style line ("Co-authored-by: ...") that names an AI tool or a bot.
@@ -48,6 +49,8 @@ export function needsUpdate(pr) {
 // Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
+  // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
+  if (standingWait(pr)) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
@@ -95,6 +98,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
     files(first:100){nodes{path}}
+    comments(last:30){nodes{body authorAssociation}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;

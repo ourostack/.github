@@ -78,6 +78,12 @@ test("a PR that changes a workflow keeps the auto-merge it has, because turning 
   }
 });
 
+test("a green PR somebody is still waiting on isn't merged until the wait ends (#731)", () => {
+  const said = (...bodies) => ({ ...green, mergeStateStatus: "CLEAN", comments: { nodes: bodies.map((body) => ({ body, authorAssociation: "MEMBER" })) } });
+  assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "Pushed a fix")), false);
+  assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "No longer waiting: ten of ten passed")), true);
+});
+
 test("isUnmergeable detects conflicting or unmergeable state", () => {
   assert.equal(isUnmergeable({ mergeable: "CONFLICTING", mergeStateStatus: "CLEAN" }), true);
   assert.equal(isUnmergeable({ mergeable: "MERGEABLE", mergeStateStatus: "CONFLICTING" }), true);
