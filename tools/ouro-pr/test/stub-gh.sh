@@ -39,6 +39,10 @@ case "$*" in
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
+  "api repos/ourostack/example/rules/branches/"*)
+    [ ! -f "$STUB_DIR/rules-fail" ] || exit 1
+    [ -f "$STUB_DIR/rules" ] || exit 0
+    jq -r "${@: -1}" "$STUB_DIR/rules" ;;
   "api repos/ourostack/example --jq "*) echo "--squash" ;;
   "issue comment "*"<!-- ouro-claim: "*)
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
