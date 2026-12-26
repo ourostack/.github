@@ -4,7 +4,7 @@
 # where events are the "kind|session|login|epoch|created_at|url" lines that gh's own jq prints), the open PRs that reference
 # it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A claim it is asked to post joins the events,
 # unless a $STUB_DIR/after-comment file says what they are then. A $STUB_DIR/fail file makes every read fail.
-# Anything else succeeds silently.
+# A $STUB_DIR/checks-fail file makes the PR's checks fail. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
 case "$*" in
   "repo view "*"nameWithOwner,defaultBranchRef"*)
@@ -51,6 +51,7 @@ case "$*" in
       case "$all" in *"Taken over by "*) kind=takeover ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
     fi ;;
+  "pr checks "*) [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
   "pr create "*) echo "https://github.com/ourostack/example/pull/9" ;;
 esac
 exit 0
