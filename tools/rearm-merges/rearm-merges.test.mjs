@@ -10,6 +10,7 @@ import {
   NO_CHECKS_GRACE_MS,
   RESTART_MARKER,
   readyWithoutAutoMerge,
+  rearm,
   MERGE_LABEL,
   openPrs,
   isUnmergeable,
@@ -60,6 +61,21 @@ test("readyWithoutAutoMerge needs green checks, no auto-merge, no review hold", 
   assert.equal(readyWithoutAutoMerge({ ...green, mergeStateStatus: "BLOCKED", autoMergeRequest: {} }), false);
   assert.equal(readyWithoutAutoMerge({ ...green, mergeStateStatus: "BLOCKED", isDraft: true }), false);
   assert.equal(readyWithoutAutoMerge({ commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] }, mergeStateStatus: "BLOCKED" }), false);
+});
+
+test("a PR that changes a workflow keeps the auto-merge it has, because turning it back on is refused (#536)", () => {
+  const asked = [];
+  setTransport((...args) => (asked.push(args), {}));
+  try {
+    const said = [];
+    const files = { nodes: [{ path: "src/a.ts" }, { path: ".github/workflows/ci.yml" }] };
+    const url = "https://github.com/ourostack/ouro-ui/pull/4830";
+    rearm({ id: "P", number: 4830, title: "T", body: "", url, repository: { nameWithOwner: "ourostack/ouro-ui" }, autoMergeRequest: { mergeMethod: "SQUASH" }, files }, { log: (line) => said.push(line) });
+    assert.deepEqual(asked, []);
+    assert.match(said[0], /left ourostack\/ouro-ui#4830 as it is.*gh ouro-pr merge https/);
+  } finally {
+    setTransport(null);
+  }
 });
 
 test("isUnmergeable detects conflicting or unmergeable state", () => {
