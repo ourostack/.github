@@ -52,6 +52,10 @@ Pick the one that means a person can get it: a TestFlight build testers can inst
 
 Name everything a release is built from. The run's summary lists the fixes that touch none of it, and nobody is asked to try those. `from` leaves out what was closed before you added this.
 
-It finds a fix through the commit that closed the issue, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
+It finds a closed issue's fix through the commit that closed it, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
+
+**An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. This started with what merged after 06:00Z on 26 December 2026.
+
+**A fix in a shared package** is listed by the app whose issue it names, once what's out was built with a version that has it. The app's own files say which: `.github/ouro-hx-installed.json`, `Package.resolved`, `Package.swift`, `project.yml` or `app/project.yml`. When none does, the fix isn't listed, and the run's summary names it. That includes a fix that ships from the other repository by itself.
 
 See what it would list, writing nothing: `GITHUB_REPOSITORY=ourostack/ouro-md node tools/see-it-working/see-it-working.mjs --dry-run`, with `SHIPS` and `FROM` set if you use them. Test: `node --test tools/see-it-working/*.test.mjs`.

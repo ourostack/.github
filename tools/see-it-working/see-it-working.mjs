@@ -7,7 +7,10 @@ import { execFileSync } from "node:child_process";
 const LABEL = "see-it-working";
 const DAY = 24 * 60 * 60 * 1000;
 const MORE = "More fixes are released:";
-export const BODY = `These issues were closed as fixed, and the releases below have the fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
+// One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
+const PULLS_FROM = "2026-12-26T06:00Z";
+export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its description says which fault it fixes, so read that but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
+export const BODY = `The releases below have these fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
 
 Assign this issue to yourself first, because more fixes are added in comments until somebody has it. Then, for each fix here and in the comments:
 
@@ -24,14 +27,17 @@ Three kinds need something else in that comment:
 
 For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs. Give it a line of its own that says \`Look again by: YYYY-MM-DDTHH:MMZ\`, in UTC and at most a week away, so a script finds this list when it's due. On the next line, say what ends the wait and who looks. Whoever looks then deletes that line or moves its time.
 
-Read the comments again before you finish. Close this issue once every fix has been seen working, reopened, or can't be shown by a release.`;
+Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, or can't be shown by a release.`;
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const lines = (text) => text.split("\n").filter((line) => line.trim());
 
-const PULL = "... on PullRequest{number mergedAt repository{nameWithOwner} mergeCommit{oid}}";
-const CLOSED = `query($owner:String!,$name:String!,$since:DateTime!,$endCursor:String){repository(owner:$owner,name:$name){issues(states:CLOSED,first:50,after:$endCursor,filterBy:{since:$since}){pageInfo{hasNextPage endCursor}
-  nodes{number stateReason createdAt closedAt labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]){nodes{... on CrossReferencedEvent{source{${PULL}}} ... on ClosedEvent{closer{${PULL} ... on Commit{oid committedDate repository{nameWithOwner}}}}}}}}}}`;
+const PULL = "... on PullRequest{number title body mergedAt repository{nameWithOwner} mergeCommit{oid}}";
+// Every open issue, since a pull request that names one doesn't always count as an update to it.
+const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name:String!,$endCursor:String${declare}){repository(owner:$owner,name:$name){issues(states:${state},first:50,after:$endCursor${filter}){pageInfo{hasNextPage endCursor}
+  nodes{number state stateReason createdAt closedAt labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]){nodes{... on CrossReferencedEvent{source{${PULL}}} ... on ClosedEvent{closer{${PULL} ... on Commit{oid committedDate repository{nameWithOwner}}}}}}}}}}`;
+const CLOSED = ISSUES("CLOSED", ",$since:DateTime!", ",filterBy:{since:$since}");
+const OPEN = ISSUES("OPEN");
 const LISTS = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],last:50){
   nodes{number state createdAt body assignees{totalCount} labels(first:50){nodes{name}} comments(last:100){nodes{createdAt body}}}}}}`;
 
@@ -49,7 +55,23 @@ const WAYS = {
     jq: '.workflow_runs[] | select(.event == "push" or .event == "workflow_run") | {name: "the deploy of \\(.head_sha[0:8])", oid: .head_sha, date: .head_commit.timestamp}' },
 };
 
-export function run({ repo, ships = "", from = "", dryRun = false, call = gh, log = console.log }) {
+// Where an app says which version of a shared package it's built with: Ouro HX's install record, then Swift's files.
+const PINS = [".github/ouro-hx-installed.json", "Package.resolved", "Package.swift", "project.yml", "app/project.yml"];
+const PINNED = `query($owner:String!,$name:String!,${PINS.map((_, i) => `$f${i}:String!`)}){repository(owner:$owner,name:$name){${PINS.map((_, i) => `f${i}:object(expression:$f${i}){...on Blob{text}}`).join(" ")}}}`;
+
+/** The version of `other` these files name, and what it goes into. */
+export function pin(other, [record, ...swift]) {
+  if (other === "ourostack/ouro-ui" && record) return { oid: JSON.parse(record).tagCommit, files: Object.keys(JSON.parse(record).files) };
+  for (const [i, text] of swift.entries()) {
+    const version = text?.match(new RegExp(`github\\.com/${other.replaceAll(".", "\\.")}(?:\\.git)?["\\s][^]{0,120}?\\b(?:revision|\\w*[vV]ersion|from|exact)"?\\s*:\\s*"?([\\w.]+)`))?.[1];
+    if (version) return { oid: /^\d+\./.test(version) ? `v${version}` : version, files: [PINS[i + 1]] };
+  }
+}
+
+/** Whether a pull request names an issue as its own subject: `#9`, `owner/name#9` or a link to it, but not a link to one comment on it. */
+export const names = (pull, repo, number) => new RegExp(`${pull.repository.nameWithOwner === repo ? `(?<![\\w/.-])#${number}\\b|` : ""}\\b${repo.replaceAll(".", "\\.")}(?:#|/issues/)${number}\\b(?!#)`).test(`${pull.title}\n${pull.body}`);
+
+export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRun = false, call = gh, log = console.log }) {
   const [owner, name] = repo.split("/");
   if (from && Number.isNaN(Date.parse(from))) throw new Error(`\`${from}\` isn't a time: write it like 2026-12-25T22:00Z.`);
   const issues = (query, ...more) => lines(call(["api", "graphql", ...more, "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`, "--jq", ".data.repository.issues.nodes[]"])).map((l) => JSON.parse(l));
@@ -83,32 +105,52 @@ export function run({ repo, ships = "", from = "", dryRun = false, call = gh, lo
   const since = Math.max(Date.parse(from) || 0, Math.min(...shipped.flatMap((t) => t.releases.slice(0, 3).map((r) => Date.parse(r.date)))) - DAY);
   const lists = issues(LISTS);
   const entries = lists.flatMap((l) => [l, ...l.comments.nodes.filter((c) => c.body.startsWith(MORE))]);
-  const fixes = [], unlinked = [], unshipped = [];
-  for (const issue of issues(CLOSED, "--paginate", "-f", `since=${new Date(since).toISOString()}`)) {
-    if (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || labelled(issue, LABEL)) continue;
-    if (entries.some((e) => Date.parse(e.createdAt) > Date.parse(issue.closedAt) && new RegExp(`^- #${issue.number} in `, "m").test(e.body))) continue;
+  const inFolders = (t, files) => !t.folders.length || files.some((f) => t.folders.some((folder) => f.startsWith(folder)));
+  const pinTexts = {};
+  const pinAt = (other, oid) => pin(other, pinTexts[oid] ??= Object.values(JSON.parse(call(["api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, ...PINS.flatMap((path, i) => ["-f", `f${i}=${oid}:${path}`]), "-f", `query=${PINNED}`, "--jq", ".data.repository"]))).map((blob) => blob?.text));
+  /** The releases that hold a change; none when it's in nothing that ships, and undefined while a release lacks it. */
+  const outIn = ({ repo: home, oid, pull }) => {
+    const files = home === repo && things.some((t) => t.folders.length) ? lines(call(["api", "--paginate", ...(pull ? [`repos/${repo}/pulls/${pull}/files?per_page=100`, "--jq", ".[].filename"] : [`repos/${repo}/commits/${oid}`, "--jq", ".files[].filename"])])) : [];
+    const tags = [];
+    for (const t of things) {
+      const last = t.releases[0];
+      // Another repository's change is out here once what's out was built with a version of it that has the change.
+      const built = home === repo ? { oid: last?.oid, files } : last && pinAt(home, last.oid);
+      if (!built || !inFolders(t, built.files)) continue;
+      if (!last || Number(call(["api", `repos/${home}/compare/${encodeURIComponent(built.oid)}...${oid}`, "--jq", ".ahead_by"])) > 0) return;
+      tags.push(last.name);
+    }
+    return tags;
+  };
+
+  const fixes = [], unlinked = [], unshipped = [], elsewhere = [];
+  const add = (issue, tags, pull = "") => fixes.push({ number: issue.number, pull, line: `- ${pull && `${pull} for `}#${issue.number} in ${[...new Set(tags)].join(" and ")}` });
+  const listed = (issue, after, pull) => entries.some((e) => Date.parse(e.createdAt) > after && new RegExp(`^- (?:${pull} for )?#${issue.number} in `, "m").test(e.body));
+  for (const issue of [...issues(CLOSED, "--paginate", "-f", `since=${new Date(since).toISOString()}`), ...issues(OPEN, "--paginate")]) {
+    const isOpen = issue.state === "OPEN";
+    if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || listed(issue, Date.parse(issue.closedAt))))) continue;
     // Half of all fixes are closed by hand, so any pull request that names the issue counts, not only one that closed it.
     // One merged before the issue was opened is more likely what broke it.
-    const changes = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository?.nameWithOwner === repo && Date.parse(c.mergedAt ?? c.committedDate) > Date.parse(issue.createdAt))
-      .map((c) => [c.oid ?? c.mergeCommit.oid, c.number]));
-    if (!changes.size) unlinked.push(`#${issue.number}`);
-    const tags = new Set();
-    const waits = [...changes].some(([oid, pull]) => {
-      const files = things.some((t) => t.folders.length) ? lines(call(["api", "--paginate", ...(pull ? [`repos/${repo}/pulls/${pull}/files?per_page=100`, "--jq", ".[].filename"] : [`repos/${repo}/commits/${oid}`, "--jq", ".files[].filename"])])) : [];
-      return things.filter((t) => !t.folders.length || files.some((f) => t.folders.some((folder) => f.startsWith(folder)))).some((t) => {
-        const last = t.releases[0];
-        if (!last || Number(call(["api", `repos/${repo}/compare/${encodeURIComponent(last.oid)}...${oid}`, "--jq", ".ahead_by"])) > 0) return true;
-        tags.add(last.name);
-      });
+    const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository)
+      .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
+      .filter((c) => c.date > Date.parse(issue.createdAt) && ((!isOpen && c.repo === repo) || (c.named && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)))).map((c) => [c.oid, c]));
+    const changes = [...all.values()].map((c) => ({ ...c, ref: `${c.repo === repo ? "" : c.repo}#${c.pull}` })).filter((c) => {
+      if (listed(issue, c.date, c.ref)) return false;
+      if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
+      elsewhere.push(`${c.ref} for #${issue.number}`);
     });
-    if (!waits && !tags.size && changes.size) unshipped.push(`#${issue.number}`);
-    if (!waits && tags.size) fixes.push({ number: issue.number, line: `- #${issue.number} in ${[...tags].join(" and ")}` });
+    if (!isOpen && !all.size) unlinked.push(`#${issue.number}`);
+    const outs = changes.map(outIn);
+    // An open issue may have more to come, so each pull request is listed by itself. A closed one is tried whole, once all of it is out.
+    if (isOpen) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
+    else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
   if (unlinked.length) log(`Closed as fixed with no merged pull request here that names them after they were opened, so no release can be matched: ${unlinked.join(", ")}`);
   if (unshipped.length) log(`Closed as fixed by changes to nothing that ships: ${unshipped.join(", ")}`);
+  if (elsewhere.length) log(`Fixed in another repository, and nothing here says which version of it is used: ${elsewhere.join(", ")}`);
   if (!fixes.length) return log("No new fix in a release.");
 
-  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n");
+  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "");
   const open = lists.findLast((l) => l.state === "OPEN" && !l.assignees.totalCount && !labelled(l, "waiting"));
   log(`${open ? `Added to #${open.number}` : "On a new list"}:\n${found}`);
   if (dryRun) return;
