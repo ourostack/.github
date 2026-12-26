@@ -382,7 +382,7 @@ ensure_probe_label() {
 
 # The co-author line the push rule in tools/no-ai-trailer/ruleset-queue-push.json refuses.
 PUSH_CREDIT='co-authored-by:.*(\[bot\]|copilot)'
-has_push_credit() { git cat-file commit "$1" | sed '1,/^$/d' | LC_ALL=C grep -iE "$PUSH_CREDIT" >/dev/null; }
+has_push_credit() { git cat-file commit "$1" | LC_ALL=C sed '1,/^$/d' | LC_ALL=C grep -iE "$PUSH_CREDIT" >/dev/null; }
 
 # Whether GitHub refuses that line on branch $2 of repository $1. A failed read is said and counts as no: the push still
 # goes to GitHub, which applies its own rule.
@@ -406,7 +406,7 @@ uncredited_tip() {
   for oid in $(git rev-list --reverse --topo-order HEAD "$@"); do
     changed=0
     if has_push_credit "$oid"; then changed=1; fi
-    for parent in $(git cat-file commit "$oid" | sed -n '/^$/q;s/^parent //p'); do
+    for parent in $(git cat-file commit "$oid" | LC_ALL=C sed -n '/^$/q;s/^parent //p'); do
       if grep "^$parent " "$map" >/dev/null; then changed=1; fi
     done
     [ "$changed" = 1 ] || continue
@@ -425,6 +425,15 @@ uncredited_tip() {
     if [ "$oid" = "$tip" ]; then tip=$copy; fi
   done
   printf '%s\n' "$tip"
+}
+
+# Whether HEAD has a commit with that line that GitHub doesn't have yet, by the remote's branches as last fetched.
+credited_commits() {
+  local oid n=0
+  for oid in $(git rev-list HEAD --not "$base_oid" --remotes=origin); do
+    if has_push_credit "$oid"; then n=$((n + 1)); fi
+  done
+  echo "$n"
 }
 
 main() {
@@ -541,7 +550,24 @@ base_remote=origin
 if [ "$name" != "$origin_name" ]; then base_remote="https://github.com/$name.git"; fi
 git fetch --quiet "$base_remote" "refs/heads/$base"
 base_oid=$(git rev-parse FETCH_HEAD)
-range="$base_oid..HEAD"
+
+# What goes to GitHub: HEAD, or its copies where a push rule refuses a credit line in it. Only commits GitHub doesn't have
+# are copied, so a clone that never fetched this branch fetches it first. The title and body below come from the copies.
+push=HEAD
+if [ "$(credited_commits)" -gt 0 ] && push_refuses_credit "$origin_name" "$branch"; then
+  git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || true
+  credited=$(credited_commits)
+  if [ "$credited" -gt 0 ]; then
+    push=$(uncredited_tip --not "$base_oid" --remotes=origin)
+    if [ "$(git rev-parse "$push^{tree}")" != "$(git rev-parse "HEAD^{tree}")" ]; then
+      say "the copies without the credit line don't have the same files as your branch. Nothing was pushed or opened."
+      exit 1
+    fi
+    say "$origin_name refuses commits that credit Copilot or a bot, and $credited of yours do. Publishing copies without that line: same files, authors and dates, ending at $(git rev-parse --short=12 "$push")."
+    say "Your local branch is unchanged. Publish later commits from it with gh ouro-pr too, because a plain git push would be refused. If somebody else changes the branch on GitHub, carry on from origin/$branch instead."
+  fi
+fi
+range="$base_oid..$push"
 count=$(git rev-list --count "$range")
 [ "$count" -gt 0 ] || { say "no commits ahead of $name:$base"; exit 2; }
 
@@ -627,22 +653,7 @@ fi
 if [ "$probe" != 1 ]; then warn_queue_replay; fi
 
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.
-remote_tip=$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)
-unpushed=("^$base_oid"); [ -z "$remote_tip" ] || unpushed+=("^$remote_tip")
-push=HEAD credited=0
-for oid in $(git rev-list HEAD "${unpushed[@]}"); do
-  if has_push_credit "$oid"; then credited=$((credited + 1)); fi
-done
-if [ "$credited" -gt 0 ] && push_refuses_credit "$origin_name" "$branch"; then
-  push=$(uncredited_tip "${unpushed[@]}")
-  if [ "$(git rev-parse "$push^{tree}")" != "$(git rev-parse "HEAD^{tree}")" ]; then
-    say "the copies without the credit line don't have the same files as your branch. Nothing was pushed or opened."
-    exit 1
-  fi
-  say "$origin_name refuses commits that credit Copilot or a bot, and $credited of yours do. Pushing copies without that line: same files, authors and dates, ending at ${push:0:12}."
-  say "Your local branch is unchanged. Publish later commits from it with gh ouro-pr too; a plain git push would be refused."
-fi
-if [ "$(git rev-parse "$push")" != "$remote_tip" ]; then
+if [ "$(git rev-parse "$push")" != "$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)" ]; then
   run git push --quiet -u origin "$push:refs/heads/$branch"
 fi
 

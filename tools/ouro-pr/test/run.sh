@@ -553,7 +553,39 @@ credited_commit four "Fourth change"
 stub ""
 expect 1 "when the rules can't be read the commits go out as they are, and GitHub's rule still decides" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 check "it says it could not look" outputs "could not read ourostack/example's push rules"
+check "GitHub's rule refused them" outputs "credits a bot"
 rm -f "$work/stub/rules-fail" "$work/stub/rules"
+
+# A branch pushed before the rule, published from a clone that never fetched it: only the new commit is copied.
+jq '.rules' "$rule" >"$work/stub/rules"
+new_repo "$work/old"
+clone="$work/old/clone"
+credited_commit one "Before the rule"
+git -C "$clone" push -q origin feature
+git -C "$clone" update-ref -d refs/remotes/origin/feature
+credited_commit two "After it"
+stub ""
+expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone" session-b --title "Add two" --body-file "$work/plain.md"
+same "its old commit is left as it was" "$(git -C "$clone" rev-parse HEAD~1)" "$(git --git-dir="$work/old/origin.git" rev-parse feature~1)"
+same "and only the new one is copied" "0" "$(git --git-dir="$work/old/origin.git" log -1 --format=%B feature | grep -ci co-authored-by)"
+
+# Stacked branches: the second pull request is about its own commit, and a commit main already has is never copied.
+new_repo "$work/stack"
+clone="$work/stack/clone"
+credited_commit one "First of the stack"
+stub ""
+expect 0 "the first of a stack is published" ouro "$clone" session-b --title "First" --body-file "$work/plain.md"
+git -C "$clone" checkout -q main; credited_commit landed "Already on main"; git -C "$clone" push -q origin main
+git -C "$clone" checkout -q -b second feature
+GIT_COMMITTER_NAME=$(printf 'Andr\351') credited_commit two "Second of the stack"
+git -C "$clone" merge -q --no-ff -m "Merge main" main
+stub ""
+expect 0 "the second of a stack is published" ouro "$clone" session-b --base feature
+check "its title is its own commit's" logged "--title Second of the stack"
+same "a commit main has is not copied" "$(git -C "$clone" rev-parse main)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^2')"
+same "its first commit is the one already published" "$(git --git-dir="$work/stack/origin.git" rev-parse feature)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^1^')"
+rm -f "$work/stub/rules"
+
 new_repo "$work/free"
 clone="$work/free/clone"
 credited_commit one "First change"
