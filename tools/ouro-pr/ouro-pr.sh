@@ -714,7 +714,7 @@ if [ -z "$body_file" ]; then
     else
       git log --reverse --format='- %s' "$range"
       # Keep the owner line the PR clock reads, and who read the commits.
-      kept=$(git log --reverse --format=%b "$range" | awk 'tolower($0) ~ /^read by:/; /^Desk-Task:/ && !task++' || true)
+      kept=$(git log --reverse --format=%b "$range" | awk 'tolower($0) ~ /^[-*> ]*read by(\*\*)?:/; /^Desk-Task:/ && !task++' || true)
       [ -z "$kept" ] || printf '\n%s\n' "$kept"
     fi
   } >"$body_file"
@@ -732,11 +732,11 @@ fi
 if [ -z "$url" ] && [ "$probe" != 1 ]; then
   check_caught_by "$title" "$branch" "$body_file"
   # Who else read it, on the pull request for everyone to see. This only shows, and never refuses (#754).
-  if ! grep -qiE '^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]<]*[[:alnum:]]|^#+ *read by' "$body_file"; then
+  if ! grep -qiE '^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]<]*[[:alnum:]]|^#+ *read by:?[[:space:]]*$' "$body_file"; then
     read_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
     { cat "$body_file"; printf '\n\nRead by: nobody but its writer.\n'; } >"$read_body"
     body_file=$read_body
-    say "its body doesn't say who read it, so it will say nobody but its writer has. If somebody did, edit that line on the pull request to: Read by: <who, and what they found>. Then run gh ouro-pr again, so main says it too."
+    say "its body doesn't say who read it, so it will say nobody but its writer has. If somebody did, edit that line on the pull request to: Read by: <who, and what they found>. Then run gh ouro-pr merge <pr>, so main says it too."
   fi
 fi
 
