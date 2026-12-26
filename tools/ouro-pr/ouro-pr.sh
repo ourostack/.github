@@ -535,6 +535,42 @@ merge_with_message() {
   run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
 }
 
+# How many checks <base> requires in <owner/repo>, from branch protection and rulesets. With none, GitHub's auto-merge merges
+# at once, before any check has run, so wait for the PR's checks instead (merge_after_checks).
+# A failed call counts as 0, the safe direction: wait for the checks rather than merge at once.
+required_checks() {
+  local a b
+  a=$(gh api "repos/$1/branches/$2" --jq '(.protection.required_status_checks.contexts // []) | length' 2>/dev/null) || a=0
+  b=$(gh api "repos/$1/rules/branches/$2" --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0' 2>/dev/null) || b=0
+  case $a in ''|*[!0-9]*) a=0 ;; esac
+  case $b in ''|*[!0-9]*) b=0 ;; esac
+  echo $((a + b))
+}
+# merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass.
+merge_after_checks() {
+  local pr=$1 n; shift
+  # Give Actions up to a minute to register the PR's checks before deciding it has none.
+  for _ in 1 2 3 4 5 6; do
+    gh pr checks "$pr" 2>&1 | grep -q "no checks reported" || break
+    sleep 10
+  done
+  # Once a minute: every agent's calls come out of one GitHub quota.
+  if gh pr checks "$pr" --watch --fail-fast --interval 60 >&2; then
+    merge_with_message "$@" "$pr"
+  elif gh pr checks "$pr" 2>&1 | grep -q "no checks reported"; then
+    merge_with_message "$@" "$pr"
+  else
+    n=$(gh pr view "$pr" --json statusCheckRollup --jq '[.statusCheckRollup[] | select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED" or .conclusion == "STARTUP_FAILURE" or .conclusion == "ACTION_REQUIRED" or .state == "FAILURE" or .state == "ERROR")] | length' 2>/dev/null) || n=
+    case $n in
+      ''|*[!0-9]*|0) ;;
+      *) say "a check failed: fix it, push, and rerun gh ouro-pr. Not merged."; return 1 ;;
+    esac
+    # The watch itself stopped (a network or sign-in hiccup), not a check.
+    say "lost track of the checks before they finished. Not merged: rerun gh ouro-pr to keep waiting."
+    return 1
+  fi
+}
+
 if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
@@ -550,7 +586,15 @@ if [ "${merge_pr:-}" ]; then
   fi
   if [ -n "$waits" ]; then run gh pr comment "$pr_url" --body "No longer waiting: $done_waiting"; fi
   warn_queue_replay "$pr_url"
-  if err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
+  pr_base=$(gh pr view "$merge_pr" --json baseRefName --jq .baseRefName)
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  queue=$(gh api graphql -f owner="${pr_repo%%/*}" -f repo="${pr_repo##*/}" -f base="$pr_base" -f query='
+query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){id}}}' \
+    --jq '.data.repository.mergeQueue != null' 2>/dev/null) || queue=false
+  if [ "$queue" != true ] && [ "$(required_checks "$pr_repo" "$pr_base")" = 0 ]; then
+    say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
+    merge_after_checks "$pr_url" "$method" || exit 1
+  elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     merge_with_message "$method" --delete-branch "$merge_pr"
@@ -744,14 +788,7 @@ query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$
   --jq '.data.repository | [(.autoMergeAllowed|tostring), (.mergeQueue != null|tostring), (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end)] | join(" ")')
 read -r auto queue method <<<"$info"
 
-# Required checks on the base branch, from branch protection and rulesets. With none, GitHub's
-# auto-merge merges at once, before any check has run, so wait for the PR's checks instead.
-# A failed call counts as 0, the safe direction: wait for the checks rather than merge at once.
-a=$(gh api "repos/$name/branches/$base" --jq '(.protection.required_status_checks.contexts // []) | length' 2>/dev/null) || a=0
-b=$(gh api "repos/$name/rules/branches/$base" --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0' 2>/dev/null) || b=0
-case $a in ''|*[!0-9]*) a=0 ;; esac
-case $b in ''|*[!0-9]*) b=0 ;; esac
-required=$((a + b))
+required=$(required_checks "$name" "$base")
 
 if [ "$auto" != true ]; then
   say "GitHub offers no auto-merge in $name (private repository on a free plan)."
@@ -775,26 +812,8 @@ else
     exit 1
   else
     say "auto-merge can't wait on anything here: waiting for this PR's own checks, then merging."
-    # Give Actions up to a minute to register the PR's checks before deciding it has none.
-    for _ in 1 2 3 4 5 6; do
-      sleep 10
-      gh pr checks "$url" 2>&1 | grep -q "no checks reported" || break
-    done
-    if gh pr checks "$url" --watch --fail-fast --interval 20 >&2; then
-      merge_with_message "$method" --delete-branch "$url"
-    elif gh pr checks "$url" 2>&1 | grep -q "no checks reported"; then
-      merge_with_message "$method" --delete-branch "$url"
-    else
-      n=$(gh pr view "$url" --json statusCheckRollup --jq '[.statusCheckRollup[] | select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED" or .conclusion == "STARTUP_FAILURE" or .conclusion == "ACTION_REQUIRED" or .state == "FAILURE" or .state == "ERROR")] | length' 2>/dev/null) || n=
-      case $n in
-        ''|*[!0-9]*|0) ;;
-        *) say "a check failed: fix it, push, and rerun gh ouro-pr. Not merged."; echo "$url"; exit 1 ;;
-      esac
-      # The watch itself stopped (a network or sign-in hiccup), not a check.
-      say "lost track of the checks before they finished. Not merged: rerun gh ouro-pr to keep waiting."
-      echo "$url"
-      exit 1
-    fi
+    sleep 10
+    if ! merge_after_checks "$url" "$method" --delete-branch; then echo "$url"; exit 1; fi
   fi
 fi
 echo "$url"

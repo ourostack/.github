@@ -344,7 +344,7 @@ replay_tests() (
   if outputs "REBASE"; then exit 1; fi
   rm "$work/stub/queue"
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
-  outputs "auto-merge on"
+  outputs "waiting for this PR's own checks"
   git checkout -q reversed
   rm "$work/stub/pr"
   fixture REBASE
@@ -615,11 +615,27 @@ expect 0 "a push to it still goes out" ouro "$clone" s
 check "with auto-merge left off" lacks "pr merge"
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
-check "and it merges" logged "pr merge --auto --squash"
+check "and it merges" logged "pr merge --squash"
 stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
 expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
 stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
 expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
+
+# With no required check GitHub merges at once, whatever is still running (drift-remote#48), so merge waits for the checks.
+stub ""; waiting_pr
+expect 0 "merge waits for the checks where none is required" ouro "$clone" s merge 5
+same "it watches them, then merges" "checks merge" "$(grep -oE '^pr (checks|merge)' "$work/stub/log" | cut -d' ' -f2 | uniq | tr '\n' ' ' | sed 's/ $//')"
+check "and never asks for auto-merge" lacks "pr merge --auto"
+jq '.statusCheckRollup = [{conclusion: "FAILURE"}]' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
+: >"$work/stub/checks-fail"; : >"$work/stub/log"
+expect 1 "a failed check stops it" ouro "$clone" s merge 5
+check "it says so" outputs "a check failed"
+check "and it merges nothing" lacks "pr merge"
+echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
+: >"$work/stub/log"
+expect 0 "where a check is required, GitHub does the waiting" ouro "$clone" s merge 5
+check "with auto-merge" logged "pr merge --auto --squash"
+rm -f "$work/stub/checks-fail" "$work/stub/rules"
 rm -f "$work/stub/pr"
 
 # The one-writer-per-issue tests from #330: the other PR is named, the body is relaxed for that issue, and nothing is refused.
