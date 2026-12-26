@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWaits } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -390,4 +390,16 @@ test("gh fails normally on a real error and does not retry it", async () => {
     (err) => !(err instanceof InfraError) && /doesn't exist/.test(err.message),
   );
   assert.equal(calls, 1);
+});
+
+test("a list too old to trust turns the run red; a fresh one leaves GitHub's outage a warning", async () => {
+  const now = "2026-12-26T10:00:00.000Z";
+  const listAt = (at) => async () => ({ html_url: "https://github.com/o/r/issues/24", body: `| <sub>x Checked 2099-01-01 00:00:00Z UTC says a title |\n${render([], at).body}` });
+  await tooOld(now, listAt("2026-12-26T09:01:00.000Z"));
+  await assert.rejects(tooOld(now, listAt("2026-12-25T23:28:00.000Z")), /https:\/\/github.com\/o\/r\/issues\/24 has stood still for 10h 32m/);
+  const lines = [];
+  for (const read of [async () => {}, async () => ({ body: "no time" }), async () => { throw new InfraError("down", "E840:1"); }, async () => { throw new TypeError("fetch failed"); }])
+    await tooOld(now, read, (l) => lines.push(l));
+  assert.equal(lines.length, 4);
+  assert.match(lines[3], /^::warning::.*fetch failed/);
 });

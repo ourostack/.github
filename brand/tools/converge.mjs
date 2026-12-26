@@ -34,12 +34,15 @@ export function render(items, key) {
 }
 
 export async function gh(path, { method = "GET", body, token, doFetch = fetch, sleep } = {}) {
+  let text;
   const { res, payload } = await callWithInfraRetry(async () => {
     const res = await doFetch(`https://api.github.com${path}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
-    return { res, payload: res.status === 204 ? null : await res.text() };
+    text = await res.text();
+    // Only a refusal's own words count as GitHub failing: a good answer may quote them.
+    return { res, payload: res.ok ? "" : text };
   }, { sleep });
-  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${String(payload).slice(0, 200)}`);
-  return payload === null ? null : JSON.parse(payload);
+  if (!res.ok) throw new Error(`${method} ${path}: ${res.status} ${payload.slice(0, 200)}`);
+  return res.status === 204 ? null : JSON.parse(text);
 }
 
 const lastMarker = (text) => [...(text ?? "").matchAll(MARK)].map((m) => m[1]).pop();

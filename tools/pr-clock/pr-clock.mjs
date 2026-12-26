@@ -17,6 +17,7 @@ import { InfraError, callWithInfraRetry, exitInfra } from "../infra/infra.mjs";
 
 export const LIMIT_MIN = 30;
 export const SOON_MIN = 20;
+const STALE_MIN = 60;
 export const OWNERS = (process.env.PR_CLOCK_OWNERS ?? "ourostack spoonjoy arimendelow").split(/\s+/).filter(Boolean);
 export const RULE_URL = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md";
 export const TITLE = "PRs past 30 minutes";
@@ -524,15 +525,27 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   return { prs, mains };
 }
 
+const listRepo = () => process.env.GITHUB_REPOSITORY ?? "ourostack/.github";
+const findList = async (token) => (await gh(`/repos/${listRepo()}/issues?labels=${LABEL}&state=open&per_page=10`, { token })).find((i) => !i.pull_request);
+
+// One tick lost to GitHub is only a warning. A list nobody has managed to update for an hour is red, so somebody hears about it.
+export async function tooOld(now, read = findList, log = console.log) {
+  let list, why = "no open issue has its footer";
+  try { list = await read(process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN); } catch (err) { why = err.message; }
+  const checked = /^<sub>\S+ Checked (\S+) (\S+Z) UTC/m.exec(list?.body ?? "");
+  if (!checked) return log(`::warning::could not tell how old the clock's list is: ${why.replace(/\r?\n/g, " ")}`);
+  const age = minutesBetween(`${checked[1]}T${checked[2]}`, now);
+  if (age >= STALE_MIN) throw new Error(`${list.html_url} has stood still for ${fmtAge(age)}: no run since then has updated it. Read this run's warning, and check that GitHub really is failing.`);
+}
+
 async function updateIssue({ title, body }) {
-  const repo = process.env.GITHUB_REPOSITORY ?? "ourostack/.github";
+  const repo = listRepo();
   const token = process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN;
   // GitHub silently drops a label that does not exist yet, so make sure it does.
   await gh(`/repos/${repo}/labels`, { method: "POST", body: { name: LABEL, color: "1f883d", description: "The PR clock: PRs open past 30 minutes" }, token }).catch((err) => {
     if (!/: 422 /.test(err.message)) console.error(`could not make the ${LABEL} label: ${err.message}`);
   });
-  const found = await gh(`/repos/${repo}/issues?labels=${LABEL}&state=open&per_page=10`, { token });
-  const issue = found.find((i) => !i.pull_request);
+  const issue = await findList(token);
   if (issue) {
     if (issue.title === title && issue.body === body) return issue.html_url;
     await gh(`/repos/${repo}/issues/${issue.number}`, { method: "PATCH", body: { title, body }, token });
@@ -568,7 +581,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       }
     } else console.log(`# ${view.title}\n\n${view.body}`);
   } catch (err) {
-    if (err instanceof InfraError) exitInfra(err);
-    throw err;
+    if (!(err instanceof InfraError)) throw err;
+    exitInfra(err, { exit: () => {} });
+    if (process.argv.includes("--update-issue")) await tooOld(new Date().toISOString());
   }
 }

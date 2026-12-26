@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { decide, keyOf, render } from "./converge.mjs";
+import { decide, gh, keyOf, render } from "./converge.mjs";
 
 const issue = { number: 7 };
 const A = ["site:ouroboros.bot", "social:housesitter"];
@@ -31,4 +31,18 @@ test("a new repository inside its grace window is listed with its creator and wh
   const text = render([{ id: "unregistered:chime-in", status: "unregistered-pending", createdAt: "2026-11-24T16:10:00Z", creator: "arimendelow", problems: ["ourostack/chime-in has no README or social preview entry in brand/surfaces.json"], fix: "Add it to brand/surfaces.json" }], "k");
   assert.match(text, /created 2026-11-24T16:10:00Z by arimendelow/);
   assert.match(text, /To add: Add it/);
+});
+
+test("a good answer that quotes a failure is sent once", async () => {
+  let sent = 0;
+  const doFetch = async () => { sent++; return { ok: true, status: 201, headers: new Headers(), text: async () => JSON.stringify({ body: "stale: 502 Bad Gateway" }) }; };
+  assert.deepEqual(await gh("/x", { method: "POST", token: "t", body: {}, doFetch, sleep: async () => {} }), { body: "stale: 502 Bad Gateway" });
+  assert.equal(sent, 1);
+});
+
+test("GitHub's own failure is still tried again", async () => {
+  let sent = 0;
+  const doFetch = async () => (++sent < 2 ? { ok: false, status: 403, headers: new Headers(), text: async () => '{"message":"You have exceeded a secondary rate limit"}' } : { ok: true, status: 200, headers: new Headers(), text: async () => "[]" });
+  assert.deepEqual(await gh("/x", { token: "t", doFetch, sleep: async () => {} }), []);
+  assert.equal(sent, 2);
 });
