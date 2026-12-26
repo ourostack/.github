@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWait } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWaits } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -57,8 +57,22 @@ test("a green PR its owner is still waiting on isn't one to merge, even after a 
   assert.equal(autoMergeOff(held), false);
   assert.match(render([held], NOW).body, /⏳ don't merge yet/);
   assert.equal(blocker(said(["OWNER", "**Waiting on** x, because y"], ["MEMBER", "No longer waiting: ten of ten passed"]), NOW).kind, "green");
-  assert.equal(standingWait(said(["NONE", "Waiting on my own idea, because I say so"])), null);
-  assert.equal(standingWait(pr()), null);
+  assert.deepEqual(standingWaits(said(["NONE", "Waiting on my own idea, because I say so"])), []);
+  assert.deepEqual(standingWaits(pr()), []);
+});
+
+test("every hold on a PR shows until it ends (housesitter#1625)", () => {
+  const said = (...bodies) => pr({ mergeStateStatus: "CLEAN", comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } });
+  const ended = (id) => `No longer waiting: done\n\n<!-- ouro-hold-ended: ${id} -->`;
+  const [a, b] = ["Waiting on the App run, because it is new", "Waiting on #749, because nobody knows"];
+  assert.equal(blocker(said(a, b), NOW).text, `don't merge yet: ${a}; ${b}`);
+  assert.deepEqual(standingWaits(said(a, b, ended(1))), [b]);
+  assert.deepEqual(standingWaits(said(a, b, ended(2))), [a]);
+  assert.deepEqual(standingWaits(said(a, b, ended(2), ended(1))), []);
+  assert.deepEqual(standingWaits(said(a, b, "No longer waiting: answered")), [a, b], "with two, an end has to say which");
+  assert.deepEqual(standingWaits(said(a, "> No longer waiting: done", `> ${a}`)), [a], "a quote is neither");
+  assert.deepEqual(standingWaits(said(a, ended(9))), [a]);
+  assert.deepEqual(standingWaits(said(a, b, ended(2), "No longer waiting on #749: they said yes")), [a], "a second note about b leaves a");
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {

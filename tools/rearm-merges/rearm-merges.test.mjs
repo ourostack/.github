@@ -82,6 +82,10 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   const said = (...bodies) => ({ ...green, mergeStateStatus: "CLEAN", comments: { nodes: bodies.map((body) => ({ body, authorAssociation: "MEMBER" })) } });
   assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "Pushed a fix")), false);
   assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "No longer waiting: ten of ten passed")), true);
+  assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "Waiting on an answer, because we asked", "No longer waiting: answered")), false);
+  const long = said("Pushed a fix");
+  long.comments.totalCount = 101;
+  assert.equal(readyWithoutAutoMerge(long), false, "an unread comment may hold it");
 });
 
 test("a PR whose commits credit Copilot is neither armed nor merged, because our message leaves the credit out (#749)", () => {

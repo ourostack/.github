@@ -51,15 +51,23 @@ function namesOf(list, max = 2) {
   return names.length > max ? `${shown} +${names.length - max}` : shown;
 }
 
-// What the PR waits on, or null: the newest "Waiting on ..." comment by somebody with write access, unless a "No longer
-// waiting ..." one follows it. `gh ouro-pr wait` writes it; its standing_wait reads it the same way.
-export function standingWait(pr) {
-  const said = (pr.comments?.nodes ?? [])
-    .filter((c) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.authorAssociation))
-    .map((c) => String(c.body ?? "").split("\n")[0].replace(/\*\*|^[\s*_>]+|\s+$/g, ""))
-    .filter((line) => /^(no longer )?waiting( on|:|$)/i.test(line))
-    .at(-1);
-  return said && /^waiting on/i.test(said) ? said : null;
+// Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
+// waiting ..." one ends the hold its marker names, or the only one standing when it names none and no end before it did. A quoted line is neither. `gh ouro-pr` writes both, and its
+// holds reads them the same way.
+export function standingWaits(pr) {
+  let on = [], named = false;
+  for (const { authorAssociation, body, url } of pr.comments?.nodes ?? []) {
+    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(authorAssociation)) continue;
+    const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
+    if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
+    else if (/^no longer waiting( on|:|$)/i.test(said)) {
+      const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
+      if (ended) on = on.filter((h) => h.id !== ended);
+      else if (on.length === 1 && !named) on = [];
+      named ||= Boolean(ended);
+    }
+  }
+  return on.map((h) => h.said);
 }
 
 // What is holding the PR, as { kind, text }. kind drives the icon and the sort.
@@ -79,8 +87,8 @@ export function blocker(pr, now) {
   }
   if (pr.isDraft) return { kind: "draft", text: "draft: mark ready, or close with a reason" };
   if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") return { kind: "conflict", text: "conflicts with its base: rebase" };
-  const wait = standingWait(pr);
-  if (wait) return { kind: "waiting", text: `don't merge yet: ${(wait.length > 160 ? `${wait.slice(0, 159)}…` : wait).replace(/\|/g, "\\|")}` };
+  const waits = standingWaits(pr).map((w) => (w.length > 160 ? `${w.slice(0, 159)}…` : w));
+  if (waits.length) return { kind: "waiting", text: `don't merge yet: ${waits.join("; ").replace(/\|/g, "\\|")}` };
   if (waitingOnAri) return { kind: "ari", text: "waiting on Ari" };
   const advisory = red.length ? ` (advisory red: ${namesOf(red, 1)})` : "";
   // UNSTABLE: the required checks pass but another is red or still running. Wait for a running one.
@@ -129,7 +137,7 @@ const ORDER = ["green", "red", "conflict", "behind", "waiting", "ari", "review",
 // A PR that could merge itself when green but was published without auto-merge is a finding of
 // its own. Repositories where GitHub offers no auto-merge (private, free plan) are exempt.
 export function autoMergeOff(pr) {
-  return !pr.isDraft && !standingWait(pr) && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
+  return !pr.isDraft && !standingWaits(pr).length && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
 }
 
 export function late(prs, now) {
@@ -273,7 +281,7 @@ const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRe
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
-comments(last:30){nodes{body authorAssociation}}
+comments(last:100){nodes{body authorAssociation url}}
 commits(last:1){nodes{commit{message statusCheckRollup{contexts(first:100){nodes{__typename
 ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}`;
 
