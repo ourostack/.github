@@ -45,6 +45,7 @@
 #
 # Where a push rule refuses commits that credit Copilot or a bot (a cloud session's signer adds that line to every commit),
 # it says so and pushes nothing. It doesn't take the line out: GitHub hasn't said that's allowed (#749).
+# For the same reason, a pull request whose commits credit Copilot waits instead of being squash merged without the line.
 #
 # It pushes the branch (never with force), opens the PR, and turns on auto-merge, which joins the
 # merge queue where the repository has one. A REBASE queue can skip a merge's conflict resolution:
@@ -307,16 +308,24 @@ standing_wait() {
 
 # gh ouro-pr wait <pr> "<what>, because <why>".
 do_wait() {
-  local url body
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
-  url=$(gh pr view "$1" --json url --jq .url)
+  post_wait "$(gh pr view "$1" --json url --jq .url)" "$2"
+}
+post_wait() {
+  local url=$1 body
   body=$(printf 'Waiting on %s\n\nNobody should merge this until that ends%s. To end it: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (held by $session)}" "$url")
   run gh pr comment "$url" --body "$body"
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
   say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+}
+
+# A squash merge writes its own message, which leaves the credit line out. Whether it may is being asked (#749).
+COPILOT_CREDIT='co-authored-by:.*copilot'
+wait_for_credit_answer() {
+  post_wait "$1" "GitHub Support's answer on ourostack/.github#749, because its commits credit Copilot and a squash merge would leave that line out"
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -559,6 +568,12 @@ if [ "${merge_pr:-}" ]; then
   queue=$(gh api graphql -f owner="${pr_repo%%/*}" -f repo="${pr_repo##*/}" -f base="$pr_base" -f query='
 query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){id}}}' \
     --jq '.data.repository.mergeQueue != null' 2>/dev/null) || queue=false
+  # Ending a wait for something else doesn't answer this one.
+  if [ "$queue" != true ] && [ "$method" = --squash ] && ! printf '%s' "$waits" | grep -F '.github#749' >/dev/null \
+    && gh pr view "$pr_url" --json commits --jq '.commits[].messageBody' | grep -iE "$COPILOT_CREDIT" >/dev/null; then
+    wait_for_credit_answer "$pr_url"
+    exit 1
+  fi
   if [ "$queue" != true ] && [ "$(required_checks "$pr_repo" "$pr_base")" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
@@ -617,7 +632,12 @@ if [ "$(credited_commits)" -gt 0 ] && push_refuses_credit "$origin_name" "$branc
   credited=$(credited_commits)
   if [ "$credited" -gt 0 ]; then
     say "nothing was pushed. $origin_name refuses commits that credit Copilot or a bot, and $credited of yours do."
-    say "If a cloud session's signer added that line, leave it in: whether it may come out is being asked on https://github.com/ourostack/.github/issues/749. Keep the commits as they are, and say on your issue which branch and machine they are on."
+    say "If a cloud session's signer added that line, leave it in: whether it may come out is being asked on https://github.com/ourostack/.github/issues/749. Keep the commits as they are."
+    if [ "$origin_name" = ourostack/ouroboros ]; then
+      say "Save them now, because a cloud machine can go: git push https://github.com/ourostack/ouroboros-private-builds.git HEAD:refs/heads/save/<issue number>. Then put that branch and $(git rev-parse --short=12 HEAD) on the issue."
+    else
+      say "$origin_name has no place to save them yet. Say on your issue which branch and machine they are on, and that they aren't saved."
+    fi
     exit 1
   fi
 fi
@@ -753,6 +773,11 @@ read -r auto queue method <<<"$info"
 
 required=$(required_checks "$name" "$base")
 
+if [ "$queue" != true ] && [ "$method" = --squash ] && git log --format=%b "$range" | grep -iE "$COPILOT_CREDIT" >/dev/null; then
+  wait_for_credit_answer "$url"
+  echo "$url"
+  exit 0
+fi
 if [ "$auto" != true ]; then
   say "GitHub offers no auto-merge in $name (private repository on a free plan)."
   say "Merge it the moment it is green: gh ouro-pr merge $url"

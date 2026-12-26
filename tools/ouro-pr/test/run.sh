@@ -528,6 +528,7 @@ stub ""
 expect 1 "a branch with a commit the rule refuses isn't published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses commits that credit Copilot or a bot, and 1 of yours do"
 check "it says to leave a signer's line in" outputs "leave it in"
+check "it says there's no place to save yet" outputs "ourostack/example has no place to save them yet"
 same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD)"
 same "GitHub has no such branch" "" "$(git --git-dir="$work/credit/origin.git" branch --list feature)"
 : >"$work/stub/rules-fail"
@@ -552,12 +553,20 @@ expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone"
 same "they go out as they are" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/old/origin.git" rev-parse feature)"
 rm -f "$work/stub/rules"
 
+# Without a push rule the commits go out as they are, and the squash merge waits (#749).
 new_repo "$work/free"
 clone="$work/free/clone"
 credited_commit one "First change"
 stub ""
 expect 0 "where no rule refuses them, credited commits go out as they are" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 same "the pushed commit is the local one" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/free/origin.git" rev-parse feature)"
+echo '{"data":{"repository":{"autoMergeAllowed":true,"squashMergeAllowed":true,"mergeQueue":null}}}' >"$work/stub/queue"
+stub ""
+expect 0 "and its squash merge waits" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+check "for the answer about the credit line" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
+check "with nothing merged" lacks "pr merge --squash"
+check "and auto-merge never turned on" lacks "pr merge --auto"
+rm -f "$work/stub/queue"
 
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
@@ -580,6 +589,17 @@ check "the end is on the pull request" logged "No longer waiting: ten of ten pas
 check "and it merges" logged "pr merge --squash"
 stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
 expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
+credited_pr() { waiting_pr "$@"; jq '.commits = [{messageBody: "Why.\n\nCo-authored-by: Copilot <c@example.com>"}]' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"; }
+stub ""; credited_pr
+expect 1 "a pull request whose commits credit Copilot is not squash merged" ouro "$clone" s merge 5
+check "it gets the wait" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
+check "and stays unmerged" lacks "pr merge --squash"
+stub ""; credited_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 1 "ending another wait doesn't answer this one" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
+check "so it waits for the answer" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
+stub ""; credited_pr "OWNER|Waiting on GitHub Support's answer on ourostack/.github#749, because its commits credit Copilot"
+expect 0 "with the answer, it merges" ouro "$clone" s merge 5 --done-waiting "Support says a squash merge may leave it out"
+check "for real" logged "pr merge --squash"
 stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
 expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
 
