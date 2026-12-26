@@ -86,7 +86,7 @@ None of them reads a PR's checks and merge state to say *why* it is stuck at a 3
 
 ## Merge with an explicit message
 
-Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Our rule is no AI attribution on `main`, so every merge passes its own message: `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and `--body` with AI and bot credit lines removed, as does Desk's merge-when-green relay. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
+Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Our rule is no AI attribution on `main`, so every merge passes its own message: `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and `--body` with AI and bot credit lines removed, as does Desk's merge-when-green relay. Where a repository refuses such commits at the push, `gh ouro-pr` pushes copies without the line and leaves your local branch as it is; publish later commits from that branch with `gh ouro-pr` too, because a plain `git push` would be refused. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
 
 ### The one correct merge command
 

@@ -494,6 +494,109 @@ expect 2 "a session name with a space is refused" ouro "$work/c1/clone" "bad nam
 
 rm -f "$work/stub/fail"
 
+# Commits a push rule refuses (#742). The origin refuses them with the pattern of the rule itself, as GitHub does.
+rule="$here/../../no-ai-trailer/ruleset-queue-push.json"
+credit='Co-authored-by: copilot-swe-agent[bot] <copilot@example.com>'
+new_repo "$work/credit"
+clone="$work/credit/clone"
+jq '.rules' "$rule" >"$work/stub/rules"
+cat >"$work/credit/origin.git/hooks/pre-receive" <<HOOK
+#!/usr/bin/env bash
+while read -r _ new _; do
+  for c in \$(git rev-list "\$new" --not --all); do
+    if git log -1 --format=%B "\$c" | jq -Rse --slurpfile r "$rule" 'test(\$r[0].rules[0].parameters.pattern)' >/dev/null; then
+      echo "refused: \$c credits a bot" >&2; exit 1
+    fi
+  done
+done
+HOOK
+chmod +x "$work/credit/origin.git/hooks/pre-receive"
+credited_commit() { # credited_commit <file> <subject>
+  echo "$1" >"$clone/$1"; git -C "$clone" add "$1"
+  GIT_AUTHOR_NAME="A Worker" GIT_AUTHOR_EMAIL=w@example.com GIT_AUTHOR_DATE="1790000000 +0200" GIT_COMMITTER_DATE="1790000100 -0700" \
+    git -C "$clone" commit -q -m "$2" -m "Why it changed.
+
+Desk-Task: a/b
+$credit"
+}
+credited_commit one "First change"
+echo two >"$clone/two"; git -C "$clone" add two; git -C "$clone" commit -q -m "Second change"
+printf 'Adds one and two.\n' >"$work/plain.md"
+before=$(git -C "$clone" rev-parse HEAD)
+expect 1 "the push rule refuses the credited commits themselves" git -C "$clone" push -q origin HEAD:refs/heads/original
+stub ""
+expect 0 "a branch with a credited commit is published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+check "it says what it did" outputs "refuses commits that credit Copilot or a bot, and 1 of yours do"
+remote() { git --git-dir="$work/credit/origin.git" "$@"; }
+same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD)"
+same "the pushed branch has the same files" "$(git -C "$clone" rev-parse 'HEAD^{tree}')" "$(remote rev-parse 'feature^{tree}')"
+same "no pushed commit has the credit line" "0" "$(remote log --format=%B main..feature | grep -ci co-authored-by)"
+facts='%an %ae %ad|%cn %ce %cd|%s|%T'
+same "each copy keeps its author, dates, subject and files" "$(git -C "$clone" log --date=raw --format="$facts" main..HEAD)" "$(remote log --date=raw --format="$facts" main..feature)"
+same "the rest of the message stays" "First change||Why it changed.||Desk-Task: a/b|" "$(remote log -1 --format=%B feature~1 | sed '$d' | tr '\n' '|')"
+first=$(remote rev-parse feature)
+stub ""
+expect 0 "publishing again with nothing new pushes nothing" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+same "the pushed branch stays where it was" "$first" "$(remote rev-parse feature)"
+credited_commit three "Third change"
+stub ""
+expect 0 "a later credited commit is published without a force push" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+check "the later push adds to the first" remote merge-base --is-ancestor "$first" feature
+same "with the same files as the local branch" "$(git -C "$clone" rev-parse 'HEAD^{tree}')" "$(remote rev-parse 'feature^{tree}')"
+git -C "$clone" checkout -q -b side main; echo side >"$clone/side"; git -C "$clone" add side; git -C "$clone" commit -q -m "Side"
+git -C "$clone" checkout -q feature; git -C "$clone" merge -q --no-ff -m "Merge side" side
+stub ""
+expect 0 "a branch with a merge is published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+same "the merge keeps its second parent" "$(git -C "$clone" rev-parse side)" "$(remote rev-parse 'feature^2')"
+: >"$work/stub/rules-fail"
+git -C "$clone" checkout -q -b unread main
+credited_commit four "Fourth change"
+stub ""
+expect 1 "when the rules can't be read the commits go out as they are, and GitHub's rule still decides" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+check "it says it could not look" outputs "could not read ourostack/example's push rules"
+check "GitHub's rule refused them" outputs "credits a bot"
+rm -f "$work/stub/rules-fail" "$work/stub/rules"
+
+# A branch pushed before the rule, published from a clone that never fetched it: only the new commit is copied.
+jq '.rules' "$rule" >"$work/stub/rules"
+new_repo "$work/old"
+clone="$work/old/clone"
+credited_commit one "Before the rule"
+git -C "$clone" push -q origin feature
+git -C "$clone" update-ref -d refs/remotes/origin/feature
+credited_commit two "After it"
+stub ""
+expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone" session-b --title "Add two" --body-file "$work/plain.md"
+same "its old commit is left as it was" "$(git -C "$clone" rev-parse HEAD~1)" "$(git --git-dir="$work/old/origin.git" rev-parse feature~1)"
+same "and only the new one is copied" "0" "$(git --git-dir="$work/old/origin.git" log -1 --format=%B feature | grep -ci co-authored-by)"
+
+# Stacked branches: the second pull request is about its own commit, and a commit main already has is never copied.
+new_repo "$work/stack"
+clone="$work/stack/clone"
+credited_commit one "First of the stack"
+stub ""
+expect 0 "the first of a stack is published" ouro "$clone" session-b --title "First" --body-file "$work/plain.md"
+git -C "$clone" checkout -q main; credited_commit landed "Already on main"; git -C "$clone" push -q origin main
+git -C "$clone" checkout -q -b second feature
+GIT_COMMITTER_NAME=$(printf 'Andr\351') credited_commit two "Second of the stack"
+stub ""
+expect 0 "the second of a stack is published" ouro "$clone" session-b --base feature
+check "its title is its own commit's" logged "--title Second of the stack"
+same "an author name that isn't UTF-8 doesn't hide the credit line" "0" "$(git --git-dir="$work/stack/origin.git" log -1 --format=%B second | grep -ci co-authored-by)"
+git -C "$clone" merge -q --no-ff -m "Merge main" main
+stub ""
+expect 0 "and again after merging main" ouro "$clone" session-b --base feature
+same "a commit main has is not copied" "$(git -C "$clone" rev-parse main)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^2')"
+same "its first commit is the one already published" "$(git --git-dir="$work/stack/origin.git" rev-parse feature)" "$(git --git-dir="$work/stack/origin.git" rev-parse 'second^1^')"
+rm -f "$work/stub/rules"
+
+new_repo "$work/free"
+clone="$work/free/clone"
+credited_commit one "First change"
+stub ""
+expect 0 "where no rule refuses them, credited commits go out as they are" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
+same "the pushed commit is the local one" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/free/origin.git" rev-parse feature)"
+
 # The one-writer-per-issue tests from #330: the other PR is named, the body is relaxed for that issue, and nothing is refused.
 one_writer_tests() (
   set -euo pipefail
