@@ -40,6 +40,9 @@
 # has a fix segment (fix/..., .../fix-...) or whose body fixes an issue (Fixes #n) is refused before anything is pushed
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
 #
+# A new PR says who read it before it was published: a "Read by: <who, and what they found>" line in its body. Without one it
+# adds "Read by: nobody but its writer." and publishes all the same. Probes skip it.
+#
 # Every merge it asks for carries an explicit message: "<PR title> (#n)" and the PR body with any AI or bot
 # credit line (Co-authored-by, Assisted-by, ...) removed. Without one GitHub copies the branch commits' co-author
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
@@ -710,19 +713,31 @@ if [ -z "$body_file" ]; then
       git log -1 --format=%b HEAD | grep -v -i -E '^(Co-Authored-By|Signed-off-by):' || true
     else
       git log --reverse --format='- %s' "$range"
-      # Keep the owner line the PR clock reads.
-      task=$(git log --format=%b "$range" | grep -m 1 -E '^Desk-Task:' || true)
-      [ -z "$task" ] || printf '\n%s\n' "$task"
+      # Keep the owner line the PR clock reads, and who read the commits.
+      kept=$(git log --reverse --format=%b "$range" | awk 'tolower($0) ~ /^[-*> ]*read by(\*\*)?:/; /^Desk-Task:/ && !task++' || true)
+      [ -z "$kept" ] || printf '\n%s\n' "$kept"
     fi
   } >"$body_file"
   # Never publish an empty body: GitHub shows "No description provided", which helps no one.
   [ -s "$body_file" ] && grep -q '[^[:space:]]' "$body_file" || echo "$title." >"$body_file"
+elif [ "$body_file" = - ] || { [ -e "$body_file" ] && [ ! -f "$body_file" ]; }; then
+  # A body from a pipe can be read once, and the checks below read it first.
+  piped=$body_file
+  body_file=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+  cat "$piped" >"$body_file"
 fi
 
 # A fix names the check that now notices the break first (its Caught by line). A probe fixes nothing and skips it, and an
 # open pull request was already published.
 if [ -z "$url" ] && [ "$probe" != 1 ]; then
   check_caught_by "$title" "$branch" "$body_file"
+  # Who else read it, on the pull request for everyone to see. This only shows, and never refuses (#754).
+  if ! grep -qiE '^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]<]*[[:alnum:]]|^#+ *read by:?[[:space:]]*$' "$body_file"; then
+    read_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+    { cat "$body_file"; printf '\n\nRead by: nobody but its writer.\n'; } >"$read_body"
+    body_file=$read_body
+    say "its body doesn't say who read it, so it will say nobody but its writer has. If somebody did, edit that line on the pull request to: Read by: <who, and what they found>. Then run gh ouro-pr merge <pr>, so main says it too."
+  fi
 fi
 
 # A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is

@@ -569,6 +569,46 @@ check "with nothing merged" lacks "pr merge --squash"
 check "and auto-merge never turned on" lacks "pr merge --auto"
 rm -f "$work/stub/queue"
 
+# Every new pull request says who read it, or that nobody but its writer has, and is published either way (#754).
+published() { # published <name of a new repository> <body> <flags...>: publishes it; the body it opened with is in $work/stub/created-body
+  local name=$1; printf '%s\n' "$2" >"$work/read-body.md"; shift 2
+  new_repo "$work/$name"; echo one >"$work/$name/clone/one"; git -C "$work/$name/clone" add one; git -C "$work/$name/clone" commit -q -m "Add one"
+  stub ""; ouro "$work/$name/clone" s --title "Add one" --body-file "$work/read-body.md" "$@"
+}
+lacks_nobody() { ! grep -q 'nobody but' "$work/stub/created-body"; }
+said_who() { grep -ic 'read by:' "$work/stub/created-body"; }
+expect 0 "a pull request nobody else read is still published" published r1 "What it does."
+check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
+check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
+check "and the writer hears how to say who did" outputs "Read by: <who, and what they found>"
+same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
+expect 0 "one that names its reader is published" published r2 "**Read by:** a fresh agent, which found nothing."
+same "with the line it came with" 1 "$(said_who)"
+check "and nothing more is said" silent "Read by"
+n=0
+for line in '**Read by**: a fresh agent' '- Read by: a fresh agent' $'## Read by\n\nA fresh agent.' 'Read by: [a fresh agent](https://example.test)'; do
+  n=$((n+1)); published "form$n" "$line" >"$work/out" 2>&1
+  check "a reader is seen in: ${line%%$'\n'*}" lacks_nobody
+done
+for line in '**Read by:**' 'Read by: <who, and what they found>' '## Read bytes lazily'; do
+  n=$((n+1)); published "form$n" "$line" >"$work/out" 2>&1
+  check "nobody is named in: $line" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
+done
+printf 'What it does.\n\nRead by: a fresh agent.\n' >"$work/piped.md"
+new_repo "$work/r6"; clone="$work/r6/clone"
+for n in 1 2; do echo $n >"$clone/$n"; git -C "$clone" add $n; git -C "$clone" commit -q -m "Step $n" -m "**Read by:** a fresh agent, which found nothing in step $n."; done
+stub ""; expect 0 "a body on standard input is published" bash -c 'cd "$1" && PATH="$2/bin:$PATH" STUB_DIR="$2/stub" OURO_SESSION=s OURO_PR_MAIN=1 bash "$3" --title "Add steps" --body-file - <"$2/piped.md"' _ "$clone" "$work" "$script"
+same "whole" "$(cat "$work/piped.md")" "$(cat "$work/stub/created-body")"
+stub ""; expect 0 "a body made from several commits" ouro "$clone" s --title "Add steps"
+check "keeps who read each" grep -qxF "**Read by:** a fresh agent, which found nothing in step 1." "$work/stub/created-body"
+check "and says nothing else about it" lacks_nobody
+expect 0 "an empty line names nobody" published r3 "Read by:"
+check "so it says nobody" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
+expect 0 "a sentence that mentions it isn't the line" published r4 "This was not read by: anyone."
+same "so the line is added" 2 "$(said_who)"
+expect 0 "a probe is opened" published r5 "Only to read CI." --probe
+same "and needs no reader" 0 "$(said_who)"
+
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
 clone="$work/wait/clone"
