@@ -51,6 +51,9 @@ case "$*" in
       case "$all" in *"Taken over by "*) kind=takeover ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
     fi ;;
+  "pr merge --auto "*)
+    left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
   "pr checks "*)
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     if [ -f "$STUB_DIR/no-checks" ]; then echo "no checks reported on the 'feature' branch" >&2; exit 1; fi

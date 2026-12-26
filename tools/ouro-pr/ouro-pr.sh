@@ -542,9 +542,11 @@ merge_message() {
 merge_with_message() {
   local pr=${*: -1} flags=("${@:1:$#-1}")
   merge_message "$pr"
+  local ask=(gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr")
+  case " ${flags[*]} " in *" --auto "*) ;; *) run "${ask[@]}"; return ;; esac
   # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
-  case " ${flags[*]} " in *" --auto "*) run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true ;; esac
-  run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
+  run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
+  run "${ask[@]}" || run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
 
 # How many checks <base> requires in <owner/repo>, from branch protection and rulesets. With none, GitHub's auto-merge merges

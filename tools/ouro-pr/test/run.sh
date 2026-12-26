@@ -723,6 +723,12 @@ echo '[{"type": "required_status_checks", "parameters": {"required_status_checks
 : >"$work/stub/log"
 expect 0 "where a check is required, GitHub does the waiting" ouro "$clone" s merge 5
 same "auto-merge is turned off, then on: GitHub keeps the first message it's given" "--disable-auto --auto" "$(grep -oE '^pr merge --(disable-auto|auto)' "$work/stub/log" | cut -d' ' -f3 | tr '\n' ' ' | sed 's/ $//')"
+echo 1 >"$work/stub/merge-fails"; : >"$work/stub/log"
+expect 0 "a refusal once is asked again" ouro "$clone" s merge 5
+echo 2 >"$work/stub/merge-fails"
+expect 1 "a refusal twice is an error" ouro "$clone" s merge 5
+check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge 5"
+rm -f "$work/stub/merge-fails"
 check "with auto-merge" logged "pr merge --auto --squash"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"
 rm -f "$work/stub/pr"
