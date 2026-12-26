@@ -542,6 +542,8 @@ merge_message() {
 merge_with_message() {
   local pr=${*: -1} flags=("${@:1:$#-1}")
   merge_message "$pr"
+  # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
+  case " ${flags[*]} " in *" --auto "*) run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true ;; esac
   run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
 }
 

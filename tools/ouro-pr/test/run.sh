@@ -722,6 +722,7 @@ check "and it merges nothing" lacks "pr merge"
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 : >"$work/stub/log"
 expect 0 "where a check is required, GitHub does the waiting" ouro "$clone" s merge 5
+same "auto-merge is turned off, then on: GitHub keeps the first message it's given" "--disable-auto --auto" "$(grep -oE '^pr merge --(disable-auto|auto)' "$work/stub/log" | cut -d' ' -f3 | tr '\n' ' ' | sed 's/ $//')"
 check "with auto-merge" logged "pr merge --auto --squash"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"
 rm -f "$work/stub/pr"
