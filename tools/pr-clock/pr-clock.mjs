@@ -51,6 +51,17 @@ function namesOf(list, max = 2) {
   return names.length > max ? `${shown} +${names.length - max}` : shown;
 }
 
+// What the PR waits on, or null: the newest "Waiting on ..." comment by somebody with write access, unless a "No longer
+// waiting ..." one follows it. `gh ouro-pr wait` writes it; its standing_wait reads it the same way.
+export function standingWait(pr) {
+  const said = (pr.comments?.nodes ?? [])
+    .filter((c) => ["OWNER", "MEMBER", "COLLABORATOR"].includes(c.authorAssociation))
+    .map((c) => String(c.body ?? "").split("\n")[0].replace(/\*\*|^[\s*_>]+|\s+$/g, ""))
+    .filter((line) => /^(no longer )?waiting( on|:|$)/i.test(line))
+    .at(-1);
+  return said && /^waiting on/i.test(said) ? said : null;
+}
+
 // What is holding the PR, as { kind, text }. kind drives the icon and the sort.
 export function blocker(pr, now) {
   const all = checks(pr);
@@ -68,6 +79,8 @@ export function blocker(pr, now) {
   }
   if (pr.isDraft) return { kind: "draft", text: "draft: mark ready, or close with a reason" };
   if (pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "DIRTY") return { kind: "conflict", text: "conflicts with its base: rebase" };
+  const wait = standingWait(pr);
+  if (wait) return { kind: "waiting", text: `don't merge yet: ${(wait.length > 160 ? `${wait.slice(0, 159)}…` : wait).replace(/\|/g, "\\|")}` };
   if (waitingOnAri) return { kind: "ari", text: "waiting on Ari" };
   const advisory = red.length ? ` (advisory red: ${namesOf(red, 1)})` : "";
   // UNSTABLE: the required checks pass but another is red or still running. Wait for a running one.
@@ -110,13 +123,13 @@ export function owner(pr) {
   return `branch \`${branch.length > 36 ? `${branch.slice(0, 35)}…` : branch}\``;
 }
 
-const ICON = { red: "🔴", conflict: "🟠", behind: "🟠", pending: "🟡", queue: "🟣", ari: "🙋", green: "🟢", review: "🔵", draft: "⚪", blocked: "⚫" };
-const ORDER = ["green", "red", "conflict", "behind", "ari", "review", "blocked", "queue", "pending", "draft"];
+const ICON = { red: "🔴", conflict: "🟠", behind: "🟠", pending: "🟡", queue: "🟣", ari: "🙋", green: "🟢", review: "🔵", draft: "⚪", blocked: "⚫", waiting: "⏳" };
+const ORDER = ["green", "red", "conflict", "behind", "waiting", "ari", "review", "blocked", "queue", "pending", "draft"];
 
 // A PR that could merge itself when green but was published without auto-merge is a finding of
 // its own. Repositories where GitHub offers no auto-merge (private, free plan) are exempt.
 export function autoMergeOff(pr) {
-  return !pr.isDraft && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
+  return !pr.isDraft && !standingWait(pr) && !pr.mergeQueueEntry && !pr.autoMergeRequest && pr.repository?.autoMergeAllowed !== false;
 }
 
 export function late(prs, now) {
@@ -260,6 +273,7 @@ const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRe
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
+comments(last:30){nodes{body authorAssociation}}
 commits(last:1){nodes{commit{message statusCheckRollup{contexts(first:100){nodes{__typename
 ... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}`;
 

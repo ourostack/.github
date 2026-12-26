@@ -597,6 +597,31 @@ stub ""
 expect 0 "where no rule refuses them, credited commits go out as they are" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 same "the pushed commit is the local one" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/free/origin.git" rev-parse feature)"
 
+# A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
+new_repo "$work/wait"
+clone="$work/wait/clone"
+said() { jq -cn '$ARGS.positional | map(split("|") | {authorAssociation: .[0], body: .[1]})' --args "$@"; }
+waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+stub ""; waiting_pr
+expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
+expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
+check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|Pushed a fix"
+expect 1 "a waiting pull request is not merged" ouro "$clone" s merge 5
+check "it says what it waits on" outputs "Waiting on ten runs, because it failed once"
+check "and merges nothing" lacks "pr merge"
+expect 0 "a push to it still goes out" ouro "$clone" s
+check "with auto-merge left off" lacks "pr merge"
+expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
+check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
+check "and it merges" logged "pr merge --auto --squash"
+stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
+expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
+stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
+expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
+rm -f "$work/stub/pr"
+
 # The one-writer-per-issue tests from #330: the other PR is named, the body is relaxed for that issue, and nothing is refused.
 one_writer_tests() (
   set -euo pipefail
