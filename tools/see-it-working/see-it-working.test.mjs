@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BODY, PULLS, names, pin, run } from "./see-it-working.mjs";
+import { BODY, FIXES, PULLS, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
@@ -186,4 +186,15 @@ test("what counts as naming an issue", () => {
   for (const body of ["Relates to #9.", "the kitchen in #9", "Fixes o/r#9", "Fixes https://github.com/o/r/issues/9"]) assert.ok(says(body), body);
   for (const body of ["#90", "other/repo#9", "[a run](https://github.com/o/r/issues/9#issuecomment-1)"]) assert.ok(!says(body), body);
   assert.ok(!says("#9", "o/kit"));
+});
+
+test("an open list gets today's wording and keeps its fixes, whoever has it", () => {
+  const old = (text, over) => repo({ lists: [list(50, `${text}${FIXES}- #9 in v1`, over)] });
+  for (const over of [{}, { assignees: { totalCount: 1 } }, { labels: { nodes: [{ name: "waiting" }] } }]) {
+    const r = old("Try each one.", over);
+    assert.deepEqual(r.wrote.map((w) => [w.what, w.on]), [["edit", "50"]]);
+    assert.ok(r.asked.some((a) => a.endsWith(`--body ${BODY}${FIXES}- #9 in v1`)));
+  }
+  assert.deepEqual(old(BODY).wrote, []);
+  assert.deepEqual(old("Try each one.", { state: "CLOSED" }).wrote, []);
 });

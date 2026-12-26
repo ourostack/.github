@@ -1,8 +1,8 @@
 # See released fixes working
 
-An issue closes when its fix merges, and by then nobody has tried the release. In `ouroboros`, about 10 of the 63 issues closed as fixed on 24 and 25 December 2026 have a comment that shows the original problem gone in a release. After each release, this lists the fixes in it on one open issue, labelled `see-it-working`. An agent who made none of them tries each one, comments on the original issue, and reopens it if it still goes wrong.
+An issue closes when its fix merges, and by then nobody has tried the release. In `ouroboros`, about 10 of the 63 issues closed as fixed on 24 and 25 December 2026 have a comment that shows the original problem gone in a release. After each release, this lists the fixes in it on one open issue, labelled `see-it-working`. An agent who made none of them tries each one, and other ways to hit the same fault, on that release and on the last one without the fix. It comments on the original issue, and reopens it if it still goes wrong.
 
-Fixes join the open list until somebody takes it (an assignee) or it's labelled `waiting`. One issue per fix would have added about 40 a day to `ouroboros`.
+Fixes join the open list until somebody takes it (an assignee) or it's labelled `waiting`. Each run also gives every open list the wording in `see-it-working.mjs`, over any edit made above its `## Fixes`. One issue per fix would have added about 40 a day to `ouroboros`.
 
 Add this as `.github/workflows/see-it-working.yml`, with the name of the workflow that publishes your releases:
 
