@@ -3824,6 +3824,7 @@ test("cause (#625): a branch with no run is in flight for LIST_FRESH_MS from whe
   const lost = await at(NOW + LIST_FRESH_MS);
   assert.deepEqual(sentOf(lost.gh), [{ ref: cref("g", 2) }, { ref: cref("p", 2) }], lost.lines.join("\n"));
   assert.deepEqual(lost.gh.calls.filter((c) => c[0] === "del").map((c) => c[1].split("/heads/")[1]).sort(), [cref("g", 1), cref("p", 1)], "the lost branches are pruned");
+  assert.ok(!lost.gh.calls.some((c) => c[0] === "get" && /actions\/runs\?branch=auto-revert/.test(c[1])), "main is red: a pruned branch's runs are left alone");
   // Without a cache there is no first sight to count from: unknown, so in flight.
   const { gh } = rowsCase();
   await check("o/r", CAUSE_CFG, { a: withCauseRefs(gh, [cref("g", 1), cref("p", 1)]), now: NOW + 10 * LIST_FRESH_MS, apply: true, log() {}, source: async () => rowsSrc() });
@@ -6235,12 +6236,22 @@ test("a verify branch main no longer needs has its unfinished runs cancelled bef
   const writesOf = (calls) => calls.filter((c) => c[0] !== "get").map((c) => c.join(" "));
   const del = `del /repos/o/r/git/refs/heads/${gone}`;
   const one = make();
-  await pruneVerify("o/r", new Set([kept]), { apply: true, a: one.a, log: () => {} });
+  await pruneVerify("o/r", new Set([kept]), { apply: true, stop: true, a: one.a, log: () => {} });
   assert.deepEqual(writesOf(one.calls), ["post /repos/o/r/actions/runs/1/cancel", "post /repos/o/r/actions/runs/2/cancel", del]);
   const refused = make({ post: async () => { throw new Error("HTTP 409"); } });
-  await pruneVerify("o/r", new Set([kept]), { apply: true, a: refused.a, log: () => {} });
+  await pruneVerify("o/r", new Set([kept]), { apply: true, stop: true, a: refused.a, log: () => {} });
   assert.deepEqual(writesOf(refused.calls), [del], "a run that can't be cancelled doesn't keep the branch");
+  const tried = [];
+  const first = make({ post: async (p) => { tried.push(p); if (p.includes("/runs/1/")) throw new Error("HTTP 409"); } });
+  await pruneVerify("o/r", new Set([kept]), { apply: true, stop: true, a: first.a, log: () => {} });
+  assert.equal(tried.length, 2, "a run that ended first doesn't keep the next one going");
+  const limited = make({ post: async () => { throw Object.assign(new Error("HTTP 403: API rate limit exceeded"), { status: 403 }); } });
+  await assert.rejects(pruneVerify("o/r", new Set([kept]), { apply: true, stop: true, a: limited.a, log: () => {} }), /rate limit/);
+  assert.deepEqual(writesOf(limited.calls), [], "a rate limit leaves the branch for the next tick");
+  const red = make();
+  await pruneVerify("o/r", new Set([kept]), { apply: true, a: red.a, log: () => {} });
+  assert.deepEqual(red.calls, [["del", `/repos/o/r/git/refs/heads/${gone}`]], "while main has a red, its runs are neither read nor cancelled");
   const dry = make();
-  await pruneVerify("o/r", new Set([kept]), { apply: false, a: dry.a, log: () => {} });
+  await pruneVerify("o/r", new Set([kept]), { apply: false, stop: true, a: dry.a, log: () => {} });
   assert.deepEqual(dry.calls, [], "a dry tick stops nothing");
 });
