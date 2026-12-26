@@ -529,12 +529,12 @@ const listRepo = () => process.env.GITHUB_REPOSITORY ?? "ourostack/.github";
 const findList = async (token) => (await gh(`/repos/${listRepo()}/issues?labels=${LABEL}&state=open&per_page=10`, { token })).find((i) => !i.pull_request);
 
 // One tick lost to GitHub is only a warning. A list nobody has managed to update for an hour is red, so somebody hears about it.
-export async function tooOld(now, read = findList) {
-  const list = await read(process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN).catch((err) => {
-    if (!(err instanceof InfraError)) throw err;
-  });
-  const checked = /<sub>\S+ Checked (\S+) (\S+Z) UTC/.exec(list?.body ?? "");
-  const age = checked ? minutesBetween(`${checked[1]}T${checked[2]}`, now) : 0;
+export async function tooOld(now, read = findList, log = console.log) {
+  let list, why = "no open issue has its footer";
+  try { list = await read(process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN); } catch (err) { why = err.message; }
+  const checked = /^<sub>\S+ Checked (\S+) (\S+Z) UTC/m.exec(list?.body ?? "");
+  if (!checked) return log(`::warning::could not tell how old the clock's list is: ${why.replace(/\r?\n/g, " ")}`);
+  const age = minutesBetween(`${checked[1]}T${checked[2]}`, now);
   if (age >= STALE_MIN) throw new Error(`${list.html_url} has stood still for ${fmtAge(age)}: no run since then has updated it. Read this run's warning, and check that GitHub really is failing.`);
 }
 

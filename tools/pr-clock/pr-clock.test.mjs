@@ -394,9 +394,12 @@ test("gh fails normally on a real error and does not retry it", async () => {
 
 test("a list too old to trust turns the run red; a fresh one leaves GitHub's outage a warning", async () => {
   const now = "2026-12-26T10:00:00.000Z";
-  const listAt = (at) => async () => ({ html_url: "https://github.com/o/r/issues/24", body: `Checked 2020-01-01 00:00:00Z UTC, says a title\n${render([], at).body}` });
+  const listAt = (at) => async () => ({ html_url: "https://github.com/o/r/issues/24", body: `| <sub>x Checked 2099-01-01 00:00:00Z UTC says a title |\n${render([], at).body}` });
   await tooOld(now, listAt("2026-12-26T09:01:00.000Z"));
   await assert.rejects(tooOld(now, listAt("2026-12-25T23:28:00.000Z")), /https:\/\/github.com\/o\/r\/issues\/24 has stood still for 10h 32m/);
-  await tooOld(now, async () => {});
-  await tooOld(now, async () => { throw new InfraError("down", "E840:1"); });
+  const lines = [];
+  for (const read of [async () => {}, async () => ({ body: "no time" }), async () => { throw new InfraError("down", "E840:1"); }, async () => { throw new TypeError("fetch failed"); }])
+    await tooOld(now, read, (l) => lines.push(l));
+  assert.equal(lines.length, 4);
+  assert.match(lines[3], /^::warning::.*fetch failed/);
 });

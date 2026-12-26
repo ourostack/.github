@@ -14,6 +14,7 @@ test("isTransient recognises GitHub's transient failures only", () => {
   assert.ok(isTransient(200, { errors: [{ message: "Something went wrong while executing your query" }] }));
   assert.ok(isTransient(403, { message: "You have exceeded a secondary rate limit" }));
   assert.ok(!isTransient(200, { errors: [{ message: "Field 'x' doesn't exist" }] }));
+  assert.ok(!isTransient(422, { message: "Validation failed: 502 Bad Gateway is not a title" }));
   assert.ok(!isTransient(404, { message: "Not Found" }));
 });
 
