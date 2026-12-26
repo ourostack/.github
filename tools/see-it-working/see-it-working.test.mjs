@@ -1,16 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BODY, run } from "./see-it-working.mjs";
+import { BODY, PULLS, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
-const pr = (number, over = {}) => ({ number, mergedAt: at(8), repository: { nameWithOwner: "o/r" }, mergeCommit: { oid: `c${number}` }, ...over });
+const pr = (number, over = {}) => ({ number, title: "", body: "", mergedAt: at(8), repository: { nameWithOwner: "o/r" }, mergeCommit: { oid: `c${number}` }, ...over });
 const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", createdAt: at(6), closedAt: at(9), labels: { nodes: [] },
   timelineItems: { nodes: prs.map((p, i) => (i % 2 ? { closer: p } : { source: p })) }, ...over });
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
-function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {} }) {
+function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], pins = {}, pullsFrom = at(0) }) {
   const wrote = [], logged = [], asked = [];
   const call = (args) => {
     const all = args.join(" ");
@@ -25,11 +25,12 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       const [, tag, oid] = all.match(/compare\/(.+)\.\.\.(\w+)/);
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
-    return (all.includes("states:CLOSED") ? issues : lists).map((i) => JSON.stringify(i)).join("\n");
+    if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
+    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : lists).map((i) => JSON.stringify(i)).join("\n");
   };
-  run({ repo: "o/r", ships, from, call, log: (l) => logged.push(l) });
+  run({ repo: "o/r", ships, from, pullsFrom, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
-  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], fixes: text(w).match(/^- #.*/gm) })) };
+  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- \S*#\d.*/gm) })) };
 }
 
 test("a release opens one list of the fixes it holds, however each issue was closed", () => {
@@ -65,7 +66,7 @@ test("a fix in several parts waits until the release holds them all", () => {
 
 test("later fixes join the list nobody has taken; a taken or waiting one is left alone", () => {
   const more = { issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] } };
-  assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1")] }).wrote, [{ what: "comment", on: "50", fixes: ["- #1 in v2"] }]);
+  assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1")] }).wrote, [{ what: "comment", on: "50", explained: false, fixes: ["- #1 in v2"] }]);
   for (const over of [{ assignees: { totalCount: 1 } }, { labels: { nodes: [{ name: "waiting" }] } }, { state: "CLOSED" }])
     assert.equal(repo({ ...more, lists: [list(50, "- #9 in v1", over)] }).wrote[0].what, "create");
 });
@@ -107,7 +108,7 @@ test("a repository with no GitHub Release: a tag, a recorded build, a release br
   const issues = [issue(1, [pr(11)]), issue(2, [pr(12)])];
   for (const [ships, out, name] of [["tags:v", { tags: [went("v0.9", 12), went("other-1", 13)] }, "v0.9"], ["deployments:builds", { deployments: [went("Build 7", 12, "v0.9")] }, "Build 7"],
     ["branch:release", { branch: [went("Release 3", 12, "v0.9")] }, "Release 3"], ["runs:deploy.yml", { runs: [went("the deploy of abc", 12, "v0.9")] }, "the deploy of abc"]])
-    assert.deepEqual(repo({ releases: [], issues, ships, out, inside: { "v0.9": ["c11"] } }).wrote, [{ what: "create", on: "-R", fixes: [`- #1 in ${name}`] }]);
+    assert.deepEqual(repo({ releases: [], issues, ships, out, inside: { "v0.9": ["c11"] } }).wrote, [{ what: "create", on: "-R", explained: false, fixes: [`- #1 in ${name}`] }]);
 });
 
 test("the highest tag is the newest, even one built from an older commit", () => {
@@ -127,4 +128,55 @@ test("nothing closed before the start time is listed", () => {
 
 test("a way of shipping nobody knows is refused, not read as a tag", () => {
   assert.throws(() => repo({ ships: "tag:v" }), /tag:v/);
+});
+
+const running = (prs, over = {}) => issue(9, prs, { state: "OPEN", stateReason: null, ...over });
+const part = (number, over) => pr(number, { body: "Part of #9.", ...over });
+
+test("a released fix for an issue that's still open is listed by its pull request, once", () => {
+  const more = { open: [running([part(11), part(12)])], inside: { v2: ["c11"] } };
+  assert.deepEqual(repo(more).wrote, [{ what: "create", on: "-R", explained: true, fixes: ["- #11 for #9 in v2"] }]);
+  const later = { ...more, inside: { v3: ["c11", "c12"] }, releases: [release("v3", 13), release("v2", 12)], lists: [list(50, "- #11 for #9 in v2", { state: "CLOSED" })] };
+  assert.deepEqual(repo(later).wrote[0].fixes, ["- #12 for #9 in v3"]);
+});
+
+test("closing or reopening an issue doesn't list the same pull request again", () => {
+  const inside = { v2: ["c11"] };
+  assert.deepEqual(repo({ inside, issues: [issue(9, [part(11)], { closedAt: at(11) })], lists: [list(50, "- #11 for #9 in v2")] }).wrote, []);
+  assert.deepEqual(repo({ inside, open: [running([part(11)])], lists: [list(50, "- #9 in v2")] }).wrote, []);
+});
+
+test("an open issue lists only what names it, merged after the start", () => {
+  const inside = { v2: ["c11"] };
+  for (const [over, more] of [[{ body: "Update to v2" }], [{}, { pullsFrom: at(9) }], [{}, { ships: "v src/", files: { 11: ["docs/a.md"] } }]])
+    assert.deepEqual(repo({ inside, open: [running([part(11, over)])], ...more }).wrote, []);
+});
+
+test("another repository's fix is listed once what's out was built with a version that has it", () => {
+  const there = pr(71, { body: "Reported in o/r#9", repository: { nameWithOwner: "o/kit" } });
+  const swift = (version) => `url: https://github.com/o/kit\n    minorVersion: ${version}`;
+  const more = { open: [running([there])], inside: { "v1.5.0": ["c71"] } };
+  assert.deepEqual(repo({ ...more, pins: { "v2:project.yml": swift("1.4.0") } }).wrote, []);
+  assert.deepEqual(repo({ ...more, pins: { "v2:project.yml": swift("1.5.0") } }).wrote[0].fixes, ["- o/kit#71 for #9 in v2"]);
+  assert.deepEqual(repo({ ...more, open: [], issues: [issue(9, [there])], pins: { "v2:project.yml": swift("1.5.0") } }).wrote[0].fixes, ["- #9 in v2"]);
+  const unknown = repo(more);
+  assert.deepEqual(unknown.wrote, []);
+  assert.match(unknown.logged.join("\n"), /another repository.*o\/kit#71 for #9/);
+});
+
+test("an app's own files say which version of a shared package it has", () => {
+  const record = JSON.stringify({ tag: "v1.3.1", tagCommit: "abc", files: { "sites/a.css": "x" } });
+  assert.deepEqual(pin("ourostack/ouro-ui", [record]), { oid: "abc", files: ["sites/a.css"] });
+  assert.equal(pin("ourostack/ouro-ui-apple", [record]), undefined);
+  const resolved = '"location" : "https://github.com/o/kit.git",\n "state" : {\n "branch" : "main",\n "revision" : "14100e0c"';
+  assert.equal(pin("o/kit", [null, resolved]).oid, "14100e0c");
+  assert.equal(pin("o/kit", [null, null, '.package(url: "https://github.com/o/kit.git", revision: "e352be71")']).oid, "e352be71");
+  assert.equal(pin("o/ki", [null, resolved]), undefined);
+});
+
+test("what counts as naming an issue", () => {
+  const says = (body, home = "o/r") => names(pr(1, { body, repository: { nameWithOwner: home } }), "o/r", 9);
+  for (const body of ["Relates to #9.", "the kitchen in #9", "Fixes o/r#9", "Fixes https://github.com/o/r/issues/9"]) assert.ok(says(body), body);
+  for (const body of ["#90", "other/repo#9", "[a run](https://github.com/o/r/issues/9#issuecomment-1)"]) assert.ok(!says(body), body);
+  assert.ok(!says("#9", "o/kit"));
 });
