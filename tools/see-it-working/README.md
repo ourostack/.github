@@ -24,7 +24,9 @@ jobs:
     uses: ourostack/.github/.github/workflows/see-it-working-reusable.yml@main
 ```
 
-Tags pushed by a person or an app can start it too, with `on: push`. `on: release` starts nothing when a workflow published the release with its own `GITHUB_TOKEN`, which is how most of ours are published.
+Tags pushed by a person or an app can start it too, with `on: push`. `on: release` starts nothing when a workflow published the release with its own `GITHUB_TOKEN`, which is how most of ours are published. `on: workflow_run` starts nothing either when a workflow started the release with that token. Then have the release's last step run `gh workflow run see-it-working.yml --ref main` (it needs `actions: write`), as `ouro-ui` does. After the next release, check that a run started by itself.
+
+Where every action must be pinned, use the commit tagged `see-it-working/v1`. That also pins the tool.
 
 ## Say what you ship
 
