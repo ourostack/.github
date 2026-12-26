@@ -40,6 +40,22 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
 
+### If a doubt turns up once it's open
+
+Somebody asks for one more test, or you see something CI doesn't cover. Say so on the pull request at once, or anyone may merge it when it goes green:
+
+```bash
+gh ouro-pr wait <pr> "<what>, because <why>"
+```
+
+It comments "Waiting on ..." and turns auto-merge off. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
+
+```bash
+gh ouro-pr merge <pr> --done-waiting "<what came of it>"
+```
+
+If a pull request says "Waiting on", don't merge it another way. If its owner is gone, find out what it waited for, then end it.
+
 ## Question every check that isn't in CI
 
 Ari, 2026-11-07: "for all non ci validation, always question whether it can be made deterministic / put in ci etc ... keep things easy for agents :)". Every step you do by hand before publishing (a taste review, a run on a device, a screenshot compared by eye) costs every future change. For each one, ask: can a deterministic check do this, in CI? If yes, move it there. If not yet, file an issue in that repository saying what it would take, so the next agent doesn't have to rediscover it.
@@ -50,6 +66,7 @@ The [PR clock](#the-pr-clock) names every late PR and what is holding it. Whoeve
 
 | What's holding it | Do this |
 | --- | --- |
+| ⏳ Waiting on something its owner named | Leave it to them. If the wait looks over or they're gone, find out, then [end it](#if-a-doubt-turns-up-once-its-open). |
 | 🟢 Green, but not merged | Merge it. Then ask why auto-merge wasn't on, and use `gh ouro-pr` next time. |
 | 🔴 A red check | Find the cause and fix it on the branch. If it is a known flaky test, re-run it once and say so on the PR. If the cause is unclear, ask for help in one line with the run link. Never bypass a required check. |
 | 🟡 Checks running for a long time, or waiting for a runner | The CI is too slow or the runners are too few for this rule. Note it on that repository's CI-speed issue; don't wait silently. |

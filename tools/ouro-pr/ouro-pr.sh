@@ -12,6 +12,11 @@
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
 # Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url>
 #
+# A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
+#   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
+#   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
+# It stands through later pushes until somebody ends it.
+#
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
@@ -287,6 +292,33 @@ take_over_issue() {
   say "took #$n over from $from."
 }
 
+# What pull request $1 waits on, or nothing: the first line of the newest "Waiting on ..." comment by somebody with write
+# access, unless a "No longer waiting ..." one follows it. A failed read is said and counts as nothing.
+standing_wait() {
+  local found
+  if ! found=$(gh pr view "$1" --json comments --jq '
+    [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) | .body | split("\n")[0] | gsub("[*]{2}|^[\\s_>*]+|\\s+$"; "")
+     | select(test("^(no longer )?waiting( on|:|$)"; "i"))] | last // "" | select(test("^waiting on"; "i"))' 2>/dev/null); then
+    say "could not read the comments on $1, so a wait on it is not seen."
+    return 0
+  fi
+  printf '%s' "$found"
+}
+
+# gh ouro-pr wait <pr> "<what>, because <why>".
+do_wait() {
+  local url body
+  if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
+    say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
+  fi
+  url=$(gh pr view "$1" --json url --jq .url)
+  body=$(printf 'Waiting on %s\n\nNobody should merge this until that ends%s. To end it: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (held by $session)}" "$url")
+  run gh pr comment "$url" --body "$body"
+  # Fails when auto-merge was off already, which is what is wanted.
+  run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
+  say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+}
+
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
 # it over. A lapsed claim is said and passed. Runs before anything is pushed. A read that fails is said and skipped: it
 # never blocks a publish.
@@ -437,11 +469,15 @@ credited_commits() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
 extra=()
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
+fi
+if [ "${1:-}" = wait ]; then
+  [ $# -ge 3 ] || { echo "ouro-pr: wait needs a pull request and what it waits on: gh ouro-pr wait 12 \"<what>, because <why>\"" >&2; exit 2; }
+  wait_pr=$2 wait_for=$3; shift 3
 fi
 if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; then
   claim_cmd=$1
@@ -459,11 +495,13 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; shift ;;
     --as) [ $# -ge 2 ] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
+    --done-waiting) [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --probe) probe=1; shift ;;
     --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name] | merge <pr-or-url>"; exit 0 ;;
+      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name]"
+      echo "       gh ouro-pr merge <pr-or-url> [--done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
     *) extra+=("$1"); shift ;;
   esac
 done
@@ -497,11 +535,20 @@ merge_with_message() {
   run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
 }
 
+if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
+
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
   pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   method=$(gh api "repos/$pr_repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end')
+  waits=$(standing_wait "$pr_url")
+  if [ -n "$waits" ] && [ -z "$done_waiting" ]; then
+    say "not merged. A comment on it says: $waits"
+    say "When that has ended, run: gh ouro-pr merge $pr_url --done-waiting \"<what came of it>\""
+    exit 1
+  fi
+  if [ -n "$waits" ]; then run gh pr comment "$pr_url" --body "No longer waiting: $done_waiting"; fi
   warn_queue_replay "$pr_url"
   if err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
@@ -676,6 +723,15 @@ fi
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.
 if [ "$probe" = 1 ]; then
   say "probe: auto-merge stays off, because a probe is never merged. Read its CI result, then close it."
+  echo "$url"
+  exit 0
+fi
+
+# A wait on an open pull request stands through a push, so auto-merge stays off.
+waits=$(standing_wait "$url")
+if [ -n "$waits" ]; then
+  say "pushed, with auto-merge left off. A comment on it says: $waits"
+  say "When that has ended, run: gh ouro-pr merge $url --done-waiting \"<what came of it>\""
   echo "$url"
   exit 0
 fi

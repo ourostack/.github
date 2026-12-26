@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWait } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -48,6 +48,17 @@ test("mergeable now means merge it, even with an advisory red", () => {
   assert.equal(b.kind, "green");
   assert.match(b.text, /merge now.*advisory red: `contract`/);
   assert.match(blocker(pr({ mergeStateStatus: "CLEAN", autoMergeRequest: { enabledAt: NOW } }), NOW).text, /auto-merge has not fired/);
+});
+
+test("a green PR its owner is still waiting on isn't one to merge, even after a push (housesitter#1588)", () => {
+  const said = (...comments) => pr({ mergeStateStatus: "CLEAN", comments: { nodes: comments.map(([authorAssociation, body]) => ({ authorAssociation, body })) } });
+  const held = said(["OWNER", "Waiting on ten runs in a row, because it failed once\n\nmore"], ["OWNER", "Pushed a fix"]);
+  assert.deepEqual(blocker(held, NOW), { kind: "waiting", text: "don't merge yet: Waiting on ten runs in a row, because it failed once" });
+  assert.equal(autoMergeOff(held), false);
+  assert.match(render([held], NOW).body, /⏳ don't merge yet/);
+  assert.equal(blocker(said(["OWNER", "**Waiting on** x, because y"], ["MEMBER", "No longer waiting: ten of ten passed"]), NOW).kind, "green");
+  assert.equal(standingWait(said(["NONE", "Waiting on my own idea, because I say so"])), null);
+  assert.equal(standingWait(pr()), null);
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {
