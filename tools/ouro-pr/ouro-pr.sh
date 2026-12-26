@@ -44,7 +44,7 @@
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
 #
 # Where a push rule refuses commits that credit Copilot or a bot (a cloud session's signer adds that line to every commit),
-# it pushes copies of those commits without the line. Your branch stays as it is; publish later commits the same way.
+# it says so and pushes nothing. It doesn't take the line out: GitHub hasn't said that's allowed (#749).
 #
 # It pushes the branch (never with force), opens the PR, and turns on auto-merge, which joins the
 # merge queue where the repository has one. A REBASE queue can skip a merge's conflict resolution:
@@ -427,38 +427,6 @@ push_refuses_credit() {
   printf '%s\n' "$rules" | grep -i 'co-authored-by' >/dev/null
 }
 
-# Prints the commit to push in place of HEAD: HEAD's commits, given what to leave out (as for git rev-list), made again
-# without the refused line. A copy keeps its files, author, dates and the rest of its message, and loses its signature,
-# which no longer fits. The same commit always gives the same copy, so a later push from the same branch only adds to
-# the last one. It writes the commits itself, because git commit can call the signer that adds the line.
-uncredited_tip() {
-  local map oid copy parent changed tip
-  map=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-copies.XXXXXX")
-  tip=$(git rev-parse HEAD)
-  for oid in $(git rev-list --reverse --topo-order HEAD "$@"); do
-    changed=0
-    if has_push_credit "$oid"; then changed=1; fi
-    for parent in $(git cat-file commit "$oid" | LC_ALL=C sed -n '/^$/q;s/^parent //p'); do
-      if grep "^$parent " "$map" >/dev/null; then changed=1; fi
-    done
-    [ "$changed" = 1 ] || continue
-    copy=$(git cat-file commit "$oid" | LC_ALL=C awk -v map="$map" '
-      BEGIN { while ((getline line < map) > 0) { split(line, pair, " "); copies[pair[1]] = pair[2] } }
-      body && /^$/ { blank++; next }
-      body && tolower($0) ~ /co-authored-by:.*(\[bot\]|copilot)/ { next }
-      body { while (blank > 0) { print ""; blank-- } print; next }
-      /^$/ { body = 1; print; next }
-      /^gpgsig/ { signature = 1; next }
-      signature && /^ / { next }
-      { signature = 0 }
-      /^parent / && ($2 in copies) { print "parent " copies[$2]; next }
-      { print }' | git hash-object -t commit -w --stdin) || return 1
-    echo "$oid $copy" >>"$map"
-    if [ "$oid" = "$tip" ]; then tip=$copy; fi
-  done
-  printf '%s\n' "$tip"
-}
-
 # Whether HEAD has a commit with that line that GitHub doesn't have yet, by the remote's branches as last fetched.
 credited_commits() {
   local oid n=0
@@ -642,23 +610,18 @@ if [ "$name" != "$origin_name" ]; then base_remote="https://github.com/$name.git
 git fetch --quiet "$base_remote" "refs/heads/$base"
 base_oid=$(git rev-parse FETCH_HEAD)
 
-# What goes to GitHub: HEAD, or its copies where a push rule refuses a credit line in it. Only commits GitHub doesn't have
-# are copied, so a clone that never fetched this branch fetches it first. The title and body below come from the copies.
-push=HEAD
+# Commits a push rule refuses for their credit line stop here, before anything is pushed. Only commits GitHub doesn't have
+# count, so a clone that never fetched this branch fetches it first.
 if [ "$(credited_commits)" -gt 0 ] && push_refuses_credit "$origin_name" "$branch"; then
   git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || true
   credited=$(credited_commits)
   if [ "$credited" -gt 0 ]; then
-    push=$(uncredited_tip --not "$base_oid" --remotes=origin)
-    if [ "$(git rev-parse "$push^{tree}")" != "$(git rev-parse "HEAD^{tree}")" ]; then
-      say "the copies without the credit line don't have the same files as your branch. Nothing was pushed or opened."
-      exit 1
-    fi
-    say "$origin_name refuses commits that credit Copilot or a bot, and $credited of yours do. Publishing copies without that line: same files, authors and dates, ending at $(git rev-parse --short=12 "$push")."
-    say "Your local branch is unchanged. Publish later commits from it with gh ouro-pr too, because a plain git push would be refused. If somebody else changes the branch on GitHub, carry on from origin/$branch instead."
+    say "nothing was pushed. $origin_name refuses commits that credit Copilot or a bot, and $credited of yours do."
+    say "If a cloud session's signer added that line, leave it in: whether it may come out is being asked on https://github.com/ourostack/.github/issues/749. Keep the commits as they are, and say on your issue which branch and machine they are on."
+    exit 1
   fi
 fi
-range="$base_oid..$push"
+range="$base_oid..HEAD"
 count=$(git rev-list --count "$range")
 [ "$count" -gt 0 ] || { say "no commits ahead of $name:$base"; exit 2; }
 
@@ -744,8 +707,8 @@ fi
 if [ "$probe" != 1 ]; then warn_queue_replay; fi
 
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.
-if [ "$(git rev-parse "$push")" != "$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)" ]; then
-  run git push --quiet -u origin "$push:refs/heads/$branch"
+if [ "$(git rev-parse HEAD)" != "$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)" ]; then
+  run git push --quiet -u origin "HEAD:refs/heads/$branch"
 fi
 
 probe_labels=()
