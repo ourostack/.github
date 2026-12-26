@@ -54,6 +54,8 @@ It comments "Waiting on ..." and turns auto-merge off. The wait stands through l
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 ```
 
+A pull request can wait on several things. `gh ouro-pr merge <pr>` lists each one with the command that ends it (`--hold <comment>` says which), and it merges once all of them have ended.
+
 If a pull request says "Waiting on", don't merge it another way. If its owner is gone, find out what it waited for, then end it.
 
 ## Question every check that isn't in CI

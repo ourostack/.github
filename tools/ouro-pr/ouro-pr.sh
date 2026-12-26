@@ -15,7 +15,8 @@
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
 #   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
-# It stands through later pushes until somebody ends it.
+# It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
+# once they all have.
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
@@ -293,17 +294,45 @@ take_over_issue() {
   say "took #$n over from $from."
 }
 
-# What pull request $1 waits on, or nothing: the first line of the newest "Waiting on ..." comment by somebody with write
-# access, unless a "No longer waiting ..." one follows it. A failed read is said and counts as nothing.
-standing_wait() {
+# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
+# A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
+# names (<!-- ouro-hold-ended: id -->), or the newest when it names none. The PR clock's standingWaits reads them the same
+# way. A failed read is said and counts as nothing.
+holds() {
   local found
+  # shellcheck disable=SC2016 # jq variables, not shell ones
   if ! found=$(gh pr view "$1" --json comments --jq '
-    [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) | .body | split("\n")[0] | gsub("[*]{2}|^[\\s_>*]+|\\s+$"; "")
-     | select(test("^(no longer )?waiting( on|:|$)"; "i"))] | last // "" | select(test("^waiting on"; "i"))' 2>/dev/null); then
+    [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+     | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_>*]+|\\s+$"; ""))}]
+    | reduce .[] as $c ({on: [], off: []};
+        if ($c.said | test("^waiting on"; "i")) then .on += [$c]
+        elif ($c.said | test("^no longer waiting( on|:|$)"; "i")) then
+          ([$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] // .on[-1].id) as $id
+          | .off += [.on[] | select(.id == $id)] | .on |= map(select(.id != $id))
+        else . end)
+    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")' 2>/dev/null); then
     say "could not read the comments on $1, so a wait on it is not seen."
     return 0
   fi
   printf '%s' "$found"
+}
+standing() { sed -n 's/^on //p' <<<"$1"; }
+# Whether $1, from holds, has an ended hold that answered the question about the credit line (#749).
+credit_answered() { grep '^off .*\.github#749' <<<"$1" >/dev/null; }
+
+# Says what pull request $1 still waits on ($2, from standing), and how to end each.
+say_holds() {
+  local id text
+  if [ "$(wc -l <<<"$2")" -eq 1 ]; then
+    say "A comment on it says: ${2#* }"
+    say "When that has ended, run: gh ouro-pr merge $1 --done-waiting \"<what came of it>\""
+    return 0
+  fi
+  say "It merges once each of these has ended:"
+  while read -r id text; do
+    say "- $text"
+    say "  When that has ended, run: gh ouro-pr merge $1 --hold $id --done-waiting \"<what came of it>\""
+  done <<<"$2"
 }
 
 # gh ouro-pr wait <pr> "<what>, because <why>".
@@ -446,7 +475,7 @@ credited_commits() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
 extra=()
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
@@ -473,15 +502,20 @@ while [ $# -gt 0 ]; do
     --as) [ $# -ge 2 ] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
+    --hold) hold=${2:-}; hold=${hold##*-}
+      case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
+      shift 2 ;;
     --probe) probe=1; shift ;;
     --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name]"
-      echo "       gh ouro-pr merge <pr-or-url> [--done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
+      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
     *) extra+=("$1"); shift ;;
   esac
 done
+
+[ -z "$hold" ] || [ -n "$done_waiting" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
 # Your session's name: --as, else OURO_SESSION. It goes into comments and markers, so it is kept plain.
 session=${as:-${OURO_SESSION:-}}
@@ -555,13 +589,25 @@ if [ "${merge_pr:-}" ]; then
   pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   method=$(gh api "repos/$pr_repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end')
-  waits=$(standing_wait "$pr_url")
-  if [ -n "$waits" ] && [ -z "$done_waiting" ]; then
-    say "not merged. A comment on it says: $waits"
-    say "When that has ended, run: gh ouro-pr merge $pr_url --done-waiting \"<what came of it>\""
+  held=$(holds "$pr_url")
+  waits=$(standing "$held")
+  if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
+    # One hold needs no --hold. With more, whoever ends one says which, so the others aren't ended unseen.
+    if [ -z "$hold" ] && [ "$(wc -l <<<"$waits")" -eq 1 ]; then hold=${waits%% *}; fi
+    if ! grep "^$hold " <<<"$waits" >/dev/null; then
+      say "not merged, and no hold ended. Say which one did, with --hold${hold:+ (none standing is $hold)}."
+      say_holds "$pr_url" "$waits"
+      exit 1
+    fi
+    run gh pr comment "$pr_url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s#issuecomment-%s).\n\n<!-- ouro-hold-ended: %s -->' "$done_waiting" "$pr_url" "$hold" "$hold")"
+    held=$(sed "s/^on $hold /off $hold /" <<<"$held")
+    waits=$(standing "$held")
+  fi
+  if [ -n "$waits" ]; then
+    say "not merged."
+    say_holds "$pr_url" "$waits"
     exit 1
   fi
-  if [ -n "$waits" ]; then run gh pr comment "$pr_url" --body "No longer waiting: $done_waiting"; fi
   warn_queue_replay "$pr_url"
   pr_base=$(gh pr view "$merge_pr" --json baseRefName --jq .baseRefName)
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
@@ -569,7 +615,7 @@ if [ "${merge_pr:-}" ]; then
 query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){id}}}' \
     --jq '.data.repository.mergeQueue != null' 2>/dev/null) || queue=false
   # Ending a wait for something else doesn't answer this one.
-  if [ "$queue" != true ] && [ "$method" = --squash ] && ! printf '%s' "$waits" | grep -F '.github#749' >/dev/null \
+  if [ "$queue" != true ] && [ "$method" = --squash ] && ! credit_answered "$held" \
     && gh pr view "$pr_url" --json commits --jq '.commits[].messageBody' | grep -iE "$COPILOT_CREDIT" >/dev/null; then
     wait_for_credit_answer "$pr_url"
     exit 1
@@ -755,10 +801,11 @@ if [ "$probe" = 1 ]; then
 fi
 
 # A wait on an open pull request stands through a push, so auto-merge stays off.
-waits=$(standing_wait "$url")
+held=$(holds "$url")
+waits=$(standing "$held")
 if [ -n "$waits" ]; then
-  say "pushed, with auto-merge left off. A comment on it says: $waits"
-  say "When that has ended, run: gh ouro-pr merge $url --done-waiting \"<what came of it>\""
+  say "pushed, with auto-merge left off."
+  say_holds "$url" "$waits"
   echo "$url"
   exit 0
 fi
@@ -773,7 +820,7 @@ read -r auto queue method <<<"$info"
 
 required=$(required_checks "$name" "$base")
 
-if [ "$queue" != true ] && [ "$method" = --squash ] && git log --format=%b "$range" | grep -iE "$COPILOT_CREDIT" >/dev/null; then
+if [ "$queue" != true ] && [ "$method" = --squash ] && ! credit_answered "$held" && git log --format=%b "$range" | grep -iE "$COPILOT_CREDIT" >/dev/null; then
   wait_for_credit_answer "$url"
   echo "$url"
   exit 0
