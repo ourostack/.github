@@ -149,7 +149,7 @@ test("a repository's fixer, its drain, hears a red main first, told to clear it 
 });
 
 test("every watched repo is mapped", () => {
-  assert.equal(Object.keys(OWNERS.repos).length, 17);
+  assert.equal(Object.keys(OWNERS.repos).length, 18);
 });
 
 test("the table marks unreadable repos instead of showing green", () => {

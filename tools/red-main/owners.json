@@ -12,6 +12,7 @@
     "ourostack/ouroboros-website": { "session": "4471fd53", "name": "Ouro UI shipping coordinator (laptop)" },
     "ourostack/ouro-ui-core": { "session": "4471fd53", "name": "Ouro UI shipping coordinator (laptop)" },
     "ourostack/ouro-ui-apple": { "session": "4471fd53", "name": "Ouro UI shipping coordinator (laptop)" },
+    "ourostack/ouro-native-apple-app-shell": { "session": "4471fd53", "name": "Ouro UI shipping coordinator (laptop)" },
     "ourostack/m365crawl": { "session": "decff83f", "name": "m365crawl issue drain" },
     "ourostack/anyhoo": { "session": "4deb13bb", "name": "tooling coordinator" },
     "gim-home/CIT": { "session": "4deb13bb", "name": "tooling coordinator" },
