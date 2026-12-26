@@ -2,6 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError, exitInfra, isTransient } from "./infra.mjs";
 
+test("a good answer that quotes a failure is not one", () => {
+  assert.equal(isTransient(200, { data: { r0: { pullRequests: { nodes: [{ body: "Retry after a secondary rate limit" }] } } } }), false);
+  assert.equal(isTransient(200, [{ title: "The clock fails on 502 Bad Gateway" }]), false);
+  assert.equal(isTransient(200, { data: null, errors: [{ message: "Something went wrong while executing your query" }] }), true);
+  assert.equal(isTransient(403, { message: "You have exceeded a secondary rate limit" }), true);
+});
+
 test("isTransient recognises GitHub's transient failures only", () => {
   assert.ok(isTransient(504, {}));
   assert.ok(isTransient(200, { errors: [{ message: "Something went wrong while executing your query" }] }));

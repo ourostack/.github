@@ -17,8 +17,8 @@ export class InfraError extends Error {
 // A GitHub failure worth one retry: 502/503/504, a secondary rate limit, or the GraphQL "Something went wrong" error.
 export function isTransient(status, payload) {
   if (status === 502 || status === 503 || status === 504) return true;
-  const text = typeof payload === "string" ? payload : JSON.stringify(payload ?? "");
-  return TRANSIENT_TEXT.test(text);
+  // Only what GitHub says went wrong: a good answer carries commit messages and pull request text, which may quote these very words.
+  return TRANSIENT_TEXT.test(typeof payload === "string" ? payload : JSON.stringify([payload?.errors, payload?.message]));
 }
 
 // The id GitHub asks for in a report: the response header, else the `E840:...` id inside the GraphQL message.
