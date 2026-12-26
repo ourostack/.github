@@ -132,17 +132,19 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     // Half of all fixes are closed by hand, so any pull request that names the issue counts, not only one that closed it.
     // One merged before the issue was opened is more likely what broke it.
     const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository)
-      .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
+      .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, ref: `${c.repository.nameWithOwner === repo ? "" : c.repository.nameWithOwner}#${c.number}`, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
       .filter((c) => c.date > Date.parse(issue.createdAt) && ((!isOpen && c.repo === repo) || (c.named && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)))).map((c) => [c.oid, c]));
-    const changes = [...all.values()].map((c) => ({ ...c, ref: `${c.repo === repo ? "" : c.repo}#${c.pull}` })).filter((c) => {
-      if (listed(issue, c.date, c.ref)) return false;
+    // An open issue may have more to come, so each pull request is listed by itself, and still is once the issue closes.
+    // Any other closed one is tried whole, once all of it is out.
+    const each = isOpen || [...all.values()].some((c) => listed(issue, c.date, c.ref));
+    const changes = [...all.values()].filter((c) => {
+      if (listed(issue, c.date, c.ref) || (each && !(c.named && c.date > Date.parse(pullsFrom)))) return false;
       if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
       elsewhere.push(`${c.ref} for #${issue.number}`);
     });
     if (!isOpen && !all.size) unlinked.push(`#${issue.number}`);
     const outs = changes.map(outIn);
-    // An open issue may have more to come, so each pull request is listed by itself. A closed one is tried whole, once all of it is out.
-    if (isOpen) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
+    if (each) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
   if (unlinked.length) log(`Closed as fixed with no merged pull request here that names them after they were opened, so no release can be matched: ${unlinked.join(", ")}`);
