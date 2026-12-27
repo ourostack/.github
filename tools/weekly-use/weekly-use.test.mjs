@@ -88,6 +88,7 @@ test("the week's uses are spread over its days, and every app gets one", async (
   for (let n = 0; n < 14; n++) {
     const before = g.items.length;
     await g.at(day(n));
+    await g.at(day(n) + 3_600_000); // a second run that day, as after a merge
     assert.ok(g.items.length - before <= 3);
     g.items.forEach((i) => close(i));
   }
