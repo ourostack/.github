@@ -474,7 +474,7 @@ do_claim() {
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
   assign_issue "$name" "$n" "$assigned"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
-  say "claimed #$n as $session."
+  say "claimed #$n as $session. If you later take on more under it, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
 }
 
 # gh ouro-pr release <issue>: says this session has stopped. Only the session that holds the claim can release it, lapsed or not.
