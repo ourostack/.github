@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Stands in for gh: answers with the headers in $STUB_DIR/<name>, where <name> is the call with every / turned into _.
+name=${3//\//_}
+[ -f "$STUB_DIR/$name" ] || exit 1
+IFS='|' read -r status kind limit used reset <"$STUB_DIR/$name"
+printf 'HTTP/2.0 %s\r\nX-Ratelimit-Limit: %s\r\nX-Ratelimit-Used: %s\r\nX-Ratelimit-Reset: %s\r\n' "$status" "$limit" "$used" "$reset"
+[ -z "$kind" ] || printf 'X-Ratelimit-Resource: %s\r\n' "$kind"
+printf '\r\n{"X-Ratelimit-Used:": 1}\n'
+[ "$status" = 200 ]

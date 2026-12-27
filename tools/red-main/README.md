@@ -1,6 +1,7 @@
 # red-main
 
 - `red-main.mjs`: red-minutes measure and owner routing. `owners.json` maps each repository to the coordinator that owns it, and optionally to `fixers`, such as its issue drain: a red main wakes the fixers first, telling them to clear it before other work, then the owner.
+  - **A red that's known and has to wait,** such as a token that's still missing, can stay quiet until a date. Add it to the repository's row: `"knownReds": [{ "workflow": "Deploy", "step": "Publish", "issue": "owner/repo#12", "until": "2027-01-05T00:00:00Z" }]`. Only that step of that workflow is quiet. Any other failure still wakes the owner, and so does this one after the date. This is for the watchdog's wakes; the red-minutes measure still counts it.
 - `auto-revert.mjs`: finds the pull request that turned main's ci red and reports it to its lane, never reverting it (design, guards and options in the file header, opt-in list in `auto-revert.json`, tests in `auto-revert.test.mjs`). Below, [How auto-revert finds the culprit](#how-auto-revert-finds-the-culprit).
 
 The measure reads the whole window, not just the API's newest 1,000 runs: it queries `created` ranges and halves any range that reports more than 1,000.

@@ -101,6 +101,7 @@ ouro() {
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
 outputs() { grep -qF -- "$1" "$work/out"; }
+lacks_out() { ! grep -qF -- "$1" "$work/out"; }
 silent() { ! grep -qF -- "$1" "$work/out"; }
 pushed() { git --git-dir="$1/origin.git" rev-parse -q --verify refs/heads/"$2" >/dev/null; }
 not_pushed() { ! pushed "$1" "$2"; }
@@ -153,6 +154,14 @@ echo alice >"$work/stub/assignees"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
 check "it says so" outputs "#7 is already claimed by session-b"
 check "it assigns and comments nothing" lacks "/assignees"
+# Under a tenth of the shared API allowance left: one line says so, and the command carries on (#729).
+stub ""; echo 1200 >"$work/stub/allowance"
+expect 0 "claim works while little of the API allowance is left" ouro "$work/c1/clone" session-b claim 7
+check "it says how much is left and until when" outputs "it has 1200 of 15000 API calls left until 12:58 UTC"
+stub ""; echo 1500 >"$work/stub/allowance"
+expect 0 "claim works with a tenth of the allowance left" ouro "$work/c1/clone" session-b claim 7
+check "it says nothing about the allowance then" lacks_out "API calls left"
+rm "$work/stub/allowance"
 # Claiming works while GraphQL's allowance is used up, and says what was and wasn't done when GitHub refuses a step (#744).
 graphql='^(api graphql|issue |pr |repo )'
 git clone -q "$work/c1/origin.git" "$work/c9" && git -C "$work/c9" remote set-url origin https://github.com/ourostack/example.git

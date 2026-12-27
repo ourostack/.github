@@ -19,6 +19,9 @@ case "$*" in
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
+  # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
+  "api -i repos/ourostack/.github")
+    [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api user "*) echo alice ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
