@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { aboutRedMain, claimOn, findOwners, waitOn, whoHas } from "./red-owner.mjs";
+
+const NOW = "2026-12-27T04:00:00Z";
+const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
+const issue = (comments = [], over = {}) => ({ number: 26, title: "main is red: the deploy needs a secret", url: "https://github.com/ourostack/x/issues/26", labels: { nodes: [] }, ...said("What fails"), comments: { nodes: comments }, ...over });
+const claim = (session, at) => said(`Claimed by ${session}: building this now.\n\n<!-- ouro-claim: ${session} -->`, at);
+const wait = (until) => `**This one is mine.** From Slugger, an agent.\n\nUntil then, no merge goes live.\n\nLook again by: ${until}\nWhat it waits for: a token for this Worker only. Making one needs a dashboard.\nWho looks: Slugger. It ends when a deploy on main is green.\n\nMore words.`;
+const LINK = "[#26](https://github.com/ourostack/x/issues/26)";
+
+test("a live claim names the agent by its marker, never by the account", () => {
+  assert.equal(whoHas([issue([claim("drain-1", "2026-12-27T03:00:00Z")])], NOW), `\`drain-1\` has it: ${LINK}`);
+});
+
+test("a claim lapses two hours after its last push", () => {
+  const old = issue([claim("drain-1", "2026-12-27T01:00:00Z")]);
+  assert.equal(whoHas([old], NOW), `**Nobody has it**. \`drain-1\` stopped: ${LINK}`);
+  assert.equal(whoHas([old], NOW, () => "2026-12-27T03:30:00Z"), `\`drain-1\` has it: ${LINK}`);
+});
+
+test("a claim is released by its own session, and taken over only by name or after it lapses", () => {
+  const a = claim("a", "2026-12-27T03:00:00Z"), b = claim("b", "2026-12-27T03:01:00Z");
+  assert.equal(claimOn([a, b]).session, "a");
+  assert.equal(claimOn([a, said("Released by b.\n\n<!-- ouro-claim-release: b -->")]).session, "a");
+  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->")]), null);
+  assert.equal(claimOn([a, said("Taken over by b from a: stopped\n\n<!-- ouro-claim: b -->", "2026-12-27T03:02:00Z")]).session, "b");
+  assert.equal(claimOn([a, claim("b", "2026-12-27T05:30:00Z")]).session, "b");
+});
+
+test("a current wait says until when, what for and who looks", () => {
+  assert.equal(whoHas([issue([said(wait("2026-12-30T19:00Z")), said("Slugger owns this.")])], NOW),
+    `Waiting until 2026-12-30 19:00 UTC: ${LINK}. What it waits for: a token for this Worker only. Who looks: Slugger.`);
+});
+
+test("a wait whose time has passed is nobody's", () => {
+  assert.equal(whoHas([issue([said(wait("2026-12-27T03:00Z"))])], NOW), `**Nobody has it**. Its wait ran out: ${LINK}`);
+});
+
+test("a wait can be moved once, by an edit or a new comment, unless taking the change out wouldn't help", () => {
+  const [one, two, three] = ["2026-12-28T00:00Z", "2026-12-29T00:00Z", "2026-12-30T00:00Z"].map(wait);
+  assert.match(whoHas([issue([said(two, undefined, [two, one])])], NOW), /^Waiting until 2026-12-29/);
+  const byEdits = [said(three, undefined, [three, two, one])];
+  assert.equal(whoHas([issue(byEdits)], NOW), `**Nobody has it**. Its wait was moved 2 times: ${LINK}`);
+  assert.equal(waitOn([said(one), said(two), said(three)]).moves, 2);
+  assert.match(whoHas([issue([...byEdits, said("Taking the change out wouldn't turn main green: the secret was never set.")])], NOW), /^Waiting until 2026-12-30/);
+});
+
+test("no issue is nobody's, and an issue without a claim or a wait is linked", () => {
+  assert.equal(whoHas([], NOW), "**Nobody has it**");
+  assert.equal(whoHas([issue()], NOW), `**Nobody has it**: ${LINK}`);
+});
+
+test("only somebody who can write to the repository can claim or hold it", () => {
+  assert.equal(whoHas([issue([{ ...claim("stranger", "2026-12-27T03:00:00Z"), authorAssociation: "NONE" }])], NOW), `**Nobody has it**: ${LINK}`);
+});
+
+test("the issue is found by its title or its label", () => {
+  assert.ok(aboutRedMain({ title: "main is red: no secret" }));
+  assert.ok(aboutRedMain({ title: "CI fails", labels: { nodes: [{ name: "fixes-main" }] } }));
+  assert.ok(!aboutRedMain({ title: "Show who has a red main", labels: { nodes: [{ name: "bug" }] } }));
+});
+
+const main = () => ({ repository: { nameWithOwner: "ourostack/x" }, name: "main" });
+const answers = async (query) => ({ repository: query.includes("issue(number:26)")
+  ? { issue: issue([claim("drain-1", "2026-12-27T01:00:00Z")]) }
+  : { labelled: { nodes: [] }, recent: { nodes: [{ number: 26, title: "main is red" }, { number: 27, title: "Other" }] } } });
+
+test("it reads the issue and the pushes to its pull requests", async () => {
+  const m = main();
+  const asked = [];
+  const rest = async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; };
+  await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
+  assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
+  assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
+});
+
+test("issues it can't read are said, never called nobody's", async () => {
+  const m = main();
+  await findOwners([m], [], NOW, async () => { throw new Error("502"); }, null, () => {});
+  assert.equal(m.who, "could not read its issues");
+});
