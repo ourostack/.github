@@ -476,6 +476,37 @@ credited_commits() {
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
 extra=()
+# `gh ouro-pr <command> --help`: that command's own help.
+command_help() {
+  case "$1" in
+    merge) cat <<'HELP'
+gh ouro-pr merge <pr-or-url> [--dry-run]
+  Merges it when its checks pass, with a clean message. A link works from anywhere; a number means this folder's repository.
+gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
+  Ends the wait on it first. --hold says which comment, when more than one holds it.
+HELP
+      ;;
+    wait) cat <<'HELP'
+gh ouro-pr wait <pr-or-url> "<what>, because <why>"
+  Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+HELP
+      ;;
+    claim) cat <<'HELP'
+gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
+  Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
+  The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+HELP
+      ;;
+    release|unclaim) cat <<'HELP'
+gh ouro-pr release <issue> [--as <name>]
+  Says this session has stopped working on it. unclaim is the same. Only the session that claimed it can release it.
+HELP
+      ;;
+    *) return 1 ;;
+  esac
+}
+case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
+
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
