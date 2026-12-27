@@ -20,8 +20,12 @@ It reads and changes nothing, and it works while calls are being refused. It wat
 
 ## Waiting without asking again and again
 
-- **For your pull request to merge:** `gh ouro-pr merge <link>` turns auto-merge on, so you don't have to watch it.
-- **To hear when a pull request changes:** `gh event listen --resource <link> --event com.github.pull_request.state.changed.v1 --timeout 1h`. It makes no calls while it waits. Read the pull request once after it starts, because it doesn't report what happened before.
-- **For one workflow run:** `gh run watch <id> -i 60`. Without `-i` it asks every 3 seconds.
+```sh
+gh ouro-pr watch <pull request or run>...
+```
+
+It ends when all of them have merged or passed, or when one needs you, and says which. Give it several numbers or links at once. It prints nothing while it waits, so run it in the background, or add `--for 30` to stop after 30 minutes. While nothing changes its looks are free, because GitHub doesn't charge for an answer of "unchanged".
+
+Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged, and one look at a big run with `gh run view` can take over 200 calls. When you need many logs or runs, list them once and read only the ones that failed.
 
 Tests: `bash tools/api-allowance/test/run.sh`.

@@ -18,6 +18,9 @@
 # It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
 # once they all have.
 #
+# Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
+#   gh ouro-pr watch <number-or-url>...                   # until all have merged or passed, or one needs you
+#
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
@@ -100,6 +103,7 @@ run_main_copy() {
 
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
+say_watch() { say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1"; }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
 
@@ -563,11 +567,24 @@ gh ouro-pr release <issue> [--as <name>]
   Says this session has stopped working on it. unclaim is the same. Only the session that claimed it can release it.
 HELP
       ;;
+    watch) watch_them --help ;;
     *) return 1 ;;
   esac
 }
+# gh ouro-pr watch ...: runs watch.sh, this clone's in a clone and main's otherwise. The alias runs this script from the shared
+# temp folder, where a watch.sh beside it would be somebody else's. The raw address costs no API call.
+watch_them() {
+  local here code
+  here=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)
+  if [[ $here == */tools/ouro-pr ]] && [ -f "$here/watch.sh" ]; then bash "$here/watch.sh" "$@"; return; fi
+  code=$(curl -fsSL --max-time 20 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh) ||
+    code=$(gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/watch.sh) ||
+    { say "could not fetch watch.sh from ourostack/.github, so nothing is being watched."; return 2; }
+  bash -c "$code" watch "$@"
+}
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
+if [ "${1:-}" = watch ]; then shift; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
@@ -605,6 +622,7 @@ while [ $# -gt 0 ]; do
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name]"
+      echo "       gh ouro-pr watch <pr, run or url>... [--for <minutes>]"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
     *) extra+=("$1"); shift ;;
   esac
@@ -770,6 +788,7 @@ query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$
     merge_after_checks "$pr_url" "$method" || exit 1
   elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
+    say_watch "$pr_url"
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     merge_with_message "$method" --delete-branch "$merge_pr"
   else
@@ -1021,6 +1040,7 @@ fi
 if [ "$queue" = true ]; then
   run gh pr merge --auto "$url"
   say "auto-merge on: it joins the merge queue when its checks pass."
+  say_watch "$url"
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
@@ -1028,6 +1048,7 @@ else
     if [ "$required" -gt 0 ]; then merge_with_message --auto "$method" "$url"; else say "no required checks: would wait for the PR's own checks, then merge"; fi
   elif [ "$required" -gt 0 ] && err=$(merge_with_message --auto "$method" "$url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
+    say_watch "$url"
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     say "could not turn on auto-merge: $err"
     echo "$url"
