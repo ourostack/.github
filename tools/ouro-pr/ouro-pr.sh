@@ -453,8 +453,8 @@ do_claim() {
       return 0
     fi
     if [ "$who" = "$session" ]; then
-      if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so this renews it."
-      else say "your claim on #$n may have lapsed: its pull requests couldn't be read. So this renews it."; fi
+      if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
+      else say "your claim on #$n may have lapsed: its pull requests couldn't be read. Claiming it again renews it."; fi
     elif [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
       say "$who claimed #$n at $since ($url) and may still be on it, so nothing was claimed. Try again in a few minutes, or ask them."
       exit 1
@@ -473,7 +473,7 @@ do_claim() {
   issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "nothing was claimed"
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
   assign_issue "$name" "$n" "$assigned"
-  if [ "$dry" = 1 ]; then say "dry run: #$n is not claimed."; return 0; fi
+  if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say "claimed #$n as $session."
 }
 

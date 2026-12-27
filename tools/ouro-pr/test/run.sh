@@ -481,7 +481,7 @@ check "the release is posted" logged "<!-- ouro-claim-release: session-a -->"
 # Claiming again renews this session's own claim once it has lapsed (#828).
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/clone" session-a claim 7
-check "it says the claim had lapsed" outputs "your claim on #7 lapsed (no activity since $OLD_ISO), so this renews it."
+check "it says the claim had lapsed" outputs "your claim on #7 lapsed (no activity since $OLD_ISO), so claiming it again renews it."
 check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
 check "it says it has the issue" outputs "claimed #7 as session-a."
 expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
