@@ -145,9 +145,9 @@ const main = (state, over = {}, checks = [], message = "x") => ({
   ...over,
 });
 
-test("a red main is reported with its red checks, age and owner; green or pending mains are not", () => {
+test("a red main is reported with its red checks, age and who has it; green or pending mains are not", () => {
   const reds = redMains([
-    main("FAILURE", {}, [run("iPad (place)", "COMPLETED", "FAILURE"), run("lint", "COMPLETED", "SUCCESS")], "Fix\n\nDesk-Task: agent-capacity/x"),
+    main("FAILURE", { who: "`session-a` has it" }, [run("iPad (place)", "COMPLETED", "FAILURE"), run("lint", "COMPLETED", "SUCCESS")]),
     main("SUCCESS", { repository: { nameWithOwner: "ourostack/ok" } }),
     main("PENDING", { repository: { nameWithOwner: "ourostack/running" } }),
     main(null, { repository: { nameWithOwner: "ourostack/no-ci" } }),
@@ -155,8 +155,8 @@ test("a red main is reported with its red checks, age and owner; green or pendin
   assert.equal(reds.length, 1);
   assert.equal(reds[0].age, 120);
   assert.equal(reds[0].text, "red: `iPad (place)`");
-  assert.equal(reds[0].owner, "desk `agent-capacity/x`");
-  assert.equal(redMains([main("ERROR")], NOW)[0].owner, "its AGENTS.md (CI)");
+  assert.equal(reds[0].owner, "`session-a` has it");
+  assert.equal(redMains([main("ERROR")], NOW)[0].owner, "**Nobody has it**");
 });
 
 test("a main whose only red checks were cancelled is not red: a merge queue cancels a merged group's other runs", () => {

@@ -197,6 +197,16 @@ expect 2 "claim with no issue number is a usage error" ouro "$work/c1/clone" ses
 expect 0 "help lists the claim commands and the probe flag" ouro "$work/c1/clone" "" --help
 check "help names claim, release, --as, --take-over and --probe" bash -c "grep -qF 'gh ouro-pr claim <issue>' '$work/out' && grep -qF -- '--probe' '$work/out' && grep -qF -- 'release <issue>' '$work/out' && grep -qF -- '--as name' '$work/out' && grep -qF -- '--take-over' '$work/out'"
 
+# Each command has its own help, and asking for it does nothing else (#771).
+for command in merge wait claim release unclaim; do
+  for flag in --help -h; do
+    stub ""
+    expect 0 "$command $flag prints help" ouro "$work/c1/clone" session-b "$command" "$flag"
+    check "it is the help for $command" outputs "gh ouro-pr ${command/unclaim/release} <"
+    check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+  done
+done
+
 # Opening a pull request refuses before anything is pushed.
 new_repo "$work/r1"
 stub "$(claim7 session-a)"
