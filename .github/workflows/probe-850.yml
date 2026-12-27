@@ -1,0 +1,14 @@
+name: probe weekly use of ouro-work-substrate
+on: {push: {branches: ['probe/weekly-use-850']}}
+permissions: {contents: read}
+jobs:
+  use:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {sparse-checkout: probe850}
+      - uses: actions/setup-node@v4
+        with: {node-version: 24}
+      - run: bash probe850/one.sh b35c9704cdccf97eb02b8ce259766e3947dcb429 2>&1 || true
