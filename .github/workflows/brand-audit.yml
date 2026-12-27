@@ -63,6 +63,34 @@ jobs:
           BRAND_COMMIT: ${{ github.sha }}
         run: node brand/tools/converge.mjs
 
+  # Opens one pull request that registers public repositories missing from brand/surfaces.json, with held placeholders, before
+  # they turn main red. It signs in as the Ouro Merge Keeper app, because a pull request opened with the workflow's own token
+  # starts no checks.
+  register:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: brand-register
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          repositories: .github
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Register new repositories
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: node brand/tools/register.mjs
+
   # Once a day (and on demand): has a product changed since the text of a surface that describes it? Keeps one issue,
   # "Public surfaces have not caught up with the products". brand/tells.json maps surfaces to sources.
   stale:
