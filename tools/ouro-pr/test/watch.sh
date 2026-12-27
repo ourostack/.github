@@ -244,6 +244,28 @@ is "--for needs a number" 2 "needs a number"
 run o/r#99 o/r#1
 is "one that isn't there is said, and so are the rest" 1 "pull/99 isn't there"
 is "the rest" 1 "pull/1 still going"
+# --checks, for a pull request that nothing is set to merge yet.
+fresh; pull 1 1 open false clean; checks aaa 1 "$running"; checks aaa 2 "$passing"; judged 1 CLEAN "" false "$good"
+run --checks o/r#1
+is "--checks ends when the checks have passed" 0 "its checks passed"
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   as soon as they have"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 1"; fails=1; fi
+fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$running"; judged 1 UNSTABLE "" false "$spare" "$going"
+run --checks o/r#1
+is "--checks ends when any fails, while others still run" 1 "failed: extra"
+fresh; pull 1 1 open false clean; judged 1 CLEAN "" false
+run --checks o/r#1
+is "--checks with no checks ends well" 0 "has no checks to wait for"
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 2 ]; then echo "ok   once it has looked twice"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 2"; fails=1; fi
+
+# REST refuses everything, and GraphQL still answers (#831).
+fresh; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; judged 1 BLOCKED "" false "$going"; judged 2 CLEAN "" false "$good"
+run --checks o/r#1
+is "with REST refused, GraphQL says when the checks pass" 0 "its checks passed"
+if [ "$(cat "$STUB_DIR/repos_o_r_pulls_1.looks")" = 11 ]; then echo "ok   asked only now and then"; else echo "FAIL $(cat "$STUB_DIR/repos_o_r_pulls_1.looks") looks, wanted 11"; fails=1; fi
+fresh; pull 1 1 open false blocked; echo refused >"$STUB_DIR/repos_o_r_commits_aaa_check-runs.1"; judged 1 BLOCKED auto false "$bad"
+run o/r#1
+is "and when one failed" 1 "failed: lint"
+
 run nonsense
 is "it says what it can't watch" 2 "isn't a pull request or a run"
 run

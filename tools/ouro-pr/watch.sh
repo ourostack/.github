@@ -10,13 +10,15 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--for <minutes>]
+gh ouro-pr watch <pull request or run>... [--for <minutes>] [--checks]
   Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
   Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
   allowance that all our agents share. This one's looks are free while nothing changes.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
+  --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
+  as soon as one fails, required or not.
   Exit codes: 0 all merged or passed; 1 one needs you, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
 HELP
@@ -27,21 +29,23 @@ quiet_every=10 # looks between two of a pull request that's listened to and has 
                # while it reconnects, and GitHub sends nothing when one job of a suite fails or a queue drops a pull request.
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes=""
+items=() minutes="" only_checks=""
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
+    --checks) only_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs and --for <minutes>, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --for <minutes> and --checks, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
 [ ${#items[@]} -gt 0 ] || { echo "watch: name a pull request or a run: gh ouro-pr watch <number or link>..." >&2; exit 2; }
 
 here=""
-# kinds: pull or run. looks: how often each was looked at. seen: what the last judgement was made on. idle: what nothing
-# running left it at, said only when the next judgement agrees, because checks take a moment to start after a push.
-kinds=() repos=() numbers=() heads=() attempts=() looks=() seen=() idle=() finished=()
+# kinds: pull or run. looks: how often each was looked at. turns: that, and the looks that were refused (refused). seen: what
+# the last judgement was made on. idle: what nothing running left it at, said only when the next judgement agrees, because
+# checks take a moment to start after a push.
+kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=()
 for item in "${items[@]}"; do
   if [[ $item =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/pull/|/actions/runs/|#)([0-9]+)([/?#].*)?$ ]]; then
     repo=${BASH_REMATCH[2]} number=${BASH_REMATCH[4]} kind=pull
@@ -57,7 +61,7 @@ for item in "${items[@]}"; do
     # A run's number has eleven digits or so. No repository of ours has a million pull requests.
     [ "$number" -lt 1000000 ] || kind=run
   else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
-  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); seen+=(""); idle+=(""); finished+=("")
+  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=("")
 done
 
 # listen <i>: has GitHub say when pull request i changes, one line for each change in $heard/<i>. It costs two calls, however long
@@ -144,7 +148,7 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     [ -n "$answer" ] || got=$(awk -F'\t' -v OFS='\t' -v id="$id" '$1 == "check" && $4 == "WAITING" && $7 == id { $4 = "PENDING" } { print }' <<<"$got")
   done
   # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
-  answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' '
+  answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' -v only_checks="$only_checks" '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
     $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
@@ -152,10 +156,11 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     END {
       if (began > left) out = "" # every check began after it left the queue, so an older commit was pushed since
       for (k in how) {
+        any = 1
         if (how[k] ~ /^(PENDING|EXPECTED)$/) running++
         else if (how[k] == "WAITING") held = add(held, name[k])
         else if (how[k] == "CANCELLED") { if (required[k] == "true") off = add(off, name[k]); else spare = add(spare, name[k]) }
-        else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true") bad = add(bad, name[k]); else spare = add(spare, name[k]) }
+        else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true" || only_checks) bad = add(bad, name[k]); else spare = add(spare, name[k]) }
       }
       if (state == "MERGED") print "good merged"
       else if (state == "CLOSED") print "you closed without merging"
@@ -171,10 +176,33 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
       else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
       else if (merge == "UNKNOWN" || itself != "") print "wait"
       else if (spare != "") print "idle failed or cancelled, though not required: " spare
+      else if (only_checks) print (any ? "good its checks passed" : "idle no checks to wait for")
       else print "idle ready, with nothing set to merge it: gh ouro-pr merge"
     }')
 }
 
+# conclude <i>: makes $news of what judge said.
+conclude() {
+  local i=$1
+  case $answer in
+    # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
+    idle*)
+      if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${turns[$i]}
+      elif [ $((turns[i] - idle_at[i])) -ge "$checks_every" ]; then
+        news="you ${answer#idle }"
+        [ "$answer" != "idle no checks to wait for" ] || news="good has no checks to wait for"
+      fi ;;
+    wait) idle[i]="" ;;
+    *) news=$answer ;;
+  esac
+}
+# refused_look <i>: REST wouldn't answer. GraphQL's allowance is counted apart, so ask that, at once and then every few looks.
+refused_look() {
+  local i=$1 reason=$why
+  if [[ $why != *"HTTP 40"[14]* && $why != "signed out" ]] && [ $((refused[i] % quiet_every)) -eq 0 ] && judge "${repos[$i]}" "${numbers[$i]}"; then conclude "$i"; fi
+  refused[i]=$((refused[i] + 1)) why=$reason
+  return 1
+}
 # Both set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
 pull() {
   local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
@@ -185,7 +213,7 @@ pull() {
   if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then listen "$i"; now=0 told=1; fi
   # The first looks happen as usual, while the listener starts, and so does the one that confirms what an idle one is left at.
   if [ -z "$told" ] && [ "${looks[$i]}" -gt "$checks_every" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % quiet_every)) -ne 0 ] && listening "$i"; then return 0; fi
-  look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || return 1
+  look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
   known=$answer
   IFS='|' read -r state merged mergeable head _ <<<"$answer"
   if [ "$merged" = true ]; then news="good merged"; return 0; fi
@@ -193,7 +221,7 @@ pull() {
   # The first look, a new push, and every few looks after that.
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
   [ -n "$told" ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || { lines[i]=$now; return 0; }
-  checks "$repo" "$head" || return 1
+  checks "$repo" "$head" || { refused_look "$i"; return; }
   known+=" $answer"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
   # is well and something still runs, only now and then.
@@ -203,14 +231,7 @@ pull() {
   fi
   judge "$repo" "$number" || return 1
   seen[i]=$known lines[i]=$now
-  case $answer in
-    # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
-    idle*)
-      if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${looks[$i]}
-      elif [ $((looks[i] - idle_at[i])) -ge "$checks_every" ]; then news="you ${answer#idle }"; fi ;;
-    wait) idle[i]="" ;;
-    *) news=$answer ;;
-  esac
+  conclude "$i"
 }
 waits() {
   approvers "$1" || return 1
@@ -240,7 +261,7 @@ while :; do
   need=0 left=0 unseen=""
   for i in "${!items[@]}"; do
     [ -z "${finished[$i]}" ] || continue
-    news=""
+    news="" turns[i]=$((turns[i] + 1))
     if ! "${kinds[$i]}" "$i"; then
       case $why in
         *"HTTP 404"*) news="you isn't there, or this sign-in can't see it" ;;

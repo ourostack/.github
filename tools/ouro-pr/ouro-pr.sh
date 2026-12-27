@@ -717,17 +717,39 @@ merge_with_message() {
   run "${ask[@]}" || run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
 
-# How many checks <base> requires in <owner/repo>, from branch protection and rulesets. With none, GitHub's auto-merge merges
-# at once, before any check has run, so wait for the PR's checks instead (merge_after_checks).
-# A failed call counts as 0, the safe direction: wait for the checks rather than merge at once.
-required_checks() {
-  local a b
-  a=$(gh api "repos/$1/branches/$2" --jq '(.protection.required_status_checks.contexts // []) | length' 2>/dev/null) || a=0
-  b=$(gh api "repos/$1/rules/branches/$2" --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0' 2>/dev/null) || b=0
-  case $a in ''|*[!0-9]*) a=0 ;; esac
-  case $b in ''|*[!0-9]*) b=0 ;; esac
-  echo $((a + b))
+# How branch <base> of <owner/repo> takes a merge: "<auto-merge allowed> <has a queue> <method flag> <required checks>". With no
+# required check, GitHub's auto-merge merges at once, before any check has run, so merge_after_checks waits instead.
+# It asks GraphQL, then REST, because either can be refused while the other answers. When both are, it says so and fails: a
+# refused read taken for "nothing required" left finished pull requests unmerged (#831).
+how_it_merges() {
+  local answer rules why shape='^(true|false) (true|false) --(squash|merge|rebase) [0-9]+$'
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  answer=$(gh api graphql -f owner="${1%%/*}" -f repo="${1##*/}" -f base="$2" -f ref="refs/heads/$2" -f query='
+query($owner:String!,$repo:String!,$base:String!,$ref:String!){repository(owner:$owner,name:$repo){
+  autoMergeAllowed squashMergeAllowed mergeCommitAllowed mergeQueue(branch:$base){id}
+  ref(qualifiedName:$ref){refUpdateRule{requiredStatusCheckContexts}
+    rules(first:100){nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}' \
+    --jq '.data.repository | select(.ref.rules.nodes) | [(.autoMergeAllowed | tostring), (.mergeQueue != null | tostring),
+      (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end),
+      ((.ref.refUpdateRule.requiredStatusCheckContexts // [] | length) + ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS") | .parameters.requiredStatusChecks | length] | add // 0) | tostring)] | join(" ")' 2>/dev/null) || answer=""
+  if [[ $answer =~ $shape ]]; then echo "$answer"; return; fi
+  # REST shows a queue only when a ruleset made it, which is enough: gh finds any other kind itself when it merges.
+  if answer=$(gh api "repos/$1" --jq '[(.allow_auto_merge // false | tostring), (if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end)] | join(" ")' 2>&1); then
+    if rules=$(gh api "repos/$1/rules/branches/$2" --jq '"\(any(.[]; .type == "merge_queue")) \([.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0)"' 2>&1); then :
+    # A private repository on a free plan has no rules to read.
+    elif [[ $rules == *"Upgrade to GitHub Pro"* ]]; then rules="false 0"
+    else answer=$rules rules=""; fi
+    if [ -n "$rules" ]; then
+      if why=$(gh api "repos/$1/branches/$2" --jq '.protection.required_status_checks.contexts // [] | length' 2>&1) && [[ $why =~ ^[0-9]+$ ]]; then
+        answer="${answer%% *} ${rules%% *} ${answer##* } $((${rules##* } + why))"
+        if [[ $answer =~ $shape ]]; then echo "$answer"; return; fi
+      else answer=$why; fi
+    fi
+  fi
+  say "couldn't read which checks $2 requires in $1: $(tail -n 1 <<<"$answer")"
+  return 1
 }
+nothing_merges_it() { say "not merged, and nothing will merge it until you run: gh ouro-pr merge $1"; }
 # Whether nothing holds pull request $1 now: one may have been put on while its checks ran. $hold is the one just ended.
 unheld() {
   local held waits
@@ -738,31 +760,16 @@ unheld() {
   say_holds "$1" "$waits"
   return 1
 }
-# merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass.
+# merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
+# the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 n; shift
-  # Read before it's matched: gh exits 1 when there are no checks, and pipefail would hide the match.
-  no_checks() { case $(gh pr checks "$pr" 2>&1) in *"no checks reported"*) ;; *) return 1 ;; esac; }
-  # Give Actions up to a minute to register the PR's checks before deciding it has none.
-  for _ in 1 2 3 4 5 6; do
-    no_checks || break
-    sleep "${OURO_PR_CHECKS_WAIT:-10}"
-  done
-  # Once a minute: every agent's calls come out of one GitHub quota.
-  if gh pr checks "$pr" --watch --fail-fast --interval 60 >&2; then
-    unheld "$pr" && merge_with_message "$@" "$pr"
-  elif no_checks; then
-    unheld "$pr" && merge_with_message "$@" "$pr"
-  else
-    n=$(gh pr view "$pr" --json statusCheckRollup --jq '[.statusCheckRollup[] | select(.conclusion == "FAILURE" or .conclusion == "TIMED_OUT" or .conclusion == "CANCELLED" or .conclusion == "STARTUP_FAILURE" or .conclusion == "ACTION_REQUIRED" or .state == "FAILURE" or .state == "ERROR")] | length' 2>/dev/null) || n=
-    case $n in
-      ''|*[!0-9]*|0) ;;
-      *) say "a check failed: fix it, push, and rerun gh ouro-pr. Not merged."; return 1 ;;
-    esac
-    # The watch itself stopped (a network or sign-in hiccup), not a check.
-    say "lost track of the checks before they finished. Not merged: rerun gh ouro-pr to keep waiting."
-    return 1
-  fi
+  local pr=$1 code=0; shift
+  watch_them --checks "$pr" >&2 || code=$?
+  case $code in
+    0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
+    1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
+    *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
+  esac
 }
 
 if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
@@ -771,7 +778,6 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 if [ "${merge_pr:-}" ]; then
   pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
-  method=$(gh api "repos/$pr_repo" --jq 'if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end')
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
@@ -794,13 +800,11 @@ if [ "${merge_pr:-}" ]; then
   fi
   warn_queue_replay "$pr_url"
   pr_base=$(gh pr view "$merge_pr" --json baseRefName --jq .baseRefName)
-  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  queue=$(gh api graphql -f owner="${pr_repo%%/*}" -f repo="${pr_repo##*/}" -f base="$pr_base" -f query='
-query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){id}}}' \
-    --jq '.data.repository.mergeQueue != null' 2>/dev/null) || queue=false
+  info=$(how_it_merges "$pr_repo" "$pr_base") || { nothing_merges_it "$pr_url"; exit 1; }
+  read -r _ queue method required <<<"$info"
   if [ "$dry" = 1 ]; then
     merge_with_message --auto "$method" "$merge_pr"
-  elif [ "$queue" != true ] && [ "$(required_checks "$pr_repo" "$pr_base")" = 0 ]; then
+  elif [ "$queue" != true ] && [ "$required" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
   elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
@@ -1043,14 +1047,8 @@ if [ -n "$waits" ]; then
 fi
 
 # How this repository merges: a merge queue decides its own method; otherwise prefer squash.
-# shellcheck disable=SC2016 # GraphQL variables, not shell ones
-info=$(gh api graphql -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
-query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){
-  autoMergeAllowed squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed mergeQueue(branch:$base){id}}}' \
-  --jq '.data.repository | [(.autoMergeAllowed|tostring), (.mergeQueue != null|tostring), (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end)] | join(" ")') || { say_unread; echo "$url"; exit 1; }
-read -r auto queue method <<<"$info"
-
-required=$(required_checks "$name" "$base")
+info=$(how_it_merges "$name" "$base") || { nothing_merges_it "$url"; say_unread; echo "$url"; exit 1; }
+read -r auto queue method required <<<"$info"
 
 if [ "$auto" != true ]; then
   say "GitHub offers no auto-merge in $name (private repository on a free plan)."
