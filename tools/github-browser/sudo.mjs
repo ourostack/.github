@@ -1,5 +1,5 @@
-// GitHub's sudo mode ("Confirm access") before a sensitive step. The account whose passkey is shared with the agent answers it
-// with that passkey, so nobody is asked. The rest of this file is for every other account. Nobody is guaranteed to be watching a headless Edge, and Ari
+// GitHub's sudo mode ("Confirm access") before a sensitive step. The account whose passkey is shared with the agent signs in
+// afresh with it and repeats the step, because GitHub doesn't ask a new sign-in, so nobody is asked. The rest of this file is for every other account. Nobody is guaranteed to be watching a headless Edge, and Ari
 // is never prompted live outside the morning sitting: the step is queued with `shepherd signin queue` (one batch message each
 // morning) and the call throws `signinQueued` so the flow carries on with other work and is rerun after the sitting. With
 // SIGNIN_LIVE=1 (the sitting itself) the prompt is live: GitHub Mobile first (a push to their phone, no window needed; the
@@ -11,7 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { ssoUrlFor } from "./browser.mjs";
-import { confirmWithPasskey, PASSKEY_USER } from "./passkey.mjs";
+import { PASSKEY_USER, signInAfresh, whatPageShows } from "./passkey.mjs";
 
 const CHAT = process.env.SUDO_TEAMS_CHAT ?? "19:e1ac21e4-c653-4dab-848f-2d8edb449c6b_7f3cdd24-4dd3-4278-81f4-cad2711c4b31@unq.gbl.spaces";
 
@@ -118,17 +118,26 @@ export function queueSignin({ what, resume, account }, run = execFileSync) {
 
 /**
  * Call right after a step that may hit "Confirm access". Returns "none" when there was no prompt, else the path that
- * granted it ("mobile" or "passkey"). `redo(page)` repeats the step on a new page (the passkey path reopens Edge visibly).
+ * granted it ("mobile" or "passkey"). `redo(page)` repeats the step after a passkey: on the same page once the shared passkey
+ * has signed in afresh (without a `redo`, the address the prompt was on is opened again), or in the visible Edge a person uses.
  * `what` is the waiting step, in words, for the live line; `account` is the GitHub login the session is signed in as, which picks
  * where the line goes (see routeLine).
  */
-export async function awaitSudo(session, { what, redo, account = session.user ?? process.env.GITHUB_USER ?? "arimendelow", resume = process.argv.map((a) => JSON.stringify(a)).join(" "), live = process.env.SIGNIN_LIVE === "1", queue = queueSignin, waitMs = 15 * 60_000, notify = (line) => routeLine({ account, line, waitMs }), probeMs = 10_000, pollMs = 1000, log = console.log, confirm = confirmWithPasskey } = {}) {
+export async function awaitSudo(session, { what, redo, account = session.user ?? process.env.GITHUB_USER ?? "arimendelow", resume = process.argv.map((a) => JSON.stringify(a)).join(" "), live = process.env.SIGNIN_LIVE === "1", queue = queueSignin, waitMs = 15 * 60_000, notify = (line) => routeLine({ account, line, waitMs }), probeMs = 10_000, pollMs = 1000, log = console.log, signInAgain = signInAfresh } = {}) {
   let page = session.page;
-  let seen = false;
-  for (let t = 0; t <= probeMs && !seen; t += pollMs) { seen = await onSudoPage(page); if (!seen) await sleep(pollMs); }
-  if (!seen) return "none";
+  const asked = async () => {
+    for (let t = 0; t <= probeMs; t += pollMs) { if (await onSudoPage(page)) return true; await sleep(pollMs); }
+    return false;
+  };
+  if (!(await asked())) return "none";
   // A refusal is thrown, never queued: the owner has to hear that the shared passkey stopped working.
-  if (account.toLowerCase() === PASSKEY_USER) { await confirm(page, account); return "passkey"; }
+  if (account.toLowerCase() === PASSKEY_USER) {
+    const address = page.url();
+    await signInAgain(page, account);
+    await (redo ? redo(page) : page.goto(address));
+    if (await asked()) throw Object.assign(new Error(`GitHub still asks ${account} to confirm access to ${what}, right after a fresh sign-in. The page showed ${await whatPageShows(page)}. Don't retry; report it`), { exit: 3 });
+    return "passkey";
+  }
   if (!live) {
     queue({ what, resume, account });
     throw Object.assign(new Error(`GitHub needs approval to ${what}: queued for the morning (shepherd signin); rerun after it is done`), { exit: 5, signinQueued: true });
