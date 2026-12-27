@@ -722,11 +722,19 @@ said_who() { grep -ic 'read by:' "$work/stub/created-body"; }
 expect 0 "a pull request nobody else read is still published" published r1 "What it does."
 check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
 check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
-check "and the writer hears how to say who did" outputs "Read by: <who, and what they found>"
+check "and the writer is told to get a reader now" outputs "have a fresh agent read the issue and the diff now"
+check "and how to say who it was" outputs "Read by: <who, and what they found>"
+for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.'; do
+  expect 0 "a reason for no reader is published: $line" published "skip${#line}" "$line"
+  same "as it was written" "$line" "$(cat "$work/stub/created-body")"
+  check "and its writer is told to get a reader now" outputs "have a fresh agent read the issue and the diff now"
+done
 same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 expect 0 "one that names its reader is published" published r2 "**Read by:** a fresh agent, which found nothing."
 same "with the line it came with" 1 "$(said_who)"
 check "and nothing more is said" silent "Read by"
+expect 0 "a reader who missed a late line is still a reader" published late "Read by: a fresh agent. Nobody but its writer has read the last line."
+check "so nothing more is said there either" silent "have a fresh agent"
 n=0
 for line in '**Read by**: a fresh agent' '- Read by: a fresh agent' $'## Read by\n\nA fresh agent.' 'Read by: [a fresh agent](https://example.test)'; do
   n=$((n+1)); published "form$n" "$line" >"$work/out" 2>&1
