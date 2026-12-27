@@ -900,7 +900,7 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
   fi
   # Unread when a line says so and no line names a reader, such as one of several commits' lines.
   who=$(grep -iE '^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]<]*[[:alnum:]]' "$body_file" || true)
-  nobody='read by(\*\*)?:[^[:alnum:]]*(nobody|no one|none|not yet|n/a|(only )?(its|the) (own )?(writer|author)( alone)?[^[:alnum:]]*([.,;(]|$))'
+  nobody='^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]]*((nobody|no one|none|not yet|n/a)([^[:alnum:]]|$)|(only )?(its|the) (own )?(writer|author)( alone)?[[:space:]]*([.;]|, because|$))'
   if [ -n "$who" ] && ! grep -qviE "$nobody" <<<"$who"; then unread=1; fi
 fi
 
@@ -1006,7 +1006,7 @@ if [ -z "$url" ]; then
   fi
   if [ -n "$unread" ] && [ "$dry" != 1 ]; then
     say "$url says nobody but its writer has read it. If somebody has, put them on its \"Read by:\" line. If not, get a reader now, however small the change is and whatever tests pass:"
-    say "  1. gh ouro-pr wait $url \"a reader\""
+    say "  1. gh ouro-pr wait $url \"a reader, because nobody else has read it\""
     say "  2. Have a fresh agent read the issue and the diff, fix what it finds, and put \"Read by: <who, and what they found>\" in the body."
     say "  3. gh ouro-pr merge $url --done-waiting \"<what they found>\""
     say "If it has merged by then, what the reader finds goes in a new pull request."

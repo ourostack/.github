@@ -726,7 +726,7 @@ check "and the writer is told to get a reader now" outputs "get a reader now"
 check "and how to say who it was" outputs "Read by: <who, and what they found>"
 same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.' \
-  'Read by: its writer. A second reader has not seen it.' 'Read by: the author alone.' 'Read by: _no one_ but me' 'Read by: N/A, docs only'; do
+  'Read by: its writer. A second reader has not seen it.' 'Read by: the author alone.' 'Read by: _no one_ but me' 'Read by: N/A, docs only' 'Read by: its writer, because it is small'; do
   expect 0 "a reason for no reader is published: $line" published "skip${#line}" "$line"
   same "as it was written" "$line" "$(cat "$work/stub/created-body")"
   check "and its writer is told to get a reader now" outputs "get a reader now"
@@ -736,7 +736,8 @@ same "with the line it came with" 1 "$(said_who)"
 check "and nothing more is said" silent "Read by"
 expect 0 "a reader who missed a late line is still a reader" published late "Read by: a fresh agent. Nobody but its writer has read the last line."
 check "so nothing more is said there either" silent "get a reader now"
-for line in 'Read by: the author of the issue, who found nothing.' $'Read by: a fresh agent, which found nothing.\nRead by: nobody but its writer.' $'Read by: a fresh agent.\n\n> Read by: nobody but its writer.'; do
+for line in 'Read by: the author of the issue, who found nothing.' 'Read by: its writer, then a fresh agent, which found a missing test.' \
+  'Read by: a fresh agent. It asked why "Read by: nobody" was missed.' $'Read by: a fresh agent, which found nothing.\nRead by: nobody but its writer.' $'Read by: a fresh agent.\n\n> Read by: nobody but its writer.'; do
   n=$((${n:-0}+1)); expect 0 "one that names a reader is published: ${line//$'\n'/ / }" published "named$n" "$line"
   check "and nobody is told to get one" silent "get a reader now"
 done
@@ -775,6 +776,11 @@ expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+published hold "Read by: nobody but its writer." >"$work/out" 2>&1
+hold_for=$(sed -nE 's/.*gh ouro-pr wait [^ ]+ "(.*)"$/\1/p' "$work/out")
+stub ""; waiting_pr
+expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
+check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|Pushed a fix"
 expect 1 "a waiting pull request is not merged" ouro "$clone" s merge 5
 check "it says what it waits on" outputs "Waiting on ten runs, because it failed once"
