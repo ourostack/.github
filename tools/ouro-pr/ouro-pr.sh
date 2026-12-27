@@ -21,6 +21,7 @@
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
+# In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
 #   gh ouro-pr release <issue> [--as name]                # (also: unclaim) says you have stopped; the assignee stays
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
@@ -368,7 +369,7 @@ do_wait() {
 }
 post_wait() {
   local url=$1 body
-  body=$(printf 'Waiting on %s\n\nNobody should merge this until that ends%s. To end it: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (held by $session)}" "$url")
+  body=$(printf 'Waiting on %s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (it was $session)}" "$url")
   run gh pr comment "$url" --body "$body"
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
@@ -521,8 +522,20 @@ credited_commits() {
   echo "$n"
 }
 
+# One line when under a tenth of our shared API allowance is left, because the first sign used to be a refusal (#729). It asks
+# with a real call and reads that answer's headers, as `gh api rate_limit` can show the other counter. It stops nothing.
+little_allowance() {
+  local left limit reset at
+  read -r left limit reset < <(gh api -i "repos/ourostack/.github" 2>/dev/null | tr -d '\r' | awk '
+    tolower($1) == "x-ratelimit-remaining:" { left = $2 } tolower($1) == "x-ratelimit-limit:" { limit = $2 }
+    tolower($1) == "x-ratelimit-reset:" { reset = $2 } /^$/ { exit } END { print left, limit, reset }') || return 0
+  [[ "$left $limit $reset" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ $((left * 10)) -lt "$limit" ] || return 0
+  at=$(date -u -r "$reset" +%H:%M 2>/dev/null || date -u -d "@$reset" +%H:%M)
+  say "our agents share one GitHub account, and it has $left of $limit API calls left until $at UTC. What's using them, and what to do: https://github.com/ourostack/.github/blob/main/tools/api-allowance/README.md"
+}
+
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" take_over="" take_over_set=0
 extra=()
 # `gh ouro-pr <command> --help`: that command's own help.
 command_help() {
@@ -568,7 +581,10 @@ if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; the
   [ "$claim_cmd" != unclaim ] || claim_cmd=release
   [ $# -ge 2 ] || { echo "ouro-pr: $claim_cmd needs an issue number" >&2; exit 2; }
   claim_issue=${2#\#}; shift 2
-  case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue number, such as 12" >&2; exit 2 ;; esac
+  if [[ "$claim_issue" =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
+    claim_repo=${BASH_REMATCH[2]}; claim_issue=${BASH_REMATCH[4]}
+  fi
+  case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue: its number, such as 12, or its link" >&2; exit 2 ;; esac
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -604,6 +620,8 @@ if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
 fi
+
+little_allowance
 
 # The message a merge lands with: "<title> (#n)" and the body without AI or bot credit lines.
 AI_CREDIT='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))'
@@ -730,9 +748,17 @@ query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$
 fi
 
 if [ -n "$claim_cmd" ]; then
-  git remote get-url origin >/dev/null 2>&1 || { say "run $claim_cmd from a clone of the repository."; exit 2; }
-  name=$(origin_repo)
-  if [ "$claim_cmd" = claim ]; then do_claim "$name" "$claim_issue" "$session"; else do_release "$name" "$claim_issue" "$session"; fi
+  if [ -n "$claim_repo" ]; then name=$claim_repo
+  elif git remote get-url origin >/dev/null 2>&1; then name=$(origin_repo)
+  else say "this folder isn't a clone, so give the issue's link: gh ouro-pr $claim_cmd https://github.com/<owner>/<repo>/issues/$claim_issue"; exit 2; fi
+  if [ "$claim_cmd" = claim ]; then
+    do_claim "$name" "$claim_issue" "$session"
+    # 3.3 GB of art comes with a whole clone, and agents made one for a one-line change (.github#726).
+    if [ "$name" = ourostack/.github ] && [[ "$(git remote get-url origin 2>/dev/null)" != *ourostack/.github* ]]; then
+      say "a small copy of $name takes seconds (a whole clone is 3.3 GB, nearly all art):"
+      say "  git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git && git -C .github sparse-checkout add agents tools .github"
+    fi
+  else do_release "$name" "$claim_issue" "$session"; fi
   exit 0
 fi
 
@@ -874,6 +900,33 @@ if [ -z "$url" ] && [ -f "$top/package.json" ] && (cd "$top" && node -e 'process
   if ! (cd "$top" && "${lint[@]}"); then
     say "the claims lint fails this title or body; nothing was pushed or opened. Fix the text (--title, --body-file) and rerun."
     exit 1
+  fi
+fi
+
+# A public ourostack repository names no internal app, repository or organization, and its CI says so only once the
+# text is public. So read the title, body and commit messages here first, with main's copy of the same check and list
+# (.github#528). An open pull request's title and body are already public, so only its commits are read.
+if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
+  names=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-names.XXXXXX")" && pwd -P) # node runs the check only by its real path
+  got=1
+  for f in check.mjs hashes.txt; do
+    gh api -H "Accept: application/vnd.github.raw" "repos/ourostack/.github/contents/tools/internal-names/$f" >"$names/$f" 2>/dev/null || got=0
+  done
+  if [ "$got" = 1 ] && grep -qE '^[0-9a-f]{64}' "$names/hashes.txt" && command -v node >/dev/null; then
+    named=""
+    if [ -z "$url" ]; then
+      in_title=$(printf '%s\n' "$title" | node "$names/check.mjs" --text 2>&1) || named="the title"
+      in_body=$(node "$names/check.mjs" --text <"$body_file" 2>&1) || named="${named:+$named and }the body (line ${in_body#* on line }"
+      case $named in *"(line "*) named="${named%%. In a public*})" ;; esac
+    fi
+    in_commits=$(node "$names/check.mjs" "$range" 2>&1) || named="${named:+$named and }the message of commit $(printf '%s\n' "$in_commits" | sed -nE 's/.*Commit ([0-9a-f]+).*/\1/p' | paste -sd ' ' -)"
+    if [ -n "$named" ]; then
+      say "an internal app, repository or organization is named in $named. $name is public, so nothing was pushed or opened."
+      say "write \"an app\" or \"a consuming app\" instead, then rerun. To reword a commit you haven't pushed: git commit --amend, or git rebase for an older one."
+      exit 1
+    fi
+  else
+    say "couldn't check the text for internal names here, so read it once more yourself: $name is public."
   fi
 fi
 

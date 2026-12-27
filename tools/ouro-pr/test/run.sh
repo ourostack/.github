@@ -101,6 +101,7 @@ ouro() {
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
 outputs() { grep -qF -- "$1" "$work/out"; }
+lacks_out() { ! grep -qF -- "$1" "$work/out"; }
 silent() { ! grep -qF -- "$1" "$work/out"; }
 pushed() { git --git-dir="$1/origin.git" rev-parse -q --verify refs/heads/"$2" >/dev/null; }
 not_pushed() { ! pushed "$1" "$2"; }
@@ -112,6 +113,17 @@ printf 'Fixes #7\n\nCaught by: the unit test this PR adds\n' >"$body"
 # claim and release.
 new_repo "$work/c1"
 stub "$(claim7 session-a)"
+# .github#726: an agent had to clone a repository, 3.3 GB for this one, only to claim an issue in it.
+mkdir -p "$work/nowhere"
+export GIT_CEILING_DIRECTORIES="$work" # this scratch folder sits in a clone; without this, git finds that one
+expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
+check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"
+for link in https://github.com/ourostack/example/issues/7 ourostack/example#7 "https://github.com/ourostack/example/issues/7#issuecomment-1"; do
+  expect 1 "a claim by $link reads that repository from any folder" ouro "$work/nowhere" session-b claim "$link"
+  check "and finds who holds it" outputs "#7 is claimed by session-a"
+done
+expect 2 "a pull request's link is no issue" ouro "$work/nowhere" session-b claim https://github.com/ourostack/example/pull/7
+unset GIT_CEILING_DIRECTORIES
 expect 1 "claim refuses an issue another session holds" ouro "$work/c1/clone" session-b claim 7
 check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
 check "the refused claim assigns and comments nothing" lacks "/assignees"
@@ -142,6 +154,14 @@ echo alice >"$work/stub/assignees"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
 check "it says so" outputs "#7 is already claimed by session-b"
 check "it assigns and comments nothing" lacks "/assignees"
+# Under a tenth of the shared API allowance left: one line says so, and the command carries on (#729).
+stub ""; echo 1200 >"$work/stub/allowance"
+expect 0 "claim works while little of the API allowance is left" ouro "$work/c1/clone" session-b claim 7
+check "it says how much is left and until when" outputs "it has 1200 of 15000 API calls left until 12:58 UTC"
+stub ""; echo 1500 >"$work/stub/allowance"
+expect 0 "claim works with a tenth of the allowance left" ouro "$work/c1/clone" session-b claim 7
+check "it says nothing about the allowance then" lacks_out "API calls left"
+rm "$work/stub/allowance"
 # Claiming works while GraphQL's allowance is used up, and says what was and wasn't done when GitHub refuses a step (#744).
 graphql='^(api graphql|issue |pr |repo )'
 git clone -q "$work/c1/origin.git" "$work/c9" && git -C "$work/c9" remote set-url origin https://github.com/ourostack/example.git
@@ -849,5 +869,52 @@ GH
   echo "ok   one writer per advisory: a second PR naming the same one is refused before a push, --take-over passes"
 )
 one_writer_tests || fails=1
+
+# .github#528: a public repository's text is read for internal names before anything is pushed.
+names_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  tmp="$work/names"; tools=$(cd "$(dirname "$script")/../internal-names" && pwd)
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
+  "pr view "*) exit 1 ;;
+  "pr list "*) echo "[]" ;;
+  "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}" ;;
+  *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
+  *contents/tools/internal-names/hashes.txt) [ -z "${FAKE_NO_LIST:-}" ] || exit 1; printf 'made-up-app' | shasum -a 256 | cut -c1-64 ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  git commit -q --allow-empty -m base && git push -q origin main && git checkout -q -b topic && git commit -q --allow-empty -m "Add a thing"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 NAMES_TOOLS="$tools"
+  try() { bash "$script" --dry-run --title "$1" --body-file "$tmp/body" >"$tmp/out" 2>&1; }
+  refused() {
+    if try "$1"; then fail "text that names an internal app was let through ($2): $(cat "$tmp/out")"; fi
+    grep -qF "is named in $2. ourostack/example is public" "$tmp/out" || fail "it doesn't say where ($2): $(cat "$tmp/out")"
+    if grep -q "git push\|gh pr create" "$tmp/out"; then fail "the refused text got as far as a push"; fi
+    if grep -qi "made-up-app" "$tmp/out"; then fail "it repeats the name: $(cat "$tmp/out")"; fi
+  }
+  printf 'Seen in an app.\n' >"$tmp/body"
+  try "Add a thing" || fail "clean text was refused: $(cat "$tmp/out")"
+  grep -q "gh pr create" "$tmp/out" || fail "clean text opened nothing"
+  refused "Add made-up-app" "the title"
+  printf 'Fine here.\n\nSeen in made-up-app.\n' >"$tmp/body"
+  refused "Add a thing" "the body (line 3)"
+  FAKE_PRIVATE=true try "Add a thing" || fail "a private repository was refused: $(cat "$tmp/out")"
+  FAKE_REPO=o/r try "Add a thing" || fail "a repository outside ourostack was refused: $(cat "$tmp/out")"
+  FAKE_NO_LIST=1 try "Add a thing" || fail "a list it couldn't read stopped the pull request: $(cat "$tmp/out")"
+  grep -q "couldn't check the text for internal names" "$tmp/out" || fail "it doesn't say the check didn't run"
+  printf 'Fine.\n' >"$tmp/body"
+  git commit -q --allow-empty -m "Copy made-up-app"
+  refused "Add a thing" "the message of commit $(git rev-parse --short=12 HEAD)"
+  echo "ok   internal names (#528): a title, body or commit that holds one is refused before a push, without repeating it"
+)
+names_tests || fails=1
 
 exit $fails

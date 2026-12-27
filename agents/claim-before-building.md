@@ -7,7 +7,7 @@ Two sessions that build the same fix at once waste both of them, and the pull re
 ## The rule
 
 1. **Check for a claim first.** Before you open a branch for an issue, read its assignee and its comments. If another session holds a claim, don't build the same fix in parallel: coordinate with that session on the issue, or wait for it to release the claim.
-2. **Claim before you branch.** From a clone of the repository, run `gh ouro-pr claim <issue>`. It assigns your gh user to the issue and comments `Claimed by <session>: building this now.`, followed by a hidden marker that `gh ouro-pr` reads. Your session's name is `OURO_SESSION`, or `--as <name>` for one run.
+2. **Claim before you branch.** Run `gh ouro-pr claim <issue>` with the issue's link, from any folder. In a clone of the repository its number is enough. It assigns your gh user to the issue and comments `Claimed by <session>: building this now.`, followed by a hidden marker that `gh ouro-pr` reads. Your session's name is `OURO_SESSION`, or `--as <name>` for one run.
 3. **Release when you stop.** If you stop without finishing, run `gh ouro-pr release <issue>`. It comments `Released by <session>.` with its own marker and leaves the assignee alone. Only the session that holds a claim can release it. A claim stands until that session releases it, or until it lapses after two hours with no activity.
 
 When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, and tells the second session to take another issue.

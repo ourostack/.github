@@ -15,7 +15,7 @@ on:
         type: string
         default: "ubuntu-latest"
       cap-minutes:
-        description: "Longest wait before the pull request proceeds anyway."
+        description: "Longest wait before the pull request proceeds anyway, at most 50. A starved merge queue can stretch it to 50."
         type: number
         default: 20
 
@@ -26,7 +26,7 @@ jobs:
   yield:
     name: yield to default branch
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 55 # above YIELD_HARD_CAP_MINUTES, so the wait always ends by itself (#513)
     permissions:
       contents: read
       actions: read
@@ -49,4 +49,5 @@ jobs:
           YIELD_REPOS: ${{ inputs.repos }}
           YIELD_RUNNER: ${{ inputs.runner }}
           YIELD_CAP_MINUTES: ${{ inputs.cap-minutes }}
+          YIELD_HARD_CAP_MINUTES: 50
         run: node .ouro-tools/tools/yield-to-default-branch/yield.mjs
