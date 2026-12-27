@@ -112,6 +112,17 @@ printf 'Fixes #7\n\nCaught by: the unit test this PR adds\n' >"$body"
 # claim and release.
 new_repo "$work/c1"
 stub "$(claim7 session-a)"
+# .github#726: an agent had to clone a repository, 3.3 GB for this one, only to claim an issue in it.
+mkdir -p "$work/nowhere"
+export GIT_CEILING_DIRECTORIES="$work" # this scratch folder sits in a clone; without this, git finds that one
+expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
+check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"
+for link in https://github.com/ourostack/example/issues/7 ourostack/example#7 "https://github.com/ourostack/example/issues/7#issuecomment-1"; do
+  expect 1 "a claim by $link reads that repository from any folder" ouro "$work/nowhere" session-b claim "$link"
+  check "and finds who holds it" outputs "#7 is claimed by session-a"
+done
+expect 2 "a pull request's link is no issue" ouro "$work/nowhere" session-b claim https://github.com/ourostack/example/pull/7
+unset GIT_CEILING_DIRECTORIES
 expect 1 "claim refuses an issue another session holds" ouro "$work/c1/clone" session-b claim 7
 check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
 check "the refused claim assigns and comments nothing" lacks "/assignees"
