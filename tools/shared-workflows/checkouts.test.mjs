@@ -14,7 +14,7 @@ const inputs = (text) => text.split(/\n +with:\n/)[1]?.replace(/\n(?! {10}).*/gs
 test("a workflow that fetches this repository's scripts fetches only those", () => {
   const found = files.flatMap((f) => checkouts(f).filter((s) => line(s.text, "repository") === "ourostack/.github").map((s) => [f, line(s.text, "sparse-checkout")]));
   assert.ok(found.length >= 13, `found only ${found.length}`);
-  assert.deepEqual(found.filter(([, only]) => !["tools", "tools/see-it-working"].includes(only)), []);
+  assert.deepEqual(found.filter(([, only]) => !["tools", "tools/see-it-working", "tools/ax-feel-findings"].includes(only)), []);
 });
 
 for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
