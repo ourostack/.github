@@ -253,7 +253,7 @@ test("a red whose workflow was disabled or removed ends at the next green head",
     let out;
     globalThis.fetch = async (url) => {
       if (url.includes("/actions/runs?")) return reply({ total_count: 2, workflow_runs: runs.map((r, i) => ({ ...r, id: i + 1 })) });
-      if (url.endsWith("/contents/.github/workflows")) return reply(files);
+      if (url.endsWith("/contents/.github/workflows")) return Array.isArray(files) ? reply(files) : { ...reply({}), status: files, ok: false, statusText: "" };
       if (url.endsWith("/actions/workflows/ci.yml")) return reply({ state });
       return reply(url.includes("/jobs?") ? failedJob() : []);
     };
@@ -266,6 +266,8 @@ test("a red whose workflow was disabled or removed ends at the next green head",
   try {
     for (const m of [await read([file("ci2")]), await read([file("ci"), file("ci2")], "disabled_manually")]) assert.deepEqual([m.redMinutes, m.open], [10, null]);
     assert.equal((await read([file("ci"), file("ci2")])).open.name, "ci");
+    assert.equal((await read(404)).open, null, "no workflow folder: nothing there can run");
+    assert.equal((await read(502)).open.name, "ci", "a read that fails never hides a red");
   } finally {
     if (saved.token === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved.token;
     Object.assign(globalThis, { fetch: saved.fetch });

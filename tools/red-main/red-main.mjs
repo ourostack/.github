@@ -403,7 +403,11 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
 async function cannotRun(repo, workflows, get) {
   const own = workflows.filter((w) => w.startsWith(".github/workflows/"));
   if (!own.length) return new Set();
-  const files = new Set((await get(`/repos/${repo}/contents/.github/workflows`)).map((f) => f.path));
+  const listed = await get(`/repos/${repo}/contents/.github/workflows`).catch((err) => {
+    if (err.message.startsWith("404")) return []; // main has no workflow folder any more
+    throw err;
+  });
+  const files = new Set(listed.map((f) => f.path));
   const off = await Promise.all(own.map(async (w) => !files.has(w) || (await get(`/repos/${repo}/actions/workflows/${w.split("/").pop()}`)).state !== "active"));
   return new Set(own.filter((_, i) => off[i]));
 }
@@ -445,7 +449,8 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
         const runs = await markInfra(repo, await fetchMainRuns(repo, since, get, now, cache), get, memo);
         row = { repo, m: measure(runs, { since, now }) };
         if (row.m.open) {
-          const gone = await cannotRun(repo, row.m.open.unfixed, get);
+          // When this can't be read, the red stands.
+          const gone = await cannotRun(repo, row.m.open.unfixed, get).catch((err) => (console.error(`red-main: ${repo}: can't tell whether a red workflow still exists (${err.message}), so its red stands`), new Set()));
           if (gone.size) row.m = measure(runs, { since, now, gone: (w) => gone.has(w) });
         }
       } catch (err) {
