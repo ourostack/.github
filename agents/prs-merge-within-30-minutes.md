@@ -107,14 +107,20 @@ None of them reads a PR's checks and merge state to say *why* it is stuck at a 3
 
 ## Merge with an explicit message
 
-Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Our rule is no AI attribution on `main`, so every merge passes its own message: `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and `--body` with AI and bot credit lines removed, as does Desk's merge-when-green relay. Where a repository refuses such commits at the push, `gh ouro-pr` says so and pushes nothing. Leave a signer's line in: whether it may come out is [still being asked](https://github.com/ourostack/.github/issues/749). Until it's answered, a pull request whose commits credit Copilot isn't squash merged either: `gh ouro-pr` puts a wait on it, and the sweep leaves it alone. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
+Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Copilot's cloud requires that one exact line, so [it stays](https://github.com/ourostack/.github/issues/749) in the commits, in any copy of them and in the squash message. It is the only AI credit allowed on `main`:
+
+```
+Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>
+```
+
+Every squash merge passes its own message. `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and a `--body` that is the description without AI and bot credit lines, plus that exact line once when a commit has it. Some repositories still refuse the line at the push; there `gh ouro-pr` says so and pushes nothing, so keep the commits as they are. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
 
 ### The one correct merge command
 
-Since 2026-11-17 an organization ruleset ("No AI co-author credit", `commit_message_pattern`, negated `(?i)co-authored-by:[^\n]*(\[bot\]|copilot)`) rejects any commit on a default branch whose message has such a line. GitHub's default squash message, and the default message of auto-merge, append the branch commits' co-author lines, so a PR from a cloud lane shows BLOCKED with every check green and nothing failing. The fix is always the same: pass the message yourself.
+Since 2026-11-17 an organization ruleset ("No AI co-author credit", a negated `commit_message_pattern`) rejects any commit on a default branch whose message credits an AI tool or a bot. Since 2026-12-27 it accepts the cloud's exact line above ([the pattern](../tools/no-ai-trailer/ruleset-cloud-line.json)). GitHub's default squash message, and the default message of auto-merge, append the branch commits' co-author lines, so a PR from a cloud lane shows BLOCKED with every check green and nothing failing. The fix is always the same: pass the message yourself.
 
 ```
-gh pr merge <pr> --auto --squash --subject "<PR title> (#<pr>)" --body "<PR body without Co-authored-by / Assisted-by lines>"
+gh pr merge <pr> --auto --squash --subject "<PR title> (#<pr>)" --body "<PR body without AI credit lines, plus the cloud's exact line if a commit has it>"
 ```
 
 Never run `gh pr merge --auto` or `gh pr merge --squash` without `--subject` and `--body`, never use the web button, never set `--admin`, and never merge with a direct API call (`gh api -X PUT repos/<repo>/pulls/<pr>/merge`): an admin account passes the required checks that way, which is how a red change reached `desk` main on 2026-11-17. Repository admins no longer bypass any default-branch ruleset; the one bypass left is the `desk` and `flow-review` release deploy key, which pushes the release commit. The ruleset stays as it is. [`rearm-merges`](../.github/workflows/rearm-merges.yml) runs every 10 minutes, finds open PRs whose auto-merge uses the default message, or lacks the cloud's line when a commit has it, and turns it on again with the right one (`node tools/rearm-merges/rearm-merges.mjs --dry-run` shows what it would do; `--merge-ready` also merges green PRs with no auto-merge). It also merges a green Dependabot PR labelled `merge-when-green`: a repository opts in by creating that label and naming it under `labels` in its `dependabot.yml`. Tests: `node --test tools/rearm-merges/rearm-merges.test.mjs`. It signs in as the Ouro Merge Keeper app, which has its own API allowance, and fails if the app can't sign in.
@@ -130,14 +136,14 @@ Never run `gh pr merge --auto` or `gh pr merge --squash` without `--subject` and
 A Copilot cloud lane (and anything else that merges without `gh ouro-pr`) must not use the default message, the web button or a bare `gh pr merge`. Merge with:
 
 ```
-gh pr merge <pr> --auto --squash --subject "<PR title> (#<pr>)" --body "<PR body without Co-authored-by / Assisted-by lines>"
+gh pr merge <pr> --auto --squash --subject "<PR title> (#<pr>)" --body "<PR body without AI credit lines, plus the cloud's exact line if a commit has it>"
 ```
 
-Never a direct PUT to the merge endpoint. The branch commits keep the trailer the signer forces; only the squash message must be clean.
+Never a direct PUT to the merge endpoint. The branch commits keep the line the signer adds, and the squash message carries it once.
 
 ### Layers that keep the trailer off `main`
 
-1. **Organization ruleset** (owner action, needs the plan to support metadata restrictions): a commit-message pattern on default branches that rejects `Co-authored-by: .*\[bot\]` and Copilot trailers. A GitHub App or personal token without organization administration cannot create it, so check `gh api orgs/ourostack/rulesets` first.
+1. **Organization ruleset** (owner action, needs the plan to support metadata restrictions): a commit-message pattern on default branches that rejects AI and bot credit, except the cloud's exact line. A GitHub App or personal token without organization administration cannot create it, so check `gh api orgs/ourostack/rulesets` first.
 2. **PR check**: the [no-ai-trailer-pr](../.github/workflows/no-ai-trailer-pr.yml) reusable workflow fails a PR whose title or body carries a credit and warns when its commits do. Require it by ruleset.
 3. **Push guard and sweep**: [no-ai-trailer](../.github/workflows/no-ai-trailer.yml) fails `main` on any new offender.
 4. **Acknowledged history**: `main` is never rewritten, so offenders that landed before a layer existed are listed in [`tools/no-ai-trailer/acknowledged.txt`](../tools/no-ai-trailer/acknowledged.txt) (full SHA, repository, credit, reason, fix PR). The sweep skips exactly those SHAs; anything else is red. Never ack a new offender to get green: merge clean instead. Tests: `bash tools/no-ai-trailer/test/run.sh`.
