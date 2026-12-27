@@ -26,6 +26,12 @@ gh ouro-pr watch <pull request or run>...
 
 It ends when all of them have merged or passed, or when one needs you, and says which. Give it several numbers or links at once. It prints nothing while it waits, so run it in the background, or add `--for 30` to stop after 30 minutes. While nothing changes its looks are free, because GitHub doesn't charge for an answer of "unchanged".
 
-Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged, and one look at a big run with `gh run view` can take over 200 calls. When you need many logs or runs, list them once and read only the ones that failed.
+Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged.
+
+## Reading a lot of runs, jobs or logs
+
+- **Keep what can't change.** Add `--cache 24h` to a `gh api` call for a finished run, its jobs or a log, and running your script again costs nothing: `gh api --cache 24h repos/<owner>/<repo>/actions/jobs/<id>/logs`. Leave it off anything still running, because the answer would stay as it was.
+- **Ask for fields.** `gh run view <id> --json status,jobs` takes 2 or 3 calls. Without `--json` it also reads every job's notes: 40 calls on one of Desk's runs, and over 200 on a bigger one.
+- **Read logs only for the jobs that failed.**
 
 Tests: `bash tools/api-allowance/test/run.sh`.
