@@ -39,24 +39,70 @@ export function outcome(run, at) {
   return run.conclusion === "cancelled" ? "no answer" : "nothing to do";
 }
 
+const lasted = (run, at) => Date.parse(outcome(run, at) === "open" ? at : run.updated_at) - Date.parse(run.created_at);
+const longestFirst = (runs, at) => [...runs].sort((a, b) => lasted(b, at) - lasted(a, at));
+
+/**
+ * The jobs a passing run skipped, if one job ran and it skipped the rest: it may have looked and found nothing to test.
+ * An ordinary pass can look the same, such as CI beside a job that only reports failures, so `skippedTheWork` settles it.
+ */
+function skippedByAll(jobs) {
+  const skipped = jobs.filter((job) => job.conclusion === "skipped");
+  return skipped.length && jobs.length - skipped.length === 1 ? skipped.map(({ name }) => name) : undefined;
+}
+
+/** Whether a pass skipped work that a run before it never finished. A skipped "Feel" is every "Feel / ..." job. */
+async function skippedTheWork(names, before, at, jobsOf) {
+  for (const run of longestFirst(before, at)) {
+    const unfinished = (await jobsOf(run)).filter((job) => job.created_at <= at && (job.conclusion === "cancelled" || job.status !== "completed" || job.completed_at > at));
+    if (unfinished.some((job) => names.some((name) => job.name === name || job.name.startsWith(`${name} / `)))) return true;
+  }
+  return false;
+}
+
 /** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs. */
 export async function unanswered(runs, at, jobsOf) {
-  const waiting = [];
+  const waiting = []; // newest first, as they come
+  const doubtful = []; // passes that ran one job, and how many waiting runs are newer than each
+  let unread = []; // passes whose jobs only matter once an older run turns out to wait
+  let ended = false, idle = false;
+  const settle = async (run) => {
+    const names = skippedByAll(await jobsOf(run));
+    if (names) doubtful.push({ names, newer: waiting.length });
+    return !names;
+  };
   for await (const run of runs) {
     if (run.created_at > at || run.event === "workflow_dispatch" || run.event.startsWith("pull_request")) continue;
     const came = outcome(run, at);
-    if (came === "nothing to do") continue;
-    if (came === "answer" || (came === "failed" && answered(await jobsOf(run)))) break;
-    waiting.unshift(run);
+    if (came === "nothing to do") { idle = true; continue; }
+    if (came === "answer") {
+      if (doubtful.length) { unread.push(run); continue; }
+      if (await settle(run)) { ended = true; break; }
+      continue;
+    }
+    for (const pass of unread) if (await settle(pass)) { ended = true; break; }
+    unread = [];
+    if (ended || (came === "failed" && answered(await jobsOf(run)))) { ended = true; break; }
+    waiting.push(run);
   }
-  return waiting;
+  // A pass that skipped nothing a run before it was waiting for is an answer like any other.
+  for (const { names, newer } of doubtful) {
+    if (newer < waiting.length && !(await skippedTheWork(names, waiting.slice(newer), at, jobsOf))) { waiting.length = newer; ended = true; }
+  }
+  // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
+  // itself when there's nothing to do, nothing shows that any of these had something to do.
+  if (waiting.length && !ended && idle) {
+    let worked = false;
+    for (const run of longestFirst(waiting, at)) if ((await jobsOf(run)).length) { worked = true; break; }
+    if (!worked) return [];
+  }
+  return waiting.reverse();
 }
 
 /** What its runs waited for, from the ones that lasted longest: a machine, or their turn behind other jobs. */
 export async function why(waiting, at, jobsOf) {
-  const lasted = (run) => Date.parse(outcome(run, at) === "open" ? at : run.updated_at) - Date.parse(run.created_at);
   let turn;
-  for (const run of [...waiting].sort((a, b) => lasted(b) - lasted(a)).slice(0, 5)) {
+  for (const run of longestFirst(waiting, at).slice(0, 5)) {
     // GitHub gives a job a start time while it's still queued, so its steps say whether it began.
     const stuck = (await jobsOf(run)).filter((job) => job.created_at <= at && (noMachine(job) || (job.status !== "completed" && !job.steps?.length) || (job.steps?.length && job.started_at > at)));
     // A job that hasn't asked for a machine yet has no labels: it waits behind others in its concurrency group.

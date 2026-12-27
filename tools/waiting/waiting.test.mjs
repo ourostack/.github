@@ -103,3 +103,52 @@ test("an app's own issue becomes a line that names the platforms and changes, un
 test("a repository that couldn't be read is named, so the list never reads as all clear", () => {
   assert.match(render({ workflows: [], apps: [], unread: ["a/a"], repos: 1 }, "2026-12-26T18:00:00Z").body, /Couldn't read.*a\/a/);
 });
+
+// Runs as GitHub gave them in December 2026, newest first: [id, conclusion, created, updated, jobs]. A job is [name, conclusion, steps].
+const runsOf = (list) => list.map(([id, conclusion, created_at, updated_at, made = []]) => ({ id, event: "workflow_run", status: "completed", conclusion, created_at, updated_at, made }));
+const madeOf = async ({ made, created_at, updated_at }) => made.map(([name, conclusion, steps = 0]) => ({ name, conclusion, status: "completed", created_at, started_at: created_at, completed_at: updated_at, steps: Array(steps).fill({}), labels: ["macos-26"] }));
+const waits = async (list, at) => (await unanswered(runsOf(list), at, madeOf)).map(({ id }) => id);
+const emptyPass = [["Pick the main commit", "success", 3], ["Journeys", "skipped"], ["Feel", "skipped"]];
+const afterTestFlight = [
+  [51506862578, "cancelled", "2026-12-24T04:11:00Z", "2026-12-24T13:47:00Z", [["Pick the main commit", "success", 3], ["Journeys / Live journeys", "cancelled"]]],
+  [51502507440, "success", "2026-12-24T03:41:00Z", "2026-12-24T03:55:00Z", emptyPass],
+  [51495743557, "cancelled", "2026-12-24T02:55:00Z", "2026-12-24T03:41:00Z"],
+  [51275206598, "cancelled", "2026-12-23T07:22:00Z", "2026-12-23T20:28:00Z", [["Pick the main commit", "success", 3], ["Feel / Feel paths", "success", 4], ["Journeys / Live journeys", "cancelled"]]],
+  [51268301871, "success", "2026-12-23T06:41:00Z", "2026-12-23T06:42:00Z", emptyPass],
+  [51260500670, "success", "2026-12-23T05:54:00Z", "2026-12-23T06:33:00Z", emptyPass],
+  [51237569573, "cancelled", "2026-12-23T03:26:00Z", "2026-12-23T05:54:00Z"],
+  [51233333821, "failure", "2026-12-23T02:59:00Z", "2026-12-23T06:32:00Z", [["Pick the main commit", "success", 3], ["Beta SDK / Find Xcode 27.1+", "success", 3], ["Journeys / Live journeys", "cancelled"]]],
+  [51053517979, "failure", "2026-12-22T12:08:00Z", "2026-12-23T02:04:00Z", [["Journeys / Shopping UI tests", "failure", 15]]],
+];
+
+test("a pass that skipped the tests everybody waits for doesn't end the wait", async () => {
+  assert.deepEqual(await waits(afterTestFlight, "2026-12-23T12:00:00Z"), [51233333821, 51237569573, 51275206598]);
+  assert.deepEqual(await waits(afterTestFlight, "2026-12-24T04:00:00Z"), [51233333821, 51237569573, 51275206598, 51495743557]);
+});
+
+test("a run with nothing to do starts no wait and ends none", async () => {
+  const idle = (id) => [id, "success", `2026-12-27T0${id}:26:00Z`, `2026-12-27T0${id}:27:00Z`, [["pick", "success", 5], ["publish", "skipped"], ["after", "skipped"]]];
+  const at = "2026-12-27T10:00:00Z";
+  assert.deepEqual(await waits([idle(9), idle(8), idle(7)], at), []);
+  assert.deepEqual(await waits([idle(9), idle(8), [3, "failure", "2026-12-27T03:00:00Z", "2026-12-27T04:00:00Z", [["pick", "success", 5], ["publish", "cancelled"]]], idle(2)], at), [3]);
+  // Poopalz: a run replaced before its first job, runs with nothing to do, then a new build that waits for a Mac.
+  assert.deepEqual(await waits([[95, "cancelled", "2026-12-27T09:40:00Z", "2026-12-27T09:50:00Z", [["pick", "success", 5], ["publish", "cancelled"]]], idle(9), idle(8), [3, "cancelled", "2026-12-27T01:51:00Z", "2026-12-27T01:53:00Z"]], at), [95]);
+});
+
+test("a pass with some skipped jobs is still an answer", async () => {
+  const replaced = [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z"];
+  const at = "2026-12-27T10:00:00Z";
+  // Drift Remote's first automatic build.
+  assert.deepEqual(await waits([[2, "success", "2026-12-27T08:18:00Z", "2026-12-27T09:22:00Z", [["TestFlight / Which commit is ready?", "success", 7], ["TestFlight / Ouro Feel / Drift Remote on iPhone Duo", "success", 27], ["TestFlight / Ouro Feel / Build", "skipped"], ["TestFlight / Send it to testers", "success", 19]]], replaced], at), []);
+  // CI whose one test job passed, beside a job that only reports failures.
+  assert.deepEqual(await waits([[2, "success", "2026-12-27T08:00:00Z", "2026-12-27T09:00:00Z", [["test", "success", 9], ["Report a failure", "skipped"]]], [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T02:00:00Z", [["test", "cancelled", 4]]]], at), []);
+});
+
+test("cancelled runs of a workflow that has never had a job to do aren't waiting", async () => {
+  // ouro-ui's Rerun guard, which acts only when somebody reruns CI.
+  const guard = [[4, "skipped", "2026-12-27T01:00:00Z", "2026-12-27T01:00:00Z"], [3, "cancelled", "2026-12-26T01:00:00Z", "2026-12-26T01:00:00Z"], [2, "cancelled", "2026-12-25T01:00:00Z", "2026-12-25T01:00:00Z"], [1, "skipped", "2026-12-24T01:00:00Z", "2026-12-24T01:00:00Z"]];
+  assert.deepEqual(await waits(guard, "2026-12-27T10:00:00Z"), []);
+  // With a job in any of them, or no sign that it ever skips itself, they are.
+  assert.deepEqual(await waits(guard.with(1, [...guard[1], [["guard", "cancelled"]]]), "2026-12-27T10:00:00Z"), [2, 3]);
+  assert.deepEqual(await waits(guard.slice(1, 3), "2026-12-27T10:00:00Z"), [2, 3]);
+});
