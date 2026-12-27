@@ -28,6 +28,10 @@ It ends when all of them have merged or passed, or when one needs you, and says 
 
 Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged.
 
+## Making the reads you already have cheaper
+
+`tools/gh-cache` sits in front of `gh` and asks GitHub "has this changed?" for each run, job or `gh api` read, which is free while the answer is no. Loops get cheaper with nothing rewritten. [How to install it and see what it saved](../gh-cache/README.md).
+
 ## Reading a lot of runs, jobs or logs
 
 - **Keep what can't change.** Add `--cache 24h` to a `gh api` call for a finished run, its jobs or a log, and running your script again costs nothing: `gh api --cache 24h repos/<owner>/<repo>/actions/jobs/<id>/logs`. Leave it off anything still running, because the answer would stay as it was.
