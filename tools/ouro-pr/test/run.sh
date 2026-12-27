@@ -724,12 +724,12 @@ check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/
 check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
 check "and the writer is told to get a reader now" outputs "have a fresh agent read the issue and the diff now"
 check "and how to say who it was" outputs "Read by: <who, and what they found>"
+same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.'; do
   expect 0 "a reason for no reader is published: $line" published "skip${#line}" "$line"
   same "as it was written" "$line" "$(cat "$work/stub/created-body")"
   check "and its writer is told to get a reader now" outputs "have a fresh agent read the issue and the diff now"
 done
-same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 expect 0 "one that names its reader is published" published r2 "**Read by:** a fresh agent, which found nothing."
 same "with the line it came with" 1 "$(said_who)"
 check "and nothing more is said" silent "Read by"

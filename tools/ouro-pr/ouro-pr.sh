@@ -1001,7 +1001,7 @@ if [ -z "$url" ]; then
   else
     url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
-  [ -z "$unread" ] || say "$url says nobody but its writer has read it. Readers find real faults in one-line changes and ones whose tests pass, so have a fresh agent read the issue and the diff now, while the checks run. Then edit that line to \"Read by: <who, and what they found>\" and run gh ouro-pr merge $url, so main says it too."
+  [ -z "$unread" ] || say "$url says nobody but its writer has read it. Readers find real faults in small changes and in ones whose tests pass, so have a fresh agent read the issue and the diff now, while the checks run. Then edit that line to \"Read by: <who, and what they found>\" and run gh ouro-pr merge $url, so main says it too."
 else
   say "PR already open: $url"
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
