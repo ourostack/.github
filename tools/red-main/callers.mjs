@@ -10,6 +10,12 @@ export const CALLERS = [
   "ourostack/anyhoo/.github/workflows/auto-revert.yml",
   "ourostack/flow-review/.github/workflows/auto-revert.yml",
   "ourostack/m365crawl/.github/workflows/auto-revert-rerun.yml",
+  "ourostack/drift-remote/.github/workflows/auto-revert.yml",
+  "ourostack/poopalz/.github/workflows/auto-revert.yml",
+  "ourostack/ouro-md/.github/workflows/auto-revert.yml",
+  "ourostack/butler/.github/workflows/auto-revert.yml",
+  "spoonjoy/spoonjoy-apple/.github/workflows/auto-revert.yml",
+  "spoonjoy/spoonjoy-v2/.github/workflows/auto-revert.yml",
 ];
 
 const LEVEL = { none: 0, read: 1, write: 2 };

@@ -1,0 +1,25 @@
+name: Every main is watched
+
+# Once a day, names each repository that runs checks on its main but has nobody told when they fail, in one issue here.
+# tools/red-main/watched.mjs says how it decides.
+on:
+  schedule:
+    - cron: "52 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: red-main-watched
+
+jobs:
+  watched:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/red-main/watched.mjs --update-issue
