@@ -11,4 +11,7 @@ jobs:
         with: {sparse-checkout: probe850}
       - uses: actions/setup-node@v4
         with: {node-version: 24}
-      - run: bash probe850/one.sh b35c9704cdccf97eb02b8ce259766e3947dcb429 2>&1 || true
+      - run: bash probe850/two.sh b35c9704cdccf97eb02b8ce259766e3947dcb429 2>&1 || true
+      - run: cd probe850 && npm init -y >/dev/null && npm i playwright >/dev/null && npx playwright install --with-deps chromium >/dev/null 2>&1; node shot.mjs || true
+      - uses: actions/upload-artifact@v4
+        with: {name: shots, path: probe850/*.png}
