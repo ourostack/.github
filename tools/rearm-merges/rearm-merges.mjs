@@ -101,7 +101,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
     files(first:100){nodes{path}}
-    comments(last:100){totalCount nodes{body authorAssociation url}}
+    comments(last:100){totalCount nodes{body authorAssociation author{login} url}}
     messages:commits(last:50){nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
