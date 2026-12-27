@@ -50,6 +50,10 @@ case "$*" in
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
+  "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
+    [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
+    [ -f "$STUB_DIR/commits" ] || exit 0
+    jq -r "${@: -1}" "$STUB_DIR/commits" ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
