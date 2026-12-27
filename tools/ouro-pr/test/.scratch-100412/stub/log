@@ -1,0 +1,40 @@
+api -i repos/ourostack/.github
+repo view /home/runner/work/.github/.github/tools/ouro-pr/test/.scratch-100412/c1/origin.git --json nameWithOwner --jq .nameWithOwner
+api repos/ourostack/example/issues/7 --jq .state + "|" + ([.assignees[].login] | join(","))
+api --paginate repos/ourostack/example/issues/7/comments --jq 
+    def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
+      ([$l | capture("^\\s{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
+      | if .open == null then (if $m then .open = $m else .out += [$l] end)
+        elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
+        else . end) | .out;
+    .[] | . as $c | ($c.user.login // "") as $who | ($c.created_at | fromdateiso8601) as $t
+    | (($c.body // "") | unfenced) as $lines
+    | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
+    | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
+        ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
+          | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+      else empty end),
+      if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
+      else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end
+api --paginate repos/ourostack/example/pulls?state=open&per_page=100 --jq 
+    .[] | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to) +#7([^0-9]|$)")) | [.html_url, (.head.repo.full_name // empty), .head.ref] | select(length == 3) | @tsv
+api --method POST repos/ourostack/example/issues/7/comments --jq .html_url -f body=Claimed by session-b: building this now.
+
+<!-- ouro-claim: session-b -->
+api --paginate repos/ourostack/example/issues/7/comments --jq 
+    def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
+      ([$l | capture("^\\s{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
+      | if .open == null then (if $m then .open = $m else .out += [$l] end)
+        elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
+        else . end) | .out;
+    .[] | . as $c | ($c.user.login // "") as $who | ($c.created_at | fromdateiso8601) as $t
+    | (($c.body // "") | unfenced) as $lines
+    | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
+    | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
+        ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
+          | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+      else empty end),
+      if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
+      else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end

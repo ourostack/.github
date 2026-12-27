@@ -20,6 +20,7 @@
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
 #   gh ouro-pr watch <number-or-url>...                   # until all have merged or passed, or one needs you
+#   gh ouro-pr status <number-or-url>                     # where a pull request stands now
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
@@ -453,6 +454,47 @@ say_holds() {
   done <<<"$2"
 }
 
+merge_status() {
+  local url repo number info state queue position enqueued auto held waits id text
+  url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
+  repo=${url#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
+  # Like watch.sh, a queue entry takes precedence over autoMergeRequest, which GitHub clears on enqueue.
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
+    query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
+      state isInMergeQueue mergeQueueEntry{position enqueuedAt} autoMergeRequest{enabledAt}
+    }}}' --jq '.data.repository.pullRequest' 2>/dev/null); then
+    say "could not read merge status for $url. Try again."
+    return 1
+  fi
+  if ! jq -e 'type == "object" and (.state | IN("OPEN","CLOSED","MERGED")) and (.isInMergeQueue | type == "boolean") and has("mergeQueueEntry") and has("autoMergeRequest")' <<<"$info" >/dev/null; then
+    say "could not read merge status for $url. Try again."
+    return 1
+  fi
+  state=$(jq -r '.state' <<<"$info")
+  case $state in
+    MERGED) say "$url has merged."; return 0 ;;
+    CLOSED) say "$url closed without merging."; return 0 ;;
+  esac
+  held=$(holds "$url") || return 1
+  waits=$(standing "$held")
+  queue=$(jq -r '(.isInMergeQueue or .mergeQueueEntry != null)' <<<"$info")
+  auto=$(jq -r '.autoMergeRequest != null' <<<"$info")
+  if [ "$queue" = true ]; then
+    position=$(jq -r '.mergeQueueEntry.position // "unknown"' <<<"$info")
+    enqueued=$(jq -r '.mergeQueueEntry.enqueuedAt // "unknown"' <<<"$info")
+    say "$url is in the merge queue: position $position, since $enqueued."
+  elif [ "$auto" = true ]; then
+    say "$url is set to merge once green."
+  elif [ -z "$waits" ]; then
+    say "$url has nothing set to merge it."
+  fi
+  if [ -n "$waits" ]; then
+    say "It has a standing wait:"
+    while read -r id text; do say "- $text"; done <<<"$waits"
+  fi
+}
+
 # gh ouro-pr wait <pr> "<what>, because <why>".
 do_wait() {
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
@@ -676,6 +718,7 @@ gh ouro-pr release <issue> [--as <name>]
 HELP
       ;;
     watch) watch_them --help ;;
+    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset." ;;
     *) return 1 ;;
   esac
 }
@@ -695,6 +738,10 @@ watch_them() {
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
+if [ "${1:-}" = status ]; then
+  [ $# -eq 2 ] || { echo "ouro-pr: status needs one pull request number or URL" >&2; exit 2; }
+  merge_status "$2"; exit $?
+fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
@@ -733,6 +780,7 @@ while [ $# -gt 0 ]; do
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--for <minutes>]"
+      echo "       gh ouro-pr status <pr-or-url>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
     *) extra+=("$1"); shift ;;
   esac

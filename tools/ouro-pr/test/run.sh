@@ -910,6 +910,37 @@ clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
 stub ""; waiting_pr
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
+check "status says where and since when" outputs "position 2"
+check "status says when it joined" outputs "2026-12-27T22:10:10Z"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":{"enabledAt":"2026-12-27T22:00:00Z"}}}}}' >"$work/stub/merge-status"
+expect 0 "status recognizes auto-merge" ouro "$clone" s status 5
+check "status says it is set to merge" outputs "set to merge"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+waiting_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 0 "status recognizes a named wait" ouro "$clone" s status 5
+check "status names the wait" outputs "Waiting on ten runs, because it failed once"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status shows both a queue entry and a standing wait" ouro "$clone" s status 5
+check "the queue is shown" outputs "position 1"
+check "the wait is shown too" outputs "Waiting on ten runs"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+waiting_pr
+expect 0 "status recognizes an unset pull request" ouro "$clone" s status 5
+check "status says nobody set it to merge" outputs "nothing set to merge"
+refuse "comments"
+expect 1 "status refuses to guess when comments cannot be read" ouro "$clone" s status 5
+refuse "isInMergeQueue"
+expect 1 "status refuses to guess when the queue cannot be read" ouro "$clone" s status 5
+echo '{"data":{"repository":{"pullRequest":{"state":"MERGED","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+rm -f "$work/stub/refuse"
+expect 0 "status recognizes a merged pull request" ouro "$clone" s status 5
+check "status says it merged" outputs "has merged"
+echo '{"data":{"repository":{"pullRequest":null}}}' >"$work/stub/merge-status"
+expect 1 "status refuses an incomplete response" ouro "$clone" s status 5
+rm -f "$work/stub/refuse" "$work/stub/merge-status"
+stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
