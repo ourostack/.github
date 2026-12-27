@@ -54,6 +54,9 @@ done
 unread=$(printf '%s\n' "$readings" | grep '^unread' | cut -d'|' -f5 | sort -u | paste -sd, - | sed 's/,/, /g')
 [ -z "$unread" ] || echo "  Couldn't read: $unread."
 
+grep -q 'gh_cache\.py' "$(command -v gh)" 2>/dev/null ||
+  echo "  gh on this machine pays for every look, even when nothing has changed. To make those free: https://github.com/ourostack/.github/blob/main/tools/gh-cache/README.md"
+
 [ "$seconds" -gt 0 ] || exit 0
 echo
 echo "gh commands seen starting on this machine in $seconds seconds (it looks about 3 times a second, so it misses the quickest; other machines share the allowance and aren't seen):"
