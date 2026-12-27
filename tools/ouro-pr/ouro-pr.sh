@@ -45,7 +45,8 @@
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
 #
 # A new PR says who read it before it was published: a "Read by: <who, and what they found>" line in its body. Without one it
-# adds "Read by: nobody but its writer." and publishes all the same. Probes skip it.
+# adds "Read by: nobody but its writer." and publishes all the same. Either way, a PR nobody else read is told how to hold
+# it and get a reader. Probes skip it.
 #
 # Every merge it asks for carries an explicit message: "<PR title> (#n)" and the PR body with any AI or bot
 # credit line (Co-authored-by, Assisted-by, ...) removed. One exact line is the exception: Copilot's cloud requires it on every
@@ -888,6 +889,7 @@ fi
 
 # A fix names the check that now notices the break first (its Caught by line). A probe fixes nothing and skips it, and an
 # open pull request was already published.
+unread=""
 if [ -z "$url" ] && [ "$probe" != 1 ]; then
   check_caught_by "$title" "$branch" "$body_file"
   # Who else read it, on the pull request for everyone to see. This only shows, and never refuses (#754).
@@ -895,8 +897,11 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
     read_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
     { cat "$body_file"; printf '\n\nRead by: nobody but its writer.\n'; } >"$read_body"
     body_file=$read_body
-    say "its body doesn't say who read it, so it will say nobody but its writer has. If somebody did, edit that line on the pull request to: Read by: <who, and what they found>. Then run gh ouro-pr merge <pr>, so main says it too."
   fi
+  # Unread when a line says so and no line names a reader, such as one of several commits' lines.
+  who=$(grep -iE '^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]<]*[[:alnum:]]' "$body_file" || true)
+  nobody='^[-*>[:space:]]*read by(\*\*)?:[^[:alnum:]]*((nobody|no one|none|not yet|n/a)([^[:alnum:]]|$)|(only )?(its|the) (own )?(writer|author)( alone)?[[:space:]]*([.;]|, because|$))'
+  if [ -n "$who" ] && ! grep -qviE "$nobody" <<<"$who"; then unread=1; fi
 fi
 
 # A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
@@ -998,6 +1003,13 @@ if [ -z "$url" ]; then
     url="(new PR)"
   else
     url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+  fi
+  if [ -n "$unread" ] && [ "$dry" != 1 ]; then
+    say "$url says nobody but its writer has read it. If somebody has, put them on its \"Read by:\" line. If not, get a reader now, however small the change is and whatever tests pass:"
+    say "  1. gh ouro-pr wait $url \"a reader, because nobody else has read it\""
+    say "  2. Have a fresh agent read the issue and the diff, fix what it finds, and put \"Read by: <who, and what they found>\" in the body."
+    say "  3. gh ouro-pr merge $url --done-waiting \"<what they found>\""
+    say "If it has merged by then, what the reader finds goes in a new pull request."
   fi
 else
   say "PR already open: $url"
