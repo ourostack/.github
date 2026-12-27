@@ -469,8 +469,7 @@
       "id": "readme:hackamore",
       "kind": "github-readme",
       "repo": "ourostack/hackamore",
-      "header": "headers/ourostack.webp",
-      "note": "hackamore has no scene of its own yet, so its README and social preview carry the profile's (ourostack/.github#69). When its scene is drawn, point both at it."
+      "header": "headers/hackamore.webp"
     },
     {
       "id": "readme:homebrew-tap",
@@ -681,7 +680,7 @@
       "kind": "github-social-preview",
       "repo": "ourostack/hackamore",
       "image": "social/ourostack.jpg",
-      "note": "hackamore has no scene of its own yet, so its README and social preview carry the profile's (ourostack/.github#69). When its scene is drawn, point both at it."
+      "note": "Its social preview still carries the profile's. Upload social/hackamore.jpg, then point this at it (ourostack/.github#69)."
     },
     {
       "id": "social:homebrew-tap",
