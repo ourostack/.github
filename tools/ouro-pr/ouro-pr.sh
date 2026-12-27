@@ -522,6 +522,18 @@ credited_commits() {
   echo "$n"
 }
 
+# One line when under a tenth of our shared API allowance is left, because the first sign used to be a refusal (#729). It asks
+# with a real call and reads that answer's headers, as `gh api rate_limit` can show the other counter. It stops nothing.
+little_allowance() {
+  local left limit reset at
+  read -r left limit reset < <(gh api -i "repos/ourostack/.github" 2>/dev/null | tr -d '\r' | awk '
+    tolower($1) == "x-ratelimit-remaining:" { left = $2 } tolower($1) == "x-ratelimit-limit:" { limit = $2 }
+    tolower($1) == "x-ratelimit-reset:" { reset = $2 } /^$/ { exit } END { print left, limit, reset }') || return 0
+  [[ "$left $limit $reset" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ $((left * 10)) -lt "$limit" ] || return 0
+  at=$(date -u -r "$reset" +%H:%M 2>/dev/null || date -u -d "@$reset" +%H:%M)
+  say "our agents share one GitHub account, and it has $left of $limit API calls left until $at UTC. What's using them, and what to do: https://github.com/ourostack/.github/blob/main/tools/api-allowance/README.md"
+}
+
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" take_over="" take_over_set=0
 extra=()
@@ -608,6 +620,8 @@ if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
 fi
+
+little_allowance
 
 # The message a merge lands with: "<title> (#n)" and the body without AI or bot credit lines.
 AI_CREDIT='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))'
