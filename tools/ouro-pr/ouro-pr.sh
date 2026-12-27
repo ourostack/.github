@@ -889,6 +889,33 @@ if [ -z "$url" ] && [ -f "$top/package.json" ] && (cd "$top" && node -e 'process
   fi
 fi
 
+# A public ourostack repository names no internal app, repository or organization, and its CI says so only once the
+# text is public. So read the title, body and commit messages here first, with main's copy of the same check and list
+# (.github#528). An open pull request's title and body are already public, so only its commits are read.
+if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/dev/null)" = false ]; then
+  names=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-names.XXXXXX")" && pwd -P) # node runs the check only by its real path
+  got=1
+  for f in check.mjs hashes.txt; do
+    gh api -H "Accept: application/vnd.github.raw" "repos/ourostack/.github/contents/tools/internal-names/$f" >"$names/$f" 2>/dev/null || got=0
+  done
+  if [ "$got" = 1 ] && grep -qE '^[0-9a-f]{64}' "$names/hashes.txt" && command -v node >/dev/null; then
+    named=""
+    if [ -z "$url" ]; then
+      in_title=$(printf '%s\n' "$title" | node "$names/check.mjs" --text 2>&1) || named="the title"
+      in_body=$(node "$names/check.mjs" --text <"$body_file" 2>&1) || named="${named:+$named and }the body (line ${in_body#* on line }"
+      case $named in *"(line "*) named="${named%%. In a public*})" ;; esac
+    fi
+    in_commits=$(node "$names/check.mjs" "$range" 2>&1) || named="${named:+$named and }the message of commit $(printf '%s\n' "$in_commits" | sed -nE 's/.*Commit ([0-9a-f]+).*/\1/p' | paste -sd ' ' -)"
+    if [ -n "$named" ]; then
+      say "an internal app, repository or organization is named in $named. $name is public, so nothing was pushed or opened."
+      say "write \"an app\" or \"a consuming app\" instead, then rerun. To reword a commit you haven't pushed: git commit --amend, or git rebase for an older one."
+      exit 1
+    fi
+  else
+    say "couldn't check the text for internal names here, so read it once more yourself: $name is public."
+  fi
+fi
+
 if [ "$probe" != 1 ]; then warn_queue_replay; fi
 
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.

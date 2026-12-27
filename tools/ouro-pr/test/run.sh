@@ -861,4 +861,51 @@ GH
 )
 one_writer_tests || fails=1
 
+# .github#528: a public repository's text is read for internal names before anything is pushed.
+names_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  tmp="$work/names"; tools=$(cd "$(dirname "$script")/../internal-names" && pwd)
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
+  "pr view "*) exit 1 ;;
+  "pr list "*) echo "[]" ;;
+  "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}" ;;
+  *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
+  *contents/tools/internal-names/hashes.txt) [ -z "${FAKE_NO_LIST:-}" ] || exit 1; printf 'made-up-app' | shasum -a 256 | cut -c1-64 ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  git commit -q --allow-empty -m base && git push -q origin main && git checkout -q -b topic && git commit -q --allow-empty -m "Add a thing"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 NAMES_TOOLS="$tools"
+  try() { bash "$script" --dry-run --title "$1" --body-file "$tmp/body" >"$tmp/out" 2>&1; }
+  refused() {
+    if try "$1"; then fail "text that names an internal app was let through ($2): $(cat "$tmp/out")"; fi
+    grep -qF "is named in $2. ourostack/example is public" "$tmp/out" || fail "it doesn't say where ($2): $(cat "$tmp/out")"
+    if grep -q "git push\|gh pr create" "$tmp/out"; then fail "the refused text got as far as a push"; fi
+    if grep -qi "made-up-app" "$tmp/out"; then fail "it repeats the name: $(cat "$tmp/out")"; fi
+  }
+  printf 'Seen in an app.\n' >"$tmp/body"
+  try "Add a thing" || fail "clean text was refused: $(cat "$tmp/out")"
+  grep -q "gh pr create" "$tmp/out" || fail "clean text opened nothing"
+  refused "Add made-up-app" "the title"
+  printf 'Fine here.\n\nSeen in made-up-app.\n' >"$tmp/body"
+  refused "Add a thing" "the body (line 3)"
+  FAKE_PRIVATE=true try "Add a thing" || fail "a private repository was refused: $(cat "$tmp/out")"
+  FAKE_REPO=o/r try "Add a thing" || fail "a repository outside ourostack was refused: $(cat "$tmp/out")"
+  FAKE_NO_LIST=1 try "Add a thing" || fail "a list it couldn't read stopped the pull request: $(cat "$tmp/out")"
+  grep -q "couldn't check the text for internal names" "$tmp/out" || fail "it doesn't say the check didn't run"
+  printf 'Fine.\n' >"$tmp/body"
+  git commit -q --allow-empty -m "Copy made-up-app"
+  refused "Add a thing" "the message of commit $(git rev-parse --short=12 HEAD)"
+  echo "ok   internal names (#528): a title, body or commit that holds one is refused before a push, without repeating it"
+)
+names_tests || fails=1
+
 exit $fails
