@@ -15,7 +15,7 @@ Nobody keeps a list. A public repository of ourostack or spoonjoy that isn't arc
 
 Some of those have nothing anybody uses by itself, such as a package other apps build in. The agent that finds that out closes the issue as not planned, and it's asked again after three months, in case it has an app by then.
 
-Private repositories are left out, because an issue here would name them.
+Private repositories are left out, because an issue here would name them. So are repositories under a person's own account, as in our other shared jobs: only the two organizations are looked at.
 
 ## How often
 
