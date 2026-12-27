@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # gh ouro-pr watch: waits for pull requests and runs. help(), below, says how to use it.
 #
-# It looks every 30 seconds, and that's nearly free: each look sends the last answer's ETag, and GitHub doesn't count an
-# answer of "unchanged" (#729). Those looks only notice that something moved. What it means for a pull request is GitHub's
+# GitHub tells it when a pull request changes (listen), so it hardly has to look at one. It looks at runs, and at pull requests
+# it can't listen to, every 30 seconds. Each look sends the last answer's ETag, and GitHub doesn't count an answer of
+# "unchanged" (#729). For a run nearly all are. For a pull request whose checks are running, about half its checks' answers
+# and a fifth of its own are charged. All this only notices that something moved. What it means for a pull request is GitHub's
 # own answer, from one GraphQL question (judge), because only GraphQL knows which checks are required and what's in a queue.
 set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
@@ -21,6 +23,8 @@ HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
 checks_every=4 # looks between two readings of a pull request's checks, which change often while they run
+quiet_every=10 # looks between two of a pull request that's listened to and has said nothing. A listener misses what happens
+               # while it reconnects, and GitHub sends nothing when one job of a suite fails or a queue drops a pull request.
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
 items=() minutes=""
@@ -55,6 +59,24 @@ for item in "${items[@]}"; do
   else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
   kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); seen+=(""); idle+=(""); finished+=("")
 done
+
+# listen <i>: has GitHub say when pull request i changes, one line for each change in $heard/<i>. It costs two calls, however long
+# the wait. It's a preview (gh event), so where it isn't there, or ends, the looks go on as they would without it.
+heard=$(mktemp -d) || exit 2
+listeners=() lines=() since=() idle_at=()
+# Only what this shell still has running. The number of one that ended may be somebody else's process by now.
+trap 'kill $(jobs -pr) 2>/dev/null; rm -rf "$heard"' EXIT
+trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
+listen() {
+  : >"$heard/$1" || return 0
+  # An hour at a time, so that one whose watch was killed outright doesn't stay for long.
+  gh event listen --resource "$(link "$1")" --follow --timeout 1h --jq .type \
+    --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1 \
+    >"$heard/$1" 2>/dev/null </dev/null &
+  listeners[$1]=$! lines[$1]=0 since[$1]=$SECONDS
+} 2>/dev/null
+listening() { [ -f "$heard/$1" ] && [[ " $(jobs -pr | tr '\n' ' ')" == *" ${listeners[$1]:-none} "* ]]; }
+link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
 
 # look <path> <jq>: puts the answer in $answer. Fails when GitHub gave none, with the reason in $why. An unchanged answer
 # is the one kept from last time.
@@ -146,7 +168,14 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
 
 # Both set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
 pull() {
-  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
+  [ -n "${since[$i]:-}" ] || listen "$i"
+  now=$( { wc -l <"$heard/$i"; } 2>/dev/null); now=$((now))
+  [ "$now" = "${lines[$i]:-0}" ] || told=1
+  # One that has ended is started again, but no sooner than ten minutes after the last start, since it may only end again.
+  if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then listen "$i"; now=0 told=1; fi
+  # The first looks happen as usual, while the listener starts, and so does the one that confirms what an idle one is left at.
+  if [ -z "$told" ] && [ "${looks[$i]}" -gt "$checks_every" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % quiet_every)) -ne 0 ] && listening "$i"; then return 0; fi
   look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || return 1
   known=$answer
   IFS='|' read -r state merged mergeable head _ <<<"$answer"
@@ -154,19 +183,22 @@ pull() {
   if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
   # The first look, a new push, and every few looks after that.
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
-  [ $((looks[i] % checks_every)) -eq 0 ] || return 0
+  [ -n "$told" ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || { lines[i]=$now; return 0; }
   checks "$repo" "$head" || return 1
   known+=" $answer"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
   # is well and something still runs, only now and then.
-  if [ $((looks[i] % (checks_every * 5))) -ne 0 ] || [ "${looks[$i]}" -eq 0 ]; then
-    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]=""; idle[i]=""; return 0; fi
-    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then return 0; fi
+  if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ]; then
+    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]="" lines[i]=$now; return 0; fi
+    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then lines[i]=$now; return 0; fi
   fi
   judge "$repo" "$number" || return 1
-  seen[i]=$known
+  seen[i]=$known lines[i]=$now
   case $answer in
-    idle*) if [ "${idle[$i]}" = "$answer" ]; then news="you ${answer#idle }"; else idle[i]=$answer; fi ;;
+    # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
+    idle*)
+      if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${looks[$i]}
+      elif [ $((looks[i] - idle_at[i])) -ge "$checks_every" ]; then news="you ${answer#idle }"; fi ;;
     wait) idle[i]="" ;;
     *) news=$answer ;;
   esac
@@ -188,7 +220,6 @@ run() {
     completed:*) news="you $conclusion" ;;
   esac
 }
-link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
 
 started=$(date +%s) blind=""
 say "watching ${#items[@]}. Nothing more is printed until one ends or needs you."
@@ -223,5 +254,5 @@ while :; do
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") $last"; done
     exit 4
   fi
-  sleep "$every"
+  sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
 done

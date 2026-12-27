@@ -24,7 +24,7 @@ It reads and changes nothing, and it works while calls are being refused. It wat
 gh ouro-pr watch <pull request or run>...
 ```
 
-It ends when all of them have merged or passed, or when one needs you, and says which. Give it several numbers or links at once. It prints nothing while it waits, so run it in the background, or add `--for 30` to stop after 30 minutes. While nothing changes its looks are free, because GitHub doesn't charge for an answer of "unchanged".
+It ends when all of them have merged or passed, or when one needs you, and says which. Give it several numbers or links at once. It prints nothing while it waits, so run it in the background, or add `--for 30` to stop after 30 minutes. GitHub tells it when a pull request changes, so a long wait costs a few calls every five minutes. Runs are looked at every 30 seconds, and nearly all of those looks are free, because GitHub doesn't charge for an answer of "unchanged".
 
 Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged.
 

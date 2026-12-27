@@ -9,6 +9,16 @@ cat >"$STUB_DIR/bin/gh" <<'GH'
 # gh api -i <path> --jq <filter> [-H "If-None-Match: <tag>"]. The answer is $STUB_DIR/<path with _ for />.<n> on look n,
 # or the last one there is. A file holding only "refused" is a refusal.
 # A GraphQL question is answered from $STUB_DIR/graphql.<n> in the same way.
+# Listening isn't there, unless $STUB_DIR/events is: then its lines are said once the pull request has had 5 looks. It ends at
+# once after that if $STUB_DIR/ends is there. It takes only the kinds of event GitHub has.
+if [ "$1 $2" = "event listen" ]; then
+  [ -f "$STUB_DIR/events" ] || { echo "not enabled" >&2; exit 1; }
+  case " $* " in *" --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1 "*) ;; *) exit 1 ;; esac
+  echo "$$" >"$STUB_DIR/listener"
+  until [ "$(cat "$STUB_DIR/repos_o_r_pulls_1.looks" 2>/dev/null || echo 0)" -ge 5 ]; do /bin/sleep 0.05; done
+  [ ! -f "$STUB_DIR/ends" ] || exit 8
+  /bin/sleep 0.3; cat "$STUB_DIR/events"; exec /bin/sleep 15
+fi
 if [ "$2" = graphql ]; then
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
   while [ ! -f "$STUB_DIR/graphql.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
@@ -44,7 +54,7 @@ judged() {
 }
 # context <name> <conclusion> <required> [<started> [<workflow>]]
 context() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"%s","checkSuite":{"workflowRun":{"workflow":{"name":"%s"}}}}' "$1" "$2" "$3" "${4:-2026-01-01T02:00:00Z}" "${5:-ci}"; }
-run() { out=$(perl -e 'alarm 20; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1); code=$?; }
+run() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1); code=$?; }
 is() { if [ "$code" = "$2" ] && grep -qF -- "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1: exit $code, wanted $2 and \"$3\" in:"; echo "$out"; fails=1; fi; }
 not() { if grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: \"$2\" is in:"; echo "$out"; fails=1; else echo "ok   $1"; fi; }
 passing=$(check build completed '"success"') running=$(check test in_progress null) red=$(check lint completed '"failure"') off=$(check test completed '"cancelled"')
@@ -212,10 +222,48 @@ is "it needs something to watch" 2 "name a pull request or a run"
 run --help
 is "--help says what it's for" 0 "until each has merged or passed"
 
+# Listening. The looks at a pull request that says nothing are few, and what GitHub says is looked at straight away. The next
+# usual look is 5 passes after the fifth, so an answer that comes sooner than that came from listening.
+looks() { cat "$STUB_DIR/repos_o_r_pulls_1.looks"; }
+soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
+gone() { if kill -0 "$(cat "$STUB_DIR/listener")" 2>/dev/null; then echo "FAIL $1"; fails=1; else echo "ok   $1"; fi; }
+fresh; echo com.github.pull_request.state.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 6 closed true unknown; checks aaa 1 "$running"
+from=$SECONDS; OURO_WATCH_SECONDS=1.5 run o/r#1
+is "what GitHub says is looked at" 0 "merged"
+soon "before the next usual look"
+gone "the listener ends with the wait"
+
+fresh; : >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
+OURO_WATCH_SECONDS=0.1 run o/r#1
+is "a change GitHub never mentions is still found" 0 "merged"
+if [ "$(looks)" = 7 ]; then echo "ok   and quiet looks don't ask"; else echo "FAIL $(looks) looks, wanted 7"; fails=1; fi
+
+fresh; echo com.github.pull_request.check_suite.status.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; checks aaa 1 "$running"; checks aaa 3 "$red" "$running"; judged 1 BLOCKED auto false "$bad" "$going"
+from=$SECONDS; OURO_WATCH_SECONDS=1.5 run o/r#1
+is "a check suite that failed is read when GitHub says so" 1 "failed: lint"
+soon "and at once"
+
+# The build passes and GitHub says so. The next required check starts 3 looks later.
+fresh; echo com.github.pull_request.check_suite.status.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 14 closed true unknown; checks aaa 1 "$running"; checks aaa 3 "$passing"; checks aaa 4 "$passing" "$running"; judged 1 BLOCKED auto false "$good"; judged 2 BLOCKED auto false "$good" "$going"
+OURO_WATCH_SECONDS=0.2 run o/r#1
+is "a check that starts a little after the last one ended is waited for" 0 "merged"
+
+fresh; : >"$STUB_DIR/events"; : >"$STUB_DIR/ends"; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"
+from=$SECONDS; OURO_WATCH_SECONDS=0.2 run o/r#1
+is "a listener that ends leaves the usual looks" 0 "merged"
+if [ "$out" = "$(grep -E '^[0-9:]+Z ' <<<"$out")" ]; then echo "ok   and says nothing of it"; else echo "FAIL it said: $out"; fails=1; fi
+
+fresh; : >"$STUB_DIR/events"; pull 1 1 open false blocked; checks aaa 1 "$running"
+OURO_WATCH_SECONDS=30 bash "$here/../watch.sh" o/r#1 >/dev/null 2>&1 & watch=$!
+until [ -s "$STUB_DIR/listener" ]; do /bin/sleep 0.1; done
+from=$SECONDS; kill "$watch"; wait "$watch"; code=$?; out=""
+is "being told to stop ends it" 143 ""
+soon "at once"; /bin/sleep 0.2; gone "with its listener"
+
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.
 fresh; pull 1 1 closed true unknown
-via() { out=$(perl -e 'alarm 20; exec @ARGV' bash "$1" watch o/r#1 2>&1); code=$?; }
+via() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$1" watch o/r#1 2>&1); code=$?; }
 via "$here/../ouro-pr.sh"
 is "ouro-pr.sh watch runs it, and passes its answer on" 0 "merged"
 mkdir "$STUB_DIR/shared"; cp "$here/../ouro-pr.sh" "$STUB_DIR/shared/ouro-pr.sh"; echo 'echo planted' >"$STUB_DIR/shared/watch.sh"
