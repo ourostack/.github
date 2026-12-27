@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Re-arms auto-merge with an explicit clean message on every open ourostack PR whose auto-merge uses GitHub's
 // default message. The default squash message carries the branch commits' AI co-author lines, which the org ruleset
-// "No AI co-author credit" rejects, so the PR shows BLOCKED with every check green and never merges.
+// "No AI co-author credit" rejects, so the PR shows BLOCKED with every check green and never merges. The one line the
+// ruleset accepts, Copilot's cloud's own, is put in the squash message when a commit has it (#749).
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
 //
@@ -10,7 +11,7 @@
 //   node tools/rearm-merges/rearm-merges.mjs --merge-ready   # also merge green PRs that have no auto-merge
 //
 // Needs GH_TOKEN with write access to the repositories' pull requests. Idempotent: a PR whose auto-merge already has an
-// explicit headline is left alone.
+// explicit message, with the cloud's line where a commit has it, is left alone.
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -19,28 +20,41 @@ import { standingWaits } from "../pr-clock/pr-clock.mjs";
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 // A trailer-style line ("Co-authored-by: ...") that names an AI tool or a bot.
 const AI_CREDIT = /^\s*[A-Za-z-]+-by\s*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))/i;
-// The org ruleset's own pattern, used to prove a message is clean.
-export const RULESET = /co-authored-by:[^\n]*(\[bot\]|copilot)/i;
+// Ari is a person, whatever is in front of the @ in his address (the same pattern as tools/no-ai-trailer/check.sh).
+const PERSON = /^\s*[A-Za-z-]+-by\s*:\s*Ari Mendelow <[^<>@\s]+@mendelow\.me>\s*$/i;
+// The one AI credit that stays: Copilot's cloud requires this exact line on its commits, so a squash carries it too (#749).
+export const CLOUD_LINE = "Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>";
+// The org ruleset's own pattern (tools/no-ai-trailer/ruleset-cloud-line.json), used to prove a message is clean.
+export const RULESET = /co-authored-by:[^\n]*(([^t]|[^n]t|[^e]nt|[^g]ent)\[bot\]|copilot([^-@]|$)|[^+]copilot@|([^4]9|[^9])\+copilot|anthropic|openai|(claude|chatgpt|codex|gemini|cursor|devin)[^\n@]*<)/i;
 
 export function cleanBody(body) {
-  const lines = String(body ?? "").replace(/\r/g, "").split("\n").filter((l) => !AI_CREDIT.test(l));
+  const lines = String(body ?? "").replace(/\r/g, "").split("\n").filter((l) => PERSON.test(l) || !AI_CREDIT.test(l));
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-// Its commits credit Copilot, and our squash message would leave that out. Whether it may is being asked (#749).
-export const creditsCopilot = (pr) => Boolean(pr.messages?.nodes?.some((n) => /co-authored-by:[^\n]*copilot/i.test(n.commit.message)));
+const hasCloudLine = (text) => String(text ?? "").split(/\r?\n/).includes(CLOUD_LINE);
+// Whether pr's squash message needs the cloud's line: one of its commits has it. Any other merge keeps the commits themselves.
+const needsCloudLine = (pr) => (pr.autoMergeRequest?.mergeMethod ?? "SQUASH") === "SQUASH" && Boolean(pr.messages?.nodes?.some((n) => hasCloudLine(n?.commit?.message)));
+
+// The line goes last, beside any trailers the body ends with.
+function withCloudLine(body) {
+  if (!body) return CLOUD_LINE;
+  const trailers = body.split("\n\n").at(-1).split("\n").every((l) => /^[A-Za-z0-9-]+: /.test(l));
+  return `${body}${trailers ? "\n" : "\n\n"}${CLOUD_LINE}`;
+}
 
 const isDependabot = (pr) => pr.author?.login === "dependabot";
 
 export function messageFor(pr) {
   // Dependabot's description is pages of release notes; the title says what changed.
-  return { headline: `${pr.title} (#${pr.number})`, body: isDependabot(pr) ? "" : cleanBody(pr.body) };
+  const body = isDependabot(pr) ? "" : cleanBody(pr.body);
+  return { headline: `${pr.title} (#${pr.number})`, body: needsCloudLine(pr) ? withCloudLine(body) : body };
 }
 
-// Auto-merge is on and will use GitHub's default message.
+// Auto-merge is on and will use GitHub's default message, or one written before a commit brought the cloud's line.
 export function needsRearm(pr) {
   const a = pr.autoMergeRequest;
-  return Boolean(a) && !a.commitHeadline && !creditsCopilot(pr);
+  return Boolean(a) && (!a.commitHeadline || (needsCloudLine(pr) && !hasCloudLine(a.commitBody)));
 }
 
 // With "require branches to be up to date" (rulesets/) GitHub waits for the branch to catch up.
@@ -53,7 +67,7 @@ export function needsUpdate(pr) {
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
-  if (standingWaits(pr).length || pr.comments?.totalCount > 100 || creditsCopilot(pr)) return false;
+  if (standingWaits(pr).length || pr.comments?.totalCount > 100) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
@@ -102,7 +116,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     repository{nameWithOwner}
     files(first:100){nodes{path}}
     comments(last:100){totalCount nodes{body authorAssociation author{login} url}}
-    messages:commits(last:50){nodes{commit{message}}}
+    messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
@@ -176,12 +190,25 @@ function gql(query, vars) {
   });
 }
 
+const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message}}}}}}`;
+
+// Any commit may bring the cloud's line, so read every one GitHub lists: a PR's newest 250.
+function withAllMessages(pr) {
+  const nodes = [...(pr.messages?.nodes ?? [])];
+  for (let page = pr.messages?.pageInfo; page?.hasNextPage;) {
+    const more = gql(MESSAGES, { id: pr.id, after: page.endCursor }).node?.messages;
+    nodes.push(...(more?.nodes ?? []));
+    page = more?.pageInfo;
+  }
+  return { ...pr, messages: { nodes } };
+}
+
 export function openPrs() {
   const out = [];
   let after = "";
   for (;;) {
     const d = gql(QUERY, { q: `org:${ORG} is:pr is:open draft:false`, ...(after ? { after } : {}) }).search;
-    out.push(...d.nodes.filter((n) => n?.number));
+    out.push(...d.nodes.filter((n) => n?.number).map(withAllMessages));
     if (!d.pageInfo.hasNextPage) return out;
     after = d.pageInfo.endCursor;
   }
@@ -197,7 +224,7 @@ const ENABLE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String
 const HEAD_MOVED = /head (branch|sha).*(modified|match)/i;
 const MERGE = `mutation($id:ID!,$o:GitObjectID,$m:PullRequestMergeMethod!,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 
-const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{commitHeadline}}}}`;
+const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{mergeMethod commitHeadline commitBody}}}}`;
 
 // A write that failed may have lost a race with a merge. Re-read the PR: merged, closed or queued, or auto-merge already
 // carrying an explicit message, means the wanted state holds and the failure is not one.
@@ -213,7 +240,7 @@ export function settledAfterFailure(pr) {
   // Armed when read and disarmed now: someone (or the queue) took auto-merge off, so there is nothing left to re-arm.
   // GitHub then answers the disable with "Failed to remove PR" (ourostack/ouro-ui#5480, 2026-12-08).
   if (pr.autoMergeRequest && !now.autoMergeRequest) return true;
-  return Boolean(now.autoMergeRequest?.commitHeadline);
+  return Boolean(now.autoMergeRequest) && !needsRearm({ ...pr, autoMergeRequest: now.autoMergeRequest });
 }
 
 const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
@@ -222,11 +249,13 @@ const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 export const changesWorkflows = (pr) => Boolean(pr.files?.nodes?.some((f) => f.path.startsWith(".github/workflows/")));
 
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
-  const { headline, body } = messageFor(pr);
-  const method = pr.autoMergeRequest?.mergeMethod ?? "SQUASH";
+  const armed = pr.autoMergeRequest;
+  // A message somebody wrote themselves keeps its words, and gains the line it lacks.
+  const { headline, body } = armed?.commitHeadline ? { headline: armed.commitHeadline, body: withCloudLine(cleanBody(armed.commitBody)) } : messageFor(pr);
+  const method = armed?.mergeMethod ?? "SQUASH";
   // Turning auto-merge off and then being refused left it off for good (ourostack/ouro-ui#4830), so it isn't touched.
   if (changesWorkflows(pr)) {
-    return log(`left ${label(pr)} as it is: it changes a workflow file, which this app may not arm. If it's stuck, its owner runs: gh ouro-pr merge ${pr.url}`);
+    return log(`left ${label(pr)} as it is: it changes a workflow file, which this app may not arm. ${armed?.commitHeadline ? "Its squash message lacks the credit line Copilot's cloud requires, so before it merges" : "If it's stuck,"} its owner runs: gh ouro-pr merge ${pr.url}`);
   }
   if (dryRun) return log(`would re-arm ${label(pr)} (${method}) as "${headline}"`);
   gql(DISABLE, { id: pr.id });
