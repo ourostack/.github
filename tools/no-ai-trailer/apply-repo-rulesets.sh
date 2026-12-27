@@ -8,6 +8,7 @@
 # Repositories with a merge queue also get no-ai-credit-trailer-on-push (ruleset-queue-push.json), which refuses
 # the push itself: a queue lands branch commits (or their squash credit) on the default branch, so a credited
 # commit there can never merge and would only fail at the front of the queue. --remove leaves it in place.
+# A repository with its own version keeps it: ruleset-queue-push-<repository>.json.
 set -euo pipefail
 dir=$(dirname "${BASH_SOURCE[0]}")
 org_active='.[] | select((.name == "no-ai-credit-trailer" or .name == "no-ai-credit-trailer-except-cloud") and .source_type == "Organization" and .enforcement == "active") | .id'
@@ -23,7 +24,8 @@ for repo in $(gh api --paginate orgs/ourostack/repos --jq '.[] | select(.archive
   [ "${1:-}" = --remove ] && continue
   queue=$(gh api graphql -f query="{repository(owner:\"ourostack\",name:\"$repo\"){mergeQueue{id}}}" --jq '.data.repository.mergeQueue.id // empty')
   [ -n "$queue" ] || continue
+  push="$dir/ruleset-queue-push-$repo.json"; [ -f "$push" ] || push="$dir/ruleset-queue-push.json"
   pid=$(gh api "repos/ourostack/$repo/rulesets" --jq '.[] | select(.name == "no-ai-credit-trailer-on-push") | .id' | head -1)
-  if [ -n "$pid" ]; then gh api -X PUT "repos/ourostack/$repo/rulesets/$pid" --input "$dir/ruleset-queue-push.json" --silent; echo "$repo: push rule updated"
-  else gh api -X POST "repos/ourostack/$repo/rulesets" --input "$dir/ruleset-queue-push.json" --silent; echo "$repo: push rule created"; fi
+  if [ -n "$pid" ]; then gh api -X PUT "repos/ourostack/$repo/rulesets/$pid" --input "$push" --silent; echo "$repo: push rule updated"
+  else gh api -X POST "repos/ourostack/$repo/rulesets" --input "$push" --silent; echo "$repo: push rule created"; fi
 done

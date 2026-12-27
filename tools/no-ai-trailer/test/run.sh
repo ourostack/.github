@@ -141,11 +141,30 @@ matches() { # exit 0 when the rule would let the message in, 1 when it would ref
   printf 'Subject\n\n%s' "$1" | node -e '
     const p = JSON.parse(require("fs").readFileSync(process.argv[1])).rules[0].parameters;
     if (!p.negate || p.operator !== "regex" || !p.pattern.startsWith("(?i)")) process.exit(2);
-    process.exit(new RegExp(p.pattern.slice(4), "i").test(require("fs").readFileSync(0, "utf8")) ? 1 : 0)' "$rules/ruleset-cloud-line.json"
+    process.exit(new RegExp(p.pattern.slice(4), "i").test(require("fs").readFileSync(0, "utf8")) ? 1 : 0)' "$rules/${2:-ruleset-cloud-line.json}"
 }
 for l in "${allowed[@]}"; do expect 0 "the rule lets in: $(printf %q "$l")" matches "$l"; done
 for l in "${refused[@]}"; do expect 1 "the rule refuses: $(printf %q "$l")" matches "$l"; done
 for l in "${only_check[@]}"; do expect 0 "the rule can't refuse, so check.sh has to: $(printf %q "$l")" matches "$l"; done
+pattern() { jq -r '.rules[0].parameters.pattern' "$rules/$1"; }
+for f in ruleset-queue-push.json ruleset-repo.json; do
+  expect 0 "$f has the organization rule's pattern" test "$(pattern "$f")" = "$(pattern ruleset-cloud-line.json)"
+done
+# ouro-ui's push rule has its own version: it takes ordinary bots, refuses a bare tool name, and leaves copilot/ branches alone.
+ui=ruleset-queue-push-ouro-ui.json
+for l in "${allowed[@]}" 'Co-authored-by: ouro-current[bot] <1+x@users.noreply.github.com>' 'Co-authored-by: dependabot[bot] <support@github.com>'; do
+  expect 0 "ouro-ui's push rule lets in: $(printf %q "$l")" matches "$l" "$ui"
+done
+for l in "${refused[@]}" 'Co-authored-by: Claude'; do
+  case $l in *ouro-current*|*dependabot*) continue ;; esac
+  expect 1 "ouro-ui's push rule refuses: $(printf %q "$l")" matches "$l" "$ui"
+done
+queue_branches='["~DEFAULT_BRANCH","refs/heads/gh-readonly-queue/**"]'
+expect 0 "the push rule is active, has no bypass, and covers all but the default branch and the queue's own" \
+  jq -e --argjson q "$queue_branches" '.enforcement == "active" and .bypass_actors == [] and .conditions.ref_name == {include: ["~ALL"], exclude: $q}' "$rules/ruleset-queue-push.json"
+expect 0 "ouro-ui's push rule differs only in its pattern and in leaving copilot/ branches alone" \
+  jq -e --slurpfile o "$rules/ruleset-queue-push.json" --argjson q "$queue_branches" '.conditions.ref_name.exclude == $q + ["refs/heads/copilot/**"]
+    and ((.rules[0].parameters.pattern = $o[0].rules[0].parameters.pattern) | .conditions.ref_name.exclude = $q | . == $o[0])' "$rules/$ui"
 expect 0 "the new rule has its own name and label, is active, has no bypass, and covers every default branch and the trial branch" \
   jq -e --slurpfile old "$rules/ruleset.json" '.name != $old[0].name and .rules[0].parameters.name != $old[0].rules[0].parameters.name
     and .enforcement == "active" and .bypass_actors == [] and .conditions.repository_name.include == ["~ALL"] and .conditions.repository_name.exclude == []
@@ -157,9 +176,9 @@ cat > "$tmp/bin2/gh" <<'G'
 #!/usr/bin/env bash
 case "$*" in
   *"-X "*) echo "$*" >> "$FAKE_WRITES" ;;
-  *"orgs/ourostack/repos"*) echo demo ;;
-  *graphql*) ;;
-  *"repos/ourostack/demo/rulesets --jq "*) printf '%s' "$FAKE_RULES" | jq -r "${@: -1}" ;;
+  *"orgs/ourostack/repos"*) echo "${FAKE_REPO:-demo}" ;;
+  *graphql*) echo "${FAKE_QUEUE:-}" ;;
+  *"repos/ourostack/"*"/rulesets --jq "*) printf '%s' "$FAKE_RULES" | jq -r "${@: -1}" ;;
   *) exit 1 ;;
 esac
 G
@@ -187,5 +206,17 @@ removed() { # removed <yes|no> <name> <rulesets json>
 own='{"id":9,"name":"no-ai-credit-trailer","source_type":"Repository","enforcement":"active"}'
 removed yes "--remove takes a repository's own copy when an organization rule is on" "[$own,$(org_rule 2 "$new_name" active)]"
 removed no "--remove keeps it when the organization rule is off" "[$own,$(org_rule 1 $old_name disabled)]"
+
+push_file() { # push_file <repository> <PUT|POST>: the file its push rule is written from, when it has one already or not
+  local has=""; [ "$2" = POST ] || has=',{"id":7,"name":"no-ai-credit-trailer-on-push"}'
+  : > "$tmp/writes"
+  PATH="$tmp/bin2:$PATH" FAKE_WRITES="$tmp/writes" FAKE_QUEUE=1 FAKE_REPO=$1 FAKE_RULES="[$(org_rule 2 "$new_name" active)$has]" \
+    bash "$rules/apply-repo-rulesets.sh" >"$tmp/out" 2>&1
+  sed -n "s|.*-X $2 repos/ourostack/$1/rulesets.* --input .*/\\([^ ]*\\) --silent|\\1|p" "$tmp/writes"
+}
+for how in PUT POST; do
+  expect 0 "$how: a repository with a merge queue gets the common push rule" test "$(push_file demo $how)" = ruleset-queue-push.json
+  expect 0 "$how: ouro-ui gets its own push rule" test "$(push_file ouro-ui $how)" = "$ui"
+done
 
 exit $fails

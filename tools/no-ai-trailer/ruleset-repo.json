@@ -14,10 +14,10 @@
     {
       "type": "commit_message_pattern",
       "parameters": {
-        "name": "No AI co-author credit",
+        "name": "No AI co-author credit, except the line Copilot's cloud adds",
         "negate": true,
         "operator": "regex",
-        "pattern": "(?i)co-authored-by:[^\\n]*(\\[bot\\]|copilot)"
+        "pattern": "(?i)co-authored-by:[^\\n]*(([^t]|[^n]t|[^e]nt|[^g]ent)\\[bot\\]|copilot([^-@]|$)|[^+]copilot@|([^4]9|[^9])\\+copilot|anthropic|openai|(claude|chatgpt|codex|gemini|cursor|devin)[^\\n@]*<)"
       }
     }
   ],

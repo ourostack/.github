@@ -61,7 +61,8 @@ case "$*" in
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
   "api repos/ourostack/example/rules/branches/"*)
-    [ ! -f "$STUB_DIR/rules-fail" ] || exit 1
+    # Like gh, which prints GitHub's error even with --jq.
+    if [ -f "$STUB_DIR/rules-fail" ]; then printf '{\n  "message": "API rate limit exceeded",\n  "status": "403"\n}\n'; exit 1; fi
     [ -f "$STUB_DIR/rules" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/rules" ;;
   "api repos/ourostack/example --jq "*) echo "--squash" ;;

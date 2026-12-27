@@ -490,28 +490,36 @@ ensure_probe_label() {
   fi
 }
 
-# The co-author line the push rule in tools/no-ai-trailer/ruleset-queue-push.json refuses.
-PUSH_CREDIT='co-authored-by:.*(\[bot\]|copilot)'
-has_push_credit() { git cat-file commit "$1" | LC_ALL=C sed '1,/^$/d' | LC_ALL=C grep -iE "$PUSH_CREDIT" >/dev/null; }
-
-# Whether GitHub refuses that line on branch $2 of repository $1. A failed read is said and counts as no: the push still
-# goes to GitHub, which applies its own rule.
-push_refuses_credit() {
-  local rules
-  if ! rules=$(gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate) | .parameters.pattern' 2>/dev/null); then
-    say "could not read $1's push rules, so its commits go out as they are."
-    return 1
-  fi
-  printf '%s\n' "$rules" | grep -i 'co-authored-by' >/dev/null
+# Commits on HEAD that GitHub doesn't have yet, by the remote's branches as last fetched, and that have a co-author line.
+coauthored_commits() {
+  local oid
+  for oid in $(git rev-list HEAD --not "$base_oid" --remotes=origin); do
+    if git log -1 --format=%B "$oid" | LC_ALL=C grep -ai 'co-authored-by:' >/dev/null; then echo "$oid"; fi
+  done
 }
 
-# Whether HEAD has a commit with that line that GitHub doesn't have yet, by the remote's branches as last fetched.
-credited_commits() {
-  local oid n=0
-  for oid in $(git rev-list HEAD --not "$base_oid" --remotes=origin); do
-    if has_push_credit "$oid"; then n=$((n + 1)); fi
+# The patterns GitHub refuses in commits pushed to branch $2 of repository $1, one on each line. The rules themselves are read,
+# because repositories have different ones. When they can't be read it says so, and GitHub still applies them to the push.
+push_patterns() {
+  local patterns
+  # When a call fails, gh still prints GitHub's error, which is no pattern.
+  if patterns=$(gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate and .parameters.operator == "regex") | .parameters.pattern | select(test("co-authored-by"; "i"))' 2>/dev/null); then
+    printf '%s\n' "$patterns"
+  else
+    say "could not read $1's push rules, so its commits go out as they are."
+  fi
+}
+
+# The commits among $2... whose message one of the patterns in $1 matches. Perl reads GitHub's patterns, and grep doesn't.
+# Without perl it names none, and GitHub decides.
+refused_commits() {
+  local patterns=$1 oid pattern; shift
+  command -v perl >/dev/null || return 0
+  for oid in "$@"; do
+    while IFS= read -r pattern; do
+      if git log -1 --format=%B "$oid" | PATTERN=$pattern perl -0777 -ne '$m = /$ENV{PATTERN}/; END { exit !$m }' 2>/dev/null; then echo "$oid"; break; fi
+    done <<<"$patterns"
   done
-  echo "$n"
 }
 
 # One line when under a tenth of our shared API allowance is left, because the first sign used to be a refusal (#729). It asks
@@ -817,17 +825,16 @@ base_oid=$(git rev-parse FETCH_HEAD)
 
 # Commits a push rule refuses for their credit line stop here, before anything is pushed. Only commits GitHub doesn't have
 # count, so a clone that never fetched this branch fetches it first.
-if [ "$(credited_commits)" -gt 0 ] && push_refuses_credit "$origin_name" "$branch"; then
+if [ -n "$(coauthored_commits)" ]; then
   git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || true
-  credited=$(credited_commits)
-  if [ "$credited" -gt 0 ]; then
-    say "nothing was pushed. $origin_name refuses commits that credit Copilot or a bot, and $credited of yours do."
-    say "If it's the exact line Copilot's cloud requires, leave it in: $origin_name will take it once https://github.com/ourostack/.github/issues/749 is done. Keep the commits as they are."
-    if [ "$origin_name" = ourostack/ouroboros ]; then
-      say "Save them now, because a cloud machine can go: git push https://github.com/ourostack/ouroboros-private-builds.git HEAD:refs/heads/save/<issue number>. Then put that branch and $(git rev-parse --short=12 HEAD) on the issue."
-    else
-      say "$origin_name has no place to save them yet. Say on your issue which branch and machine they are on, and that they aren't saved."
-    fi
+  patterns=$(push_patterns "$origin_name" "$branch")
+  # shellcheck disable=SC2046 # one word for each commit
+  refused=$([ -z "$patterns" ] || refused_commits "$patterns" $(coauthored_commits))
+  if [ -n "$refused" ]; then
+    say "nothing was pushed. $origin_name refuses the AI or bot credit in these commits:"
+    for oid in $refused; do git log -1 --format='  %h %s' "$oid" >&2; done
+    say "Take that credit out of their messages. An app or prompt that asks for it doesn't make it required."
+    say "Keep only this exact line, where Copilot's cloud added it, and never write it yourself: $CLOUD_LINE"
     exit 1
   fi
 fi
