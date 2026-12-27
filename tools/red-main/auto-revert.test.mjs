@@ -8,8 +8,7 @@ import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts,
-} from "./auto-revert.mjs";
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, pinned } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -6254,4 +6253,73 @@ test("a verify branch main no longer needs has its unfinished runs cancelled bef
   const dry = make();
   await pruneVerify("o/r", new Set([kept]), { apply: false, stop: true, a: dry.a, log: () => {} });
   assert.deepEqual(dry.calls, [], "a dry tick stops nothing");
+});
+
+// Housesitter, 2026-12-26, replayed (#770): App run 51931306078 failed FeelTests.testEveryScreen after three merges, one of
+// which moved Ouro UI for Apple in app/project.yml from 1.20.0 to 1.21.0. The reporter said no pull request touched what the
+// test reaches, and GitHub refused both the re-run and the verify run, so nobody was told.
+const HS_TEST = "app/UITests/FeelTests.swift";
+const HS_LOG = [
+  `2026-12-26T10:41:02.0000000Z /Users/runner/work/housesitter/housesitter/app/${HS_TEST}:175: error: -[HousesitterUITests.FeelTests testEveryScreen] : XCTAssertTrue failed - no Studio`,
+  "2026-12-26T10:41:03.0000000Z ##[error]Process completed with exit code 65.",
+];
+const HS_RANGE = [
+  { sha: sha("b"), parent: sha("d"), subject: "Update to Ouro UI for Apple v1.21.0 (#1633)", pr: 1633, files: ["app/project.yml"] },
+  { sha: sha("d"), parent: sha("c"), subject: "Update to Ouro UI v1.3.1389 (#1630)", pr: 1630, files: ["upstream-sources.lock.json"] },
+  { sha: sha("c"), parent: sha("g"), subject: "Every change to the iPhone app reaches TestFlight by itself (#1627)", pr: 1627, files: [".github/workflows/testflight.yml"] },
+];
+const hsSrc = (commits = HS_RANGE) => src({
+  files: async () => new Set([HS_TEST, "app/project.yml", "package.json", "upstream-sources.lock.json", ".github/workflows/testflight.yml"]),
+  read: async () => null,
+  commits: async (base) => (base === sha("g") ? commits : []),
+  order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
+});
+async function hsTick({ minutes = 90, attempt = 1, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits } = {}) {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
+  const b = run({ head_sha: sha("b"), run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
+  const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (refuse.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
+  return { issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
+}
+
+test("a dependency bump in the failing test's project is blamed when nothing closer is (#770)", async () => {
+  const { lines } = await hsTick();
+  assert.match(lines, /#1633 changed app\/project\.yml, which pins what the failing test's project builds with|culprit #1633/, lines);
+  const only = await hsTick({ commits: HS_RANGE.slice(1) });
+  assert.doesNotMatch(only.lines, /culprit #/, "a lockfile for something else, and another workflow, blame no one");
+});
+
+test("a red GitHub refuses to run again is reported after its hour, and says it's unproven (#770)", async () => {
+  const { issue, lines } = await hsTick();
+  assert.ok(issue, lines);
+  assert.deepEqual(issue.labels, ["fixes-main"]);
+  assert.match(issue.body, /#1633 is the likeliest cause/);
+  assert.match(issue.body, /failed once, and GitHub refused to run it again, so it could be a flake/);
+  assert.doesNotMatch(issue.body, /broke it/);
+  assert.equal((await hsTick({ minutes: 44 })).issue, undefined, "not before its hour");
+  assert.equal((await hsTick({ refuse: /dispatches|git\/refs/ })).issue, undefined, "a re-run GitHub took decides first");
+  assert.equal((await hsTick({ refuse: /rerun-failed-jobs/ })).issue, undefined, "so does a verify run");
+});
+
+test("a red whose re-run failed too is reported when its workflow can't be started by hand (#772)", async () => {
+  const { issue, lines } = await hsTick({ attempt: 2, refuse: /dispatches|git\/refs/ });
+  assert.ok(issue, lines);
+  assert.match(issue.body, /failed again when its jobs were re-run/);
+});
+
+test("pinned: only a pin of the test's own language and nearest project counts", () => {
+  const files = new Set(["package.json", "web/package.json", "web/a.test.ts", "b.test.ts", "app/T.swift", "app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"]);
+  const by = (file, root) => pinned([{ pr: 1, sha: "s", files: [file] }], [root], files)?.pr ?? null;
+  assert.equal(by("web/package.json", "web/a.test.ts"), 1);
+  assert.equal(by("package.json", "web/a.test.ts"), null, "web has its own");
+  assert.equal(by("package-lock.json", "web/a.test.ts"), 1, "but shares the root's lockfile");
+  assert.equal(by("package.json", "app/T.swift"), null, "another language");
+  assert.equal(by("app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "app/T.swift"), 1);
+  assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
 });

@@ -1376,6 +1376,38 @@ export function culprit(commits, dist, named = []) {
   return null;
 }
 
+// The files that pin what a project builds with, and the code each one governs. A bump there changes every test in its
+// project, though no import names it: housesitter's app/project.yml moved Ouro UI for Apple to 1.21.0, a test in
+// app/UITests failed, and the bump counted as reaching nothing (#770).
+const PINS = [
+  [/^(package(-lock)?\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?)$/, /\.(?:[cm]?[jt]sx?)$/],
+  [/^(project\.yml|Package\.swift|Package\.resolved|Podfile\.lock)$/, /\.(?:swift|mm?|h)$/],
+  [/^(go\.mod|go\.sum)$/, /\.go$/],
+  [/^Cargo\.(toml|lock)$/, /\.rs$/],
+  [/^(requirements[^/]*\.txt|pyproject\.toml|uv\.lock|poetry\.lock)$/, /\.py$/],
+];
+const projectOf = (pin) => posix.dirname(pin.replace(/[^/]+\.(xcodeproj|xcworkspace)\/.*$/, "x"));
+// Whether `pin` governs `file`: the same language, in or under the pin's folder, with no nearer pin file of its name.
+function governs(pin, file, files) {
+  const name = posix.basename(pin);
+  const code = PINS.find(([p]) => p.test(name))?.[1];
+  const project = projectOf(pin);
+  if (!code?.test(file) || !(project === "." || file.startsWith(`${project}/`))) return false;
+  for (let dir = posix.dirname(file); dir !== project && dir !== "."; dir = posix.dirname(dir)) if (files.has(`${dir}/${name}`)) return false;
+  return true;
+}
+// The pull request in the range that changed a pin governing a file the failure is in or names, or null. The newest of
+// several, with all of them as its ties.
+export function pinned(commits, roots, files) {
+  const at = new Map();
+  for (const c of commits.filter((x) => x.pr && !at.has(x.pr))) {
+    const file = c.files.find((p) => roots.some((f) => governs(p, f, files)));
+    if (file) at.set(c.pr, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: 1, file, how: `changed ${file}, which pins what the failing test's project builds with` });
+  }
+  const ties = [...at.values()];
+  return ties.length ? { ...ties[0], ties } : null;
+}
+
 // A change to code that touches only its comments and blank lines runs nothing new: #12227 was reported for two Tandem
 // failures through test/helpers/state-explorer.ts, where it had reworded one comment (2026-12-05). `diff`: its -/+ lines.
 // Its code lines are compared in order, so moving a statement is a change.
@@ -1598,6 +1630,8 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
       const how = (x) => ({ ...x, how: `changed ${x.file}, ${x.distance ? `${x.distance} reference${x.distance > 1 ? "s" : ""} from ` : ""}the setup the job ran before its failing step` });
       if (set && set.distance !== Infinity) blame = { ...how(set), ties: set.ties.map(how), setup: true };
     }
+    // Nothing closer changed: a pin in the failing test's project did.
+    if (!blame || blame.distance === Infinity) blame = pinned(commits, f.roots, firstFiles) ?? blame;
     if (blame?.ties?.length > 1 && src.diff) blame = await evidence(blame, f, { src, testSha: first.run.head_sha });
     // Its PR changed the failing test or a file its failure names: a failure seen on main before still counts against it.
     // The job's setup is neither: a failure main already had stays main's (knownBefore).
@@ -1887,11 +1921,13 @@ export async function dispatchVerify(repo, run, { apply, a = api, log = console.
     // A refusal that stays until a person acts: no workflow_dispatch trigger (HTTP 422), a token that may not make the
     // branch or dispatch on it (HTTP 403), or no such workflow at that ref (HTTP 404). { refused }, so a caller that must
     // not wait in silence can say so.
-    const refused = !isRateLimit(e) && /HTTP (403|404|422)\b/.test(e.message);
+    const refused = refusal(e);
     log(`  could not dispatch ${file} (${e.message.slice(0, 120)}); ${refused ? "GitHub refuses it until that changes" : otherwise}`);
     return refused ? { refused: e.message } : false;
   }
 }
+
+const refusal = (e) => !isRateLimit(e) && /HTTP (403|404|422)\b|Resource not accessible/.test(e.message);
 
 // --- Scan: where a failure nothing in its range reaches began --------------------------------------------------------
 // A reproduced failure that names nothing a merge in its range changed, among several pull requests, in a `bisectRuns`
@@ -2193,7 +2229,7 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
     return true;
   } catch (e) {
     log(`  could not re-run run ${run.id} (${e.message.slice(0, 120)})`);
-    return false;
+    return refusal(e) ? { refused: e.message } : false;
   }
 }
 
@@ -2486,7 +2522,9 @@ export function reproducedNow(c) {
 }
 
 // Per culprit: { action: "report" | "wait" | "skip" | "flake" | "known" | "issue", reason }.
-export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, changedLater = [], namedOnly = false }) {
+// `unproven`: GitHub refuses to run the workflow again at that commit, so no run will ever confirm it, and why it's reported
+// all the same once main has been red long enough.
+export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, changedLater = [], namedOnly = false, unproven = null }) {
   const landed = fixLanded(later, c.pr);
   if (landed) return { action: "skip", reason: `${short(landed.sha)} on main since names #${c.pr}: ${landed.subject}` };
   // A failure blamed on the job's setup, or on a file its message names, is settled by a later change to that setup or file too.
@@ -2496,7 +2534,7 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   const open = fixPrOpen(openPrs, { number: c.pr }, c.sha) ?? fixForFailure(openPrs, (c.failures ?? []).map((x) => x.failure).filter(Boolean));
   if (open) return { action: "skip", reason: `a fix PR is already open (#${open.number})` };
   if (!c.confirmed && c.flake) return { action: "flake", reason: FLAKE_REASON };
-  if (!c.confirmed) return { action: "wait", reason: "not yet reproduced: the verify run at the same commit decides" };
+  if (!c.confirmed && !unproven) return { action: "wait", reason: "not yet reproduced: the verify run at the same commit decides" };
   if (minutes < minRedMinutes) return { action: "wait", reason: `red for ${minutes}m, under ${minRedMinutes}m` };
   // namedOnly (a repository's revertOnlyNamed): reported only when its range is that one pull request (a bisect or a single
   // merge named it); one picked among several by what it changed gets an issue for its lane instead. Tandem, 2026-11-24:
@@ -3250,8 +3288,8 @@ const REPORT_MAX = 20;
 // check found failing at the culprit and passing before it (`caused`, its key). One that passed when run again is a flake,
 // for the flake issue; one that failed once is left out (#12361 listed 14 of those beside its 4 reproduced ones, 2026-12-05).
 export function earnedOf(failures, caused = null) {
-  const earned = failures.filter((x) => x.confirmed || (caused && x.failure.key === caused)).map((x) => (x.confirmed ? x : { ...x, caused: true }));
-  const rest = failures.filter((x) => !x.confirmed && !(caused && x.failure.key === caused));
+  const earned = failures.filter((x) => x.confirmed || x.unproven || (caused && x.failure.key === caused)).map((x) => (x.confirmed || x.unproven ? x : { ...x, caused: true }));
+  const rest = failures.filter((x) => !x.confirmed && !x.unproven && !(caused && x.failure.key === caused));
   return { earned, flaky: rest.filter((x) => x.flake), once: rest.filter((x) => !x.flake) };
 }
 // A report's failures, under the range each began in (said once: one red's failures nearly always share it), the reproduced
@@ -3275,7 +3313,7 @@ export function reportLines(c) {
       // A file that failed as a whole (it never loaded, say on Windows) reports its own path, with backslashes, as its test.
       const name = f.test && f.file && f.test.replace(/\\+/g, "/") === f.file ? `\`${f.file}\` as a whole` : f.test ? `\`${f.test}\`${f.file ? ` in \`${f.file}\`` : ""}` : null;
       const what = name ? `${name}${jobs ? `, job ${jobs}` : ""}` : `job \`${f.job}\`${f.step ? `, step "${f.step}"` : ""}`;
-      const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
+      const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.unproven ? r.unproven : r.flake ? "passed when run again at the same commit" : "failed once so far";
       out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
     }
   }
@@ -3300,10 +3338,11 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   const had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
   const lines = reportLines(c);
+  const broke = c.failures.every((x) => x.unproven) ? "is the likeliest cause" : "broke it";
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs. Nothing is reverted.`;
   const commented = (issue) => issue?.number != null && cache && ((cache.commented ??= {})[`${repo}#${issue.number}`] = now);
   const comment = async (issue) => {
-    await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request broke it.`, ...lines, "", `${fix} Tracked in ${issue?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
+    await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request ${broke}.`, ...lines, "", `${fix} Tracked in ${issue?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
     commented(issue);
   };
   if (had) {
@@ -3339,7 +3378,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   const labels = ["fixes-main", ...(pr.labels ?? []).map((l) => l.name).filter((n) => LANE.test(n))];
   const sessions = labels.length > 1 || !src?.message ? [] : [...new Set([...String(await src.message(c.sha).catch(() => "")).matchAll(/^Session:[ \t]*(\S+)[ \t]*$/gim)].map((m) => m[1]))];
   const lane = sessions.length ? ["", `#${c.pr} has no \`lane:\` label; its commits name session${sessions.length > 1 ? "s" : ""} ${sessions.map((x) => `\`${x}\``).join(", ")}.`] : [];
-  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} broke it.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
+  const body = [`Main's \`${run.name}\` in ${repo} has been red for ${minutes} minutes ([run](${run.html_url})), and #${c.pr} ${broke}.`, ...lane, ...lines, "", fix, "", `${REPORT_MARKER}.`].join("\n");
   let made;
   const found = { made: openIssue(a, repo, title, REPORT_MARKER) };
   lists?.clear();
@@ -3885,7 +3924,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
         for (const x of r.results) log(describe(x));
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
-        if (pending && !asOf && cfg.rerun !== false) await rerunFailed(repo, r.newest, { apply, a, log, runs });
+        const reran = pending && !asOf && cfg.rerun !== false ? await rerunFailed(repo, r.newest, { apply, a, log, runs }) : false;
+        let unproven = null;
         // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
         // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
         const vi = r.vi;
@@ -3901,7 +3941,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const files = namedFiles(cfg, r.results.map((x) => x.failure), r.newest.status === "completed");
         if ((pending && r.check.state === "none") || again) {
           if (!(await probeRoom(r.newest))) log(`  not verifying yet: ${atCap(r.newest)}`);
-          else if ((await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest), cache })) === true) took(r.newest, 1);
+          else {
+            const sent = await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest), cache });
+            if (sent === true) took(r.newest, 1);
+            // Neither way to run it again is open (#770), or its re-run has failed too: nothing more will confirm it.
+            else if (sent?.refused && (r.newest.run_attempt ?? 1) > 1) unproven = "failed again when its jobs were re-run";
+            else if (sent?.refused && reran?.refused) unproven = "failed once, and GitHub refused to run it again, so it could be a flake";
+          }
         }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
         if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
@@ -3919,7 +3965,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
         for (const c of cs.slice(0, 5)) {
           try {
-            let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true });
+            let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven });
+            if (unproven && !c.confirmed && d.action === "report") {
+              for (const x of c.failures) if (!x.flake) x.unproven = unproven;
+              d = { ...d, reason: unproven };
+            }
             // A reproduced pick from several (revertOnlyNamed) is judged as a culprit is, and its cause check decides; only one
             // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
             // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
@@ -3950,8 +4000,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                 for (const x of ci) log(`  not blaming #${c.pr} for ${x.failure.key}: ${x.ciOnly}`);
                 culpritNow = { ...culpritNow, failures: culpritNow.failures.filter((x) => !x.ciOnly) };
               }
-              if (d.action === "report") d = reproducedNow(culpritNow) ?? d;
-              if (d.action === "report") d = (await byCause(culpritNow, r.newest, picked)) ?? d;
+              // An unproven one has no cause check: GitHub refuses those runs too.
+              const proven = !culpritNow.failures.some((x) => x.unproven);
+              if (d.action === "report" && proven) d = reproducedNow(culpritNow) ?? d;
+              if (d.action === "report" && proven) d = (await byCause(culpritNow, r.newest, picked)) ?? d;
               if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
             }
             log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "report" ? (d.reason === "reproduced" ? "report" : `report: ${d.reason}`) : `${d.action === "wait" ? "report pending" : d.action === "issue" ? "a suspect issue" : "not reporting"}: ${d.reason}`}`);
