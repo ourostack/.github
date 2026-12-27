@@ -343,7 +343,7 @@ do_wait() {
 }
 post_wait() {
   local url=$1 body
-  body=$(printf 'Waiting on %s\n\nNobody should merge this until that ends%s. To end it: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (held by $session)}" "$url")
+  body=$(printf 'Waiting on %s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (it was $session)}" "$url")
   run gh pr comment "$url" --body "$body"
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
