@@ -3,7 +3,8 @@
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 STUB_DIR=$(mktemp -d); export STUB_DIR; trap 'rm -rf "$STUB_DIR"' EXIT
-mkdir "$STUB_DIR/bin"; export PATH="$STUB_DIR/bin:$PATH" OURO_WATCH_SECONDS=0
+mkdir -p "$STUB_DIR/bin" "$STUB_DIR/home/.config/gh" "$STUB_DIR/home/Library/Keychains"; export PATH="$STUB_DIR/bin:$PATH" OURO_WATCH_SECONDS=0
+export HOME="$STUB_DIR/home"; unset GH_TOKEN GITHUB_TOKEN GH_HOST GH_CONFIG_DIR XDG_CONFIG_HOME XDG_CACHE_HOME
 cat >"$STUB_DIR/bin/gh" <<'GH'
 #!/usr/bin/env bash
 # gh api -i <path> --jq <filter> [-H "If-None-Match: <tag>"]. The answer is $STUB_DIR/<path with _ for />.<n> on look n,
@@ -19,7 +20,11 @@ if [ "$1 $2" = "event listen" ]; then
   [ ! -f "$STUB_DIR/ends" ] || exit 8
   /bin/sleep 0.3; cat "$STUB_DIR/events"; exec /bin/sleep 15
 fi
+# The sign-in is what $STUB_DIR/sign-in says, and "secret-1" without it. $STUB_DIR/asked has a line for each time it's read.
+if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1; exit; fi
 if [ "$2" = graphql ]; then
+  echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
+  if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
   while [ ! -f "$STUB_DIR/graphql.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
@@ -38,7 +43,31 @@ if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"
 echo "200 $path" >>"$STUB_DIR/log"
 printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\nX-Other: 1\r\n\r\n' "$tag"; jq -r "$5" <<<"$body"
 GH
-chmod +x "$STUB_DIR/bin/gh"
+# curl asks the same files through that gh. Its settings, with the sign-in, come on stdin. One that's in $STUB_DIR/revoked is
+# refused, a $STUB_DIR/no-curl file means it reaches nothing, and $STUB_DIR/after-curl runs after the first look.
+cat >"$STUB_DIR/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+settings=$(cat) body=""
+case "$*" in *secret*) echo "the sign-in is on the command line" >>"$STUB_DIR/leaked" ;; esac
+[ "$1 $2 $3" = "-q -K -" ] || exit 2
+[ ! -f "$STUB_DIR/no-curl" ] || { echo "curl: (6) Could not resolve host: api.github.com" >&2; exit 6; }
+while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; shift; done
+value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
+path=$(value 'url = "https://api.github.com/') with=$(value 'header = "Authorization: Bearer ') tag=$(value 'header = "If-None-Match: ' | sed 's/\\"/"/g')
+echo "$with" >>"$STUB_DIR/used"
+if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 'HTTP/2 401 \r\n\r\n'; echo '{"message":"Bad credentials"}' >"$body"; exit 0; fi
+if [ -n "$tag" ]; then raw=$(gh api -i "$path" --jq . -H "If-None-Match: $tag" 2>"$STUB_DIR/curl.err"); else raw=$(gh api -i "$path" --jq . 2>"$STUB_DIR/curl.err"); fi
+error=$(cat "$STUB_DIR/curl.err")
+[ ! -f "$STUB_DIR/after-curl" ] || { mv "$STUB_DIR/after-curl" "$STUB_DIR/after-curl.run"; bash "$STUB_DIR/after-curl.run"; }
+case $error in
+  *"HTTP 404"*) printf 'HTTP/2 404 \r\n\r\n'; echo '{"message":"Not Found"}' >"$body"; exit 0 ;;
+  *"rate limit"*) printf 'HTTP/2 403 \r\nx-ratelimit-resource: core\r\nx-ratelimit-reset: 1767272280\r\n\r\n'; echo '{"message":"API rate limit exceeded for user ID 1. If you reach out to GitHub Support, say so."}' >"$body"; exit 0 ;;
+  *EOF*) printf 'HTTP/2 200 \r\netag: W/"cut"\r\n\r\n'; echo '{"state":' >"$body"; echo "curl: (18) end of response with 3 bytes missing" >&2; exit 18 ;;
+esac
+awk '{ print } /^\r?$/ { exit }' <<<"$raw"
+awk 'body { print } /^\r?$/ { body = 1 }' <<<"$raw" >"$body"
+CURL
+chmod +x "$STUB_DIR/bin/gh" "$STUB_DIR/bin/curl"
 fails=0
 fresh() { find "$STUB_DIR" -maxdepth 1 -type f -delete; }
 answer() { echo "$3" >"$STUB_DIR/repos_o_r_${1//\//_}.$2"; }
@@ -157,7 +186,7 @@ fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; echo cut-off >"$STU
 run o/r#1
 is "an answer that was cut off isn't believed" 0 "GitHub's answer was cut off"
 
-fresh; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"
+fresh; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"; : >"$STUB_DIR/sign-in"
 run o/r#1
 is "not being signed in ends it" 2 "gh isn't signed in"
 
@@ -323,6 +352,45 @@ from=$SECONDS; kill "$watch"; wait "$watch"; code=$?; out=""
 is "being told to stop ends it" 143 ""
 soon "at once"; /bin/sleep 0.2; gone "with its listener"
 
+# What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
+count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
+long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
+long; run o/r#1
+is "a long wait ends as it should" 0 "merged"
+count "and reads the sign-in once" asked "1xread"
+[ ! -f "$STUB_DIR/leaked" ] && echo "ok   which is on no command line" || { echo "FAIL $(cat "$STUB_DIR/leaked")"; fails=1; }
+
+for changed in .config/gh/hosts.yml Library/Keychains/login.keychain-db; do
+  long; printf 'echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/%s"; echo secret-1 >"$STUB_DIR/revoked"\n' "$changed" >"$STUB_DIR/after-curl"
+  run o/r#1; rm "$STUB_DIR/home/$changed"
+  is "a sign-in renewed in $changed is used from then on" 0 "merged"
+  [ "$(sed -n '1p;2p;$p' "$STUB_DIR/used" | paste -sd' ' -)" = "secret-1 secret-2 secret-2" ] && echo "ok   and the old one never again" || { echo "FAIL it used $(paste -sd' ' - <"$STUB_DIR/used")"; fails=1; }
+done
+
+long; echo 'echo secret-2 >"$STUB_DIR/sign-in"; echo secret-1 >"$STUB_DIR/revoked"' >"$STUB_DIR/after-curl"
+run o/r#1
+is "one renewed with no file to show it is found when GitHub refuses the old one" 0 "merged"
+not "and nothing is said of it" "look"
+count "having read it twice" asked "2xread"
+
+long; echo secret-1 >"$STUB_DIR/revoked"
+run o/r#1
+is "a sign-in that's refused and has no newer one ends it" 2 "gh isn't signed in"
+
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; echo secret-1 >"$STUB_DIR/graphql.revoked"
+run o/r#1
+is "GraphQL refusing an old sign-in lets gh read it" 1 "conflicts with its base branch"
+count "after trying the one it had" graphql.with "1xnone 1xsecret-1"
+
+long; : >"$STUB_DIR/no-curl"
+run o/r#1
+is "where curl reaches nothing, gh looks" 0 "merged"
+
+long; mkdir -p "$HOME/.cache/gh-cache"; echo refused >"$STUB_DIR/repos_o_r_pulls_1.2"; pull 1 3 open false blocked
+run o/r#1
+log=$(cat "$HOME"/.cache/gh-cache/calls-*.tsv); rm -r "$STUB_DIR/home/.cache"
+[ "$(cut -f2-4,6- <<<"$log" | grep pulls/1 | paste -sd'|' -)" = $'charged\tGET\t/repos/o/r/pulls/1|refused\tGET\t/repos/o/r/pulls/1\tcore\t1767272280|charged\tGET\t/repos/o/r/pulls/1' ] && echo "ok   calls that count are in gh-cache's log" || { echo "FAIL gh-cache's log has: $log"; fails=1; }
+
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.
 fresh; pull 1 1 closed true unknown
@@ -330,7 +398,8 @@ via() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$1" watch o/r#1 2>&1); code=$
 via "$here/../ouro-pr.sh"
 is "ouro-pr.sh watch runs it, and passes its answer on" 0 "merged"
 mkdir "$STUB_DIR/shared"; cp "$here/../ouro-pr.sh" "$STUB_DIR/shared/ouro-pr.sh"; echo 'echo planted' >"$STUB_DIR/shared/watch.sh"
-printf '#!/bin/sh\ncat "%s"\n' "$here/../watch.sh" >"$STUB_DIR/bin/curl"; chmod +x "$STUB_DIR/bin/curl"
+mv "$STUB_DIR/bin/curl" "$STUB_DIR/bin/curl-api"
+printf '#!/bin/sh\ncase "$*" in *raw.githubusercontent.com*) exec cat "%s" ;; esac\nexec "$STUB_DIR/bin/curl-api" "$@"\n' "$here/../watch.sh" >"$STUB_DIR/bin/curl"; chmod +x "$STUB_DIR/bin/curl"
 via "$STUB_DIR/shared/ouro-pr.sh"
 is "outside a clone it runs main's" 0 "merged"
 not "and never one left beside it" planted

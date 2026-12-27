@@ -592,19 +592,21 @@ HELP
   esac
 }
 # gh ouro-pr watch ...: runs watch.sh, this clone's in a clone and main's otherwise. The alias runs this script from the shared
-# temp folder, where a watch.sh beside it would be somebody else's. The raw address costs no API call.
+# temp folder, where a watch.sh beside it would be somebody else's. The raw address costs no API call. When $in_place says exec, the
+# watch takes this script's place, so a long wait keeps one shell in memory and not two.
+in_place=""
 watch_them() {
   local here code
   here=$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)
-  if [[ $here == */tools/ouro-pr ]] && [ -f "$here/watch.sh" ]; then bash "$here/watch.sh" "$@"; return; fi
+  if [[ $here == */tools/ouro-pr ]] && [ -f "$here/watch.sh" ]; then $in_place bash "$here/watch.sh" "$@"; return; fi
   code=$(curl -fsSL --max-time 20 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh) ||
     code=$(gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/watch.sh) ||
     { say "could not fetch watch.sh from ourostack/.github, so nothing is being watched."; return 2; }
-  bash -c "$code" watch "$@"
+  $in_place bash -c "$code" watch "$@"
 }
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
-if [ "${1:-}" = watch ]; then shift; watch_them "$@"; exit $?; fi
+if [ "${1:-}" = watch ]; then shift; in_place=exec; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2
