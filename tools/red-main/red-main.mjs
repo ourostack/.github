@@ -47,6 +47,7 @@ const superseded = (r, runs) => runs.some((o) => workflowOf(o) === workflowOf(r)
 const infraOf = (r) => r.infra ?? (r.conclusion === "cancelled" ? "run cancelled by the system" : undefined);
 
 // Push runs grouped by commit, oldest first: { sha, start, live }, where live leaves out runs a newer push cancelled.
+// start is when it was pushed: created_at, since a re-run moves run_started_at and would put an older commit last.
 function byCommit(runs) {
   const bySha = new Map();
   for (const r of runs) {
@@ -57,7 +58,7 @@ function byCommit(runs) {
   return [...bySha]
     .map(([sha, rs]) => ({
       sha,
-      start: Math.min(...rs.map((r) => ms(r.run_started_at ?? r.created_at))),
+      start: Math.min(...rs.map((r) => ms(r.created_at))),
       live: rs.filter((r) => (r.conclusion !== "cancelled" || !superseded(r, runs)) && r.conclusion !== "stale"),
     }))
     .sort((a, b) => a.start - b.start);
@@ -101,15 +102,18 @@ export function infraFailures(runs, { since, now }) {
 }
 
 // Episodes of red: { from, to (null while open), verifiedAt, url, name }. A red ends at the first green head by which every
-// workflow that failed during it has passed on a later commit, there or before (#812). It ends at that head's push time (its
-// first run's start, never before the red began); verifiedAt is when that head's last run finished. Pending, infra and no-run
-// commits neither open nor close one. An open episode's url and name are those of a workflow that still hasn't passed.
-export function episodes(commits) {
+// workflow that failed during it has passed on a later commit, there or before (#812). It ends at that head's push time (when
+// its first run was made, never before the red began); verifiedAt is when that head's last run finished. Pending, infra and no-run
+// commits neither open nor close one. An open episode's url and name are those of a workflow that still hasn't passed, or of its
+// first failure when all have and only the green head is missing. gone(workflow) says it can't pass again, because
+// it was disabled or its file is no longer on main, so the next green head ends its red.
+export function episodes(commits, gone = () => false) {
   const eps = [];
   const unfixed = new Map();
   let open = null;
   for (const c of commits) {
     follow(unfixed, c);
+    if (c.state === "green") for (const w of [...unfixed.keys()].filter(gone)) unfixed.delete(w);
     if (c.state === "red" && !open) open = { ...c.failed[0], from: c.at, to: null };
     else if (c.state === "green" && open && !unfixed.size) {
       // Fixed when pushed; the time until its runs finished is waiting/unverified, not red.
@@ -118,7 +122,7 @@ export function episodes(commits) {
       open = null;
     }
   }
-  if (open) eps.push({ ...open, ...unfixed.values().next().value });
+  if (open) eps.push({ ...open, ...unfixed.values().next().value, unfixed: [...unfixed.keys()] });
   return eps;
 }
 
@@ -130,8 +134,8 @@ export function median(xs) {
 }
 
 // Red minutes inside [since, now], the median minutes to green of the episodes that closed in it, and the open one.
-export function measure(runs, { since, now }) {
-  const eps = episodes(commitVerdicts(runs));
+export function measure(runs, { since, now, gone }) {
+  const eps = episodes(commitVerdicts(runs), gone);
   let redMinutes = 0;
   let waitMinutes = 0;
   const closed = [];
@@ -158,7 +162,7 @@ export function measure(runs, { since, now }) {
     windowMinutes: Math.round(mins(since, now)),
     episodes: closed.length + (open ? 1 : 0),
     medianToGreen: mid === null ? null : Math.round(mid),
-    open: open && { since: open.from, minutes: Math.round(mins(open.from, now)), url: open.url, name: open.name },
+    open: open && { since: open.from, minutes: Math.round(mins(open.from, now)), url: open.url, name: open.name, unfixed: open.unfixed },
   };
 }
 
@@ -394,6 +398,16 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
   }
 }
 
+// Which of these workflows can't run on main any more: disabled, or without a file there. GitHub goes on listing a workflow
+// whose file was deleted as active, so both are read.
+async function cannotRun(repo, workflows, get) {
+  const own = workflows.filter((w) => w.startsWith(".github/workflows/"));
+  if (!own.length) return new Set();
+  const files = new Set((await get(`/repos/${repo}/contents/.github/workflows`)).map((f) => f.path));
+  const off = await Promise.all(own.map(async (w) => !files.has(w) || (await get(`/repos/${repo}/actions/workflows/${w.split("/").pop()}`)).state !== "active"));
+  return new Set(own.filter((_, i) => off[i]));
+}
+
 export const defaultCache = () => process.env.RED_MAIN_CACHE ?? join(homedir(), ".cache", "red-main.json");
 
 export async function main(argv = process.argv.slice(2), now = Date.now()) {
@@ -407,8 +421,10 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
     } catch {
       cache = {};
     }
-    // Runs kept before `path` was (#812) can't be matched to their workflow, so they are read again.
-    if (cache.kept !== "path") Object.assign(cache, { kept: "path", days: {}, etags: {} });
+    // Runs kept without their path (by a copy of this from before #812) can't be matched to their workflow: read them again.
+    const whole = (runs) => runs.every((r) => r.path);
+    for (const days of Object.values(cache.days ?? {})) for (const [day, runs] of Object.entries(days)) if (!whole(runs)) delete days[day];
+    for (const [url, { body }] of Object.entries(cache.etags ?? {})) if (!whole(body.workflow_runs)) delete cache.etags[url];
   }
   const get = makeGet(cache);
   const save = () => {
@@ -426,7 +442,12 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
       let row;
       try {
         const memo = cache ? ((cache.infra ??= {})[repo] ??= {}) : null;
-        row = { repo, m: measure(await markInfra(repo, await fetchMainRuns(repo, since, get, now, cache), get, memo), { since, now }) };
+        const runs = await markInfra(repo, await fetchMainRuns(repo, since, get, now, cache), get, memo);
+        row = { repo, m: measure(runs, { since, now }) };
+        if (row.m.open) {
+          const gone = await cannotRun(repo, row.m.open.unfixed, get);
+          if (gone.size) row.m = measure(runs, { since, now, gone: (w) => gone.has(w) });
+        }
       } catch (err) {
         row = { repo, error: err.message };
       }

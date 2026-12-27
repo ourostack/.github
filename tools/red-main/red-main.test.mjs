@@ -238,6 +238,41 @@ test("workflows are matched by file, so runs named after their commit still end 
   assert.deepEqual([m.redMinutes, m.open], [10, null]);
 });
 
+test("a re-run doesn't move its commit: a pass on an older commit ends nothing (#812)", () => {
+  const runs = [run("a", "ci", "success", 50, 55, { created_at: T(0) }), run("b", "ci", "failure", 10, 15)];
+  assert.equal(measure(runs, { since: at(0), now: at(100) }).open.minutes, 85);
+});
+
+test("a red whose workflow was disabled or removed ends at the next green head", async () => {
+  const file = (name) => ({ path: `.github/workflows/${name}.yml` });
+  const runs = [run("a", "ci", "failure", 0, 10, file("ci")), run("b", "ci2", "success", 20, 25, file("ci2"))];
+  assert.equal(measure(runs, { since: at(0), now: at(100) }).open.minutes, 90);
+  const saved = { token: process.env.GH_TOKEN, fetch: globalThis.fetch, error: console.error, log: console.log };
+  const reply = (body) => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+  const read = async (files, state = "active") => {
+    let out;
+    globalThis.fetch = async (url) => {
+      if (url.includes("/actions/runs?")) return reply({ total_count: 2, workflow_runs: runs.map((r, i) => ({ ...r, id: i + 1 })) });
+      if (url.endsWith("/contents/.github/workflows")) return reply(files);
+      if (url.endsWith("/actions/workflows/ci.yml")) return reply({ state });
+      return reply(url.includes("/jobs?") ? failedJob() : []);
+    };
+    console.log = (m) => { out = m; };
+    await main(["--days", "1", "--no-cache", "--json"], at(100));
+    return JSON.parse(out)[0].m;
+  };
+  process.env.GH_TOKEN = "t";
+  console.error = () => {};
+  try {
+    for (const m of [await read([file("ci2")]), await read([file("ci"), file("ci2")], "disabled_manually")]) assert.deepEqual([m.redMinutes, m.open], [10, null]);
+    assert.equal((await read([file("ci"), file("ci2")])).open.name, "ci");
+  } finally {
+    if (saved.token === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved.token;
+    Object.assign(globalThis, { fetch: saved.fetch });
+    Object.assign(console, { error: saved.error, log: saved.log });
+  }
+});
+
 test("a fix commit still queued leaves the stretch open", () => {
   const m = measure([run("a", "ci", "failure", 0, 10), run("b", "ci", null, 20, 30)], { since: at(0), now: at(100) });
   assert.deepEqual([m.redMinutes, m.waitMinutes, m.open.minutes], [90, 0, 90]);
@@ -312,7 +347,7 @@ test("a cache kept before runs had their workflow's file is read again, and what
   const file = join(mkdtempSync(join(tmpdir(), "red-main-")), "cache.json");
   const repo = Object.keys(OWNERS.repos)[0];
   const old = [run("a", "ci", "success", 0, 5, { id: 1 })];
-  writeFileSync(file, JSON.stringify({ infra: { [repo]: { 7: "x" } }, days: { [repo]: { "2026-11-16": old } }, etags: { "/old": {} } }));
+  writeFileSync(file, JSON.stringify({ infra: { [repo]: { 7: "x" } }, days: { [repo]: { "2026-11-16": old } }, etags: { "/old": { etag: "x", body: { workflow_runs: old } } } }));
   process.env.GH_TOKEN = "t";
   const fresh = run("a", "ci", "success", 0, 5, { id: 1, path: ".github/workflows/ci.yml" });
   globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ total_count: 1, workflow_runs: [fresh] }) });
