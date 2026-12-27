@@ -61,6 +61,10 @@ A main whose runs share one concurrency group (a waiting run is replaced by the 
 
 Replay any moment: `node tools/red-main/auto-revert.mjs --repo <owner/repo> --as-of <ISO time>` judges main as it stood then (runs created later unseen, runs finishing later still running) and only says what it would do. Commits and files come from `--git <clone>`, or a blobless clone of its own (in `$RUNNER_TEMP` or `~/.cache/auto-revert`), which fetches each commit's source files in one request. In Actions, git authenticates through `GIT_CONFIG_*` environment variables, never the command line.
 
+**A dependency bump** (`project.yml`, `Package.swift`, `package.json`, a lockfile and the like) is in no import graph, but it changes every test in its project. When nothing closer changed, it is blamed for a failure in that project (#770).
+
+**A red nobody can run again is still reported.** When GitHub refuses both the re-run and the verify run, or the re-run failed too and the workflow can't be started by hand, no run will ever confirm the failure. After `minRedMinutes` the pull request is reported as the likeliest cause, with how often it failed, not as the one that broke it (#770).
+
 ## Opting a repository in with its own token (no cross-repo secret)
 
 Add `.github/workflows/auto-revert.yml` to the repository:
