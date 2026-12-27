@@ -99,7 +99,7 @@ refuse() { printf '%s\n' "$1" >"$work/stub/refuse"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
   local clone=$1 sess=$2; shift 2
-  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_WATCH_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
@@ -766,7 +766,8 @@ merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published 
 check "with the message at the end" told_last
 refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
 check "with the message at the end" told_last
-refused="mergeQueue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
+refused="refUpdateRule|rules/branches/main --jq .*merge_queue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
+check "and that nothing will merge it" outputs "nothing will merge it until you run: gh ouro-pr merge"
 check "with the message at the end" told_last
 refused=""; rm -f "$work/stub/queue" "$work/stub/rules"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.' \
@@ -939,17 +940,40 @@ expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
 # With no required check GitHub merges at once, whatever is still running (drift-remote#48), so merge waits for the checks.
 stub ""; waiting_pr
 expect 0 "merge waits for the checks where none is required" ouro "$clone" s merge 5
-same "it watches them, then merges" "checks merge" "$(grep -oE '^pr (checks|merge)' "$work/stub/log" | cut -d' ' -f2 | uniq | tr '\n' ' ' | sed 's/ $//')"
+same "it watches them, then merges" "mergeStateStatus merge" "$(grep -oE 'mergeStateStatus|^pr merge' "$work/stub/log" | sed 's/^pr //' | uniq | tr '\n' ' ' | sed 's/ $//')"
+check "without the watch that ends at the first refusal" lacks "pr checks"
 check "and never asks for auto-merge" lacks "pr merge --auto"
 stub ""; : >"$work/stub/no-checks"
-expect 0 "a pull request with no checks at all merges" env OURO_PR_CHECKS_WAIT=0 bash -c 'cd "$1" && PATH="$2/bin:$PATH" STUB_DIR="$2/stub" OURO_PR_MAIN=1 bash "$3" merge 5' _ "$clone" "$work" "$script"
+expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
 rm -f "$work/stub/no-checks"; stub ""
-jq '.statusCheckRollup = [{conclusion: "FAILURE"}]' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
 : >"$work/stub/checks-fail"; : >"$work/stub/log"
 expect 1 "a failed check stops it" ouro "$clone" s merge 5
-check "it says so" outputs "a check failed"
+check "it says which" outputs "failed: ci"
 check "and it merges nothing" lacks "pr merge"
+rm -f "$work/stub/checks-fail"
+
+# A refused read isn't "nothing required" (#831). The branch requires a check in all of these.
+needs='[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]'
+echo "$needs" >"$work/stub/rules"
+for refused in "rules/branches" "refUpdateRule"; do
+  stub ""; waiting_pr; refuse "$refused"
+  expect 0 "with $refused refused, the other way of asking is enough" ouro "$clone" s merge 5
+  check "so auto-merge is on" logged "pr merge --auto --squash"
+done
+for refused in "refUpdateRule|rules/branches" "refUpdateRule|/branches/main --jq .protection" "refUpdateRule|^api repos/ourostack/example --jq \\["; do
+  stub ""; waiting_pr; refuse "$refused"
+  expect 1 "with $refused refused, it can't tell" ouro "$clone" s merge 5
+  check "says so, and why" outputs "couldn't read which checks main requires in ourostack/example: API rate limit already exceeded"
+  check "says what to run next" outputs "nothing will merge it until you run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
+  check "never says none is required" silent "no check is required"
+  check "and merges nothing" lacks "pr merge"
+done
+rm -f "$work/stub/rules"
+stub ""; waiting_pr; refuse "^pr checks|^api -i repos/ourostack/example/"
+expect 0 "with REST and gh's own watch refused, it still sees the checks pass" ouro "$clone" s merge 5
+check "and merges" logged "pr merge --squash"
+rm -f "$work/stub/refuse"; stub ""; waiting_pr; : >"$work/stub/checks-fail"
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 : >"$work/stub/log"
 expect 0 "where a check is required, GitHub does the waiting" ouro "$clone" s merge 5
@@ -972,6 +996,7 @@ one_writer_tests() (
   mkdir -p "$tmp/bin"
   cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
+case "$*" in *refUpdateRule*) echo "false false --squash 0"; exit ;; esac
 case "$1 $2" in
   "repo view") echo "o/r main" ;;
   "pr view") exit 1 ;;
@@ -1026,6 +1051,7 @@ names_tests() (
   cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  *refUpdateRule*) echo "false false --squash 0" ;;
   "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
   "pr view "*) exit 1 ;;
   "pr list "*) echo "[]" ;;

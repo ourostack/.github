@@ -4,7 +4,8 @@
 # where events are the "kind|session|login|epoch|created_at|url" lines that gh's own jq prints), the open PRs that reference
 # it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A claim it is asked to post joins the events,
 # unless a $STUB_DIR/after-comment file says what they are then. A $STUB_DIR/fail file makes every read fail.
-# A $STUB_DIR/checks-fail file makes the PR's checks fail. Anything else succeeds silently.
+# watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
+# $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
@@ -57,6 +58,18 @@ case "$*" in
     [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
     [ -f "$STUB_DIR/commits" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/commits" ;;
+  "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
+  "api -i repos/ourostack/example/commits/head1/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
+  "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  "api graphql --paginate "*mergeStateStatus*) # what watch.sh judges a pull request by
+    if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
+    how=SUCCESS; [ ! -f "$STUB_DIR/checks-fail" ] || how=FAILURE
+    nodes="[{\"name\":\"ci\",\"conclusion\":\"$how\",\"isRequired\":false,\"startedAt\":\"2026-01-01T00:00:00Z\"}]"; [ ! -f "$STUB_DIR/no-checks" ] || nodes="[]"
+    jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${*: -1}" ;;
+  "api graphql "*refUpdateRule*) # how the branch takes a merge: $STUB_DIR/queue's repository, with $STUB_DIR/rules as GraphQL has them
+    jq -n --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
+      {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {nodes:
+        [$rules[0] // [] | .[] | {type: (.type | ascii_upcase), parameters: {requiredStatusChecks: .parameters.required_status_checks}}]}}})}}' | jq -r "${@: -1}" ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/queue" ;;
@@ -65,14 +78,11 @@ case "$*" in
     if [ -f "$STUB_DIR/rules-fail" ]; then printf '{\n  "message": "API rate limit exceeded",\n  "status": "403"\n}\n'; exit 1; fi
     [ -f "$STUB_DIR/rules" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/rules" ;;
-  "api repos/ourostack/example --jq "*) echo "--squash" ;;
+  "api repos/ourostack/example/branches/main --jq .protection"*) echo 0 ;;
+  "api repos/ourostack/example --jq "*) echo "true --squash" ;;
   "pr merge --auto "*)
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
-  "pr checks "*)
-    if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
-    if [ -f "$STUB_DIR/no-checks" ]; then echo "no checks reported on the 'feature' branch" >&2; exit 1; fi
-    [ ! -f "$STUB_DIR/checks-fail" ] || exit 1 ;;
   "pr create "*)
     while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
     echo "https://github.com/ourostack/example/pull/9" ;;
