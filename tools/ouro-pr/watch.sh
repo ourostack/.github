@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+# gh ouro-pr watch: waits for pull requests and runs. help(), below, says how to use it.
+#
+# It looks every 30 seconds, and that's nearly free: each look sends the last answer's ETag, and GitHub doesn't count an
+# answer of "unchanged" (#729). Those looks only notice that something moved. What it means for a pull request is GitHub's
+# own answer, from one GraphQL question (judge), because only GraphQL knows which checks are required and what's in a queue.
+set -uo pipefail
+export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
+help() {
+  cat <<'HELP'
+gh ouro-pr watch <pull request or run>... [--for <minutes>]
+  Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
+    gh ouro-pr watch 12 34
+    gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
+  Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
+  allowance that all our agents share. This one's looks are free while nothing changes.
+  Exit codes: 0 all merged or passed; 1 one needs you, and the last lines say what, and which are still going;
+  2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
+HELP
+}
+every=${OURO_WATCH_SECONDS:-30}
+checks_every=4 # looks between two readings of a pull request's checks, which change often while they run
+say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
+
+items=() minutes=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
+    -h|--help) help; exit 0 ;;
+    -*) echo "watch: it takes pull requests, runs and --for <minutes>, not $1" >&2; exit 2 ;;
+    *) items+=("$1"); shift ;;
+  esac
+done
+[ ${#items[@]} -gt 0 ] || { echo "watch: name a pull request or a run: gh ouro-pr watch <number or link>..." >&2; exit 2; }
+
+here=""
+# kinds: pull or run. looks: how often each was looked at. seen: what the last judgement was made on. idle: what nothing
+# running left it at, said only when the next judgement agrees, because checks take a moment to start after a push.
+kinds=() repos=() numbers=() heads=() attempts=() looks=() seen=() idle=() finished=()
+for item in "${items[@]}"; do
+  if [[ $item =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/pull/|/actions/runs/|#)([0-9]+)([/?#].*)?$ ]]; then
+    repo=${BASH_REMATCH[2]} number=${BASH_REMATCH[4]} kind=pull
+    [ "${BASH_REMATCH[3]}" != /actions/runs/ ] || kind=run
+  elif [[ ${item#\#} =~ ^[0-9]+$ ]]; then
+    if [ -z "$here" ]; then
+      at=$(git remote get-url origin 2>/dev/null) || at=""
+      at=${at%/}; at=${at%.git}
+      [[ $at =~ github\.com[:/]([^/]+/[^/]+)$ ]] || { echo "watch: $item needs its link, because this folder isn't a clone from github.com" >&2; exit 2; }
+      here=${BASH_REMATCH[1]}
+    fi
+    repo=$here number=${item#\#} kind=pull
+    # A run's number has eleven digits or so. No repository of ours has a million pull requests.
+    [ "$number" -lt 1000000 ] || kind=run
+  else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
+  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); seen+=(""); idle+=(""); finished+=("")
+done
+
+# look <path> <jq>: puts the answer in $answer. Fails when GitHub gave none, with the reason in $why. An unchanged answer
+# is the one kept from last time.
+paths=() tags=() kept=()
+answer="" why=""
+look() {
+  local path=$1 filter=$2 i=0 raw code status tag ask
+  while [ "$i" -lt ${#paths[@]} ] && [ "${paths[$i]}" != "$path" ]; do i=$((i + 1)); done
+  ask=(gh api -i "$path" --jq "$filter")
+  if [ "$i" -lt ${#paths[@]} ] && [ -n "${tags[$i]}" ]; then ask+=(-H "If-None-Match: ${tags[$i]}"); fi
+  raw=$("${ask[@]}" 2>&1); code=$?
+  raw=$(tr -d '\r' <<<"$raw")
+  status=$(awk 'NR == 1 { print $2 }' <<<"$raw")
+  case $status in
+    304) answer=${kept[$i]}; return 0 ;;
+    200) [ "$code" = 0 ] || { why="GitHub's answer was cut off"; return 1; } ;; # keeping it would hide what it lost
+    *) why=$(tail -n 1 <<<"$raw"); why=${why/ If you reach out*(HTTP/ (HTTP}; return 1 ;;
+  esac
+  tag=$(awk 'tolower($1) == "etag:" { sub(/^[^ ]* /, ""); print; exit } /^$/ { exit }' <<<"$raw")
+  answer=$(awk 'body { print } /^$/ { body = 1 }' <<<"$raw")
+  paths[i]=$path; tags[i]=$tag; kept[i]=$answer
+}
+
+# What's known for free about the checks of commit $2 in repository $1: "<failed or cancelled> <unfinished>", as counts.
+checks() {
+  local page=1 total=0 all=""
+  while :; do
+    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
+    total=$(awk '$1 == "total" { print $2; exit }' <<<"$answer")
+    all+=$answer$'\n'
+    [ $((page * 100)) -lt "${total:-0}" ] || break
+    page=$((page + 1))
+  done
+  look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped" end' || return 1
+  all+=$answer
+  answer=$(awk '$1 == "stopped" { s++ } $1 == "pending" { p++ } END { print s + 0, p + 0 }' <<<"$all")
+}
+
+# GitHub's own word on pull request $2 of repository $1, for one point. $answer is "good <what>", "you <what>",
+# "idle <what>" when nothing is running and it still won't merge, or "wait".
+judge() {
+  local got
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  got=$(gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
+query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
+  state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
+  timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
+  commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+    ... on CheckRun{name startedAt conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}}
+    ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
+    .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
+    | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
+        # Out of the queue since the last push, and not put back since.
+        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") then ($out.reason // "removed") else "" end)] | @tsv),
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // "PENDING"), (.isRequired | tostring), .name] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+  # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
+  answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' '
+    function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
+    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6 }
+    $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6 }
+    END {
+      for (k in how) {
+        if (how[k] ~ /^(PENDING|EXPECTED)$/) running++
+        else if (how[k] == "CANCELLED") { if (required[k] == "true") off = add(off, name[k]); else spare = add(spare, name[k]) }
+        else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true") bad = add(bad, name[k]); else spare = add(spare, name[k]) }
+      }
+      if (state == "MERGED") print "good merged"
+      else if (state == "CLOSED") print "you closed without merging"
+      else if (state != "OPEN") print "wait"
+      else if (merge == "DIRTY") print "you conflicts with its base branch"
+      else if (bad != "") print "you failed: " bad
+      else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
+      else if (running || itself == "queued") print "wait"
+      else if (off != "") print "idle cancelled, and nothing is running again: " off
+      else if (draft == "true") print "idle a draft, and nothing is running"
+      else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
+      else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
+      else if (merge == "UNKNOWN" || itself != "") print "wait"
+      else if (spare != "") print "idle failed or cancelled, though not required: " spare
+      else print "idle ready, with nothing set to merge it: gh ouro-pr merge"
+    }')
+}
+
+# Both set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
+pull() {
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
+  look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || return 1
+  known=$answer
+  IFS='|' read -r state merged mergeable head _ <<<"$answer"
+  if [ "$merged" = true ]; then news="good merged"; return 0; fi
+  if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
+  # The first look, a new push, and every few looks after that.
+  if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
+  [ $((looks[i] % checks_every)) -eq 0 ] || return 0
+  checks "$repo" "$head" || return 1
+  known+=" $answer"
+  # While all is well and something still runs, there's nothing to judge. Otherwise judge what changed, what was idle last
+  # time, and now and then anyway, since a queue moves without a sign here.
+  case $known in *" 0 0"|*" 0 "[1-9]*) [ "${known##* }" = 0 ] || [ "$mergeable" = dirty ] || { idle[i]=""; return 0; } ;; esac
+  if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % (checks_every * 5))) -ne 0 ]; then return 0; fi
+  judge "$repo" "$number" || return 1
+  seen[i]=$known
+  case $answer in
+    idle*) if [ "${idle[$i]}" = "$answer" ]; then news="you ${answer#idle }"; else idle[i]=$answer; fi ;;
+    wait) idle[i]="" ;;
+    *) news=$answer ;;
+  esac
+}
+run() {
+  local i=$1 own=repos/${repos[$1]}/actions/runs/${numbers[$1]} status conclusion attempt
+  # A run's own address never answers "unchanged", and its attempt's does. A rerun is a new attempt, so before the end of
+  # one is believed, the run is asked again.
+  if [ -n "${attempts[$i]}" ]; then
+    look "$own/attempts/${attempts[$i]}" '.status' || return 1
+    [ "$answer" = completed ] || [ "$answer" = waiting ] || return 0
+  fi
+  look "$own" '[.status, (.conclusion // ""), (.run_attempt | tostring)] | join("|")' || return 1
+  IFS='|' read -r status conclusion attempt <<<"$answer"
+  attempts[i]=$attempt
+  case $status:$conclusion in
+    waiting:*) news="you waits for somebody to approve its deployment" ;;
+    completed:success|completed:skipped|completed:neutral) news="good $conclusion" ;;
+    completed:*) news="you $conclusion" ;;
+  esac
+}
+link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
+
+started=$(date +%s) blind=""
+say "watching ${#items[@]}. Nothing more is printed until one ends or needs you."
+while :; do
+  need=0 left=0 unseen=""
+  for i in "${!items[@]}"; do
+    [ -z "${finished[$i]}" ] || continue
+    news=""
+    if ! "${kinds[$i]}" "$i"; then
+      case $why in
+        *"HTTP 404"*) news="you isn't there, or this sign-in can't see it" ;;
+        *"HTTP 401"*|*"gh auth login"*) echo "watch: gh isn't signed in here: $why" >&2; exit 2 ;;
+        *) unseen=${why:-no answer from gh} ;;
+      esac
+    else looks[i]=$((looks[i] + 1)); fi
+    case $news in
+      good*) finished[i]=1; say "$(link "$i") ${news#good }" ;;
+      you*) finished[i]=1; need=1; say "$(link "$i") ${news#you }" ;;
+      *) left=$((left + 1)) ;;
+    esac
+  done
+  # A refused look hasn't looked at anything, so it's said, once, and the wait goes on.
+  if [ -n "$unseen" ] && [ -z "$blind" ]; then say "couldn't look, and will keep trying: $unseen"; blind=1
+  elif [ -z "$unseen" ] && [ -n "$blind" ]; then say "looking again."; blind=""; fi
+  if [ "$need" = 1 ]; then
+    for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") still going"; done
+    exit 1
+  fi
+  [ "$left" -gt 0 ] || exit 0
+  if [ -n "$minutes" ] && [ $(($(date +%s) - started)) -ge $((minutes * 60)) ]; then
+    last="still going after $minutes minutes"; [ -z "$unseen" ] || last+=", as far as could be seen: the last look was refused"
+    for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") $last"; done
+    exit 4
+  fi
+  sleep "$every"
+done

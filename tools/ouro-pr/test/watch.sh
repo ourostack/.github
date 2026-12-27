@@ -1,0 +1,196 @@
+#!/usr/bin/env bash
+# Tests for watch.sh, with a fake gh that answers from files and says "unchanged" (304) as GitHub does. Nothing leaves this machine.
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+STUB_DIR=$(mktemp -d); export STUB_DIR; trap 'rm -rf "$STUB_DIR"' EXIT
+mkdir "$STUB_DIR/bin"; export PATH="$STUB_DIR/bin:$PATH" OURO_WATCH_SECONDS=0
+cat >"$STUB_DIR/bin/gh" <<'GH'
+#!/usr/bin/env bash
+# gh api -i <path> --jq <filter> [-H "If-None-Match: <tag>"]. The answer is $STUB_DIR/<path with _ for />.<n> on look n,
+# or the last one there is. A file holding only "refused" is a refusal.
+# A GraphQL question is answered from $STUB_DIR/graphql.<n> in the same way.
+if [ "$2" = graphql ]; then
+  n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
+  while [ ! -f "$STUB_DIR/graphql.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
+  if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
+  jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
+fi
+path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
+n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
+while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
+if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+else body=$(cat "$name.$n"); fi
+if [ "$body" = signed-out ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
+if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
+if [ "$body" = refused ]; then printf 'HTTP/2.0 403 Forbidden\r\n\r\n{}\n'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi
+tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
+if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"; printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo "gh: HTTP 304" >&2; exit 1; fi
+echo "200 $path" >>"$STUB_DIR/log"
+printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\nX-Other: 1\r\n\r\n' "$tag"; jq -r "$5" <<<"$body"
+GH
+chmod +x "$STUB_DIR/bin/gh"
+fails=0
+fresh() { find "$STUB_DIR" -maxdepth 1 -type f -delete; }
+answer() { echo "$3" >"$STUB_DIR/repos_o_r_${1//\//_}.$2"; }
+pull() { answer "pulls/$1" "$2" "{\"state\":\"${3}\",\"merged\":${4},\"mergeable_state\":\"${5}\",\"head\":{\"sha\":\"${6:-aaa}\"},\"auto_merge\":${7:-null}}"; }
+check() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
+checks() { local at=$1 n=$2; shift 2; local IFS=,; answer "commits/$at/check-runs" "$n" "{\"total_count\":$#,\"check_runs\":[$*]}"; }
+# judged <n> <merge state> <"" or auto or queue> <draft> <contexts>...: GitHub's own word, from the nth time it's asked.
+judged() {
+  local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  shift 4; local IFS=,
+  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
+}
+# context <name> <conclusion> <required> [<started> [<workflow>]]
+context() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"%s","checkSuite":{"workflowRun":{"workflow":{"name":"%s"}}}}' "$1" "$2" "$3" "${4:-2026-01-01T02:00:00Z}" "${5:-ci}"; }
+run() { out=$(perl -e 'alarm 20; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1); code=$?; }
+is() { if [ "$code" = "$2" ] && grep -qF -- "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1: exit $code, wanted $2 and \"$3\" in:"; echo "$out"; fails=1; fi; }
+not() { if grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: \"$2\" is in:"; echo "$out"; fails=1; else echo "ok   $1"; fi; }
+passing=$(check build completed '"success"') running=$(check test in_progress null) red=$(check lint completed '"failure"') off=$(check test completed '"cancelled"')
+
+fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$passing" "$running"
+run o/r#1
+is "it ends when the pull request merges" 0 "https://github.com/o/r/pull/1 merged"
+paid=$(grep -c '^200 repos/o/r/pulls/1$' "$STUB_DIR/log"); free=$(grep -c '^304 repos/o/r/pulls/1$' "$STUB_DIR/log")
+if [ "$paid $free" = "2 7" ]; then echo "ok   looks that find nothing new are the free kind"; else echo "FAIL $paid paid and $free free looks, wanted 2 and 7"; fails=1; fi
+
+good=$(context build '"SUCCESS"' true) going=$(context test null true) bad=$(context lint '"FAILURE"' true) spare=$(context extra '"FAILURE"' false) cut=$(context test '"CANCELLED"' true)
+if [ ! -f "$STUB_DIR/graphql.looks" ]; then echo "ok   nothing is paid for while checks run and pass"; else echo "FAIL it asked GraphQL with nothing to decide"; fails=1; fi
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$bad" "$going"
+run https://github.com/o/r/pull/1
+is "a failed required check needs you, by name, while others still run" 1 "failed: lint"
+
+fresh; pull 1 1 open false unstable; pull 1 30 closed true unknown; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"
+run o/r#1
+is "a failed check that isn't required is waited past while the rest run" 0 "merged"
+
+fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$passing"; judged 1 UNSTABLE "" false "$spare" "$good"
+run o/r#1
+is "with nothing left running it says a failed check wasn't required" 1 "failed or cancelled, though not required: extra"
+
+fresh; pull 1 1 open false blocked aaa; pull 1 3 open false blocked bbb; checks aaa 1 "$running"; checks bbb 1 "$red"; judged 1 BLOCKED auto false "$bad"
+run o/r#1
+is "a new push has its checks read at once" 1 "failed: lint"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$off" "$running"; checks aaa 2 "$off" "$passing"; judged 1 BLOCKED auto false "$cut" "$(context build null true)"; judged 2 BLOCKED auto false "$cut" "$good"
+run o/r#1
+is "a cancelled required check needs you once nothing is running" 1 "cancelled, and nothing is running again: test"
+
+fresh; pull 1 1 open false blocked; pull 1 40 closed true unknown; checks aaa 1 "$off" "$passing"; judged 1 BLOCKED auto false "$(context test '"CANCELLED"' true 2026-01-01T02:00:00Z)" "$(context test '"SUCCESS"' true 2026-01-01T03:00:00Z)"; judged 2 CLEAN auto false "$good"
+run o/r#1
+is "the newest run of a check is the one that counts" 0 "merged"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$passing"; judged 1 BLOCKED auto false "$(context gate '"FAILURE"' true 2026-01-01T03:00:00Z one)" "$(context gate '"SUCCESS"' true 2026-01-01T04:00:00Z two)"
+run o/r#1
+is "two workflows' checks of one name aren't taken for one" 1 "failed: gate"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN "" false "$good"
+run o/r#1
+is "a green pull request that nothing will merge says so" 1 "ready, with nothing set to merge it"
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 2 ]; then echo "ok   it asked twice before it said so"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 2"; fails=1; fi
+
+for case in "BLOCKED auto false|blocked with nothing running" "BEHIND auto false|behind its base branch" "BLOCKED - true|a draft"; do
+  read -r merge itself draft <<<"${case%%|*}"
+  fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 "$merge" "${itself#-}" "$draft" "$good"
+  run o/r#1
+  is "with green checks, $merge and draft $draft needs you" 1 "${case#*|}"
+done
+
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
+run o/r#1
+is "one in the merge queue is waited for" 0 "merged"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; OUT='{"createdAt":"2026-01-01T05:00:00Z","reason":"failed_checks"}' judged 1 CLEAN auto false "$good"
+run o/r#1
+is "one taken out of the queue needs you" 1 "taken out of the merge queue (failed_checks)"
+
+fresh; pull 1 1 open false unknown; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 UNKNOWN "" false "$good"
+run o/r#1
+is "GitHub not knowing yet is waited past" 0 "merged"
+
+fresh; pull 1 1 open false blocked; answer commits/aaa/status 1 '{"statuses":[{"state":"failure"}]}'; judged 1 BLOCKED auto false "$(context legacy '"ERROR"' true)"
+run o/r#1
+is "an old-style status counts as a check" 1 "failed: legacy"
+
+fresh; pull 1 1 open false clean; pull 1 9 closed true unknown; checks aaa 1 "$passing"; echo refused >"$STUB_DIR/graphql.1"
+run o/r#1
+is "when GraphQL is refused it keeps waiting for the merge" 0 "merged"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; echo cut-off >"$STUB_DIR/repos_o_r_pulls_1.2"; pull 1 3 closed true unknown
+run o/r#1
+is "an answer that was cut off isn't believed" 0 "GitHub's answer was cut off"
+
+fresh; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"
+run o/r#1
+is "not being signed in ends it" 2 "gh isn't signed in"
+
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false
+run o/r#1
+is "conflicts need you" 1 "conflicts with its base branch"
+
+fresh; pull 1 1 closed false unknown
+run o/r#1
+is "closed without merging needs you" 1 "closed without merging"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 open false dirty; judged 1 DIRTY "" false; pull 3 1 open false blocked; checks aaa 1 "$running"
+run o/r#1 o/r#2 o/r#3
+is "with several, the first that needs you ends it" 1 "https://github.com/o/r/pull/3 still going"
+
+fresh; pull 1 1 open false blocked; echo refused >"$STUB_DIR/repos_o_r_pulls_1.2"; echo refused >"$STUB_DIR/repos_o_r_pulls_1.3"; pull 1 4 closed true unknown; checks aaa 1 "$running"
+run o/r#1
+is "a refusal isn't an answer: it says so and goes on" 0 "couldn't look, and will keep trying"
+if [ "$(grep -c "couldn't look" <<<"$out")" = 1 ]; then echo "ok   it says so once"; else echo "FAIL it says so more than once"; fails=1; fi
+
+fresh; many=(); for n in $(seq 1 100); do many+=("$passing"); done
+pull 1 1 open false blocked; checks aaa 1 "${many[@]}"; sed -i.bak 's/"total_count":100/"total_count":101/' "$STUB_DIR/repos_o_r_commits_aaa_check-runs.1"; checks aaa 2 "$red"; judged 1 BLOCKED auto false "$bad"
+run o/r#1
+is "a failure past the first hundred checks is found" 1 "failed: lint"
+
+fresh; answer actions/runs/52000000000 1 '{"status":"queued","conclusion":null,"run_attempt":2}'; answer actions/runs/52000000000/attempts/2 1 '{"status":"in_progress","conclusion":null,"run_attempt":2}'
+answer actions/runs/52000000000/attempts/2 5 '{"status":"completed","conclusion":"success","run_attempt":2}'; answer actions/runs/52000000000 2 '{"status":"completed","conclusion":"success","run_attempt":2}'
+run https://github.com/o/r/actions/runs/52000000000/job/7
+is "a run ends with its conclusion" 0 "actions/runs/52000000000 success"
+if [ "$(grep -c '^304 .*attempts/2$' "$STUB_DIR/log")" = 3 ]; then echo "ok   a run's unchanged looks are free too"; else echo "FAIL a run's looks weren't free"; fails=1; fi
+
+fresh; answer actions/runs/52000000000 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/52000000000/attempts/1 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'
+answer actions/runs/52000000000 2 '{"status":"in_progress","conclusion":null,"run_attempt":2}'; answer actions/runs/52000000000/attempts/2 1 '{"status":"completed","conclusion":"success","run_attempt":2}'; answer actions/runs/52000000000 3 '{"status":"completed","conclusion":"success","run_attempt":2}'
+run https://github.com/o/r/actions/runs/52000000000
+is "a rerun is followed, not the attempt it replaced" 0 "success"
+
+fresh; answer actions/runs/52000000000 1 '{"status":"waiting","conclusion":null,"run_attempt":1}'
+run https://github.com/o/r/actions/runs/52000000000
+is "a deployment that needs approval needs you" 1 "waits for somebody to approve"
+
+fresh; answer actions/runs/52000000000 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'
+run https://github.com/o/r/actions/runs/52000000000
+is "a failed run needs you" 1 "failure"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
+run o/r#1 --for 0
+is "--for ends the wait" 4 "still going after 0 minutes"
+run o/r#1 --for 08x
+is "--for needs a number" 2 "needs a number"
+run o/r#99 o/r#1
+is "one that isn't there is said, and so are the rest" 1 "pull/99 isn't there"
+is "the rest" 1 "pull/1 still going"
+run nonsense
+is "it says what it can't watch" 2 "isn't a pull request or a run"
+run
+is "it needs something to watch" 2 "name a pull request or a run"
+run --help
+is "--help says what it's for" 0 "until each has merged or passed"
+
+# Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
+# keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.
+fresh; pull 1 1 closed true unknown
+via() { out=$(perl -e 'alarm 20; exec @ARGV' bash "$1" watch o/r#1 2>&1); code=$?; }
+via "$here/../ouro-pr.sh"
+is "ouro-pr.sh watch runs it, and passes its answer on" 0 "merged"
+mkdir "$STUB_DIR/shared"; cp "$here/../ouro-pr.sh" "$STUB_DIR/shared/ouro-pr.sh"; echo 'echo planted' >"$STUB_DIR/shared/watch.sh"
+printf '#!/bin/sh\ncat "%s"\n' "$here/../watch.sh" >"$STUB_DIR/bin/curl"; chmod +x "$STUB_DIR/bin/curl"
+via "$STUB_DIR/shared/ouro-pr.sh"
+is "outside a clone it runs main's" 0 "merged"
+not "and never one left beside it" planted
+exit "$fails"
