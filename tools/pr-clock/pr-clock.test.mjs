@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -408,4 +408,35 @@ test("a hold counts when GitHub hides that its author is a member, and a strange
   const by = (login) => pr({ mergeStateStatus: "CLEAN", comments: { nodes: [{ authorAssociation: "CONTRIBUTOR", author: { login }, body: "Waiting on ourostack/x#1" }] } });
   assert.deepEqual(standingWaits(by("arimendelow")), ["Waiting on ourostack/x#1"]);
   assert.deepEqual(standingWaits(by("stranger")), []);
+});
+
+// ouro-ui#6920 on 2026-12-22: 136 checks, the two cancelled ones among the first 100, the failure after them (#694).
+const paged = (nodes, endCursor) => ({ pageInfo: { hasNextPage: Boolean(endCursor), endCursor }, nodes });
+const many = () => {
+  const first = [run("scripts (1/3)", "COMPLETED", "CANCELLED"), run("scripts (browser 3/4)", "COMPLETED", "CANCELLED"), ...Array.from({ length: 98 }, (_, i) => run(`ok ${i}`, "COMPLETED", "SUCCESS"))];
+  const p = pr({ mergeStateStatus: "BLOCKED" });
+  p.commits = { nodes: [{ commit: { oid: "dc23", statusCheckRollup: { contexts: paged(first, "c100") } } }] };
+  return p;
+};
+
+test("a failure past the first 100 checks is named, before the cancelled ones", async () => {
+  const p = many();
+  const asked = [];
+  await readRestOfChecks("ourostack/ouro-ui", p.commits.nodes[0].commit, async (q) => {
+    asked.push(q);
+    const last = q.includes('after:"c200"');
+    return { repository: { object: { statusCheckRollup: { contexts: last ? paged([run("mutation (1/4)", "COMPLETED", "FAILURE")]) : paged([run("ok 99", "COMPLETED", "SUCCESS")], "c200") } } } };
+  });
+  assert.ok(asked.length === 2 && asked.every((q) => q.includes('object(oid:"dc23")')), "each page is of the commit already read");
+  assert.equal(blocker(p, NOW).text, "red: `mutation (1/4)`, `scripts (1/3)` +1");
+});
+
+test("a page that can't be read is said, never taken for the whole list", async () => {
+  for (const answer of [async () => { throw new Error("502"); }, async () => ({ repository: { object: null } }), async () => ({ repository: { object: { statusCheckRollup: { contexts: paged([], "c100") } } } })]) {
+    const p = many();
+    await readRestOfChecks("ourostack/ouro-ui", p.commits.nodes[0].commit, answer);
+    assert.equal(blocker(p, NOW).text, "red: `scripts (1/3)`, `scripts (browser 3/4)` (some of its checks couldn't be read)");
+    assert.match(blocker({ ...p, mergeStateStatus: "CLEAN" }, NOW).text, /couldn't be read\)$/);
+    assert.equal(blocker({ ...p, isDraft: true }, NOW).kind, "draft");
+  }
 });
