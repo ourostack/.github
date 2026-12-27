@@ -25,6 +25,20 @@ test("run cancels only the orphans, and a dry run cancels nothing", () => {
   assert.deepEqual(posts, ["repos/o/r/actions/runs/2/cancel", "repos/o/r/actions/runs/3/cancel"]);
 });
 
+test("an entry that joins the queue between the two reads keeps its run", () => {
+  let joined = false;
+  const posts = [];
+  const call = (args) => {
+    const now = joined;
+    joined = true;
+    if (args[1] === "graphql") return now ? q("ahead", "new") : q("ahead");
+    if (args.includes("POST")) return posts.push(args.at(-1)), "{}";
+    return JSON.stringify({ workflow_runs: now ? [mk(1, "new")] : [] });
+  };
+  run({ repo: "o/r", call, log() {} });
+  assert.deepEqual(posts, []);
+});
+
 test("a failed cancel is counted and reported as an error", () => {
   const logs = [];
   const call = (args) => {
