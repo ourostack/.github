@@ -20,7 +20,7 @@ n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
 while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
 if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 else body=$(cat "$name.$n"); fi
-if [ "$body" = signed-out ]; then echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; fi
+if [ "$body" = signed-out ]; then printf 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n' >&2; exit 4; fi
 if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
 if [ "$body" = refused ]; then printf 'HTTP/2.0 403 Forbidden\r\n\r\n{}\n'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi
 tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
@@ -106,6 +106,31 @@ fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; OUT='{"createdAt":"20
 run o/r#1
 is "one taken out of the queue needs you" 1 "taken out of the merge queue (failed_checks)"
 
+left='{"createdAt":"2026-01-01T05:00:00Z","reason":"failed_checks"}'
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; OUT=$left judged 1 BLOCKED "" false "$good" "$(context slow null false)"
+run o/r#1
+is "and so it does while a check never finishes" 1 "taken out of the merge queue"
+
+fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; OUT=${left/failed_checks/merged} judged 1 CLEAN auto false "$good"
+run o/r#1
+is "the queue merging it isn't being taken out" 0 "merged"
+
+fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; OUT=$left judged 1 CLEAN auto false "$(context build '"SUCCESS"' true 2026-01-01T06:00:00Z)"
+run o/r#1
+is "an older commit pushed since then isn't blamed for it" 0 "merged"
+
+approve='{"name":"deploy","status":"WAITING","conclusion":null,"isRequired":true,"startedAt":null}'
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing" "$(check deploy waiting null)"; judged 1 BLOCKED auto false "$good" "$approve"
+run o/r#1
+is "a check that waits for approval needs you" 1 "Waiting for somebody to approve: deploy"
+
+# Judged before its checks begin, then they run and pass.
+fresh; pull 1 1 open false blocked; checks aaa 1; checks aaa 2 "$running"; checks aaa 3 "$passing"; judged 1 BLOCKED auto false "$good"
+run o/r#1
+is "started right after a push, it still says it's blocked" 1 "blocked with nothing running"
+looked=$(grep -c 'repos/o/r/pulls/1$' "$STUB_DIR/log")
+if [ "$looked" -le 13 ]; then echo "ok   within two readings of the checks passing"; else echo "FAIL it took $looked looks"; fails=1; fi
+
 fresh; pull 1 1 open false unknown; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 UNKNOWN "" false "$good"
 run o/r#1
 is "GitHub not knowing yet is waited past" 0 "merged"
@@ -171,6 +196,11 @@ fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
 run o/r#1 --for 0
 is "--for ends the wait" 4 "still going after 0 minutes"
 run o/r#1 --for 08x
+is "--for 08x isn't a number" 2 "needs a number"
+fresh; pull 1 1 closed true unknown; run o/r#1 --for 08
+is "--for 08 is" 0 "merged"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
+run o/r#1 --for x
 is "--for needs a number" 2 "needs a number"
 run o/r#99 o/r#1
 is "one that isn't there is said, and so are the rest" 1 "pull/99 isn't there"

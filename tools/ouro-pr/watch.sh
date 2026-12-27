@@ -14,6 +14,7 @@ gh ouro-pr watch <pull request or run>... [--for <minutes>]
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
   Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
   allowance that all our agents share. This one's looks are free while nothing changes.
+  It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
   Exit codes: 0 all merged or passed; 1 one needs you, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
 HELP
@@ -65,6 +66,7 @@ look() {
   ask=(gh api -i "$path" --jq "$filter")
   if [ "$i" -lt ${#paths[@]} ] && [ -n "${tags[$i]}" ]; then ask+=(-H "If-None-Match: ${tags[$i]}"); fi
   raw=$("${ask[@]}" 2>&1); code=$?
+  [ "$code" != 4 ] || { why="signed out"; return 1; } # gh's own code for it
   raw=$(tr -d '\r' <<<"$raw")
   status=$(awk 'NR == 1 { print $2 }' <<<"$raw")
   case $status in
@@ -77,11 +79,12 @@ look() {
   paths[i]=$path; tags[i]=$tag; kept[i]=$answer
 }
 
-# What's known for free about the checks of commit $2 in repository $1: "<failed or cancelled> <unfinished>", as counts.
+# What's known for free about the checks of commit $2 in repository $1: "<stopped> <running>", as counts. A check that waits for
+# somebody's approval has stopped too.
 checks() {
   local page=1 total=0 all=""
   while :; do
-    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
+    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
     total=$(awk '$1 == "total" { print $2; exit }' <<<"$answer")
     all+=$answer$'\n'
     [ $((page * 100)) -lt "${total:-0}" ] || break
@@ -102,21 +105,24 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
   state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
-    ... on CheckRun{name startedAt conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}}
+    ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}}
     ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
-        # Out of the queue since the last push, and not put back since.
-        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") then ($out.reason // "removed") else "" end)] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // "PENDING"), (.isRequired | tostring), .name] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+        # Out of the queue since the last commit, and not put back since. Merging takes it out too.
+        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
   # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
   answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
-    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6 }
+    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
+    $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
     $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6 }
     END {
+      if (began > left) out = "" # every check began after it left the queue, so an older commit was pushed since
       for (k in how) {
         if (how[k] ~ /^(PENDING|EXPECTED)$/) running++
+        else if (how[k] == "WAITING") held = add(held, name[k])
         else if (how[k] == "CANCELLED") { if (required[k] == "true") off = add(off, name[k]); else spare = add(spare, name[k]) }
         else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true") bad = add(bad, name[k]); else spare = add(spare, name[k]) }
       }
@@ -128,9 +134,10 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
       else if (running || itself == "queued") print "wait"
       else if (off != "") print "idle cancelled, and nothing is running again: " off
+      else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
       else if (draft == "true") print "idle a draft, and nothing is running"
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
-      else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
+      else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
       else if (merge == "UNKNOWN" || itself != "") print "wait"
       else if (spare != "") print "idle failed or cancelled, though not required: " spare
       else print "idle ready, with nothing set to merge it: gh ouro-pr merge"
@@ -150,10 +157,12 @@ pull() {
   [ $((looks[i] % checks_every)) -eq 0 ] || return 0
   checks "$repo" "$head" || return 1
   known+=" $answer"
-  # While all is well and something still runs, there's nothing to judge. Otherwise judge what changed, what was idle last
-  # time, and now and then anyway, since a queue moves without a sign here.
-  case $known in *" 0 0"|*" 0 "[1-9]*) [ "${known##* }" = 0 ] || [ "$mergeable" = dirty ] || { idle[i]=""; return 0; } ;; esac
-  if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % (checks_every * 5))) -ne 0 ]; then return 0; fi
+  # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
+  # is well and something still runs, only now and then.
+  if [ $((looks[i] % (checks_every * 5))) -ne 0 ] || [ "${looks[$i]}" -eq 0 ]; then
+    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]=""; idle[i]=""; return 0; fi
+    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then return 0; fi
+  fi
   judge "$repo" "$number" || return 1
   seen[i]=$known
   case $answer in
@@ -191,7 +200,7 @@ while :; do
     if ! "${kinds[$i]}" "$i"; then
       case $why in
         *"HTTP 404"*) news="you isn't there, or this sign-in can't see it" ;;
-        *"HTTP 401"*|*"gh auth login"*) echo "watch: gh isn't signed in here: $why" >&2; exit 2 ;;
+        *"HTTP 401"*|"signed out") echo "watch: gh isn't signed in here, or its sign-in was refused" >&2; exit 2 ;;
         *) unseen=${why:-no answer from gh} ;;
       esac
     else looks[i]=$((looks[i] + 1)); fi
