@@ -19,7 +19,7 @@ class GitHub(BaseHTTPRequestHandler):
         if self.path == "/cut-head": self.wfile.write(b'HTTP/1.1 200 OK\r\nETag: "first"\r\n'); self.close_connection = True; return
         used = str(len(asked)); tag = '"%s"' % (thing["value"] + str(thing["size"] or "")); body = thing["value"].encode() + b"x" * thing["size"]
         if self.path == "/moved": self.send_response(302); self.send_header("Location", "https://elsewhere/x"); self.send_header("Content-Length", "0"); self.end_headers(); return
-        if self.path == "/refused": self.send_response(403); self.send_header("X-RateLimit-Remaining", "0"); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"no"); return
+        if self.path == "/refused": self.send_response(403); self.send_header("X-RateLimit-Remaining", "0"); self.send_header("X-RateLimit-Resource", "core"); self.send_header("X-RateLimit-Reset", "1798369093"); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"no"); return
         if self.headers.get("If-None-Match") == tag: self.send_response(304); self.send_header("ETag", tag); self.send_header("X-RateLimit-Used", used); self.end_headers(); return
         self.send_response(200); self.send_header("X-RateLimit-Used", used); self.send_header("X-Kept", "yes")
         if self.command == "GET" and self.path != "/untagged": self.send_header("ETag", tag)
@@ -76,6 +76,7 @@ class Cache(unittest.TestCase):
 
     def test_refusals_and_redirects_pass_through(self):
         self.assertIn("answer 403", self.gh("api", "/refused")); self.assertIn("answer 302", self.gh("api", "/moved")); self.assertEqual(self.notes(), ["refused", "charged"])
+        lines_ = [l.rstrip("\n").split("\t")[5:] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]; self.assertEqual(lines_, [["core", "1798369093"], []])
 
     def test_large_and_chunked_answers_arrive_whole(self):
         self.assertIn(" 5 first", self.gh("api", "/chunked")); thing["size"] = 9 << 20
@@ -150,12 +151,12 @@ class Cache(unittest.TestCase):
         self.assertIn("pid %d" % p.pid, p.stdout.readline()); p.send_signal(signal.SIGTERM); self.assertEqual(p.wait(5), -signal.SIGTERM); p.stdout.close()
 
     def test_nothing_is_left_running_or_lying_about(self):
-        before = set(glob.glob("/tmp/gh-cache-*")); start = time.time(); self.gh("api", "/thing"); self.assertLess(time.time() - start, 5)
-        for _ in range(40):
-            left = set(glob.glob("/tmp/gh-cache-*")) - before
+        start = time.time(); pid = self.gh("api", "/thing").split("pid ")[1].split()[0]; self.assertLess(time.time() - start, 5)
+        for _ in range(100): # only this one's: other people's gh may be running on this machine
+            left = glob.glob("/tmp/gh-cache-%s-*" % pid)
             if not left: break
             time.sleep(0.05)
-        self.assertEqual(left, set())
+        self.assertEqual(left, [])
 
     def test_other_commands_never_meet_it(self):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))

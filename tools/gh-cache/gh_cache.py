@@ -105,12 +105,13 @@ def fresh_enough(key):
         return False
 
 
-def note(charged, method, path):
-    """One line a call: when, whether GitHub counted it, what it was, and the folder gh ran in. Readings, not a limit."""
+def note(charged, method, path, *counter):
+    """One line a call: when, whether GitHub counted it, what it was, and the folder gh ran in. A refused one also has the
+    counter that ran out and when it's full again. Readings, not a limit."""
     try:
         log = os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", time.gmtime()))
         with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), charged, method, path[:400], os.getcwd()]) + "\n")
+            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), charged, method, path[:400], os.getcwd(), *counter]) + "\n")
     except Exception:
         pass  # a reading is never worth an answer
 
@@ -240,7 +241,9 @@ class Between(BaseHTTPRequestHandler):
         answer = self.ask(name, secure == "https", headers, sent)
         got = answer.getheaders()
         if ours:
-            note("free" if answer.status == 304 else "refused" if answer.status in (403, 429) and answer.getheader("x-ratelimit-remaining") == "0" else "charged", self.command, self.path + (" PullRequestForRun" if tip else ""))
+            refused = answer.status in (403, 429) and answer.getheader("x-ratelimit-remaining") == "0"
+            note("free" if answer.status == 304 else "refused" if refused else "charged", self.command, self.path + (" PullRequestForRun" if tip else ""),
+                 *([answer.getheader("x-ratelimit-resource") or "", answer.getheader("x-ratelimit-reset") or ""] if refused else []))
         if old and answer.status == 304:
             answer.read()
             fresh = {k.lower() for k, _ in got}
