@@ -31,6 +31,8 @@ Four kinds need something else in that comment:
 
 For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs. Give it a line of its own that says \`Look again by: YYYY-MM-DDTHH:MMZ\`, in UTC and at most a week away, so a script finds this list when it's due. On the next line, say what ends the wait and who looks. Whoever looks then deletes that line or moves its time.
 
+If you start virtual machines on a Mac or PC that other agents use, make one base disk image for this check and give each release its own machine, on a throwaway copy of it (QEMU's \`snapshot=on\` drops everything written inside when it exits, so use a separate overlay file if a test must survive that). Before you finish, copy out the logs you need, shut down the machines you started, and delete the disk images you made or downloaded for this check. If you're not sure one is yours, leave it. Keep your notes, scripts and logs.
+
 Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, or has one of the four kinds of comment above.`;
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
