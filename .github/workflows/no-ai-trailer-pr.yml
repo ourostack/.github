@@ -1,8 +1,8 @@
 name: No AI trailer on the pull request
 
 # Prevention before main: fails a pull request whose title or body credits an AI tool or a bot (a default merge copies
-# them), and warns when its commits do (a cloud lane's signer forces that trailer onto them; they land on main
-# unless the merge passes an explicit message). Every ourostack repository calls it from its CI:
+# them), and warns when its commits do (they land on main unless the merge passes an explicit message). The one line
+# Copilot's cloud adds to its own commits is allowed in both. Every ourostack repository calls it from its CI:
 #   jobs:
 #     no-ai-trailer-pr:
 #       if: github.event_name == 'pull_request'

@@ -4,6 +4,7 @@
 #   check.sh --sweep      the recent main commits of every unarchived ourostack repository, since SINCE
 #   check.sh --text       a pull request's title and body on stdin (what a default merge message would copy)
 # acknowledged.txt lists historic offenders by full SHA (SHA | repo | credit | reason | fix PR); only those are skipped.
+# One line may land: the credit Copilot's cloud requires on commits made there (ourostack/.github#749), character for character.
 # GitHub copies a branch's co-author trailers into the squash commit unless the merge passes an explicit message.
 set -euo pipefail
 
@@ -12,9 +13,21 @@ SINCE=${SINCE:-2026-11-16T19:10:00Z}
 ACK_FILE=${ACK_FILE:-$(dirname "${BASH_SOURCE[0]}")/acknowledged.txt}
 acked() { [ -f "$ACK_FILE" ] && grep -q "^$1[[:space:]]*|" "$ACK_FILE"; }
 AI_CREDIT='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))'
+# The whole line Copilot's cloud adds. Anything else that credits Copilot, or this with a character changed, is still flagged.
+CLOUD_LINE='Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'
+# Ari is a person, whatever is in front of the @ in his address.
+PERSON='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:[[:space:]]*Ari Mendelow <[^<>@[:space:]]+@mendelow\.me>[[:space:]]*$'
 # A dependency bot signing off its own bump is not AI credit; any co-author line still is.
 DEP_BOT='^[[:space:]]*signed-off-by[[:space:]]*:[[:space:]]*(dependabot|renovate)\[bot\]'
 FIX='merge with an explicit message that has no such line: gh ouro-pr merge <pr>, or gh pr merge <pr> --squash --subject "<title> (#<pr>)" --body "<body without the line>". Do not rewrite main; the next merge must be clean.'
+
+# Whether the message on stdin credits an AI tool or a bot, reading it a line at a time. --sweep does the same in jq.
+# Bytes, not characters: macOS's sed stops at bytes that aren't UTF-8, and would hide the credit after them.
+credits() {
+  local kept LC_ALL=C; export LC_ALL
+  kept=$(sed $'s/\r$//' | { grep -vxF -e "$CLOUD_LINE" || true; } | { grep -viE "$PERSON" || true; })
+  grep -iE "$AI_CREDIT" <<<"$kept" >/dev/null
+}
 
 bad=0
 if [ "${1:-}" = --sweep ]; then
@@ -23,17 +36,21 @@ if [ "${1:-}" = --sweep ]; then
     while read -r sha; do
       acked "$sha" && continue
       echo "::error::ourostack/$repo $branch ${sha:0:12} credits an AI tool or a bot. Fix: $FIX"; bad=1
-    done < <(gh api "repos/ourostack/$repo/commits?sha=$branch&since=$SINCE&per_page=100" | jq -r --arg re "(^|\n)${AI_CREDIT#^}" --arg dep "(^|\n)${DEP_BOT#^}[^\n]*" '.[] | select(((.author.login // .commit.author.name // "") | ascii_downcase | . == "dependabot[bot]" or . == "renovate[bot]") as $isdep | (if $isdep then (.commit.message | gsub($dep; "";"i")) else .commit.message end) | test($re; "i")) | .sha')
+    done < <(gh api "repos/ourostack/$repo/commits?sha=$branch&since=$SINCE&per_page=100" | jq -r --arg re "$AI_CREDIT" --arg dep "$DEP_BOT" --arg person "$PERSON" --arg cloud "$CLOUD_LINE" '
+      .[] | ((.author.login // .commit.author.name // "") | ascii_downcase | . == "dependabot[bot]" or . == "renovate[bot]") as $isdep
+      | select([.commit.message | split("\n")[] | sub("\r$"; "")
+          | select(. != $cloud and (test($person; "i") | not) and (($isdep and test($dep; "i")) | not))]
+        | any(.[]; test($re; "i"))) | .sha')
   done
 elif [ "${1:-}" = --text ]; then
-  if grep -qiE "$AI_CREDIT"; then echo "::error::the pull request title or body credits an AI tool or a bot, and a merge would copy it to main. Fix: $FIX"; bad=1; fi
+  if credits; then echo "::error::the pull request title or body credits an AI tool or a bot, and a merge would copy it to main. Fix: $FIX"; bad=1; fi
 else
   range=${1:?usage: check.sh <range> | --sweep}
   for sha in $(git rev-list "$range"); do
     acked "$(git rev-parse "$sha")" && continue
     msg=$(git log -1 --format=%B "$sha")
     case "$(git log -1 --format=%an "$sha" | tr A-Z a-z)" in dependabot\[bot\]|renovate\[bot\]) msg=$(printf '%s\n' "$msg" | grep -viE "$DEP_BOT" || true) ;; esac
-    if printf '%s\n' "$msg" | grep -qiE "$AI_CREDIT"; then
+    if printf '%s\n' "$msg" | credits; then
       echo "::error::commit ${sha:0:12} credits an AI tool or a bot: $(git log -1 --format=%s "$sha"). Fix: $FIX"; bad=1
     fi
   done
