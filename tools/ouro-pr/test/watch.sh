@@ -209,6 +209,18 @@ fresh; answer actions/runs/52000000000 1 '{"status":"completed","conclusion":"fa
 run https://github.com/o/r/actions/runs/52000000000
 is "a failed run needs you" 1 "failure"
 
+# The same on a pull request, whose waiting check only says it waits.
+deploy='{"name":"deploy","status":"WAITING","conclusion":null,"isRequired":true,"startedAt":null,"checkSuite":{"workflowRun":{"databaseId":52000000000,"workflow":{"name":"ci"}}}}'
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing" "$(check deploy waiting null)"; judged 1 BLOCKED auto false "$good" "$deploy"
+answer actions/runs/52000000000/pending_deployments 1 '[{"environment":{"name":"live"},"wait_timer":5,"reviewers":[]}]'
+run o/r#1
+is "a pull request's check that waits for no person is waited for" 0 "pull/1 merged"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing" "$(check deploy waiting null)"; judged 1 BLOCKED auto false "$good" "$deploy"
+answer actions/runs/52000000000/pending_deployments 1 "$person"
+run o/r#1
+is "and one that waits for a person needs you" 1 "Waiting for somebody to approve: deploy"
+
 fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
 run o/r#1 --for 0
 is "--for ends the wait" 4 "still going after 0 minutes"

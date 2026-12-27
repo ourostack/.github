@@ -95,23 +95,32 @@ checks() {
   answer=$(awk '$1 == "stopped" { s++ } $1 == "pending" { p++ } END { print s + 0, p + 0 }' <<<"$all")
 }
 
+# A run also waits while GitHub checks its environment's branch rule, or for a timer, and that needs nobody (#817). So this
+# puts in $answer the environments that list somebody to approve, or nothing. $1 is the run's address.
+approvers() { look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")'; }
+
 # GitHub's own word on pull request $2 of repository $1, for one point. $answer is "good <what>", "you <what>",
 # "idle <what>" when nothing is running and it still won't merge, or "wait".
 judge() {
-  local got
+  local got id
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   got=$(gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
   state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
-    ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}}
+    ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId workflow{name}}}}
     ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring)] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+  # A waiting check that needs nobody is still running, and moves on by itself.
+  for id in $(awk -F'\t' '$1 == "check" && $4 == "WAITING" { print $7 }' <<<"$got" | sort -u); do
+    approvers "repos/$1/actions/runs/$id" || return 1
+    [ -n "$answer" ] || got=$(awk -F'\t' -v OFS='\t' -v id="$id" '$1 == "check" && $4 == "WAITING" && $7 == id { $4 = "PENDING" } { print }' <<<"$got")
+  done
   # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
   answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
@@ -171,10 +180,8 @@ pull() {
     *) news=$answer ;;
   esac
 }
-# A run also waits while GitHub checks its environment's branch rule, or for a timer, and that needs nobody (#817). So this
-# reads what it waits for, and it's said only when an environment lists reviewers. $1 is the run's address.
-approvers() {
-  look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")' || return 1
+waits() {
+  approvers "$1" || return 1
   [ -z "$answer" ] || news="you waits for somebody to approve its deployment: $answer"
 }
 run() {
@@ -183,13 +190,13 @@ run() {
   # one is believed, the run is asked again.
   if [ -n "${attempts[$i]}" ]; then
     look "$own/attempts/${attempts[$i]}" '.status' || return 1
-    case $answer in completed) ;; waiting) approvers "$own"; return ;; *) return 0 ;; esac
+    case $answer in completed) ;; waiting) waits "$own"; return ;; *) return 0 ;; esac
   fi
   look "$own" '[.status, (.conclusion // ""), (.run_attempt | tostring)] | join("|")' || return 1
   IFS='|' read -r status conclusion attempt <<<"$answer"
   attempts[i]=$attempt
   case $status:$conclusion in
-    waiting:*) approvers "$own" || return 1 ;;
+    waiting:*) waits "$own" || return 1 ;;
     completed:success|completed:skipped|completed:neutral) news="good $conclusion" ;;
     completed:*) news="you $conclusion" ;;
   esac
