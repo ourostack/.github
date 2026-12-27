@@ -2,7 +2,6 @@ name: Yield to the default branch (reusable)
 
 # A pull request's fan-out waits here, in one cheap Linux job, while default-branch CI in the org's busy repositories
 # has a job queued without a runner. It may delay, never skip or fail, and proceeds at once on any API error.
-# With `to: releases` it waits for a release that has no Mac instead (.github#740).
 # Callers add `needs:` on it for pull_request events only: tools/yield-to-default-branch/README.md.
 on:
   workflow_call:
@@ -11,10 +10,6 @@ on:
         description: "Comma-separated repository names (or owner/name) whose default-branch CI to yield to."
         type: string
         default: "ouroboros,ouro-ui,desk,.github,ouroboros-website"
-      to:
-        description: "default-branch, or releases: wait only while a release (RELEASES in yield.mjs) has a job without a runner. Give the runner input too."
-        type: string
-        default: "default-branch"
       runner:
         description: "Runner label of the jobs that wait; only default-branch jobs in the same pool count."
         type: string
@@ -29,7 +24,7 @@ permissions:
 
 jobs:
   yield:
-    name: yield to ${{ inputs.to == 'releases' && 'releases' || 'default branch' }}
+    name: yield to default branch
     runs-on: ubuntu-24.04
     timeout-minutes: 55 # above YIELD_HARD_CAP_MINUTES, so the wait always ends by itself (#513)
     permissions:
@@ -46,16 +41,12 @@ jobs:
         with:
           node-version: 24
           cache: ""
-      - name: Wait while the jobs that go first have no runner
-        # For releases, main, tags and the merge queue go at once. The job itself always runs: GitHub skips everything
-        # behind a skipped job, however far down.
-        if: ${{ inputs.to != 'releases' || (github.event_name != 'merge_group' && github.ref_type != 'tag' && github.ref_name != github.event.repository.default_branch) }}
+      - name: Wait while default-branch jobs have no runner
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           YIELD_REPOS: ${{ inputs.repos }}
-          YIELD_TO: ${{ inputs.to }}
           YIELD_RUNNER: ${{ inputs.runner }}
           YIELD_CAP_MINUTES: ${{ inputs.cap-minutes }}
           YIELD_HARD_CAP_MINUTES: 50
