@@ -1038,7 +1038,7 @@ fi
 info=$(gh api graphql -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
 query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){
   autoMergeAllowed squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed mergeQueue(branch:$base){id}}}' \
-  --jq '.data.repository | [(.autoMergeAllowed|tostring), (.mergeQueue != null|tostring), (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end)] | join(" ")')
+  --jq '.data.repository | [(.autoMergeAllowed|tostring), (.mergeQueue != null|tostring), (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end)] | join(" ")') || { say_unread; echo "$url"; exit 1; }
 read -r auto queue method <<<"$info"
 
 required=$(required_checks "$name" "$base")
@@ -1050,7 +1050,7 @@ if [ "$auto" != true ]; then
   exit 0
 fi
 if [ "$queue" = true ]; then
-  run gh pr merge --auto "$url"
+  run gh pr merge --auto "$url" || { say_unread; echo "$url"; exit 1; }
   say "auto-merge on: it joins the merge queue when its checks pass."
   say_watch "$url"
 else
