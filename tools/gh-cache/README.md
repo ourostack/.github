@@ -30,6 +30,6 @@ It writes a line for each call to GitHub: when, whether it counted, what was ask
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
 ```
 
-`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out. These lines are kept for 14 days.
+`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. These lines are kept for 14 days.
 
 Tests: `bash tools/gh-cache/test/run.sh`.
