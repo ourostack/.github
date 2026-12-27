@@ -1,0 +1,34 @@
+name: Weekly use
+
+# Each day, opens an issue here for a few of the apps and sites we ship, so an agent uses each one about once a week.
+# tools/weekly-use/README.md says why and what counts.
+on:
+  schedule:
+    - cron: "41 15 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tools/weekly-use/weekly-use.mjs", ".github/workflows/weekly-use.yml"]
+  pull_request:
+    paths: ["tools/weekly-use/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/weekly-use.yml"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: weekly-use-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ask:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: node --test tools/weekly-use/weekly-use.test.mjs
+      - name: Ask for today's uses (a pull request only prints them)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: node tools/weekly-use/weekly-use.mjs ${{ github.event_name != 'pull_request' && '--open' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"

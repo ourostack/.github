@@ -70,18 +70,30 @@ done
 # listen <i>: has GitHub say when pull request i changes, one line for each change in $heard/<i>. It costs two calls, however long
 # the wait. It's a preview (gh event), so where it isn't there, or ends, the looks go on as they would without it.
 heard=$(mktemp -d) || exit 2
-listeners=() lines=() since=() idle_at=()
+listeners=() lines=() since=() idle_at=() again=()
+kinds_heard=com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1
 # Only what this shell still has running. The number of one that ended may be somebody else's process by now.
 trap 'kill $(jobs -pr) 2>/dev/null; rm -rf "$heard"' EXIT
 trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
 listen() {
   : >"$heard/$1" || return 0
   # An hour at a time, so that one whose watch was killed outright doesn't stay for long.
-  gh event listen --resource "$(link "$1")" --follow --timeout 1h --jq .type \
-    --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1 \
-    >"$heard/$1" 2>/dev/null </dev/null &
+  gh event listen --resource "$(link "$1")" --follow --timeout 1h --jq .type --event "$kinds_heard" >"$heard/$1" 2>"$heard/$1.why" </dev/null &
   listeners[$1]=$! lines[$1]=0 since[$1]=$SECONDS
 } 2>/dev/null
+# An account can have 100 subscriptions, and each stays for 24 hours however soon its wait ends. So when there's no place left,
+# this deletes the ones these waits left behind on pull requests that have closed. It costs two calls and one for each it
+# deletes. Anybody else's, which ask for other kinds of event, stay.
+free_places() {
+  local ours ask="" id url closed n=0
+  ours=$(gh event subscription list -L 1000 --json id,resourceUrl,eventTypes --jq ".[] | select((.eventTypes | sort) == (\"$kinds_heard\" | split(\",\") | sort)) | [.id, .resourceUrl] | @tsv" 2>/dev/null) || return 1
+  [ -n "$ours" ] || return 1
+  while IFS=$'\t' read -r id url; do n=$((n + 1)); ask+="p$n:resource(url:\"$url\"){... on PullRequest{url closed}} "; done <<<"$ours"
+  closed=$(gh api graphql -f query="query{$ask}" --jq '.data[] | select(.closed) | .url' 2>/dev/null) || return 1
+  while IFS=$'\t' read -r id url; do
+    if grep -qxF -- "$url" <<<"$closed"; then gh event subscription delete "$id" >/dev/null 2>&1 </dev/null; fi
+  done <<<"$ours"
+}
 listening() { [ -f "$heard/$1" ] && [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"${listeners[$1]:-none}"$'\n'* ]]; }
 link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
 
@@ -310,10 +322,14 @@ refused_look() {
 pull() {
   local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
   [ -n "${since[$i]:-}" ] || listen "$i"
+  # Refused for want of a place, it listens once more whatever was freed here: another wait may have freed one just before.
+  if [ -z "${again[$i]:-}" ] && ! listening "$i" && grep -q 'limit exceeded' "$heard/$i.why" 2>/dev/null; then
+    again[i]=1; free_places; listen "$i"; told=1
+  fi
   now=0; while read -r _; do now=$((now + 1)); done 2>/dev/null <"$heard/$i"
   [ "$now" = "${lines[$i]:-0}" ] || told=1
   # One that has ended is started again, but no sooner than ten minutes after the last start, since it may only end again.
-  if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then listen "$i"; now=0 told=1; fi
+  if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then again[i]=""; listen "$i"; now=0 told=1; fi
   # The first looks happen as usual, while the listener starts, and so does the one that confirms what an idle one is left at.
   if [ -z "$told" ] && [ "${looks[$i]}" -gt "$checks_every" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % quiet_every)) -ne 0 ] && listening "$i"; then return 0; fi
   look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
