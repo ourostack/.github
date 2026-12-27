@@ -48,12 +48,13 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log }) {
 
 export function run({ repo, dryRun = false, call = gh, log = console.log }) {
   const [owner, name] = repo.split("/");
-  const q = JSON.parse(call(["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`]));
-  const nodes = q.data?.repository?.mergeQueue?.entries?.nodes ?? [];
-  const live = nodes.map((n) => n.headCommit?.oid);
+  // Runs first, queue second: read the other way round, an entry that joins in between has a run but no place in the queue.
   const runs = ["queued", "in_progress"].flatMap(
     (s) => JSON.parse(call(["api", `repos/${repo}/actions/runs?event=merge_group&status=${s}&per_page=100`])).workflow_runs ?? [],
   );
+  const q = JSON.parse(call(["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`]));
+  const nodes = q.data?.repository?.mergeQueue?.entries?.nodes ?? [];
+  const live = nodes.map((n) => n.headCommit?.oid);
   const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log });
   log(`${cancelled} orphaned merge-group run${cancelled === 1 ? "" : "s"} cancelled.`);
   return { cancelled, failed };
