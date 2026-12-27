@@ -42,7 +42,7 @@ test("an app that ships is due once a week, and two runs in one week open one it
   assert.equal(g.items.length, 1);
   await g.at(day(7) - 600_000); // GitHub starts scheduled runs early or late
   assert.equal(g.items.length, 2);
-  assert.match(g.items[1].body, /#1\b/); // so the next one tries something else
+  assert.match(g.items[1].body, /\/issues\/1,/); // so the next one tries something else
 });
 
 test("an item still open is never doubled, however old it is", async () => {
