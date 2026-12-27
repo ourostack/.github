@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { confirmWithPasskey, sharedPasskey, signInWithPasskey } from "./passkey.mjs";
+import { sharedPasskey, signInAfresh, signInWithPasskey, whatPageShows } from "./passkey.mjs";
 
 // A GitHub sign-in page and a virtual key, recording the order of everything that touches the passkey.
 const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: "" }, saveFails = false, settleFails = false } = {}) => {
@@ -58,33 +58,70 @@ test("a refusal says what GitHub said, presses once and still settles the count"
 
 test("any other page stops with where it stayed, and a count that can't be settled is never hidden", async () => {
   const stuck = setup({ after: { login: "", path: "/sessions/two-factor", trouble: "" }, settleFails: true });
-  await assert.rejects(signInWithPasskey(stuck.page, "octo", stuck.options), /stayed at \/sessions\/two-factor.*count could not be saved: vault away/);
+  await assert.rejects(signInWithPasskey(stuck.page, "octo", stuck.options), /showed \/sessions\/two-factor.*count could not be saved: vault away/);
   const signedIn = setup({ settleFails: true });
   await assert.rejects(signInWithPasskey(signedIn.page, "octo", signedIn.options), /vault away/);
   assert.equal(signedIn.log.at(-1), "key out");
 });
 
 test("a page with no passkey button, or a passkey for someone else, stops", async () => {
-  const none = setup({ offered: false });
-  await assert.rejects(signInWithPasskey(none.page, "octo", none.options), /no passkey button \(at \/login\)/);
+  const none = setup({ offered: false, after: { login: "", path: "/login", title: "Sign in to GitHub" } });
+  await assert.rejects(signInWithPasskey(none.page, "octo", none.options), /no passkey button\. The page showed \/login, titled "Sign in to GitHub"/);
   const other = setup();
   await assert.rejects(signInWithPasskey(other.page, "hubot", other.options), /signs in Octo, not hubot/);
   assert.deepEqual(other.log, []);
 });
 
-test("Confirm access: answers on the page it is on, saves the count first, and presses once", async () => {
-  const { page, log, opened, options } = setup({ after: { login: "octo", path: "/settings", trouble: "", confirming: false } });
-  assert.equal(await confirmWithPasskey(page, "octo", options), "octo");
-  assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
-  assert.deepEqual(opened, []);
+test("a refusal carries what the page showed: its address, title, heading, message and buttons", async () => {
+  const { page, options } = setup({ after: { login: "", path: "/session", title: "Sign in to GitHub", headings: ["Verify it's you"], trouble: "Passkey refused", buttons: ["Use GitHub Mobile", "Sign in"] } });
+  await assert.rejects(signInWithPasskey(page, "octo", options), (e) => {
+    for (const part of ["/session", 'titled "Sign in to GitHub"', "headed \"Verify it's you\"", 'it said "Passkey refused"', 'offering "Use GitHub Mobile", "Sign in"']) assert.ok(e.message.includes(part), `${part} is missing from: ${e.message}`);
+    return e.exit === 3;
+  });
 });
 
-test("Confirm access: being signed in is not enough while GitHub still asks, and the error names the prompt", async () => {
-  const { page, log, options } = setup({ after: { login: "octo", path: "/sessions/sudo", trouble: "", confirming: true } });
-  await assert.rejects(confirmWithPasskey(page, "octo", options), (e) => e.exit === 3 && /passkey for "Confirm access" as octo: the page stayed at \/sessions\/sudo\. Don't retry/.test(e.message));
-  assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
-  const none = setup({ offered: false });
-  await assert.rejects(confirmWithPasskey(none.page, "octo", none.options), /"Confirm access" page offered no passkey button/);
+test("what a page showed never includes an email address or anything that looks like a token", async () => {
+  const token = `github_pat_${"A1b2".repeat(12)}`;
+  const page = { evaluate: async () => ({ path: `/password_reset/${"c0de".repeat(8)}`, title: "Settings", headings: [`Your token ${token}`], trouble: "We wrote to octo@example.com", buttons: ["Copy"] }) };
+  const shown = await whatPageShows(page);
+  assert.doesNotMatch(shown, /github_pat|A1b2|c0de|octo@/);
+  assert.match(shown, /We wrote to …/);
+  assert.match(await whatPageShows({ evaluate: async () => ({ path: "/settings/personal-access-tokens/new", title: "Confirm access" }) }), /^\/settings\/personal-access-tokens\/new, titled "Confirm access"$/);
+  assert.match(await whatPageShows({ evaluate: async () => { throw new Error("closed"); } }), /could not be read/);
+});
+
+// A browser's cookies, as Playwright's context holds them.
+const cookieJar = (...names) => {
+  const jar = { cookies: names.map((name) => ({ name, domain: name === "elsewhere" ? "example.com" : "github.com", value: `old ${name}` })) };
+  const context = {
+    cookies: async () => [...jar.cookies],
+    clearCookies: async ({ domain, name = /./ }) => { jar.cookies = jar.cookies.filter((c) => !(domain.test(c.domain) && name.test(c.name))); },
+    addCookies: async (more) => { jar.cookies.push(...more); },
+  };
+  return { jar, page: { context: () => context } };
+};
+const names = (jar) => jar.cookies.map((c) => c.name).sort();
+
+test("signing in afresh sets the old session aside first, and keeps the switcher's accounts and other sites", async () => {
+  const { jar, page } = cookieJar("user_session", "_device_id", "logged_in", "saved_user_sessions", "elsewhere");
+  let during;
+  const signIn = async (p, user) => { during = names(jar); jar.cookies.push({ name: "user_session", domain: "github.com", value: "new" }); return user; };
+  assert.equal(await signInAfresh(page, "octo", { signIn }), "octo");
+  assert.deepEqual(during, ["elsewhere", "saved_user_sessions"]);
+  assert.deepEqual(jar.cookies.filter((c) => c.name === "user_session").map((c) => c.value), ["new"]);
+});
+
+test("a refused fresh sign-in tries once, puts the old session back and says what GitHub said", async () => {
+  const before = ["user_session", "_device_id", "saved_user_sessions", "elsewhere"];
+  const { jar, page } = cookieJar(...before);
+  let tries = 0;
+  const signIn = async () => { tries++; jar.cookies.push({ name: "logged_in", domain: "github.com", value: "no" }); throw new Error("GitHub said no"); };
+  await assert.rejects(signInAfresh(page, "octo", { signIn }), /GitHub said no/);
+  assert.equal(tries, 1);
+  assert.deepEqual(names(jar), [...before].sort());
+  assert.ok(jar.cookies.every((c) => c.value.startsWith("old ")));
+  page.context().addCookies = async () => { throw new Error("browser gone"); };
+  await assert.rejects(signInAfresh(page, "octo", { signIn }), /GitHub said no.*could not be put back: browser gone/);
 });
 
 test("without an Ouro CLI that can do it, the error says what to run", async () => {

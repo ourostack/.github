@@ -53,6 +53,9 @@ same "a push to a referencing PR after the claim keeps it alive" "live|session-a
 same "a push before the claim does not" "lapsed|session-a|C1|u1|C1" "$({ ev push "" "" $((B-500)) P0 pr0; ev claim session-a alice $B C1 u1; } | status $((B+9000)) $LAPSE)"
 same "a later comment does not move the last sign of life past a push" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+3000)) P5 pr5; ev note "" alice $((B+6000)) N6 u6; } | status $((B+9000)) $LAPSE)"
 
+expect 2 "a draft is refused" env OURO_PR_MAIN=1 bash "$script" --draft
+check "the refusal says how to run the checks without a pull request" grep -qF 'gh workflow run <file>.yml --ref <branch>' "$work/out"
+
 # claim_events' own filter, on comments as GitHub returns them.
 comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
@@ -581,7 +584,7 @@ rm -f "$work/stub/fail"
 
 # Commits a push rule refuses (#742). The origin refuses them with the pattern of the rule itself, as GitHub does.
 rule="$here/../../no-ai-trailer/ruleset-queue-push.json"
-credit='Co-authored-by: copilot-swe-agent[bot] <copilot@example.com>'
+credit='Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
 new_repo "$work/credit"
 clone="$work/credit/clone"
 jq '.rules' "$rule" >"$work/stub/rules"
@@ -611,14 +614,14 @@ before=$(git -C "$clone" rev-parse HEAD)
 expect 1 "the push rule refuses the credited commits themselves" git -C "$clone" push -q origin HEAD:refs/heads/original
 stub ""
 expect 1 "a branch with a commit the rule refuses isn't published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
-check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses commits that credit Copilot or a bot, and 1 of yours do"
-check "it says to leave a signer's line in" outputs "leave it in"
-check "it says there's no place to save yet" outputs "ourostack/example has no place to save them yet"
+check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses the AI or bot credit in these commits:"
+same "it names the one commit" "  $(git -C "$clone" log -1 --format='%h %s' HEAD~1)" "$(grep -E '^  [0-9a-f]{7,} ' "$work/out")"
+check "it says which line to keep" outputs "Keep only this exact line, where Copilot's cloud added it, and never write it yourself: Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
 same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD)"
 same "GitHub has no such branch" "" "$(git --git-dir="$work/credit/origin.git" branch --list feature)"
 : >"$work/stub/rules-fail"
 git -C "$clone" checkout -q -b unread main
-credited_commit four "Fourth change"
+credited_commit four "Fourth change {403}"
 stub ""
 expect 1 "when the rules can't be read the commits go out as they are, and GitHub's rule still decides" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 check "it says it could not look" outputs "could not read ourostack/example's push rules"
@@ -638,19 +641,74 @@ expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone"
 same "they go out as they are" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/old/origin.git" rev-parse feature)"
 rm -f "$work/stub/rules"
 
-# Without a push rule the commits go out as they are, and the squash merge waits (#749).
+# The line Copilot's cloud requires goes through the push rules, and saving twice leaves the same commits on GitHub (#749).
+new_repo "$work/cloud-push"
+clone="$work/cloud-push/clone"
+cp "$work/credit/origin.git/hooks/pre-receive" "$work/cloud-push/origin.git/hooks/pre-receive"
+credit='Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'
+for n in 1 2; do
+  credited_commit "part$n" "Part $n"
+  stub ""
+  expect 0 "save $n of a cloud branch is a plain push" git -C "$clone" push -q origin HEAD:refs/heads/feature
+  same "GitHub has the same commits after save $n" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/cloud-push/origin.git" rev-parse feature)"
+done
+same "the saved commits keep the credit line" 2 "$(git --git-dir="$work/cloud-push/origin.git" log --format=%B main..feature | grep -cxF "$credit")"
+same "saving opens no pull request" "" "$(cat "$work/stub/log" 2>/dev/null)"
+credited_commit part3 "Part 3"
+for version in ruleset-queue-push ruleset-queue-push-ouro-ui; do
+  jq '.rules' "$here/../../no-ai-trailer/$version.json" >"$work/stub/rules"
+  stub ""
+  expect 0 "$version lets a cloud branch be published" ouro "$clone" session-b --title "Add parts" --body-file "$work/plain.md" --dry-run
+done
+stub ""
+expect 0 "a cloud branch is published" ouro "$clone" session-b --title "Add parts" --body-file "$work/plain.md"
+same "the published commits are the local ones" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/cloud-push/origin.git" rev-parse feature)"
+
+# Each repository's own rule decides: ouro-ui's takes an ordinary bot, and the others don't.
+new_repo "$work/bots"; clone="$work/bots/clone"
+credit='Co-authored-by: dependabot[bot] <support@github.com>'
+credited_commit one "A bot's change"
+stub ""
+expect 0 "ouro-ui's rule takes an ordinary bot" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+jq '.rules' "$rule" >"$work/stub/rules"
+stub ""
+expect 1 "the other rule refuses it" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+# Every rule that applies counts, and only the ones GitHub refuses by. The refused commit is the older of two with a credit.
+credit='Co-authored-by: Ada Example <ada@example.com>'
+credited_commit two "Ada's change"
+jq --slurpfile ui "$here/../../no-ai-trailer/ruleset-queue-push-ouro-ui.json" '$ui[0].rules + .rules' "$rule" >"$work/stub/rules"
+stub ""
+expect 1 "a second rule counts, and so does an older commit" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+same "only the refused commit is named" "  $(git -C "$clone" log -1 --format='%h %s' HEAD~1)" "$(grep -E '^  [0-9a-f]{7,} ' "$work/out")"
+for change in '.negate = false' '.operator = "contains"'; do
+  jq ".rules | .[0].parameters |= ($change)" "$rule" >"$work/stub/rules"
+  stub ""
+  expect 0 "a rule with $change isn't one this can read" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+done
+rm -f "$work/stub/rules"
+credit='Co-authored-by: Copilot <copilot@example.com>'
+
+# Without a push rule the commits go out as they are (#749).
 new_repo "$work/free"
 clone="$work/free/clone"
 credited_commit one "First change"
 stub ""
 expect 0 "where no rule refuses them, credited commits go out as they are" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 same "the pushed commit is the local one" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/free/origin.git" rev-parse feature)"
+
+# A squash merge writes its own message, so the line Copilot's cloud requires has to be put in it (#749). The pull request's
+# description never has the line here, and the real merge call is read from the log.
+cloud='Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'
+squash_message() { awk '/^pr merge .*--squash /{on=1; sub(/.*--body /,"")} on && !/^(pr|api|repo) /{print} on && /^(pr|api|repo) /{exit}' "$work/stub/log"; }
+times_in_message() { squash_message | grep -cF -- "$cloud" || true; }
 echo '{"data":{"repository":{"autoMergeAllowed":true,"squashMergeAllowed":true,"mergeQueue":null}}}' >"$work/stub/queue"
+new_repo "$work/cloudy"; clone="$work/cloudy/clone"
+echo one >"$clone/one"; git -C "$clone" add one; git -C "$clone" commit -q -m "First change" -m "$cloud"
+echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 stub ""
-expect 0 "and its squash merge waits" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
-check "for the answer about the credit line" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
-check "with nothing merged" lacks "pr merge --squash"
-check "and auto-merge never turned on" lacks "pr merge --auto"
+expect 0 "a branch made in the cloud is published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+same "a dry run shows the line in the message, read from the branch, once" 1 "$(grep -oF "$cloud" "$work/out" | wc -l | tr -d ' ')"
+rm -f "$work/stub/rules"
 rm -f "$work/stub/queue"
 
 # Every new pull request says who read it, or that nobody but its writer has, and is published either way (#754).
@@ -697,7 +755,7 @@ same "and needs no reader" 0 "$(said_who)"
 new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
-waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
 stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
@@ -714,17 +772,54 @@ check "the end is on the pull request" logged "No longer waiting: ten of ten pas
 check "and it merges" logged "pr merge --squash"
 stub ""; waiting_pr "OWNER|**Waiting on** ten runs, because it failed once" "MEMBER|No longer waiting: ten of ten passed"
 expect 0 "an ended wait holds nothing" ouro "$clone" s merge 5
-credited_pr() { waiting_pr "$@"; jq '.commits = [{messageBody: "Why.\n\nCo-authored-by: Copilot <c@example.com>"}]' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"; }
-stub ""; credited_pr
-expect 1 "a pull request whose commits credit Copilot is not squash merged" ouro "$clone" s merge 5
-check "it gets the wait" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
-check "and stays unmerged" lacks "pr merge --squash"
-stub ""; credited_pr "OWNER|Waiting on ten runs, because it failed once"
-expect 1 "ending another wait doesn't answer this one" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
-check "so it waits for the answer" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
-stub ""; credited_pr "OWNER|Waiting on GitHub Support's answer on ourostack/.github#749, because its commits credit Copilot"
-expect 0 "with the answer, it merges" ouro "$clone" s merge 5 --done-waiting "Support says a squash merge may leave it out"
-check "for real" logged "pr merge --squash"
+
+# The commits' credit line and the squash message (#749). commits <message...> are the pull request's commits.
+commits() { jq -n '{commits: ($ARGS.positional | map({commit: {message: .}}))}' --args "$@" >"$work/stub/commits"; }
+described() { jq --arg body "$1" '.body = $body' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"; }
+merged_message() { ouro "$clone" s merge 5 >"$work/out" 2>&1 || echo "it was not merged"; squash_message | sed 's| https://github.com/ourostack/example/pull/5$||'; }
+fresh() { stub ""; waiting_pr; }
+fresh; commits $'Fix it\n\n'"$cloud"
+same "a commit has the line, the description doesn't: the squash message has it" $'What it does\n\n'"$cloud" "$(merged_message)"
+check "with no wait put on it" lacks "Waiting on"
+fresh; commits $'Fix it\n\n'"$cloud" $'More\n\n'"$cloud" "Plain"; described $'What it does\n\n'"$cloud"
+same "several commits and the description have it: still once" $'What it does\n\n'"$cloud" "$(merged_message)"
+fresh; commits $'Fix it\r\n\r\n'"$cloud"$'\r\nSession: 1\r'
+same "whatever ends its lines, and wherever it is in the message" $'What it does\n\n'"$cloud" "$(merged_message)"
+fresh; commits $'Fix it\n\n'"$cloud"; described $'What it does\n\nDesk-Task: a/b\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>'
+same "it joins the trailers that are there, and Ari's own line stays" $'What it does\n\nDesk-Task: a/b\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>\n'"$cloud" "$(merged_message)"
+fresh; commits $'Fix it\n\n'"$cloud"; described ""
+same "with no description, the line is the message" "$cloud" "$(merged_message)"
+fresh; commits "Fix it"; described $'What it does\n\n'"$cloud"
+same "a description that has it when no commit does credits nobody" "What it does" "$(merged_message)"
+fresh; commits $'Fix it\n\nCo-authored-by: Copilot <c@example.com>\nCo-authored-by: Claude <noreply@anthropic.com>'; described $'What it does\n\nCo-authored-by: Claude <noreply@anthropic.com>\nCo-authored-by: Ari Mendelow <claude@example.com>'
+same "other AI credit stays out" "What it does" "$(merged_message)"
+fresh; commits $'Fix it\n\n'"$cloud and more" $'Explain\n\nThe line is `'"$cloud"'`:\n\n    '"$cloud"
+same "and a line that only holds it is not it" "What it does" "$(merged_message)"
+fresh; commits $'Fix it\n\n'"$cloud"
+expect 0 "a dry run of a merge" ouro "$clone" s merge 5 --dry-run
+check "shows the message, line and all" outputs "$cloud"
+check "says nothing is armed" silent "auto-merge on"
+check "and merges nothing" lacks "pr merge"
+fresh; : >"$work/stub/commits-fail"
+expect 1 "commits that can't be read stop the merge, since one may have the line" ouro "$clone" s merge 5
+check "it says why" outputs "could not read the commits"
+check "auto-merge that was on with an older message is turned off" logged "pr merge --disable-auto"
+check "and nothing merges" lacks "pr merge --squash"
+rm -f "$work/stub/commits-fail"
+echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
+fresh; commits $'Fix it\n\n'"$cloud"
+expect 0 "where GitHub does the waiting" ouro "$clone" s merge 5
+check "auto-merge is given the line too" logged "pr merge --auto --squash"
+same "once" 1 "$(times_in_message)"
+# A push brings the first commit with the line, and GitHub's own list is still behind it.
+fresh; commits "Fix it"; echo cloud >"$clone/cloud"; git -C "$clone" add cloud; git -C "$clone" commit -q -m "From the cloud" -m "$cloud"
+echo '{"data":{"repository":{"autoMergeAllowed":true,"squashMergeAllowed":true,"mergeQueue":null}}}' >"$work/stub/queue"
+expect 0 "a push to an open pull request" ouro "$clone" s
+same "puts the pushed commit's line in the message" 1 "$(times_in_message)"
+: >"$work/stub/log"; echo 'pr view .*--json body' >"$work/stub/refuse"
+expect 1 "a description that can't be read stops the merge" ouro "$clone" s merge 5
+check "so no empty message lands" lacks "pr merge --auto"
+rm -f "$work/stub/rules" "$work/stub/commits" "$work/stub/queue" "$work/stub/refuse"
 
 # Several holds on one pull request (#753). The stub numbers comments from 101.
 runs="OWNER|Waiting on ten runs, because it failed once"
@@ -765,18 +860,8 @@ stub ""; waiting_pr "$runs" "$answer"
 expect 1 "a hold that isn't there can't be ended" ouro "$clone" s merge 5 --hold 999 --done-waiting "done"
 check "and nothing is said on the pull request" lacks "pr comment"
 expect 2 "--hold says what came of it" ouro "$clone" s merge 5 --hold 101
-stub ""; credited_pr "$runs" "$answer" "$(ended 102)"
-expect 0 "an answer about the credit still counts after another hold ends" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
-check "so it isn't asked again" lacks "Waiting on GitHub Support"
-stub ""; credited_pr "$runs" "OWNER|Waiting on two things: ten runs, and ourostack/.github#749, because nobody knows" "$(ended 102)"
-expect 1 "ending a hold that only mentions the credit question doesn't answer it" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
-check "so it's asked" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
-
 stub ""; waiting_pr "$runs" "$answer" "$(ended 102)" "OWNER|No longer waiting on Support: they said yes"
 expect 1 "a second note about a hold already ended doesn't end the other" ouro "$clone" s merge 5
-stub ""; credited_pr "OWNER|Waiting on ourostack/.github#749 and ten runs, because neither is settled"
-expect 1 "nor does a hold on the credit question and something else answer it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
-check "so that's asked too" logged "Waiting on GitHub Support's answer on ourostack/.github#749"
 stub ""; waiting_pr; cp "$work/stub/pr" "$work/free-pr"; waiting_pr "$runs"; mv "$work/stub/pr" "$work/stub/pr-after-checks"; cp "$work/free-pr" "$work/stub/pr"
 expect 1 "a hold put on while its checks run stops the merge" ouro "$clone" s merge 5
 check "it says what it waits on" outputs "Waiting on ten runs"

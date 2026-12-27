@@ -1,7 +1,9 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   RULESET,
+  CLOUD_LINE,
   cleanBody,
   messageFor,
   needsRearm,
@@ -11,6 +13,7 @@ import {
   RESTART_MARKER,
   readyWithoutAutoMerge,
   rearm,
+  settledAfterFailure,
   MERGE_LABEL,
   openPrs,
   isUnmergeable,
@@ -89,10 +92,82 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   assert.equal(readyWithoutAutoMerge(long), false, "an unread comment may hold it");
 });
 
-test("a PR whose commits credit Copilot is neither armed nor merged, because our message leaves the credit out (#749)", () => {
-  const messages = { nodes: [{ commit: { message: "Fix it\n\nCo-authored-by: Copilot <c@example.com>" } }] };
-  assert.equal(needsRearm({ autoMergeRequest: { commitHeadline: null }, messages }), false);
-  assert.equal(readyWithoutAutoMerge({ ...green, mergeStateStatus: "CLEAN", messages }), false);
+// Commits with the line Copilot's cloud requires, and a description without it (#749).
+const commitsSaying = (...messages) => ({ nodes: messages.map((message) => ({ commit: { message } })) });
+const cloudy = { ...green, title: "T", number: 7, body: "Why.", messages: commitsSaying("Plain", `Fix it\n\n${CLOUD_LINE}`, `More\n\n${CLOUD_LINE}`) };
+
+test("a squash message carries the cloud's line exactly once when a commit has it (#749)", () => {
+  const bodyOf = (pr) => messageFor({ ...cloudy, ...pr }).body;
+  assert.equal(bodyOf({}), `Why.\n\n${CLOUD_LINE}`);
+  assert.equal(bodyOf({ body: `Why.\r\n\r\n${CLOUD_LINE}` }), `Why.\n\n${CLOUD_LINE}`);
+  assert.equal(bodyOf({ body: "" }), CLOUD_LINE);
+  assert.equal(bodyOf({ body: "Pages of notes", author: { login: "dependabot" } }), CLOUD_LINE);
+  assert.equal(bodyOf({ body: "Why.\n\nDesk-Task: a/b" }), `Why.\n\nDesk-Task: a/b\n${CLOUD_LINE}`);
+  assert.equal(bodyOf({ messages: commitsSaying(`Fix\r\n\r\n${CLOUD_LINE}\r\nSession: 1\r`) }), `Why.\n\n${CLOUD_LINE}`);
+  assert.ok(!RULESET.test(bodyOf({})));
+  // Other credit, a line that only holds it, or a description nobody's commit backs, adds nothing.
+  assert.equal(bodyOf({ messages: commitsSaying("Fix\n\nCo-authored-by: Copilot <c@example.com>", `See \`${CLOUD_LINE}\`:\n\n    ${CLOUD_LINE}`), body: `Why.\n\n${CLOUD_LINE}` }), "Why.");
+  // A merge or a rebase keeps the commits, and their line with them.
+  assert.equal(bodyOf({ autoMergeRequest: { mergeMethod: "REBASE" } }), "Why.");
+});
+
+test("a PR with the cloud's line merges like any other, and is armed again when its message lacks the line (#749)", () => {
+  assert.equal(readyWithoutAutoMerge({ ...cloudy, mergeStateStatus: "CLEAN" }), true);
+  const armed = (autoMergeRequest) => needsRearm({ ...cloudy, autoMergeRequest: { mergeMethod: "SQUASH", ...autoMergeRequest } });
+  assert.equal(armed({ commitHeadline: null }), true);
+  assert.equal(armed({ commitHeadline: "T (#7)", commitBody: "Why." }), true);
+  assert.equal(armed({ commitHeadline: "T (#7)", commitBody: `Why.\n\n${CLOUD_LINE}` }), false);
+  assert.equal(armed({ commitHeadline: "T (#7)", commitBody: "Why.", mergeMethod: "MERGE" }), false);
+  // A commit the token can't read says nothing, and doesn't stop the sweep.
+  assert.equal(needsRearm({ messages: { nodes: [null, { commit: null }] }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T" } }), false);
+});
+
+test("re-arming a PR with the cloud's line sends GitHub the line, and a failure isn't settled without it (#749)", () => {
+  const pr = { ...cloudy, id: "P", mergeStateStatus: "BLOCKED", repository: { nameWithOwner: "ourostack/x" }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "My own title", commitBody: "My own words." } };
+  const sent = [];
+  let commitBody = "My own words.";
+  setTransport((query, vars) => {
+    if (/query/.test(query)) assert.match(query, /autoMergeRequest\{mergeMethod commitHeadline commitBody\}/);
+    if (/enablePullRequestAutoMerge/.test(query)) sent.push([vars.h, vars.b]);
+    return { node: { state: "OPEN", autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#7)", commitBody } } };
+  });
+  try {
+    const said = [];
+    rearm({ ...pr, url: "u", files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }, { log: (line) => said.push(line) });
+    assert.match(said[0], /lacks the credit line.*gh ouro-pr merge u/);
+    rearm(pr, { log: () => {} });
+    assert.deepEqual(sent, [["My own title", `My own words.\n\n${CLOUD_LINE}`]]);
+    assert.equal(settledAfterFailure(pr), false);
+    commitBody = sent[0][1];
+    assert.equal(settledAfterFailure(pr), true);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("every commit GitHub lists is read, since any one may bring the cloud's line (#749)", () => {
+  const asked = [];
+  setTransport((query) => (asked.push(query), /search\(/.test(query)
+    ? { search: { pageInfo: {}, nodes: [{ ...cloudy, id: "P", messages: { pageInfo: { hasNextPage: true, endCursor: "c" }, nodes: [{ commit: { message: "Plain" } }] } }] } }
+    : { node: { messages: { pageInfo: { hasNextPage: false }, ...commitsSaying(`Late\n\n${CLOUD_LINE}`) } } }));
+  try {
+    assert.match(messageFor(openPrs()[0]).body, /copilot-swe-agent/);
+    assert.match(asked[0], /autoMergeRequest\{mergeMethod commitHeadline commitBody\}/);
+    for (const query of asked) assert.match(query, /messages:commits\(first:100[^)]*\)\{pageInfo\{hasNextPage endCursor\}/);
+    setTransport((query) => (/search\(/.test(query) ? { search: { pageInfo: {}, nodes: [{ ...cloudy, id: "P", messages: { pageInfo: { hasNextPage: true, endCursor: "c" }, nodes: [null] } }] } } : { node: null }));
+    assert.equal(openPrs().length, 1, "a page that can't be read doesn't stop the sweep");
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("Ari's own credit stays, whatever his address says", () => {
+  assert.equal(cleanBody("a\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>\nCo-authored-by: Ari Mendelow <claude@example.com>"), "a\n\nCo-authored-by: Ari Mendelow <ari.claude9@mendelow.me>");
+});
+
+test("RULESET is the live rule's own pattern", () => {
+  const rule = JSON.parse(readFileSync(new URL("../no-ai-trailer/ruleset-cloud-line.json", import.meta.url), "utf8"));
+  assert.equal(`(?i)${RULESET.source}`, rule.rules[0].parameters.pattern);
 });
 
 test("isUnmergeable detects conflicting or unmergeable state", () => {

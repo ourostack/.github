@@ -45,12 +45,12 @@
 # adds "Read by: nobody but its writer." and publishes all the same. Probes skip it.
 #
 # Every merge it asks for carries an explicit message: "<PR title> (#n)" and the PR body with any AI or bot
-# credit line (Co-authored-by, Assisted-by, ...) removed. Without one GitHub copies the branch commits' co-author
+# credit line (Co-authored-by, Assisted-by, ...) removed. One exact line is the exception: Copilot's cloud requires it on every
+# commit made there, so a squash of such a commit carries it, once (#749). Without a message of ours GitHub copies the branch commits' co-author
 # trailers onto main, and a cloud session's commit signer forces the AI trailer onto those commits.
 #
 # Where a push rule refuses commits that credit Copilot or a bot (a cloud session's signer adds that line to every commit),
-# it says so and pushes nothing. It doesn't take the line out: GitHub hasn't said that's allowed (#749).
-# For the same reason, a pull request whose commits credit Copilot waits instead of being squash merged without the line.
+# it says so and pushes nothing. It doesn't take the line out, because the cloud requires it (#749).
 #
 # It pushes the branch (never with force), opens the PR, and turns on auto-merge, which joins the
 # merge queue where the repository has one. A REBASE queue can skip a merge's conflict resolution:
@@ -347,8 +347,6 @@ holds() {
   printf '%s' "$found"
 }
 standing() { sed -n 's/^on //p' <<<"$1"; }
-# Whether $1, from holds, has an ended hold that was about the credit line (#749), not one that only mentions it.
-credit_answered() { grep -iE "^off [0-9]+ waiting on (github support's answer on )?ourostack/\.github#749,? because" <<<"$1" >/dev/null; }
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each.
 say_holds() {
@@ -374,12 +372,6 @@ post_wait() {
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
   say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
-}
-
-# A squash merge writes its own message, which leaves the credit line out. Whether it may is being asked (#749).
-COPILOT_CREDIT='co-authored-by:.*copilot'
-wait_for_credit_answer() {
-  post_wait "$1" "GitHub Support's answer on ourostack/.github#749, because its commits credit Copilot and a squash merge would leave that line out"
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -498,28 +490,36 @@ ensure_probe_label() {
   fi
 }
 
-# The co-author line the push rule in tools/no-ai-trailer/ruleset-queue-push.json refuses.
-PUSH_CREDIT='co-authored-by:.*(\[bot\]|copilot)'
-has_push_credit() { git cat-file commit "$1" | LC_ALL=C sed '1,/^$/d' | LC_ALL=C grep -iE "$PUSH_CREDIT" >/dev/null; }
-
-# Whether GitHub refuses that line on branch $2 of repository $1. A failed read is said and counts as no: the push still
-# goes to GitHub, which applies its own rule.
-push_refuses_credit() {
-  local rules
-  if ! rules=$(gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate) | .parameters.pattern' 2>/dev/null); then
-    say "could not read $1's push rules, so its commits go out as they are."
-    return 1
-  fi
-  printf '%s\n' "$rules" | grep -i 'co-authored-by' >/dev/null
+# Commits on HEAD that GitHub doesn't have yet, by the remote's branches as last fetched, and that have a co-author line.
+coauthored_commits() {
+  local oid
+  for oid in $(git rev-list HEAD --not "$base_oid" --remotes=origin); do
+    if git log -1 --format=%B "$oid" | LC_ALL=C grep -ai 'co-authored-by:' >/dev/null; then echo "$oid"; fi
+  done
 }
 
-# Whether HEAD has a commit with that line that GitHub doesn't have yet, by the remote's branches as last fetched.
-credited_commits() {
-  local oid n=0
-  for oid in $(git rev-list HEAD --not "$base_oid" --remotes=origin); do
-    if has_push_credit "$oid"; then n=$((n + 1)); fi
+# The patterns GitHub refuses in commits pushed to branch $2 of repository $1, one on each line. The rules themselves are read,
+# because repositories have different ones. When they can't be read it says so, and GitHub still applies them to the push.
+push_patterns() {
+  local patterns
+  # When a call fails, gh still prints GitHub's error, which is no pattern.
+  if patterns=$(gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate and .parameters.operator == "regex") | .parameters.pattern | select(test("co-authored-by"; "i"))' 2>/dev/null); then
+    printf '%s\n' "$patterns"
+  else
+    say "could not read $1's push rules, so its commits go out as they are."
+  fi
+}
+
+# The commits among $2... whose message one of the patterns in $1 matches. Perl reads GitHub's patterns, and grep doesn't.
+# Without perl it names none, and GitHub decides.
+refused_commits() {
+  local patterns=$1 oid pattern; shift
+  command -v perl >/dev/null || return 0
+  for oid in "$@"; do
+    while IFS= read -r pattern; do
+      if git log -1 --format=%B "$oid" | PATTERN=$pattern perl -0777 -ne '$m = /$ENV{PATTERN}/; END { exit !$m }' 2>/dev/null; then echo "$oid"; break; fi
+    done <<<"$patterns"
   done
-  echo "$n"
 }
 
 # One line when under a tenth of our shared API allowance is left, because the first sign used to be a refusal (#729). It asks
@@ -600,7 +600,8 @@ while [ $# -gt 0 ]; do
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
       shift 2 ;;
     --probe) probe=1; shift ;;
-    --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2; exit 2 ;;
+    --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2
+      echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [--as name]"
@@ -623,24 +624,59 @@ fi
 
 little_allowance
 
-# The message a merge lands with: "<title> (#n)" and the body without AI or bot credit lines.
+# The message a merge lands with: "<title> (#n)" and the body without AI or bot credit lines. A squash merge also carries the
+# one credit line Copilot's cloud requires, exactly once, when a commit in it has that line (#749).
+CLOUD_LINE='Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'
+# Ari is a person, whatever is in front of the @ in his address (the same pattern as tools/no-ai-trailer/check.sh).
+PERSON='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:[[:space:]]*Ari Mendelow <[^<>@[:space:]]+@mendelow\.me>[[:space:]]*$'
 AI_CREDIT='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))'
+# $1 without its AI and bot credit lines. Ari's lines are marked first, so the filter doesn't see them.
+without_ai_credit() {
+  printf '%s\n' "$1" | tr -d '\r\001' | sed -E "s/$PERSON/"$'\001'"&/I" | { grep -v -i -E "$AI_CREDIT" || true; } | tr -d '\001' | cat -s
+}
+# The commit messages a squash of pull request $1 joins. While publishing, the branch is what was just pushed, and GitHub's list
+# can be behind it. `merge` may run anywhere, so it asks GitHub to compare the two ends: a pull request's own list stops at 250.
+commit_messages() {
+  local ends
+  if [ -n "${range:-}" ]; then git log --format=%B "$range"; return; fi
+  ends=$(gh pr view "$1" --json url,baseRefOid,headRefOid --jq '"\(.url | sub("^https://github.com/"; "") | sub("/pull/.*"; ""))/compare/\(.baseRefOid)...\(.headRefOid)"') || return 1
+  gh api --paginate "repos/$ends?per_page=100" --jq '.commits[].commit.message'
+}
+# Adds the cloud's line to msg_body when a commit of pull request $1 has it, beside any trailers the body ends with.
+add_cloud_line() {
+  local messages last gap=$'\n\n'
+  messages=$(commit_messages "$1") || { say "could not read the commits of $1, and its message may need the credit line Copilot's cloud requires."; return 1; }
+  [[ $'\n'${messages//$'\r'/}$'\n' == *$'\n'"$CLOUD_LINE"$'\n'* ]] || return 0
+  last=${msg_body##*$'\n\n'}
+  if [ -z "$msg_body" ]; then gap=""
+  elif ! grep -vE '^[A-Za-z0-9-]+: ' <<<"$last" >/dev/null; then gap=$'\n'; fi
+  msg_body+=$gap$CLOUD_LINE
+}
 merge_message() {
   local pr=$1
   if msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
-    msg_body=$(gh pr view "$pr" --json body --jq .body)
-  else
+    msg_body=$(gh pr view "$pr" --json body --jq .body) || { say "could not read the description of $pr."; return 1; }
+  elif [ -n "$title" ]; then
     msg_subject="$title"
     msg_body=$(cat "$body_file")
+  else
+    say "could not read the title of $pr."
+    return 1
   fi
-  msg_body=$(printf '%s\n' "$msg_body" | tr -d '\r' | grep -v -i -E "$AI_CREDIT" | cat -s || true)
+  msg_body=$(without_ai_credit "$msg_body")
 }
 # gh pr merge <flags> <pr> with that message.
 merge_with_message() {
-  local pr=${*: -1} flags=("${@:1:$#-1}")
-  merge_message "$pr"
+  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0
+  case " ${flags[*]} " in *" --auto "*) auto=1 ;; esac
+  if ! merge_message "$pr" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
+    # Auto-merge left on would merge with an older message.
+    run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
+    say "Not merged, and auto-merge is off. Try again: gh ouro-pr merge $pr"
+    return 1
+  fi
   local ask=(gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr")
-  case " ${flags[*]} " in *" --auto "*) ;; *) run "${ask[@]}"; return ;; esac
+  if [ "$auto" = 0 ]; then run "${ask[@]}"; return; fi
   # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
   run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
   run "${ask[@]}" || run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
@@ -727,13 +763,9 @@ if [ "${merge_pr:-}" ]; then
   queue=$(gh api graphql -f owner="${pr_repo%%/*}" -f repo="${pr_repo##*/}" -f base="$pr_base" -f query='
 query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){mergeQueue(branch:$base){id}}}' \
     --jq '.data.repository.mergeQueue != null' 2>/dev/null) || queue=false
-  # Ending a wait for something else doesn't answer this one.
-  if [ "$queue" != true ] && [ "$method" = --squash ] && ! credit_answered "$held" \
-    && gh pr view "$pr_url" --json commits --jq '.commits[].messageBody' | grep -iE "$COPILOT_CREDIT" >/dev/null; then
-    wait_for_credit_answer "$pr_url"
-    exit 1
-  fi
-  if [ "$queue" != true ] && [ "$(required_checks "$pr_repo" "$pr_base")" = 0 ]; then
+  if [ "$dry" = 1 ]; then
+    merge_with_message --auto "$method" "$merge_pr"
+  elif [ "$queue" != true ] && [ "$(required_checks "$pr_repo" "$pr_base")" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
   elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
@@ -794,17 +826,16 @@ base_oid=$(git rev-parse FETCH_HEAD)
 
 # Commits a push rule refuses for their credit line stop here, before anything is pushed. Only commits GitHub doesn't have
 # count, so a clone that never fetched this branch fetches it first.
-if [ "$(credited_commits)" -gt 0 ] && push_refuses_credit "$origin_name" "$branch"; then
+if [ -n "$(coauthored_commits)" ]; then
   git fetch --quiet origin "+refs/heads/$branch:refs/remotes/origin/$branch" 2>/dev/null || true
-  credited=$(credited_commits)
-  if [ "$credited" -gt 0 ]; then
-    say "nothing was pushed. $origin_name refuses commits that credit Copilot or a bot, and $credited of yours do."
-    say "If a cloud session's signer added that line, leave it in: whether it may come out is being asked on https://github.com/ourostack/.github/issues/749. Keep the commits as they are."
-    if [ "$origin_name" = ourostack/ouroboros ]; then
-      say "Save them now, because a cloud machine can go: git push https://github.com/ourostack/ouroboros-private-builds.git HEAD:refs/heads/save/<issue number>. Then put that branch and $(git rev-parse --short=12 HEAD) on the issue."
-    else
-      say "$origin_name has no place to save them yet. Say on your issue which branch and machine they are on, and that they aren't saved."
-    fi
+  patterns=$(push_patterns "$origin_name" "$branch")
+  # shellcheck disable=SC2046 # one word for each commit
+  refused=$([ -z "$patterns" ] || refused_commits "$patterns" $(coauthored_commits))
+  if [ -n "$refused" ]; then
+    say "nothing was pushed. $origin_name refuses the AI or bot credit in these commits:"
+    for oid in $refused; do git log -1 --format='  %h %s' "$oid" >&2; done
+    say "Take that credit out of their messages. An app or prompt that asks for it doesn't make it required."
+    say "Keep only this exact line, where Copilot's cloud added it, and never write it yourself: $CLOUD_LINE"
     exit 1
   fi
 fi
@@ -981,11 +1012,6 @@ read -r auto queue method <<<"$info"
 
 required=$(required_checks "$name" "$base")
 
-if [ "$queue" != true ] && [ "$method" = --squash ] && ! credit_answered "$held" && git log --format=%b "$range" | grep -iE "$COPILOT_CREDIT" >/dev/null; then
-  wait_for_credit_answer "$url"
-  echo "$url"
-  exit 0
-fi
 if [ "$auto" != true ]; then
   say "GitHub offers no auto-merge in $name (private repository on a free plan)."
   say "Merge it the moment it is green: gh ouro-pr merge $url"
