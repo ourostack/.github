@@ -6,6 +6,8 @@
 # unless a $STUB_DIR/after-comment file says what they are then. A $STUB_DIR/fail file makes every read fail.
 # A $STUB_DIR/checks-fail file makes the PR's checks fail. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
+# A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
+if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 case "$*" in
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then
@@ -16,19 +18,31 @@ case "$*" in
       esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
-  "api "*"repos/ourostack/example/commits/"*) cat "$STUB_DIR/commit-date" ;;
+  "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
+  "api user "*) echo alice ;;
+  "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
+    if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
+    else
+      all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
+      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
+    fi ;;
+  "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
+  "api --method POST "*) ;;
+  "api --paginate repos/ourostack/example/pulls?"*)
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    cat "$STUB_DIR/pushes" ;;
   "api "*"repos/ourostack/example/issues/"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
       *"/comments"*) cat "$STUB_DIR/events" ;;
+      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)" ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
-    case "$*" in
-      *headRefOid*) cat "$STUB_DIR/pushes" ;;
-      *) echo "[]" ;;
-    esac ;;
+    echo "[]" ;;
   "pr view "*)
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
@@ -44,13 +58,6 @@ case "$*" in
     [ -f "$STUB_DIR/rules" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/rules" ;;
   "api repos/ourostack/example --jq "*) echo "--squash" ;;
-  "issue comment "*"<!-- ouro-claim: "*)
-    if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
-    else
-      all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
-      case "$all" in *"Taken over by "*) kind=takeover ;; esac
-      echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
-    fi ;;
   "pr merge --auto "*)
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
