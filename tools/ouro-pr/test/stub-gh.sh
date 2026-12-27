@@ -65,7 +65,7 @@ case "$*" in
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     how=SUCCESS; [ ! -f "$STUB_DIR/checks-fail" ] || how=FAILURE
     nodes="[{\"name\":\"ci\",\"conclusion\":\"$how\",\"isRequired\":false,\"startedAt\":\"2026-01-01T00:00:00Z\"}]"; [ ! -f "$STUB_DIR/no-checks" ] || nodes="[]"
-    jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${@: -1}" ;;
+    jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${*: -1}" ;;
   "api graphql "*refUpdateRule*) # how the branch takes a merge: $STUB_DIR/queue's repository, with $STUB_DIR/rules as GraphQL has them
     jq -n --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
       {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {nodes:

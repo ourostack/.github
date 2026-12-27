@@ -152,7 +152,7 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
     $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
-    # Nothing but this stands between --checks and a merge, so a run for a push can't stand in for the pull request's own.
+    # Nothing but this stands between --checks and a merge, so a run for a push never stands in for one for the pull request.
     only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
     $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6 }
     END {
