@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answered, fromIssue, lookAt, outcome, render, unanswered, why } from "./waiting.mjs";
+import { answered, fromIssue, heed, lookAt, outcome, render, unanswered, why } from "./waiting.mjs";
 
 // Spoonjoy's "Feel of each build" runs of 25 and 26 December 2026, newest first, as GitHub gave them.
 const feel = JSON.parse(readFileSync(new URL("./spoonjoy-feel-runs.json", import.meta.url), "utf8"))
@@ -151,4 +151,38 @@ test("cancelled runs of a workflow that has never had a job to do aren't waiting
   // With a job in any of them, or no sign that it ever skips itself, they are.
   assert.deepEqual(await waits(guard.with(1, [...guard[1], [["guard", "cancelled"]]]), "2026-12-27T10:00:00Z"), [2, 3]);
   assert.deepEqual(await waits(guard.slice(1, 3), "2026-12-27T10:00:00Z"), [2, 3]);
+});
+
+// Spoonjoy's two-phone walks of 26 and 27 December: the first waited a day for its Mac, and passed.
+const walks = [
+  [52045416306, "cancelled", "2026-12-27T02:37:00Z", "2026-12-27T03:41:00Z", [["See whether a walk ran today", "cancelled", 5], ["Chef and cook on two phones", "cancelled"], ["Say how the walk went", "cancelled"]]],
+  [52026475526, "cancelled", "2026-12-26T23:41:00Z", "2026-12-27T02:37:00Z"],
+  [52007606379, "cancelled", "2026-12-26T20:57:00Z", "2026-12-26T23:41:00Z"],
+  [51887887468, "success", "2026-12-26T03:04:00Z", "2026-12-27T03:40:00Z", [["See whether a walk ran today", "success", 5], ["Chef and cook on two phones", "success", 15], ["Say how the walk went", "success", 5]]],
+];
+const heeded = async (list, at, title, message = "") => (await heed(await unanswered(runsOf(list), at, madeOf), at, madeOf, async () => [{ title: "", message: "The operation was canceled." }, { title, message }])).map(({ id }) => id);
+
+test("a run that says another one answered ends the wait, for the runs replaced before it too", async () => {
+  const at = "2026-12-27T10:13:00Z";
+  assert.deepEqual(await waits(walks, at), [52007606379, 52026475526, 52045416306]);
+  assert.deepEqual(await heeded(walks, at, "Already answered"), []);
+  // As Spoonjoy's script said it before notes had titles.
+  assert.deepEqual(await heeded(walks, at, "", "A walk already ran on main at 2026-12-27T03:05:34Z: https://github.com/spoonjoy/spoonjoy-apple/actions/runs/51887887468/job/160422953250"), []);
+  // Before the walk ended, it had answered nothing.
+  assert.equal((await heeded(walks, "2026-12-27T03:00:00Z", "Already answered")).length, 4);
+});
+
+test("a run that stops itself because it never got a Mac goes on waiting", async () => {
+  const at = "2026-12-27T10:13:00Z";
+  assert.equal((await heeded(walks, at, "No answer")).length, 3);
+  assert.equal((await heeded(walks, at, "", "This walk never got a Mac, or the lane it waits in was full (#592): it neither passed nor failed")).length, 3);
+});
+
+test("an answer for an older build ends no newer build's wait", async () => {
+  // Build 1 already had its run, so its second one says there was nothing to do. Build 2, made between them, still waits.
+  const again = [3, "cancelled", "2026-12-27T03:00:00Z", "2026-12-27T03:01:00Z", [["Find the published build", "cancelled", 3], ["Feel", "skipped"]]];
+  const build2 = [2, "cancelled", "2026-12-27T02:00:00Z", "2026-12-27T04:00:00Z", [["Find the published build", "success", 3], ["Feel / Build", "cancelled"]]];
+  const build1 = [1, "success", "2026-12-27T01:00:00Z", "2026-12-27T05:00:00Z", [["Find the published build", "success", 3], ["Feel / Build", "success", 9]]];
+  assert.deepEqual(await heeded([again, build2, build1], "2026-12-27T10:13:00Z", "Nothing to do"), [2]);
+  assert.deepEqual(await heeded([again, build2, build1], "2026-12-27T10:13:00Z", "", "Not tested: https://github.com/a/a/actions/runs/1 has this build."), [2]);
 });
