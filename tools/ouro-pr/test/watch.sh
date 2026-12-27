@@ -11,7 +11,20 @@ cat >"$STUB_DIR/bin/gh" <<'GH'
 # A GraphQL question is answered from $STUB_DIR/graphql.<n> in the same way.
 # Listening isn't there, unless $STUB_DIR/events is: then its lines are said once the pull request has had 5 looks. It ends at
 # once after that if $STUB_DIR/ends is there. It takes only the kinds of event GitHub has.
+# With $STUB_DIR/places, the account has room for that many subscriptions, and $STUB_DIR/subscriptions holds them as GitHub lists them.
+if [ "$1 $2" = "event subscription" ]; then
+  echo "$3 ${4:-}" >>"$STUB_DIR/subscribing"
+  if [ "$3" = list ]; then
+    jq -r "${!#}" "$STUB_DIR/subscriptions"
+    [ ! -f "$STUB_DIR/freed-elsewhere" ] || echo '[]' >"$STUB_DIR/subscriptions"
+    exit
+  fi
+  jq --arg id "$4" 'map(select(.id != $id))' "$STUB_DIR/subscriptions" >"$STUB_DIR/left" && mv "$STUB_DIR/left" "$STUB_DIR/subscriptions"; exit
+fi
 if [ "$1 $2" = "event listen" ]; then
+  if [ -f "$STUB_DIR/places" ] && [ "$(jq length "$STUB_DIR/subscriptions")" -ge "$(cat "$STUB_DIR/places")" ]; then
+    echo "invalid subscription request: HTTP 422: Subscription limit exceeded. Delete a subscription, or wait for one to expire." >&2; exit 1
+  fi
   [ -f "$STUB_DIR/events" ] || { echo "not enabled" >&2; exit 1; }
   case " $* " in *" --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1 "*) ;; *) exit 1 ;; esac
   echo "$$" >"$STUB_DIR/listener"
@@ -322,6 +335,27 @@ until [ -s "$STUB_DIR/listener" ]; do /bin/sleep 0.1; done
 from=$SECONDS; kill "$watch"; wait "$watch"; code=$?; out=""
 is "being told to stop ends it" 143 ""
 soon "at once"; /bin/sleep 0.2; gone "with its listener"
+
+# No place left to listen from: the ones our finished waits hold are freed, and nobody else's.
+types='"com.github.pull_request.state.changed.v1","com.github.pull_request.merge_conflict.v1","com.github.pull_request.head.changed.v1","com.github.pull_request.check_suite.status.changed.v1"'
+held() { printf '{"id":"%s","resourceUrl":"https://github.com/o/r/pull/%s","eventTypes":[%s]}' "$1" "$2" "$3"; }
+full() { fresh; echo 3 >"$STUB_DIR/places"; : >"$STUB_DIR/events"; echo "[$(held ours-closed 7 "$types"),$(held ours-open 8 "$types"),$(held theirs-closed 9 '"com.github.pull_request.state.changed.v1"')]" >"$STUB_DIR/subscriptions"; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"; }
+closed() { printf '{"data":{"p1":{"url":"https://github.com/o/r/pull/7","closed":%s},"p2":{"url":"https://github.com/o/r/pull/8","closed":false},"p3":{"url":"https://github.com/o/r/pull/9","closed":true}}}' "$1" >"$STUB_DIR/graphql.1"; }
+full; closed true
+OURO_WATCH_SECONDS=1 run o/r#1
+is "with no place left it still waits" 0 "merged"
+if [ "$(grep '^delete' "$STUB_DIR/subscribing")" = "delete ours-closed" ]; then echo "ok   and frees only what our own finished waits hold"; else echo "FAIL it did: $(cat "$STUB_DIR/subscribing")"; fails=1; fi
+if [ -s "$STUB_DIR/listener" ]; then echo "ok   and then listens"; else echo "FAIL it didn't listen"; fails=1; fi
+
+full; closed false
+OURO_WATCH_SECONDS=1 run o/r#1
+is "with nothing to free it looks as usual" 0 "merged"
+if [ "$(cat "$STUB_DIR/subscribing")" = "list -L" ] && [ ! -e "$STUB_DIR/listener" ]; then echo "ok   and asks only once"; else echo "FAIL it did: $(cat "$STUB_DIR/subscribing")"; fails=1; fi
+
+full; closed false; : >"$STUB_DIR/freed-elsewhere"
+OURO_WATCH_SECONDS=1 run o/r#1
+is "and when another wait freed the place" 0 "merged"
+if [ -s "$STUB_DIR/listener" ]; then echo "ok   it listens too"; else echo "FAIL it didn't listen"; fails=1; fi
 
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.
