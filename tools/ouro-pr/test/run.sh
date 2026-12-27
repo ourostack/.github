@@ -484,6 +484,7 @@ expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/
 check "it says the claim had lapsed" outputs "your claim on #7 lapsed (no activity since $OLD_ISO), so claiming it again renews it."
 check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
 check "it says it has the issue" outputs "claimed #7 as session-a."
+check "it says to name who has any added or passed-on part" outputs "comment on the issue who has that part, or that it is free."
 expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
 check "it says so" outputs "#7 is already claimed by session-a, until"
 expect 1 "so another session can't take the issue" ouro "$work/c1/clone" session-b claim 7
