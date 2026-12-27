@@ -7,6 +7,7 @@ const fakePage = ({ offers, number = "42", shown = true }) => {
   const p = {
     shown, clicked: [], brought: 0,
     grant() { p.shown = false; },
+    url: () => "https://github.com/settings",
     locator(sel) {
       const has = sel.includes("Confirm access") ? p.shown : sel.includes("github-mobile-available") ? offers.includes("mobile") : false;
       return {
@@ -17,7 +18,7 @@ const fakePage = ({ offers, number = "42", shown = true }) => {
   };
   return p;
 };
-const fast = { account: "someone", pollMs: 2, probeMs: 20, waitMs: 500, log: () => {}, live: true, confirm: async () => assert.fail("used the shared passkey") };
+const fast = { account: "someone", pollMs: 2, probeMs: 20, waitMs: 500, log: () => {}, live: true, signInAgain: async () => assert.fail("used the shared passkey") };
 
 test("offers GitHub Mobile first when GitHub lists it, even beside a passkey", async () => {
   assert.equal(await pickSudoPath(fakePage({ offers: ["mobile", "passkey"] })), "mobile");
@@ -51,22 +52,47 @@ test("passkey-only path: reopens Edge visibly, repeats the step there, then wait
   assert.equal(first.clicked.length, 0);
 });
 
-test("the account with the shared passkey answers by itself: nothing is queued, sent or shown, in or out of the sitting", async () => {
+test("the account with the shared passkey signs in afresh and repeats the step: nothing is queued, sent or shown, in or out of the sitting", async () => {
   for (const live of [false, true]) {
     const page = fakePage({ offers: ["mobile", "passkey"] });
-    const confirmed = [];
+    const did = [];
     const never = () => assert.fail("asked a person");
     const session = { user: "arimendelow", page, relaunchHeadful: never };
-    const path = await awaitSudo(session, { ...fast, account: undefined, live, what: "delete a repository", queue: never, notify: never, confirm: async (p, user) => { confirmed.push([p, user]); } });
+    const path = await awaitSudo(session, {
+      ...fast, account: undefined, live, what: "delete a repository", queue: never, notify: never,
+      signInAgain: async (p, user) => { assert.equal(p, page); did.push(`signed in as ${user}`); },
+      redo: async (p) => { assert.equal(p, page); did.push("repeated the step"); page.grant(); },
+    });
     assert.equal(path, "passkey");
-    assert.deepEqual(confirmed, [[page, "arimendelow"]]);
+    assert.deepEqual(did, ["signed in as arimendelow", "repeated the step"]);
     assert.deepEqual(page.clicked, []);
   }
 });
 
-test("a refused passkey reaches the caller and is never queued", async () => {
+test("without a step to repeat, it opens the address the prompt was on", async () => {
   const page = fakePage({ offers: ["passkey"] });
-  await assert.rejects(awaitSudo({ page }, { ...fast, account: "arimendelow", live: false, what: "x", queue: () => assert.fail("queued"), confirm: async () => { throw new Error("GitHub said no"); } }), /GitHub said no/);
+  const opened = [];
+  let at = "https://github.com/settings/tokens/new";
+  page.url = () => at;
+  page.goto = async (url) => { opened.push(url); page.grant(); };
+  assert.equal(await awaitSudo({ page }, { ...fast, account: "arimendelow", what: "x", signInAgain: async () => { at = "https://github.com/"; } }), "passkey");
+  assert.deepEqual(opened, ["https://github.com/settings/tokens/new"]);
+});
+
+test("a refused sign-in reaches the caller: it is never queued and the step is not repeated", async () => {
+  const page = fakePage({ offers: ["passkey"] });
+  await assert.rejects(awaitSudo({ page }, { ...fast, account: "arimendelow", live: false, what: "x", queue: () => assert.fail("queued"), redo: () => assert.fail("repeated"), signInAgain: async () => { throw new Error("GitHub said no"); } }), /GitHub said no/);
+});
+
+test("still asked after a fresh sign-in: it stops after one try, with what the page showed", async () => {
+  const page = fakePage({ offers: ["passkey"] });
+  page.evaluate = async () => ({ path: "/settings/tokens/new", title: "Confirm access", headings: ["Confirm access"], trouble: "", buttons: ["Use passkey"] });
+  let signedIn = 0;
+  await assert.rejects(
+    awaitSudo({ page }, { ...fast, account: "arimendelow", what: "make a token", redo: async () => {}, signInAgain: async () => { signedIn++; } }),
+    (e) => e.exit === 3 && /still asks .*make a token.*\/settings\/tokens\/new, titled "Confirm access".*offering "Use passkey".*Don't retry/.test(e.message),
+  );
+  assert.equal(signedIn, 1);
 });
 
 test("no prompt means nothing is sent", async () => {
