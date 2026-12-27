@@ -21,12 +21,14 @@ PERSON='^[[:space:]]*[A-Za-z-]+-by[[:space:]]*:[[:space:]]*Ari Mendelow <[^<>@[:
 DEP_BOT='^[[:space:]]*signed-off-by[[:space:]]*:[[:space:]]*(dependabot|renovate)\[bot\]'
 FIX='merge with an explicit message that has no such line: gh ouro-pr merge <pr>, or gh pr merge <pr> --squash --subject "<title> (#<pr>)" --body "<body without the line>". Do not rewrite main; the next merge must be clean.'
 
-# Whether the message on stdin credits an AI tool or a bot, reading it a line at a time. --sweep does the same in jq.
-# Bytes, not characters: macOS's sed stops at bytes that aren't UTF-8, and would hide the credit after them.
-credits() {
-  local kept LC_ALL=C; export LC_ALL
-  kept=$(sed $'s/\r$//' | { grep -vxF -e "$CLOUD_LINE" || true; } | { grep -viE "$PERSON" || true; })
-  grep -iE "$AI_CREDIT" <<<"$kept" >/dev/null
+# Whether the message on stdin is clean of AI and bot credit, reading it a line at a time. --sweep does the same in jq.
+# Only a finished search that found nothing is clean: a filter that fails (a full disk, a killed grep) counts as a credit.
+# Bytes, not characters, or bytes that aren't UTF-8 could hide a credit; NULs go first for the same reason.
+clean() {
+  local st LC_ALL=C; export LC_ALL
+  tr -d '\000' | sed $'s/\r$//' | grep -avxF -e "$CLOUD_LINE" | grep -aviE "$PERSON" | grep -aiE "$AI_CREDIT" >/dev/null
+  st=("${PIPESTATUS[@]}")
+  [ "${st[0]}" = 0 ] && [ "${st[1]}" = 0 ] && [ "${st[2]}" -le 1 ] && [ "${st[3]}" -le 1 ] && [ "${st[4]}" = 1 ]
 }
 
 bad=0
@@ -43,14 +45,14 @@ if [ "${1:-}" = --sweep ]; then
         | any(.[]; test($re; "i"))) | .sha')
   done
 elif [ "${1:-}" = --text ]; then
-  if credits; then echo "::error::the pull request title or body credits an AI tool or a bot, and a merge would copy it to main. Fix: $FIX"; bad=1; fi
+  if ! clean; then echo "::error::the pull request title or body credits an AI tool or a bot, and a merge would copy it to main. Fix: $FIX"; bad=1; fi
 else
   range=${1:?usage: check.sh <range> | --sweep}
   for sha in $(git rev-list "$range"); do
     acked "$(git rev-parse "$sha")" && continue
     msg=$(git log -1 --format=%B "$sha")
     case "$(git log -1 --format=%an "$sha" | tr A-Z a-z)" in dependabot\[bot\]|renovate\[bot\]) msg=$(printf '%s\n' "$msg" | grep -viE "$DEP_BOT" || true) ;; esac
-    if printf '%s\n' "$msg" | credits; then
+    if printf '%s\n' "$msg" | clean; then :; else
       echo "::error::commit ${sha:0:12} credits an AI tool or a bot: $(git log -1 --format=%s "$sha"). Fix: $FIX"; bad=1
     fi
   done

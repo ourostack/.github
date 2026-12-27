@@ -98,6 +98,13 @@ refused=(
   'Co-authored-by: Codex <codex@openai.com>'
   'Co-authored-by: Cursor <cursoragent@cursor.com>'
   'Co-authored-by: Devin <devin@example.com>'
+  'Co-authored-by: ChatGPT <a@example.com>'
+  'Co-authored-by: Gemini <a@example.com>'
+  'Co-authored-by: Someone <a@anthropic.com>'
+  'Co-authored-by: Someone <a@openai.com>'
+  'Co-authored-by: Someone <copilot@example.com>'
+  'Co-authored-by: Someone <48+Copilot@users.noreply.github.com>'
+  'Co-authored-by: Ari Mendelow <a@mendelow.me> Claude <a@example.com>'
   'Co-authored-by: claude[bot] <1+claude[bot]@users.noreply.github.com>'
   'Co-authored-by: ouro-current[bot] <1+x@users.noreply.github.com>'
   'Co-authored-by: dependabot[bot] <support@github.com>'
@@ -116,11 +123,17 @@ only_check=(
   'Co-authored-by: copilot-swe-agent[bot] <1+x@users.noreply.github.com>'
   'Co-authored-by: Someone <49+Copilot@users.noreply.github.com>'
   'Co-authored-by: Claude'
+  'Co-authored-by: Ari Mendelow <claude@example.com>'
   "Assisted-by: ${cloud#*: }"
 )
 for l in "${allowed[@]}"; do all_modes 0 "$l"; done
 for l in "${refused[@]}" "${only_check[@]}"; do all_modes 1 "$l"; done
 expect 1 "bytes that aren't UTF-8 don't hide a credit after them" bash -c "printf 'Caf\\351\nCo-authored-by: Claude <noreply@anthropic.com>\n' | LC_ALL=en_US.UTF-8 bash '$check' --text"
+expect 1 "a NUL byte doesn't hide a credit after it" bash -c "printf 'a\\0b\nCo-authored-by: Claude <noreply@anthropic.com>\n' | bash '$check' --text"
+long() { { echo 'Co-authored-by: Claude <noreply@anthropic.com>'; yes filler | head -200000; } | bash "$check" --text; }
+expect 1 "a credit at the top of a very long message is found" long
+mkdir "$tmp/bin3"; printf '#!/bin/sh\nexit 2\n' > "$tmp/bin3/grep"; chmod +x "$tmp/bin3/grep"
+expect 1 "a search that fails is not a clean message" bash -c "echo fine | PATH='$tmp/bin3:$PATH' bash '$check' --text"
 
 # The pattern itself. GitHub runs it in RE2; Node wants the (?i) as a flag. Nothing in it reads differently there.
 rules="$here/.."
@@ -132,6 +145,7 @@ matches() { # exit 0 when the rule would let the message in, 1 when it would ref
 }
 for l in "${allowed[@]}"; do expect 0 "the rule lets in: $(printf %q "$l")" matches "$l"; done
 for l in "${refused[@]}"; do expect 1 "the rule refuses: $(printf %q "$l")" matches "$l"; done
+for l in "${only_check[@]}"; do expect 0 "the rule can't refuse, so check.sh has to: $(printf %q "$l")" matches "$l"; done
 expect 0 "the new rule has its own name and label, is active, has no bypass, and covers every default branch and the trial branch" \
   jq -e --slurpfile old "$rules/ruleset.json" '.name != $old[0].name and .rules[0].parameters.name != $old[0].rules[0].parameters.name
     and .enforcement == "active" and .bypass_actors == [] and .conditions.repository_name.include == ["~ALL"] and .conditions.repository_name.exclude == []
@@ -164,5 +178,14 @@ applied untouched "the new rule on and the old one off is enough" "[$(org_rule 1
 applied created "a switched-off organization rule doesn't count" "[$(org_rule 1 $old_name disabled)]"
 applied created "a rule that only evaluates doesn't count" "[$(org_rule 2 "$new_name" evaluate)]"
 applied created "no organization rule means the repository gets its own" "[]"
+removed() { # removed <yes|no> <name> <rulesets json>
+  : > "$tmp/writes"
+  PATH="$tmp/bin2:$PATH" FAKE_WRITES="$tmp/writes" FAKE_RULES="$3" bash "$rules/apply-repo-rulesets.sh" --remove >"$tmp/out" 2>&1 || { echo "FAIL $2 (it stopped)"; fails=1; return; }
+  local got=no; ! grep -q "DELETE repos/ourostack/demo/rulesets/9" "$tmp/writes" || got=yes
+  if [ "$got" = "$1" ]; then echo "ok   $2"; else echo "FAIL $2 ($got, wanted $1)"; fails=1; fi
+}
+own='{"id":9,"name":"no-ai-credit-trailer","source_type":"Repository","enforcement":"active"}'
+removed yes "--remove takes a repository's own copy when an organization rule is on" "[$own,$(org_rule 2 "$new_name" active)]"
+removed no "--remove keeps it when the organization rule is off" "[$own,$(org_rule 1 $old_name disabled)]"
 
 exit $fails
