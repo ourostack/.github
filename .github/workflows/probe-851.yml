@@ -1,0 +1,25 @@
+name: probe-851
+on:
+  push:
+    branches: [probe/weekly-use-851]
+permissions:
+  contents: read
+jobs:
+  use:
+    runs-on: macos-26
+    timeout-minutes: 25
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: probe851
+      - run: bash probe851/run.sh 2>&1 || true
+        timeout-minutes: 18
+        continue-on-error: true
+      - if: always()
+        run: echo "Used Ouro MD; pictures and files are in the shots artifact." >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots
