@@ -6,10 +6,10 @@
 //   node tools/red-main/red-main.mjs --route              # who to wake for each repo that is red right now
 //
 // Measure: per repo, over a window, the minutes main spent red and the median time from a failure to the
-// next all-green head, from the Actions run history of push runs on main. A commit is red when any of its
+// head that ends it, from the Actions run history of push runs on main. A commit is red when any of its
 // runs failed (cancelled and skipped runs are not failures), green when all of its runs finished and none failed,
 // and pending while any run is still going. An episode runs from the first red commit's failure to the push of
-// the next green commit (all its runs passed); it is open until then and counts up to now. The time from that
+// the next green commit by which every workflow that failed has passed again; it is open until then and counts up to now. The time from that
 // push to its last run finishing is reported apart as waiting for runners (unverified), never as red.
 //
 // Route: owners.json maps each repo to the coordinator session that owns its flow, CI and gates. A red main wakes
@@ -38,39 +38,61 @@ const PASSED = new Set(["success", "skipped", "neutral"]);
 const ms = (t) => new Date(t).getTime();
 const mins = (a, b) => Math.max(0, (b - a) / 60000);
 
+// The workflow a run belongs to. By file, because a run's name can be its commit's (Desk's release runs).
+const workflowOf = (r) => (r.path ?? r.name).replace(/@.*$/, "");
+
 // A cancelled run with a newer push of the same workflow was cancelled by concurrency: not a failure at all.
 // Any other cancel is the system's (a user's cancel leaves no trace in the API) and counts as infra.
-const superseded = (r, runs) => runs.some((o) => o.name === r.name && o.event === "push" && o.head_sha !== r.head_sha && ms(o.created_at) > ms(r.created_at));
+const superseded = (r, runs) => runs.some((o) => workflowOf(o) === workflowOf(r) && o.event === "push" && o.head_sha !== r.head_sha && ms(o.created_at) > ms(r.created_at));
 const infraOf = (r) => r.infra ?? (r.conclusion === "cancelled" ? "run cancelled by the system" : undefined);
 
-// runs: workflow runs of push events on main. Returns commits oldest first:
-// { sha, state: "red" | "green" | "pending", at (ms when the verdict was known), url (a failing run) }.
-export function commitVerdicts(runs) {
+// Push runs grouped by commit, oldest first: { sha, start, live }, where live leaves out runs a newer push cancelled.
+function byCommit(runs) {
   const bySha = new Map();
   for (const r of runs) {
     if (r.event !== "push") continue;
     if (!bySha.has(r.head_sha)) bySha.set(r.head_sha, []);
     bySha.get(r.head_sha).push(r);
   }
-  const out = [];
-  for (const [sha, rs] of bySha) {
-    const live = rs.filter((r) => (r.conclusion !== "cancelled" || !superseded(r, runs)) && r.conclusion !== "stale");
-    const failedAll = live.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled");
-    const failed = failedAll.filter((r) => !infraOf(r));
-    const start = Math.min(...rs.map((r) => ms(r.run_started_at ?? r.created_at)));
-    if (failed.length) {
-      const first = failed.reduce((a, b) => (ms(a.updated_at) <= ms(b.updated_at) ? a : b));
-      out.push({ sha, start, state: "red", at: ms(first.updated_at), url: first.html_url, name: first.name, runId: first.id, attempt: first.run_attempt ?? 1, conclusion: first.conclusion });
-    } else if (live.some((r) => r.status !== "completed")) {
-      out.push({ sha, start, state: "pending", at: start });
-    } else if (failedAll.length) {
-      const first = failedAll[0];
-      out.push({ sha, start, state: "infra", at: ms(first.updated_at), url: first.html_url, name: first.name, reason: infraOf(first) });
-    } else if (live.length && live.every((r) => PASSED.has(r.conclusion))) {
-      out.push({ sha, start, state: "green", at: Math.max(...live.map((r) => ms(r.updated_at))) });
-    }
+  return [...bySha]
+    .map(([sha, rs]) => ({
+      sha,
+      start: Math.min(...rs.map((r) => ms(r.run_started_at ?? r.created_at))),
+      live: rs.filter((r) => (r.conclusion !== "cancelled" || !superseded(r, runs)) && r.conclusion !== "stale"),
+    }))
+    .sort((a, b) => a.start - b.start);
+}
+
+function verdict({ sha, start, live }) {
+  const failedAll = live.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled");
+  const failed = failedAll
+    .filter((r) => !infraOf(r))
+    .sort((a, b) => ms(a.updated_at) - ms(b.updated_at))
+    .map((r) => ({ workflow: workflowOf(r), sha, at: ms(r.updated_at), url: r.html_url, name: r.name, runId: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion }));
+  const passed = live.filter((r) => r.conclusion === "success").map(workflowOf);
+  const base = { sha, start, failed, passed };
+  if (failed.length) return { ...failed[0], ...base, state: "red" };
+  if (live.some((r) => r.status !== "completed")) return { ...base, state: "pending", at: start };
+  if (failedAll.length) {
+    const first = failedAll[0];
+    return { ...base, state: "infra", at: ms(first.updated_at), url: first.html_url, name: first.name, reason: infraOf(first) };
   }
-  return out.sort((a, b) => a.start - b.start);
+  if (live.length && live.every((r) => PASSED.has(r.conclusion))) return { ...base, state: "green", at: Math.max(...live.map((r) => ms(r.updated_at))) };
+  return null;
+}
+
+// runs: workflow runs of push events on main. Returns commits oldest first:
+// { sha, state: "red" | "green" | "pending" | "infra", at (ms when the verdict was known), url (a failing run),
+//   failed (each workflow that failed there), passed (the workflows that ran and succeeded there) }.
+export function commitVerdicts(runs) {
+  return byCommit(runs).map(verdict).filter(Boolean);
+}
+
+// Brings `unfixed` (workflow -> its first failing run since it last passed) up to date with the next commit. Only a
+// success clears a workflow: one that didn't run, was skipped or was cancelled there says nothing about the failure.
+function follow(unfixed, c) {
+  for (const w of c.passed) unfixed.delete(w);
+  for (const f of c.failed) if (!unfixed.has(f.workflow)) unfixed.set(f.workflow, f);
 }
 
 // Infrastructure-only failures in the window: { sha, at, url, name, reason }. They never count as red.
@@ -78,22 +100,25 @@ export function infraFailures(runs, { since, now }) {
   return commitVerdicts(runs).filter((c) => c.state === "infra" && c.at >= since && c.at <= now).map(({ sha, at, url, name, reason }) => ({ sha, at, url, name, reason }));
 }
 
-// Episodes of red: { from, to (null while open), verifiedAt, url, name }. A red commit later fixed by a head whose
-// runs all finished green closes it at that head's push time (its first run's start, never before the red began);
-// verifiedAt is when its last run finished. A fix commit that then fails does not close it; pending and no-run commits neither open nor close one.
+// Episodes of red: { from, to (null while open), verifiedAt, url, name }. A red ends at the first green head by which every
+// workflow that failed during it has passed on a later commit, there or before (#812). It ends at that head's push time (its
+// first run's start, never before the red began); verifiedAt is when that head's last run finished. Pending, infra and no-run
+// commits neither open nor close one. An open episode's url and name are those of a workflow that still hasn't passed.
 export function episodes(commits) {
   const eps = [];
+  const unfixed = new Map();
   let open = null;
   for (const c of commits) {
-    if (c.state === "red" && !open) open = { from: c.at, to: null, url: c.url, name: c.name, sha: c.sha, runId: c.runId, attempt: c.attempt, conclusion: c.conclusion };
-    else if (c.state === "green" && open) {
+    follow(unfixed, c);
+    if (c.state === "red" && !open) open = { ...c.failed[0], from: c.at, to: null };
+    else if (c.state === "green" && open && !unfixed.size) {
       // Fixed when pushed; the time until its runs finished is waiting/unverified, not red.
       const to = Math.max(c.start, open.from);
       eps.push({ ...open, to, verifiedAt: Math.max(c.at, to) });
       open = null;
     }
   }
-  if (open) eps.push(open);
+  if (open) eps.push({ ...open, ...unfixed.values().next().value });
   return eps;
 }
 
@@ -250,7 +275,7 @@ export function makeGet(cache = null) {
 const ghGet = makeGet();
 
 // The fields measure, commitVerdicts and markInfra read.
-const slimRun = (r) => ({ id: r.id, name: r.name, event: r.event, head_sha: r.head_sha, status: r.status, conclusion: r.conclusion, created_at: r.created_at, run_started_at: r.run_started_at, updated_at: r.updated_at, html_url: r.html_url, run_attempt: r.run_attempt });
+const slimRun = (r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, head_sha: r.head_sha, status: r.status, conclusion: r.conclusion, created_at: r.created_at, run_started_at: r.run_started_at, updated_at: r.updated_at, html_url: r.html_url, run_attempt: r.run_attempt });
 
 const iso = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 
@@ -314,21 +339,14 @@ const infraText = (t) => [INFRA_LOG, RUNNER_LOST, ARTIFACT_SERVICE].map((re) => 
 export const neverStarted = (j) => (Array.isArray(j.steps) && j.steps.length === 0) || j.runner_id === 0 || j.runner_id === null;
 
 // Marks each failed run `infra` (the reason) when every failed job is an annotated or GitHub 5xx/ETIMEDOUT failure.
-// A failure on a commit that comes while a red stretch is already open cannot change the measure (it neither opens nor
-// closes one), so it is left unread: a long red costs the reads of its first commit, not of every commit in it.
+// A failure of a workflow that is already red cannot change the measure, so it is left unread: a long red costs the reads
+// of each workflow's first failure, not of every commit in it.
 export async function markInfra(repo, runs, get = ghGet, memo = null) {
-  const bySha = new Map();
-  for (const r of runs.filter((r) => r.event === "push")) bySha.set(r.head_sha, [...(bySha.get(r.head_sha) ?? []), r]);
-  const commits = [...bySha.values()].sort((a, b) => Math.min(...a.map((r) => ms(r.run_started_at ?? r.created_at))) - Math.min(...b.map((r) => ms(r.run_started_at ?? r.created_at))));
-  let open = false;
-  for (const rs of commits) {
-    const live = rs.filter((r) => (r.conclusion !== "cancelled" || !superseded(r, runs)) && r.conclusion !== "stale");
-    const failed = live.filter((r) => FAILED.has(r.conclusion));
-    if (failed.length) {
-      if (open) continue;
-      await classify(failed);
-      open = failed.some((r) => !r.infra);
-    } else if (live.length && live.every((r) => r.status === "completed" && PASSED.has(r.conclusion))) open = false;
+  const unfixed = new Map();
+  for (const c of byCommit(runs)) {
+    await classify(c.live.filter((r) => FAILED.has(r.conclusion) && !unfixed.has(workflowOf(r))));
+    const v = verdict(c);
+    if (v) follow(unfixed, v);
   }
   return runs;
 
@@ -389,6 +407,8 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
     } catch {
       cache = {};
     }
+    // Runs kept before `path` was (#812) can't be matched to their workflow, so they are read again.
+    if (cache.kept !== "path") Object.assign(cache, { kept: "path", days: {}, etags: {} });
   }
   const get = makeGet(cache);
   const save = () => {
