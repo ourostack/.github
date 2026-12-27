@@ -3,7 +3,8 @@
 # what the script reads: the repository, the state and comments of issue 7 (from $STUB_DIR/state and $STUB_DIR/events,
 # where events are the "kind|session|login|epoch|created_at|url" lines that gh's own jq prints), the open PRs that reference
 # it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A claim it is asked to post joins the events,
-# unless a $STUB_DIR/after-comment file says what they are then. A $STUB_DIR/fail file makes every read fail.
+# unless a $STUB_DIR/after-comment file says what they are then; its link ends in #issuecomment-2. A comment it is asked to
+# delete leaves them, and reads as edited while there is a $STUB_DIR/edited file. A $STUB_DIR/fail file makes every read fail.
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
@@ -31,8 +32,12 @@ case "$*" in
     else
       all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
       case "$all" in *"Taken over by "*) kind=takeover ;; esac
-      echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
-    fi ;;
+      echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
+    fi
+    echo "https://example.test/7#issuecomment-2" ;;
+  "api repos/ourostack/example/issues/comments/"*) if [ -f "$STUB_DIR/edited" ]; then echo false; else echo true; fi ;;
+  "api --method DELETE repos/ourostack/example/issues/comments/"*)
+    id=${4##*/}; grep -v "#issuecomment-$id\$" "$STUB_DIR/events" >"$STUB_DIR/kept"; mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
   "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
   "api --method POST "*) ;;
   "api --paginate repos/ourostack/example/pulls?"*)
