@@ -3,8 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { familyOf, missingKinds, namesIn, register, run } from "./register.mjs";
 
-const source = readFileSync(new URL("../surfaces.json", import.meta.url), "utf8");
-const real = JSON.parse(source);
+const registered = JSON.parse(readFileSync(new URL("../surfaces.json", import.meta.url), "utf8"));
+// Without the job's own entries, so these tests hold whatever it has registered so far.
+const real = { ...registered, surfaces: registered.surfaces.filter((s) => !s.held?.startsWith("Registered by brand/tools/register.mjs")) };
+const source = `${JSON.stringify(real, null, 2)}\n`;
 const NEW = "brand-new-repository";
 const repo = (name, over = {}) => ({ name, created_at: "2026-12-01T00:00:00Z", archived: false, private: false, fork: false, homepage: null, custom_properties: {}, ...over });
 const listed = new Set([NEW]);
@@ -23,11 +25,8 @@ test("a repository the registry lacks gets all three entries, held, and then lac
 test("its entries go again when the repository does, and the file is back as it was; nobody else's entry is touched", () => {
   const after = JSON.parse(register(real, [repo(NEW)], listed).text);
   const back = register(after, [], new Set());
-  // Only this tool's entries: every other repository is missing from that empty list too.
-  assert.ok(back.names.includes(NEW));
-  const mine = real.surfaces.filter((s) => s.held?.startsWith("Registered by brand/tools/register.mjs"));
-  assert.equal(JSON.parse(back.text).surfaces.length, real.surfaces.length - mine.length);
-  if (!mine.length) assert.equal(back.text, source);
+  assert.deepEqual(back.names, [NEW]);
+  assert.equal(back.text, source);
 });
 
 test("an excluded repository needs only its About entry; an archived or private one needs none", () => {
@@ -131,6 +130,6 @@ test("a no to taking out a deleted repository's entries holds too", async () => 
 });
 
 test("no surface is registered twice", () => {
-  const ids = real.surfaces.map((s) => s.id);
+  const ids = registered.surfaces.map((s) => s.id);
   assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), []);
 });
