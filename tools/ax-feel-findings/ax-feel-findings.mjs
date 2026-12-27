@@ -10,12 +10,13 @@ const LABELS = ["tool-friction", "ax-feel"];
 const DAY = 24 * 60 * 60 * 1000;
 // AX Feel runs daily, so three days is two missed runs and one late one.
 const STALE_DAYS = 3;
-/** The marker of the one issue about AX Feel itself. */
-export const HEALTH = "health";
+/** The id of the one issue about AX Feel itself, for one tool. */
+export const health = (tool) => `health of ${tool}`;
 export const marker = (id) => `<!-- ax-feel: ${id} -->`;
 
 /** Reads are tried three times, 20 seconds apart, since GitHub sometimes drops one. Writes aren't: a second try could file twice. */
-function gh(args) {
+function gh(given) {
+  const args = given.map((arg) => arg.replaceAll("\0", "")); // A program's arguments can't hold one, and a tool's reply can.
   const reads = args[0] === "api" || args[1] === "list";
   for (let left = reads ? 2 : 0; ; left--) {
     try {
@@ -94,17 +95,19 @@ export function run({ repo, tool, now = Date.now(), dryRun = false, call = gh, l
   };
 
   const wrong = trouble(result, tool, now);
-  const health = of(HEALTH).find((i) => i.state === "OPEN");
+  const about = of(health(tool));
+  const open = about.find((i) => i.state === "OPEN");
   // Whoever closed the last one answered it: as not planned for good, otherwise until a run made after that.
-  const answered = of(HEALTH).some((i) => i.state === "CLOSED" && (i.stateReason === "NOT_PLANNED" || (result && Date.parse(i.closedAt) > Date.parse(result.at) && now - Date.parse(i.closedAt) < STALE_DAYS * DAY)));
+  const answered = about.some((i) => i.state === "CLOSED" && (i.stateReason === "NOT_PLANNED" || ((!result || Date.parse(i.closedAt) > Date.parse(result.at)) && now - Date.parse(i.closedAt) < STALE_DAYS * DAY)));
   const down = result?.fault === "tool";
-  if (wrong && !health && answered) log(`Already answered: ${wrong}`);
-  else if (wrong && !health) {
-    create(down ? `${tool}'s tools won't start on a clean machine` : `AX Feel isn't checking ${tool}'s tools`, `${wrong}\n\nAX Feel has agents do real jobs with ${tool}'s tools every day and files what trips them. Until this is fixed, no news from it isn't good news.\n\nIts runs: https://github.com/${SOURCE}/actions/workflows/ax-feel.yml. Its code: [scripts/ax-feel](https://github.com/${SOURCE}/tree/main/scripts/ax-feel). ${down ? `The tool's own server wouldn't start, so look at ${tool} first (commit ${result.commit}).` : "The fix most likely goes there."} This closes by itself after a good run.\n\n${marker(HEALTH)}`);
-  } else if (wrong) log(`Still open as #${health.number}: ${wrong}`);
-  else if (health) write(`AX Feel works again: closing #${health.number}`, ["issue", "close", String(health.number), "-R", repo, "--comment", `It works again: [a good run](${result.run}).`]);
+  if (wrong && !open && answered) log(`Already answered: ${wrong}`);
+  else if (wrong && !open) {
+    create(down ? `${tool}'s tools won't start on a clean machine` : `AX Feel isn't checking ${tool}'s tools`, `${wrong}\n\nAX Feel has agents do real jobs with ${tool}'s tools every day and files what trips them. Until this is fixed, no news from it isn't good news.\n\nIts runs: https://github.com/${SOURCE}/actions/workflows/ax-feel.yml. Its code: [scripts/ax-feel](https://github.com/${SOURCE}/tree/main/scripts/ax-feel). ${down ? `The tool's own server wouldn't start, so look at ${tool} first (commit ${result.commit}).` : "The fix most likely goes there."} This closes by itself after a good run.\n\n${marker(health(tool))}`);
+  } else if (wrong) log(`Still open as #${open.number}: ${wrong}`);
+  else if (open) write(`AX Feel works again: closing #${open.number}`, ["issue", "close", String(open.number), "-R", repo, "--comment", `It works again: [a good run](${result.run}).`]);
 
-  if (!result || !(now - Date.parse(result.at) < STALE_DAYS * DAY)) return;
+  // A run that can't be trusted about its passes can't be about the tool's faults either.
+  if (wrong || result.verdict !== "ran") return;
   for (const finding of result.findings) {
     const known = of(finding.id);
     const open = known.find((i) => i.state === "OPEN");

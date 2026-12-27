@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { HEALTH, marker, run } from "./ax-feel-findings.mjs";
+import { health, marker, run } from "./ax-feel-findings.mjs";
 
 const now = Date.parse("2026-12-27T12:00Z");
 const finding = { id: "a".repeat(32), tool: "jars_find", kind: "refused", code: "jar_not_found", trials: 4, of: 12, jobs: ["find-a-jar"], models: ["model-a", "model-b"],
@@ -71,20 +71,30 @@ test("a stopped, missing, blind or incomplete run opens one issue that says whic
     assert.equal(more.length, 0);
     assert.equal(made.verb, "create");
     assert.match(made.body, says);
-    assert.ok(made.body.includes(marker(HEALTH)));
-    assert.equal(file(got, [issue(HEALTH)]).length, 0, "one open issue is enough");
+    assert.ok(made.body.includes(marker(health("jars"))));
+    assert.equal(file(got, [issue(health("jars"))]).length, 0, "one open issue is enough");
   }
-  assert.equal(file(result({ findings: [] }), [issue(HEALTH)])[0].verb, "close");
+  assert.equal(file(result({ findings: [] }), [issue(health("jars"))])[0].verb, "close");
   assert.equal(file(result({ findings: [] })).length, 0);
 });
 
 test("the issue about AX Feel stays closed until a run made after somebody closed it, and for good when it's not planned", () => {
   const blind = (over) => result({ findings: [], verdict: "blind", ...over });
-  const closed = (closedAt, stateReason = "COMPLETED") => [issue(HEALTH, { state: "CLOSED", stateReason, closedAt })];
+  const closed = (closedAt, stateReason = "COMPLETED") => [issue(health("jars"), { state: "CLOSED", stateReason, closedAt })];
   assert.equal(file(blind(), closed("2026-12-27T11:30Z")).length, 0);
   assert.equal(file(blind(), closed("2026-12-27T09:30Z")).length, 1);
   assert.equal(file(blind(), closed("2026-11-01T09:30Z", "NOT_PLANNED")).length, 0);
   assert.equal(file(blind({ at: "2026-12-10T10:50Z" }), closed("2026-12-20T09:30Z")).length, 1, "closed a week ago and still no new run");
+  const none = Object.assign(new Error("gh: Not Found (HTTP 404)"), { stderr: "gh: Not Found (HTTP 404)" });
+  assert.equal(file(none, closed("2026-12-27T09:30Z")).length, 0, "it has three days to publish a first result");
+  assert.equal(file(none, closed("2026-12-20T09:30Z")).length, 1);
+  assert.equal(file(result({ findings: [] }), [issue(health("lids"))]).length, 0, "another tool's issue isn't this one's to close");
+});
+
+test("a run that couldn't see files no findings: the fault is likelier AX Feel's than the tool's", () => {
+  const [made, ...more] = file(result({ verdict: "blind" }));
+  assert.equal(more.length, 0);
+  assert.ok(made.body.includes(marker(health("jars"))));
 });
 
 test("a stale result files no findings, since they are about a tool that has moved on", () => {
