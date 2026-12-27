@@ -1,31 +1,33 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { BRANCH, familyOf, missingKinds, plan, register, run } from "./register.mjs";
+import { familyOf, missingKinds, namesIn, register, run } from "./register.mjs";
 
-const real = JSON.parse(readFileSync(new URL("../surfaces.json", import.meta.url), "utf8"));
-const repo = (name, over = {}) => ({ name, created_at: "2026-12-01T00:00:00Z", archived: false, private: false, fork: false, homepage: null, custom_properties: {}, ...over });
-const NOW = new Date("2026-12-27T00:00:00Z");
+const source = readFileSync(new URL("../surfaces.json", import.meta.url), "utf8");
+const real = JSON.parse(source);
 const NEW = "brand-new-repository";
+const repo = (name, over = {}) => ({ name, created_at: "2026-12-01T00:00:00Z", archived: false, private: false, fork: false, homepage: null, custom_properties: {}, ...over });
+const listed = new Set([NEW]);
 
 test("a repository the registry lacks gets all three entries, held, and then lacks nothing", () => {
-  const { names, text } = register(real, [repo(NEW, { homepage: "https://example.com/" })]);
+  const { names, text } = register(real, [repo(NEW, { homepage: "https://example.com/" })], listed);
   assert.deepEqual(names, [NEW]);
   const after = JSON.parse(text);
   const added = after.surfaces.filter((s) => s.repo === `ourostack/${NEW}`);
   assert.deepEqual(added.map((s) => s.id), [`about:${NEW}`, `readme:${NEW}`, `social:${NEW}`]);
   assert.ok(added.every((s) => s.held));
   assert.equal(added[0].homepage, "https://example.com/");
-  assert.equal(after.surfaces.length, real.surfaces.length + 3);
-  assert.equal(register(after, [repo(NEW)]), null);
+  assert.deepEqual(missingKinds(after, repo(NEW)), []);
 });
 
-test("nothing else in the file changes, so the pull request shows only the new entries", () => {
-  const before = readFileSync(new URL("../surfaces.json", import.meta.url), "utf8").split("\n");
-  const after = register(real, [repo(NEW)]).text.split("\n");
-  let i = 0;
-  for (const line of after) if (line === before[i]) i++;
-  assert.equal(i, before.length);
+test("its entries go again when the repository does, and the file is back as it was; nobody else's entry is touched", () => {
+  const after = JSON.parse(register(real, [repo(NEW)], listed).text);
+  const back = register(after, [], new Set());
+  // Only this tool's entries: every other repository is missing from that empty list too.
+  assert.ok(back.names.includes(NEW));
+  const mine = real.surfaces.filter((s) => s.held?.startsWith("Registered by brand/tools/register.mjs"));
+  assert.equal(JSON.parse(back.text).surfaces.length, real.surfaces.length - mine.length);
+  if (!mine.length) assert.equal(back.text, source);
 });
 
 test("an excluded repository needs only its About entry; an archived or private one needs none", () => {
@@ -42,75 +44,81 @@ test("the family is the repository's own property, labs for a fork, and otherwis
   assert.equal(familyOf(repo(NEW), values).guessed, true);
 });
 
-test("what to do with the branch and its newest pull request", () => {
-  const want = { names: [NEW], text: "new" };
-  assert.equal(plan({ want: null }), "none");
-  assert.equal(plan({ want: null, pr: { state: "open" } }), "close");
-  assert.equal(plan({ want }), "open");
-  assert.equal(plan({ want, branchText: "new", pr: { state: "open" } }), "arm");
-  assert.equal(plan({ want, branchText: "old", pr: { state: "open" } }), "update");
-  assert.equal(plan({ want, branchText: "old", pr: { state: "closed", merged_at: "2026-12-01T00:00:00Z" } }), "open");
-  assert.equal(plan({ want, branchText: "new", pr: { state: "closed", merged_at: null } }), "refused");
-  assert.equal(plan({ want, branchText: "old", pr: { state: "closed", merged_at: null } }), "open");
-});
-
-// GitHub, as far as run() uses it.
-function fake({ repos, branchText, pr, comments = [], refuse }) {
+// GitHub, as far as run() uses it. The organization lists every registered repository plus the ones given.
+async function go({ repos = [repo(NEW)], pr, closed = [], reviews = [], events = [], refuse }, over = {}) {
   const did = [];
-  const file = (text) => ({ content: Buffer.from(text).toString("base64") });
+  const everyone = [...new Set(real.surfaces.filter((s) => s.repo).map((s) => s.repo.split("/")[1]))].filter((n) => !repos.some((r) => r.name === n)).map((n) => repo(n, { archived: true }));
+  const open = pr && { state: "open", number: 9, node_id: "PR9", body: `x\n\n<!-- register: ${NEW} -->`, comments: 0, review_comments: 0, commits: 1, draft: false, mergeable: true, auto_merge: {}, head: { sha: "c1" }, ...pr };
   const call = async (path, { method = "GET", body } = {}) => {
-    if (method !== "GET") did.push(`${method} ${path.replace("/repos/ourostack/.github", "")}`);
-    if (path.includes("/contents/")) return file(path.endsWith(`ref=${BRANCH}`) ? branchText : JSON.stringify(real));
+    if (method !== "GET") did.push([`${method} ${path.replace("/repos/ourostack/.github", "")}`, body]);
+    if (path.includes("/contents/")) return { content: Buffer.from(source).toString("base64") };
     if (path.includes("/git/ref/")) return { object: { sha: "main1" } };
-    if (path.startsWith("/orgs/")) return repos;
-    if (path.includes("/matching-refs/")) return branchText === undefined ? [] : [{ ref: `refs/heads/${BRANCH}` }];
-    if (path.includes("/pulls?")) return pr ? [pr] : [];
-    if (path.includes("/comments?")) return comments;
-    if (path.includes("/pulls")) return { number: 9, node_id: "PR9", html_url: "u", auto_merge: pr?.auto_merge ?? null, head: { sha: "c1" }, title: body?.title };
-    if (path.includes("/git/")) return { sha: "x", tree: { sha: "t" } };
+    if (path.startsWith("/orgs/")) return [...everyone, ...repos];
+    if (path.includes("/issues?")) return [...(open ? [{ ...open, pull_request: {} }] : []), ...closed];
+    if (path.endsWith("/reviews")) return reviews;
+    if (path.includes("/events")) return events;
+    if (path.includes("/pulls/")) return open;
+    if (path.endsWith("/pulls")) return { number: 10, node_id: "PR10", html_url: "u", head: { sha: "c2" } };
+    if (path.includes("/git/")) return { sha: "0123456789abcdef", tree: { sha: "t" } };
     return repos.find((r) => path.endsWith(`/${r.name}`));
   };
   const graphql = async (query) => {
     const name = /\{(\w+)\(input/.exec(query)[1];
-    did.push(name);
-    if (name === refuse) throw new Error("Pull request is in clean status");
+    did.push([name]);
+    if (name === refuse?.on) throw new Error(refuse.says);
   };
-  return { did, go: (over) => run({ repo: "ourostack/.github", call, graphql, now: NOW, log: () => {}, ...over }) };
+  const action = await run({ repo: "ourostack/.github", call, graphql, now: new Date("2026-12-27T00:00:00Z"), log: () => {}, ...over });
+  return { action, did, steps: did.map(([d]) => d) };
 }
-const wanted = register(real, [repo(NEW)]).text;
-const open = { state: "open", merged_at: null, number: 9, node_id: "PR9", head: { sha: "c1" }, auto_merge: { merge_method: "squash" } };
+const OPENS = ["POST /git/trees", "POST /git/commits", "POST /git/refs", "POST /pulls", "POST /issues/10/labels", "enablePullRequestAutoMerge"];
 
-test("a missing repository gets a branch, a pull request and auto-merge", async () => {
-  const { did, go } = fake({ repos: [repo(NEW)] });
-  assert.equal(await go(), "open");
-  assert.deepEqual(did.slice(-3), ["POST /git/refs", "POST /pulls", "enablePullRequestAutoMerge"]);
+test("a missing repository gets a labelled pull request that names it, with auto-merge on", async () => {
+  const { steps, did } = await go({});
+  assert.deepEqual(steps, OPENS);
+  assert.deepEqual(namesIn(did.find(([d]) => d === "POST /pulls")[1].body), [NEW]);
 });
 
-test("a dry run, a repository under 12 hours old and a pull request already armed write nothing", async () => {
-  for (const [state, over] of [
-    [{ repos: [repo(NEW)] }, { dry: true }],
-    [{ repos: [repo(NEW, { created_at: "2026-12-26T13:00:00Z" })] }, {}],
-    [{ repos: [repo(NEW)], branchText: wanted, pr: open }, {}],
+test("nothing is written for a dry run, a repository its owner made under 12 hours ago, or a pull request on its way", async () => {
+  assert.deepEqual((await go({}, { dry: true })).steps, []);
+  assert.deepEqual((await go({ repos: [repo(NEW, { created_at: "2026-12-26T13:00:00Z" })] })).steps, []);
+  assert.deepEqual((await go({ pr: {} })).steps, []);
+});
+
+test("a pull request a person has in hand is left alone, whatever its state", async () => {
+  for (const hand of [
+    { pr: { comments: 1 } }, { pr: { review_comments: 1 } }, { pr: { commits: 2 } }, { pr: { draft: true } },
+    { pr: {}, reviews: [{}] }, { pr: {}, events: [{ event: "auto_merge_disabled" }] },
   ]) {
-    const { did, go } = fake(state);
-    await go(over);
-    assert.deepEqual(did, []);
+    for (const state of [{ auto_merge: null }, { mergeable: false }]) {
+      const { action, steps } = await go({ ...hand, pr: { ...hand.pr, ...state } });
+      assert.equal(action, "leave", JSON.stringify(hand));
+      assert.deepEqual(steps, []);
+    }
   }
 });
 
-test("a pull request somebody commented on keeps its merge as they left it, even when its entries are brought up to date", async () => {
-  for (const branchText of [wanted, "old"]) {
-    const { did, go } = fake({ repos: [repo(NEW)], branchText, pr: { ...open, auto_merge: null }, comments: [{ body: "Waiting on a family" }] });
-    await go();
-    assert.ok(!did.some((d) => /AutoMerge|mergePull/.test(d)), did.join());
+test("one a person closed is a no for the repositories it named, and no other", async () => {
+  const no = { state: "closed", pull_request: { merged_at: null }, body: `<!-- register: ${NEW} -->` };
+  assert.deepEqual((await go({ closed: [no] })).steps, []);
+  const other = await go({ repos: [repo(NEW), repo("another-new-one")], closed: [no] });
+  assert.deepEqual(namesIn(other.did.find(([d]) => d === "POST /pulls")[1].body), ["another-new-one"]);
+  assert.deepEqual((await go({ closed: [{ ...no, pull_request: { merged_at: "2026-12-02T00:00:00Z" } }] })).steps, OPENS);
+});
+
+test("a conflicting one is replaced and one with nothing left is closed, and neither reads as a person's no", async () => {
+  const replaced = await go({ pr: { mergeable: false } });
+  assert.deepEqual(replaced.steps, ["PATCH /pulls/9", ...OPENS]);
+  const closed = await go({ repos: [], pr: {} });
+  assert.deepEqual(closed.steps, ["PATCH /pulls/9"]);
+  for (const { did } of [replaced, closed]) {
+    assert.equal(did[0][1].state, "closed");
+    assert.deepEqual(namesIn(did[0][1].body), []);
   }
 });
 
-test("an update replaces the merge message, and one that is already green is merged", async () => {
-  const update = fake({ repos: [repo(NEW)], branchText: "old", pr: open });
-  await update.go();
-  assert.deepEqual(update.did.slice(-2), ["disablePullRequestAutoMerge", "enablePullRequestAutoMerge"]);
-  const green = fake({ repos: [repo(NEW)], branchText: wanted, pr: { ...open, auto_merge: null }, refuse: "enablePullRequestAutoMerge" });
-  await green.go();
-  assert.deepEqual(green.did, ["enablePullRequestAutoMerge", "mergePullRequest"]);
+test("one that failed to arm is armed, or merged when it is already green; any other refusal is an error", async () => {
+  const on = "enablePullRequestAutoMerge";
+  assert.deepEqual((await go({ pr: { auto_merge: null } })).steps, [on]);
+  for (const says of ["Pull request is in clean status", "Pull request is in unstable status"]) assert.deepEqual((await go({ pr: { auto_merge: null }, refuse: { on, says } })).steps, [on, "mergePullRequest"]);
+  await assert.rejects(go({ pr: { auto_merge: null }, refuse: { on, says: "Resource not accessible" } }), /not accessible/);
 });

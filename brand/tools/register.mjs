@@ -12,7 +12,8 @@ import { InfraError, exitInfra } from "../../tools/infra/infra.mjs";
 import { gh } from "./converge.mjs";
 import { pathToFileURL } from "node:url";
 
-export const BRANCH = "register-new-repositories";
+export const LABEL = "register-repositories";
+const BY = "Registered by brand/tools/register.mjs";
 export const FILE = "brand/surfaces.json";
 // Its owner has this long to register it, or to delete a throwaway; the audit goes red at 24 hours (pending.mjs).
 export const OWNER_HOURS = 12;
@@ -35,7 +36,7 @@ export function familyOf(repo, values) {
 export function entriesFor(repo, kinds, registry) {
   const { name } = repo;
   const full = `${registry.org}/${name}`;
-  const since = `Registered by brand/tools/register.mjs (repository created ${repo.created_at.slice(0, 10)})`;
+  const since = `${BY} (repository created ${repo.created_at.slice(0, 10)})`;
   const scene = `${since} with no scene of its own yet, so this entry carries the profile's`;
   const draw = `If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari`;
   const { family, guessed } = familyOf(repo, registry.families.values);
@@ -47,7 +48,7 @@ export function entriesFor(repo, kinds, registry) {
       repo: full,
       family,
       ...(repo.homepage ? { homepage: repo.homepage } : {}),
-      held: `${since}: ${guessed ? `the family is a guess, so its owner checks it, ` : "its owner "}adds the ${topics} to the ones it has and sets family=${family}${guessed ? " or the right one" : ""}, then drops this hold.`,
+      held: `${since}: ${guessed ? `the family is a guess, so its owner checks it, ` : "its owner "}adds the ${topics} to the ones it has and sets family=${family}${guessed ? " or the right one" : ""}, adds its line to profile/README.md, then drops this hold.`,
     }),
     "github-readme": () => ({
       id: `readme:${name}`,
@@ -67,104 +68,103 @@ export function entriesFor(repo, kinds, registry) {
   return kinds.map((kind) => make[kind]());
 }
 
-// The registry with every missing entry added after the last one of its kind, or null when nothing is missing.
-export function register(registry, repos) {
-  const surfaces = [...registry.surfaces];
-  const names = [];
-  for (const repo of [...repos].sort((a, b) => a.name.localeCompare(b.name))) {
-    const kinds = missingKinds(registry, repo);
-    if (!kinds.length) continue;
-    names.push(repo.name);
-    for (const entry of entriesFor(repo, kinds, registry)) {
-      const last = surfaces.findLastIndex((s) => s.kind === entry.kind);
-      surfaces.splice(last < 0 ? surfaces.length : last + 1, 0, entry);
+// The registry with every missing entry added after the last one of its kind, and without this tool's own held entries for
+// a repository that has since been deleted or made private (the audit can't read one, and goes red). Null when nothing changes.
+export function register(registry, missing, listed) {
+  const gone = registry.surfaces.filter((s) => s.held?.startsWith(BY) && !listed.has(s.repo.split("/")[1]));
+  const surfaces = registry.surfaces.filter((s) => !gone.includes(s));
+  const names = new Set(gone.map((s) => s.repo.split("/")[1]));
+  for (const repo of [...missing].sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of entriesFor(repo, missingKinds(registry, repo), registry)) {
+      names.add(repo.name);
+      surfaces.splice(surfaces.findLastIndex((s) => s.kind === entry.kind) + 1, 0, entry);
     }
   }
-  return names.length ? { names, text: `${JSON.stringify({ ...registry, surfaces }, null, 2)}\n` } : null;
+  return names.size ? { names: [...names], text: `${JSON.stringify({ ...registry, surfaces }, null, 2)}\n` } : null;
 }
 
-export function messageFor(names, org) {
-  const list = names.map((n) => `${org}/${n}`).join(", ");
-  return {
-    title: names.length === 1 ? `Register ${list} with held placeholders` : `Register ${names.length} new repositories with held placeholders`,
-    body: `These public repositories had no entry in brand/surfaces.json, which turns main's brand audit red: ${list}.
+const TITLE = "Register new public repositories with held placeholders";
+const MESSAGE = `Each public repository missing from brand/surfaces.json gets its missing About, README and social preview entries, held with the profile's art as a placeholder: new art still needs Ari's approval. Placeholders for a repository that is gone are removed.`;
+const marker = (names) => `<!-- register: ${names.join(" ")} -->`;
+export const namesIn = (body) => /<!-- register: ([^>]*) -->/.exec(body ?? "")?.[1].split(" ") ?? [];
 
-Each missing About, README and social preview entry is added with a hold that says what is still to do. They carry the profile's art as a placeholder; new art still needs Ari's approval. A repository that needs no art belongs under \`excluded\` with the reason instead.
-
-Surface: none, the registry only
-Read by: nobody, brand/tools/register.mjs wrote it from the repositories' own settings`,
-  };
-}
-
-// What to do, from what main lacks and the state of this tool's branch and its newest pull request.
-export function plan({ want, branchText, pr }) {
-  if (!want) return pr?.state === "open" ? "close" : "none";
-  const same = branchText === want.text;
-  if (pr?.state === "open") return same ? "arm" : "update";
-  // Closed by someone, unmerged, with these very entries: that was a no, so don't open it again.
-  if (pr && !pr.merged_at && same) return "refused";
-  return "open";
+// What to do about this tool's pull requests. open: its open one with what a person did to it, or none.
+export function plan({ want, open }) {
+  if (!open) return want ? "open" : "none";
+  if (open.touched) return "leave";
+  if (!want) return "close";
+  // Never rewritten: once it merges, the next run adds whatever is still missing.
+  if (open.conflicts) return "replace";
+  return open.armed ? "none" : "arm";
 }
 
 export async function run({ repo, dry = false, call, graphql, now = new Date(), log = console.log }) {
   const org = repo.split("/")[0];
-  const read = async (ref) => {
-    const file = await call(`/repos/${repo}/contents/${FILE}?ref=${ref}`);
-    return Buffer.from(file.content, "base64").toString("utf8");
-  };
   const head = (await call(`/repos/${repo}/git/ref/heads/main`)).object.sha;
-  const registry = JSON.parse(await read(head));
+  const file = await call(`/repos/${repo}/contents/${FILE}?ref=${head}`);
+  const registry = JSON.parse(Buffer.from(file.content, "base64").toString("utf8"));
   const repos = [];
   for (let page = 1; ; page++) {
     const batch = await call(`/orgs/${org}/repos?type=public&per_page=100&page=${page}`);
     repos.push(...batch);
     if (batch.length < 100) break;
   }
-  // The list leaves out custom properties, so read each missing repository itself.
-  const lacking = repos.filter((r) => missingKinds(registry, r).length && now - new Date(r.created_at) >= OWNER_HOURS * 3600000);
-  const want = register(registry, await Promise.all(lacking.map((r) => call(`/repos/${org}/${r.name}`))));
-  const pr = (await call(`/repos/${repo}/pulls?state=all&head=${org}:${BRANCH}&per_page=1`))[0];
-  const refs = await call(`/repos/${repo}/git/matching-refs/heads/${BRANCH}`);
-  const exists = refs.some((r) => r.ref === `refs/heads/${BRANCH}`);
-  const action = plan({ want, branchText: exists ? await read(BRANCH) : undefined, pr });
-  log(`${want ? want.names.join(", ") : "nothing to register"}: ${action}${pr ? ` (newest pull request #${pr.number}, ${pr.merged_at ? "merged" : pr.state})` : ""}`);
-  if (dry || action === "none" || action === "refused") return action;
-  if (action === "close") {
-    await call(`/repos/${repo}/issues/${pr.number}/comments`, { method: "POST", body: { body: "Every public repository is registered on main now, so this has nothing left to add. Closing." } });
-    await call(`/repos/${repo}/pulls/${pr.number}`, { method: "PATCH", body: { state: "closed" } });
-    return action;
+  const mine = await call(`/repos/${repo}/issues?labels=${LABEL}&state=all&per_page=100`);
+  // Closed unmerged by a person: a no for the repositories it named. The audit still says they're missing.
+  const refused = new Set(mine.filter((i) => i.state === "closed" && !i.pull_request?.merged_at).flatMap((i) => namesIn(i.body)));
+  const due = repos.filter((r) => missingKinds(registry, r).length && !refused.has(r.name) && now - new Date(r.created_at) >= OWNER_HOURS * 3600000);
+  // The list leaves out custom properties, so read each one itself.
+  const want = register(registry, await Promise.all(due.map((r) => call(`/repos/${org}/${r.name}`))), new Set(repos.map((r) => r.name)));
+
+  const issue = mine.find((i) => i.state === "open" && i.pull_request);
+  let open;
+  if (issue) {
+    const pr = await call(`/repos/${repo}/pulls/${issue.number}`);
+    const [reviews, events] = await Promise.all([call(`/repos/${repo}/pulls/${issue.number}/reviews`), call(`/repos/${repo}/issues/${issue.number}/events?per_page=100`)]);
+    // A comment, a review, another commit, a draft or auto-merge turned off: somebody has it in hand.
+    const touched = pr.comments + pr.review_comments + reviews.length > 0 || pr.commits > 1 || pr.draft || events.some((e) => e.event === "auto_merge_disabled" || e.event === "head_ref_force_pushed");
+    open = { pr, touched, conflicts: pr.mergeable === false, armed: Boolean(pr.auto_merge) };
   }
-  const { title, body } = messageFor(want.names, org);
-  let made = pr;
+  const action = plan({ want, open });
+  log(`${want ? want.names.join(", ") : "nothing to register"}: ${action}${open ? ` (pull request #${open.pr.number})` : ""}`);
+  if (dry || action === "none" || action === "leave") return action;
+  let pr = open?.pr;
+  if (action === "close" || action === "replace") {
+    // Without the marker, so closing it here doesn't read as a person's no.
+    const why = action === "close" ? "Nothing is left to register on main." : "This conflicts with main, so a fresh one replaces it.";
+    await call(`/repos/${repo}/pulls/${pr.number}`, { method: "PATCH", body: { state: "closed", body: `${why}\n\n${pr.body.replace(/\n*<!-- register:[^>]*-->/, "")}` } });
+  }
+  if (action === "close") return action;
   if (action !== "arm") {
-    const blob = await call(`/repos/${repo}/git/blobs`, { method: "POST", body: { content: want.text, encoding: "utf-8" } });
     const base = await call(`/repos/${repo}/git/commits/${head}`);
-    const tree = await call(`/repos/${repo}/git/trees`, { method: "POST", body: { base_tree: base.tree.sha, tree: [{ path: FILE, mode: "100644", type: "blob", sha: blob.sha }] } });
-    const commit = await call(`/repos/${repo}/git/commits`, { method: "POST", body: { message: title, tree: tree.sha, parents: [head] } });
-    if (exists) await call(`/repos/${repo}/git/refs/heads/${BRANCH}`, { method: "PATCH", body: { sha: commit.sha, force: true } });
-    else await call(`/repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${BRANCH}`, sha: commit.sha } });
-    made = action === "update"
-      ? await call(`/repos/${repo}/pulls/${pr.number}`, { method: "PATCH", body: { title, body } })
-      : await call(`/repos/${repo}/pulls`, { method: "POST", body: { title, body, head: BRANCH, base: "main" } });
-    log(made.html_url);
+    const tree = await call(`/repos/${repo}/git/trees`, { method: "POST", body: { base_tree: base.tree.sha, tree: [{ path: FILE, mode: "100644", type: "blob", content: want.text }] } });
+    const commit = await call(`/repos/${repo}/git/commits`, { method: "POST", body: { message: `${TITLE}\n\n${MESSAGE}`, tree: tree.sha, parents: [head] } });
+    const branch = `register-repositories-${commit.sha.slice(0, 10)}`;
+    await call(`/repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
+    const body = `${MESSAGE}
+
+Changed here: ${want.names.map((n) => `${org}/${n}`).join(", ")}.
+
+A repository that needs no art belongs under \`excluded\` with the reason instead. Comment, push or turn auto-merge off and the job leaves this alone; close it and the job won't ask again for these.
+
+Surface: none, the registry only
+Read by: nobody, brand/tools/register.mjs wrote it from the repositories' own settings
+
+${marker(want.names)}`;
+    pr = await call(`/repos/${repo}/pulls`, { method: "POST", body: { title: TITLE, body, head: branch, base: "main" } });
+    await call(`/repos/${repo}/issues/${pr.number}/labels`, { method: "POST", body: { labels: [LABEL] } });
+    log(pr.html_url);
   }
-  // A comment means somebody has a say in this one ("Waiting on ..."), so leave its merge to them.
-  if (pr?.state === "open" && (await call(`/repos/${repo}/issues/${pr.number}/comments?per_page=1`)).length) {
-    log(`#${pr.number} has a comment, so its auto-merge is left as it is`);
-    return action;
-  }
-  if (made.auto_merge && action !== "update") return action;
-  if (made.auto_merge) await graphql(`mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`, { id: made.node_id });
   // An explicit message, so GitHub's default can't add a credit line the organization's rule refuses.
-  const message = { id: made.node_id, h: `${title} (#${made.number})`, b: body };
+  const message = { id: pr.node_id, h: `${TITLE} (#${pr.number})`, b: MESSAGE };
   try {
     await graphql(`mutation($id:ID!,$h:String!,$b:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:SQUASH,commitHeadline:$h,commitBody:$b}){clientMutationId}}`, message);
-    log(`auto-merge is on for #${made.number}`);
+    log(`auto-merge is on for #${pr.number}`);
   } catch (err) {
-    // Auto-merge can't be turned on for one whose checks have all passed, so merge that very commit.
-    if (!/clean status/i.test(err.message)) throw err;
-    await graphql(`mutation($id:ID!,$o:GitObjectID,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:SQUASH,commitHeadline:$h,commitBody:$b}){clientMutationId}}`, { ...message, o: made.head.sha });
-    log(`merged #${made.number}`);
+    // Auto-merge can't be turned on once every required check has passed, so merge that very commit.
+    if (!/(clean|unstable) status/i.test(err.message)) throw err;
+    await graphql(`mutation($id:ID!,$o:GitObjectID,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:SQUASH,commitHeadline:$h,commitBody:$b}){clientMutationId}}`, { ...message, o: pr.head.sha });
+    log(`merged #${pr.number}`);
   }
   return action;
 }
