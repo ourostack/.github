@@ -938,12 +938,13 @@ no_workflows_for_pr() (
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
 # the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 code=0 head command; shift
+  local pr=$1 code=0 head watched_head command; shift
+  watched_head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null) || watched_head=""
   watch_them --merge-checks "$pr" >&2 || code=$?
   case $code in
     0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
     3)
-      if head=$(no_workflows_for_pr "$pr"); then
+      if head=$(no_workflows_for_pr "$pr") && [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
         say "no checks run on this pull request: its changed files are excluded from the base workflows."
         unheld "$pr" && merge_with_message "$@" --match-head-commit "$head" "$pr"
       else

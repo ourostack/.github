@@ -1045,6 +1045,9 @@ echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflow
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
+jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
+expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
+rm -f "$work/stub/pr-after-checks"; waiting_pr
 printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
 : >"$work/stub/log"
 expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
