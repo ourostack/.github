@@ -223,6 +223,12 @@ test("a watcher that never gets a machine is listed, from the first run no watch
   assert.deepEqual(await ids(none.slice(0, 3), "2026-12-28T01:00:00Z"), [3, 5, 6]);
 });
 
+test("the next in line is waiting once the last watcher has ended, though it was made before that", async () => {
+  const next = [watcher(8, null, "2026-12-27T14:35:32Z"), replaced(3, "2026-12-27T12:51:38Z", "2026-12-27T12:52:19Z"), watched.at(-1)];
+  assert.deepEqual(await ids(next, "2026-12-27T14:38:00Z"), []);
+  assert.deepEqual(await ids(next, "2026-12-28T14:00:00Z"), [8]);
+});
+
 test("a watcher still waiting for a machine watches nothing, and one started by hand does", async () => {
   const queued = [watcher(9, null, "2026-12-27T16:00:00Z"), watched.at(-1)];
   assert.deepEqual(await ids(queued, "2026-12-28T01:00:00Z"), [9]);

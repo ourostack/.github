@@ -108,7 +108,7 @@ export async function unanswered(runs, at, jobsOf) {
   return waiting.reverse();
 }
 
-/** A watcher's runs that no watcher was there for: the ones made since the last one with a machine ended. */
+/** A watcher's runs that no watcher was there for: the ones made since the last one with a machine ended, and its next in line. */
 export async function unwatched(runs, at, jobsOf) {
   const waiting = [];
   for await (const run of runs) {
@@ -119,7 +119,8 @@ export async function unwatched(runs, at, jobsOf) {
     const ran = came === "no answer" ? [] : (await jobsOf(run)).filter((job) => job.steps?.length && job.started_at <= at);
     if (ran.length) {
       const ended = ran.map((job) => (job.status === "completed" && job.completed_at < at ? job.completed_at : at)).sort().at(-1);
-      return waiting.filter((run) => run.created_at > ended).reverse();
+      // The next in line was often made while this one still watched. Once this one has ended, that one waits too.
+      return waiting.filter((run) => run.created_at > ended || (ended < at && outcome(run, at) === "open")).reverse();
     }
     waiting.push(run);
   }
