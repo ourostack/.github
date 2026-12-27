@@ -1,0 +1,21 @@
+name: gh-cache tests
+
+on:
+  pull_request:
+    paths: ["tools/gh-cache/**", ".github/workflows/gh-cache*.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-15] # it runs on Macs, with their own Python
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash tools/gh-cache/test/run.sh

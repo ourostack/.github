@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+# Stands in for gh: reads its settings, asks for the last argument, prints the answer. FAKE_* change what it does.
+import gzip, http.client, os, re, signal, socket, sys, time
+print("args", *sys.argv[1:], "pid", os.getpid(), flush=True)
+sock = None
+try: sock = re.search(r"^http_unix_socket: (\S+)", open(os.path.join(os.environ["GH_CONFIG_DIR"], "config.yml")).read(), re.M)
+except (KeyError, OSError): pass
+print("through", "cache" if sock else "nothing", flush=True)
+if not sock: sys.exit(0)
+print("signed in as", open(os.path.join(os.environ["GH_CONFIG_DIR"], "hosts.yml")).read().strip())
+if os.environ.get("FAKE_SLEEP"): time.sleep(float(os.environ["FAKE_SLEEP"]))
+class Line(http.client.HTTPConnection):
+    def connect(self): self.sock = socket.socket(socket.AF_UNIX); self.sock.connect(sock[1])
+c = Line(os.environ.get("FAKE_HOST", "api.github.com"))
+h = {"Authorization": "token " + os.environ.get("FAKE_TOKEN", "a"), "Accept-Encoding": "gzip", "Connection": "close"}
+if os.environ.get("FAKE_ACCEPT"): h["Accept"] = os.environ["FAKE_ACCEPT"]
+if os.environ.get("FAKE_TAG"): h["If-None-Match"] = os.environ["FAKE_TAG"]
+body = os.environ.get("FAKE_BODY")
+if os.environ.get("FAKE_CHUNKS"): body = iter([b"one", b"two"])
+if os.environ.get("FAKE_FIRST"): c.request("GET", os.environ["FAKE_FIRST"], None, h); c.getresponse().read(); c.close() # then again, on a new connection as gh does
+if os.environ.get("FAKE_SHORT"): # says it sends 100 bytes, and dies after 5
+    c.putrequest("POST", sys.argv[-1]); c.putheader("Content-Length", "100"); c.endheaders(b"hello"); c.sock.shutdown(socket.SHUT_WR)
+elif os.environ.get("FAKE_ACCEPTS"): # the same header twice, which request() can't send
+    c.putrequest("GET", sys.argv[-1]); [c.putheader("Accept", a) for a in os.environ["FAKE_ACCEPTS"].split("|")]; c.endheaders()
+else: c.request(os.environ.get("FAKE_METHOD", "GET"), sys.argv[-1], body, h, encode_chunked=bool(os.environ.get("FAKE_CHUNKS")))
+try: r = c.getresponse(); data = r.read()
+except (http.client.HTTPException, OSError) as e: print("cut off", type(e).__name__); sys.exit(1)
+if r.getheader("Content-Encoding") == "gzip": data = gzip.decompress(data)
+print("answer", r.status, r.getheader("X-Ratelimit-Used"), r.getheader("X-Kept"), len(data), data[:60].decode())
+sys.exit(int(os.environ.get("FAKE_EXIT", "0")))

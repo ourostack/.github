@@ -10,6 +10,13 @@
 // Merged app changes that no TestFlight build carries come from each app's own `testers-wait` issue, which Slugger's
 // hourly look keeps, because reading App Store Connect needs Apple's key.
 // It only shows. It stops, holds and cancels nothing, and no check depends on it.
+//
+// A run that stops itself says why in a notice whose title is one of these, as in
+// `echo "::notice title=Already answered::A walk ran at 03:05: <link>"`, and then cancels itself:
+//   Already answered   another run answered this one, and every run made before it. Its wait ends.
+//   Nothing to do      there was nothing to test or send. It starts no wait and ends none. Say this, not "Already
+//                      answered", when the other run is still going, or answered for an older commit than others wait for.
+//   No answer          it never got a machine, or was stopped. It goes on waiting, as it does with no notice at all.
 import { pathToFileURL } from "node:url";
 import { fmtAge, gh, minutesBetween } from "../pr-clock/pr-clock.mjs";
 import { InfraError, exitInfra } from "../infra/infra.mjs";
@@ -99,6 +106,24 @@ export async function unanswered(runs, at, jobsOf) {
   return waiting.reverse();
 }
 
+// Spoonjoy's notes from before they had titles. No run in a list of 14 days has one after 15 January 2027.
+const UNTITLED = [[/^A walk already ran on main at |^[0-9a-f]{40} already passed: /, "Already answered"], [/^Not tested: /, "Nothing to do"]];
+
+/** Goes by what cancelled runs say of themselves. `notesOf` reads a job's annotations. */
+export async function heed(waiting, at, jobsOf, notesOf) {
+  const left = [];
+  for (const run of [...waiting].reverse()) {
+    let said;
+    // Only a job that ran and stopped its own run can have left the note.
+    if (outcome(run, at) === "no answer") for (const job of (await jobsOf(run)).filter((job) => job.conclusion === "cancelled" && job.steps?.length)) {
+      for (const { title, message } of await notesOf(job)) said ??= ["Already answered", "Nothing to do"].find((kind) => kind === title) ?? UNTITLED.find(([words]) => !title && words.test(message))?.[1];
+    }
+    if (said === "Already answered") break;
+    if (!said) left.unshift(run);
+  }
+  return left;
+}
+
 /** What its runs waited for, from the ones that lasted longest: a machine, or their turn behind other jobs. */
 export async function why(waiting, at, jobsOf) {
   let turn;
@@ -181,8 +206,10 @@ export async function lookAt({ full_name: repo, default_branch: branch }, at, re
   const found = [];
   for (const [id, { path }] of suspects) {
     if (!path.startsWith(".github/")) continue; // GitHub's own, such as Pages
-    const waiting = await unanswered(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
-    if (!waiting.length || minutesBetween(waiting[0].created_at, at) < LATE_MIN) continue;
+    const late = (runs) => runs.length && minutesBetween(runs[0].created_at, at) >= LATE_MIN;
+    let waiting = await unanswered(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
+    if (late(waiting)) waiting = await heed(waiting, at, jobsOf, ({ id }) => read(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
+    if (!late(waiting)) continue;
     // One that was deleted or switched off will never answer.
     const { name, state } = await read(`/repos/${repo}/actions/workflows/${id}`);
     if (state !== "active") continue;
