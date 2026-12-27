@@ -13,7 +13,7 @@ Merging is only part of the clock: the change must also be live for users within
 Ari, 2026-11-07: "can we have auto merge on pass by default? and we keep it safe by having agents only publish prs once it passes all the reviews and non-ci validation etc".
 
 1. **Finish the work on your branch.** Run the independent review, the taste review, the device run and anything else CI doesn't do, locally, before the PR exists. Fix what they find. The independent reviewer is somebody who didn't write the change, such as a fresh agent given the issue and the diff without your conclusions.
-2. **Publish with auto-merge already on:** `gh ouro-pr` (below). Never open a draft to park work, and never open a PR you expect to change after review.
+2. **Publish with auto-merge already on:** `gh ouro-pr` (below). Never open a draft to park work, and never open a PR you expect to change after review. To run the checks before you publish, push the branch and start each workflow that has `workflow_dispatch` on it: `gh workflow run <file>.yml --ref <branch>`. The pull request still runs its own.
 3. **Green means merged.** Nobody, human or agent, has a step after that. If CI finds something, fix it on the branch; auto-merge stays on.
 
 ### `gh ouro-pr`: the one command
