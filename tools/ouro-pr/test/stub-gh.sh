@@ -28,6 +28,7 @@ case "$*" in
       case "$all" in *"Taken over by "*) kind=takeover ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/new" >>"$STUB_DIR/events"
     fi ;;
+  "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
   "api --method POST "*) ;;
   "api --paginate repos/ourostack/example/pulls?"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1

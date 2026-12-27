@@ -86,7 +86,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -123,7 +123,7 @@ stub "$(claim7 session-a)"
 expect 1 "--as overrides OURO_SESSION" ouro "$work/c1/clone" session-a claim 7 --as session-b
 stub ""
 expect 0 "claiming a free issue assigns the claimant and comments the marker" ouro "$work/c1/clone" session-b claim 7
-check "the claimant is assigned to the issue" logged "--method POST repos/ourostack/example/issues/7/assignees --silent -f assignees[]=alice"
+check "the claimant is assigned to the issue" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the comment says so, with the hidden marker" logged "<!-- ouro-claim: session-b -->"
 stub ""
 { claim7 session-a; claim7 session-b; } >"$work/stub/after-comment"
@@ -143,23 +143,34 @@ expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone
 check "it says so" outputs "#7 is already claimed by session-b"
 check "it assigns and comments nothing" lacks "/assignees"
 # Claiming works while GraphQL's allowance is used up, and says what was and wasn't done when GitHub refuses a step (#744).
-graphql='^(api graphql|issue |pr (list|view)|repo view .*(defaultBranchRef|isFork))'
+graphql='^(api graphql|issue |pr |repo )'
+git clone -q "$work/c1/origin.git" "$work/c9" && git -C "$work/c9" remote set-url origin https://github.com/ourostack/example.git
 stub ""; refuse "$graphql"
-expect 0 "claim works without GraphQL" ouro "$work/c1/clone" session-b claim 7
+expect 0 "claim works without GraphQL" ouro "$work/c9" session-b claim 7
 check "the claim is posted" logged "<!-- ouro-claim: session-b -->"
 stub "$(claim7 session-b)"; refuse "$graphql"
-expect 0 "release works without GraphQL" ouro "$work/c1/clone" session-b release 7
+expect 0 "release works without GraphQL" ouro "$work/c9" session-b release 7
 check "the release is posted" logged "<!-- ouro-claim-release: session-b -->"
 stub "$(claim7 session-a)"; refuse "$graphql"
-expect 0 "a takeover works without GraphQL" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+expect 0 "a takeover works without GraphQL" ouro "$work/c9" session-b claim 7 --take-over "stopped"
+for origin in git@github.com:ourostack/example.git https://x-access-token:secret@github.com/ourostack/example ssh://git@github.com/ourostack/example.git ssh://git@ssh.github.com:443/ourostack/example.git; do
+  git -C "$work/c9" remote set-url origin "$origin"
+  stub ""; refuse "$graphql"
+  expect 0 "it reads the repository from ${origin/secret@/...@}" ouro "$work/c9" session-b claim 7
+done
 stub ""; refuse 'POST .*/comments'
 expect 1 "a refused claim comment fails" ouro "$work/c1/clone" session-b claim 7
 check "it says nothing was claimed" outputs "GitHub refused the comment on #7, so nothing was claimed."
 check "nobody is assigned to an issue that isn't claimed" lacks "issues/7/assignees"
 stub ""; refuse 'POST .*/assignees'
 expect 1 "a refused assignment fails" ouro "$work/c1/clone" session-b claim 7
-check "it says the claim stands" outputs "#7 is claimed, but GitHub refused to assign it. Run the same command again to finish."
-stub "$(claim7 session-b)"
+check "it says the claim stands" outputs "#7 is claimed, but GitHub didn't assign it to alice. Run the same command again to finish."
+stub ""; : >"$work/stub/ignore-assignee"
+expect 1 "an assignment GitHub quietly ignores fails too" ouro "$work/c1/clone" session-b claim 7
+stub ""; refuse '^api user '
+expect 0 "a token with no user can still claim" ouro "$work/c1/clone" session-b claim 7
+check "it says nobody is assigned" outputs "It isn't assigned, because GitHub gave no user for this token."
+stub "$(claim7 session-b)"; echo bob >"$work/stub/assignees"
 expect 0 "claiming again finishes the assignment" ouro "$work/c1/clone" session-b claim 7
 check "it assigns" logged "issues/7/assignees"
 check "it doesn't claim twice" lacks "POST repos/ourostack/example/issues/7/comments"
@@ -405,6 +416,20 @@ pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
 pushed_at "$RECENT|$RECENT_ISO"
 expect 1 "a claim with a recent push to a PR that references the issue still refuses" ouro "$work/l3/clone" session-b --body-file "$body"
 check "nothing was pushed" not_pushed "$work/l3" feature
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature
+https://github.com/ourostack/example/pull/4	ourostack/gone	feature"
+pushed_at "$RECENT|$RECENT_ISO"; refuse 'repos/ourostack/gone/'
+expect 1 "a push that was read still counts when another PR's can't be" ouro "$work/l3/clone" session-b --body-file "$body"
+new_repo "$work/l4"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
+expect 0 "taking over on publishing works when the pushes can't be read" ouro "$work/l4/clone" session-b --take-over "stopped" --body-file "$body"
+check "the takeover is posted" logged "Taken over by session-b from session-a: stopped"
+new_repo "$work/l5"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; : >"$work/stub/pushed-at"
+expect 0 "a PR with no push on record is no sign of life" ouro "$work/l5/clone" session-b --body-file "$body"
+check "the lapse is said" outputs "the claim on #7 by session-a lapsed"
 new_repo "$work/l6"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
@@ -442,7 +467,7 @@ check "the takeover is printed, not posted" outputs "[dry-run] gh api --method P
 check "nothing is pushed" not_pushed "$work/t2" feature
 stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
-check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees --silent -f assignees[]=alice"
+check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 check "no separate claim is posted" lacks "Claimed by session-b"
 stub "$(claim7 session-a)"

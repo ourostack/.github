@@ -216,33 +216,31 @@ claim_events() {
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|||epoch|date|url"
 # lines, dated by GitHub's own record of the last push to each PR's branch. A push since a claim is a sign of life. A
 # commit's date isn't used: it can be any time its writer's clock said (#532). Everything claiming reads or writes goes
-# over REST, because GraphQL's allowance runs out on its own (#744).
+# over REST, because GraphQL's allowance runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line,
+# because a claim that looks old may still be live. A PR from a deleted fork, or with no push on record, gives nothing.
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref dated
   # shellcheck disable=SC2016 # jq variables, not shell ones
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to) +#'"$n"'([^0-9]|$)")) | [.html_url, (.head.repo.full_name // "-"), .head.ref] | @tsv') || return 1
+    .[] | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to) +#'"$n"'([^0-9]|$)")) | [.html_url, (.head.repo.full_name // empty), .head.ref] | select(length == 3) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref; do
     [ -n "$url" ] || continue
     # shellcheck disable=SC2016 # jq variables, not shell ones
-    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || return 1
-    [ -n "$dated" ] || return 1
+    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { echo "unread|||0||"; continue; }
+    [ -n "$dated" ] || continue
     printf 'push|||%s|%s\n' "$dated" "$url"
   done <<<"$refs"
 }
 
 # What bears on an issue's claim, oldest first: its comments, then the pushes to open PRs that reference it. A failed
-# read of the comments fails the call; a failed read of the PRs is said and leaves an "unread" line, because a claim that
-# looks old may still be live.
+# read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line.
 issue_events() {
   local name=$1 n=$2 pushes
   claim_events "$name" "$n" || return 1
-  if ! pushes=$(open_pr_pushes "$name" "$n" 2>/dev/null); then
-    say "could not read the pushes to the open PRs that reference #$n."
-    echo "unread|||0||"
-  elif [ -n "$pushes" ]; then
-    printf '%s\n' "$pushes"
-  fi
+  pushes=$(open_pr_pushes "$name" "$n" 2>/dev/null) || pushes="unread|||0||"
+  [ -n "$pushes" ] || return 0
+  case "$pushes" in *"unread|"*) say "could not read every push to the open PRs that reference #$n." ;; esac
+  printf '%s\n' "$pushes"
 }
 
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
@@ -300,14 +298,19 @@ issue_comment() {
   if ! run gh api --method POST "repos/$1/issues/$2/comments" --silent -f body="$3"; then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
 }
 
-# Assigns this session's gh user to issue $2. The claim is already posted, so if this is refused the claim stands.
+# Assigns this session's gh user to issue $2, unless $3, its assignees, already has them. The claim is already posted, so if
+# this is refused the claim stands. GitHub answers with success when it ignores an assignee, so the answer is read. A token
+# that belongs to no user, such as GitHub Actions', has nobody to assign.
 assign_issue() {
-  local login=@me
-  if [ "$dry" != 1 ] && ! login=$(gh api user --jq .login); then login=""; fi
-  if [ -z "$login" ] || ! run gh api --method POST "repos/$1/issues/$2/assignees" --silent -f "assignees[]=$login"; then
-    say "#$2 is claimed, but GitHub refused to assign it. Run the same command again to finish."
-    exit 1
-  fi
+  local login got
+  if [ "$dry" = 1 ]; then run gh api --method POST "repos/$1/issues/$2/assignees" -f "assignees[]=@me"; return 0; fi
+  if ! login=$(gh api user --jq .login 2>/dev/null) || [ -z "$login" ]; then say "#$2 is claimed. It isn't assigned, because GitHub gave no user for this token."; return 0; fi
+  case ",$3," in *",$login,"*) return 0 ;; esac
+  got=$(gh api --method POST "repos/$1/issues/$2/assignees" -f "assignees[]=$login" --jq '[.assignees[].login] | join(",")') || got=""
+  case ",$got," in
+    *",$login,"*) say "assigned #$2 to $login." ;;
+    *) say "#$2 is claimed, but GitHub didn't assign it to $login. Run the same command again to finish."; exit 1 ;;
+  esac
 }
 
 # Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
@@ -402,7 +405,7 @@ check_claims() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
       continue
     fi
-    if [ "$claim_state" = unknown ]; then
+    if [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
       say "$who claimed #$n at $since and may still be on it. Publishing anyway; ask them if this is the same work."
       continue
     fi
@@ -434,9 +437,8 @@ do_claim() {
   if [ -n "$status" ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ "$who" = "$session" ]; then
-      if [ -n "$assigned" ]; then say "#$n is already claimed by $session: nothing to do."; return 0; fi
-      assign_issue "$name" "$n"
-      say "#$n was already claimed by $session, and is now assigned too."
+      say "#$n is already claimed by $session."
+      assign_issue "$name" "$n" "$assigned"
       return 0
     fi
     if [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
@@ -447,7 +449,7 @@ do_claim() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over"
-      assign_issue "$name" "$n"
+      assign_issue "$name" "$n" "$assigned"
       return 0
     else
       say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or take the issue over with --take-over \"<reason>\"."
@@ -457,7 +459,7 @@ do_claim() {
   # The claim first, so that whatever is refused after it, the issue is claimed.
   issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "nothing was claimed"
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
-  assign_issue "$name" "$n"
+  assign_issue "$name" "$n" "$assigned"
   if [ "$dry" = 1 ]; then say "dry run: #$n is not claimed."; return 0; fi
   say "claimed #$n as $session."
 }
@@ -479,12 +481,10 @@ do_release() {
 # The repository "origin" names, as owner/name, by the name it has now. gh repo view answers through GraphQL, so it is only
 # asked where the address doesn't say github.com, such as an SSH alias.
 origin_repo() {
-  local at
+  local at github='^(https://([^@/]*@)?github\.com/|git@github\.com:|ssh://git@(ssh\.)?github\.com(:[0-9]+)?/)([^/]+/[^/]+)/?$'
   at=$(git remote get-url origin)
-  case "$at" in
-    *github.com[:/]*/*) at=${at##*github.com[:/]}; at=${at%/}; gh api "repos/${at%.git}" --jq .full_name ;;
-    *) gh repo view "$at" --json nameWithOwner --jq .nameWithOwner ;;
-  esac
+  if [[ $at =~ $github ]]; then at=${BASH_REMATCH[5]}; gh api "repos/${at%.git}" --jq .full_name
+  else gh repo view "$at" --json nameWithOwner --jq .nameWithOwner; fi
 }
 
 # A probe PR carries the probe label, and gh pr create fails on a label the repository lacks, so make it first. --force
