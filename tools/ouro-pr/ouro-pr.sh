@@ -21,6 +21,7 @@
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
+# In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
 #   gh ouro-pr release <issue> [--as name]                # (also: unclaim) says you have stopped; the assignee stays
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
@@ -522,7 +523,7 @@ credited_commits() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" take_over="" take_over_set=0
 extra=()
 # `gh ouro-pr <command> --help`: that command's own help.
 command_help() {
@@ -568,7 +569,10 @@ if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; the
   [ "$claim_cmd" != unclaim ] || claim_cmd=release
   [ $# -ge 2 ] || { echo "ouro-pr: $claim_cmd needs an issue number" >&2; exit 2; }
   claim_issue=${2#\#}; shift 2
-  case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue number, such as 12" >&2; exit 2 ;; esac
+  if [[ "$claim_issue" =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
+    claim_repo=${BASH_REMATCH[2]}; claim_issue=${BASH_REMATCH[4]}
+  fi
+  case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue: its number, such as 12, or its link" >&2; exit 2 ;; esac
 fi
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -730,9 +734,17 @@ query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$
 fi
 
 if [ -n "$claim_cmd" ]; then
-  git remote get-url origin >/dev/null 2>&1 || { say "run $claim_cmd from a clone of the repository."; exit 2; }
-  name=$(origin_repo)
-  if [ "$claim_cmd" = claim ]; then do_claim "$name" "$claim_issue" "$session"; else do_release "$name" "$claim_issue" "$session"; fi
+  if [ -n "$claim_repo" ]; then name=$claim_repo
+  elif git remote get-url origin >/dev/null 2>&1; then name=$(origin_repo)
+  else say "this folder isn't a clone, so give the issue's link: gh ouro-pr $claim_cmd https://github.com/<owner>/<repo>/issues/$claim_issue"; exit 2; fi
+  if [ "$claim_cmd" = claim ]; then
+    do_claim "$name" "$claim_issue" "$session"
+    # 3.3 GB of art comes with a whole clone, and agents made one for a one-line change (.github#726).
+    if [ "$name" = ourostack/.github ] && [[ "$(git remote get-url origin 2>/dev/null)" != *ourostack/.github* ]]; then
+      say "a small copy of $name takes seconds (a whole clone is 3.3 GB, nearly all art):"
+      say "  git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git && git -C .github sparse-checkout add agents tools .github"
+    fi
+  else do_release "$name" "$claim_issue" "$session"; fi
   exit 0
 fi
 
