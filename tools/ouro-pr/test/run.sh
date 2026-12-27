@@ -581,7 +581,7 @@ rm -f "$work/stub/fail"
 
 # Commits a push rule refuses (#742). The origin refuses them with the pattern of the rule itself, as GitHub does.
 rule="$here/../../no-ai-trailer/ruleset-queue-push.json"
-credit='Co-authored-by: copilot-swe-agent[bot] <copilot@example.com>'
+credit='Co-authored-by: Copilot <copilot@example.com>'
 new_repo "$work/credit"
 clone="$work/credit/clone"
 jq '.rules' "$rule" >"$work/stub/rules"
@@ -611,9 +611,9 @@ before=$(git -C "$clone" rev-parse HEAD)
 expect 1 "the push rule refuses the credited commits themselves" git -C "$clone" push -q origin HEAD:refs/heads/original
 stub ""
 expect 1 "a branch with a commit the rule refuses isn't published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
-check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses commits that credit Copilot or a bot, and 1 of yours do"
-check "it says to leave the cloud's line in" outputs "leave it in"
-check "it says there's no place to save yet" outputs "ourostack/example has no place to save them yet"
+check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses the AI or bot credit in these commits:"
+same "it names the one commit" "  $(git -C "$clone" log -1 --format='%h %s' HEAD~1)" "$(grep -E '^  [0-9a-f]{7,} ' "$work/out")"
+check "it says which line to keep" outputs "keep this line, which Copilot's cloud requires: Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
 same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD)"
 same "GitHub has no such branch" "" "$(git --git-dir="$work/credit/origin.git" branch --list feature)"
 : >"$work/stub/rules-fail"
@@ -637,6 +637,41 @@ stub ""
 expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone" session-b --title "Add two" --body-file "$work/plain.md"
 same "they go out as they are" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/old/origin.git" rev-parse feature)"
 rm -f "$work/stub/rules"
+
+# The line Copilot's cloud requires goes through the push rules, and saving twice leaves the same commits on GitHub (#749).
+new_repo "$work/cloud-push"
+clone="$work/cloud-push/clone"
+cp "$work/credit/origin.git/hooks/pre-receive" "$work/cloud-push/origin.git/hooks/pre-receive"
+credit='Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>'
+for n in 1 2; do
+  credited_commit "part$n" "Part $n"
+  stub ""
+  expect 0 "save $n of a cloud branch is a plain push" git -C "$clone" push -q origin HEAD:refs/heads/feature
+  same "GitHub has the same commits after save $n" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/cloud-push/origin.git" rev-parse feature)"
+done
+same "the saved commits keep the credit line" 2 "$(git --git-dir="$work/cloud-push/origin.git" log --format=%B main..feature | grep -cxF "$credit")"
+same "saving opens no pull request" "" "$(cat "$work/stub/log" 2>/dev/null)"
+credited_commit part3 "Part 3"
+for version in ruleset-queue-push ruleset-queue-push-ouro-ui; do
+  jq '.rules' "$here/../../no-ai-trailer/$version.json" >"$work/stub/rules"
+  stub ""
+  expect 0 "$version lets a cloud branch be published" ouro "$clone" session-b --title "Add parts" --body-file "$work/plain.md" --dry-run
+done
+stub ""
+expect 0 "a cloud branch is published" ouro "$clone" session-b --title "Add parts" --body-file "$work/plain.md"
+same "the published commits are the local ones" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/cloud-push/origin.git" rev-parse feature)"
+
+# Each repository's own rule decides: ouro-ui's takes an ordinary bot, and the others don't.
+new_repo "$work/bots"; clone="$work/bots/clone"
+credit='Co-authored-by: dependabot[bot] <support@github.com>'
+credited_commit one "A bot's change"
+stub ""
+expect 0 "ouro-ui's rule takes an ordinary bot" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+jq '.rules' "$rule" >"$work/stub/rules"
+stub ""
+expect 1 "the other rule refuses it" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+rm -f "$work/stub/rules"
+credit='Co-authored-by: Copilot <copilot@example.com>'
 
 # Without a push rule the commits go out as they are (#749).
 new_repo "$work/free"

@@ -1,0 +1,11 @@
+{
+  "name": "no-ai-credit-trailer-on-push",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {"ref_name": {"include": ["~ALL"], "exclude": ["~DEFAULT_BRANCH", "refs/heads/gh-readonly-queue/**", "refs/heads/copilot/**"]}},
+  "rules": [{"type": "commit_message_pattern", "parameters": {
+    "name": "No AI co-author credit: take out the Co-authored-by line naming an AI tool or bot (git rebase -i, reword), but keep the one Copilot's cloud adds",
+    "negate": true, "operator": "regex",
+    "pattern": "(?i)co-authored-by:[^\\n]*(copilot([^-@]|$)|[^+]copilot@|([^4]9|[^9])\\+copilot|anthropic|openai|(claude|chatgpt|codex|gemini|cursor|devin)[^\\n@]*(<|\\n|$))"}}],
+  "bypass_actors": []
+}

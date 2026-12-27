@@ -113,7 +113,7 @@ Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` 
 Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>
 ```
 
-Every squash merge passes its own message. `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and a `--body` that is the description without AI and bot credit lines, plus that exact line once when a commit has it. Some repositories still refuse the line at the push; there `gh ouro-pr` says so and pushes nothing, so keep the commits as they are. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
+Every squash merge passes its own message. `gh ouro-pr` and `gh ouro-pr merge <pr>` use `--subject "<title> (#n)"` and a `--body` that is the description without AI and bot credit lines, plus that exact line once when a commit has it. Every repository takes that line at the push too. The four with a merge queue refuse other AI credit there, and `gh ouro-pr` then names the commits and pushes nothing. The [no-ai-trailer guard](../.github/workflows/no-ai-trailer.yml) fails `main`, and its sweep every ten minutes covers every repository.
 
 ### The one correct merge command
 
@@ -130,6 +130,16 @@ Never run `gh pr merge --auto` or `gh pr merge --squash` without `--subject` and
 **Stale base:** [Up-to-date branch rules](../rulesets/README.md) make required checks run against the current base. `rearm-merges` updates an armed PR that falls behind if its base has no queue or the queue uses MERGE or SQUASH. A [REBASE queue skips merge commits](#a-rebase-queue-removed-a-mergeable-pr). On that queue, or when the keeper cannot read the queue method, it leaves the branch and auto-merge alone. It still removes entries with confirmed conflicts or failed required checks, but `UNMERGEABLE` alone is not enough to remove one.
 
 **Red main:** [`auto-revert`](../.github/workflows/auto-revert.yml) judges main by its newest completed run, not its tip, traces each failure back to the range of commits that introduced it, and opens a revert PR for the pull request closest to it once the failure reproduces (its workflow dispatched on a throwaway branch at the same commit, or two runs in a row; it never re-runs a main run) and is not infrastructure, with no fix landed or open (after an hour of red, or at once where `minRedMinutes` is 0), and turns on its auto-merge once that workflow, run at the revert's head (or the revert's own pull request run of it), passed the failure; it wakes the owner, and repositories opt in in `tools/red-main/auto-revert.json` ([how it finds the culprit](../tools/red-main/README.md#how-auto-revert-finds-the-culprit)).
+
+### Cloud lanes: save as you go
+
+A cloud host can stop at any time, and what isn't on GitHub goes with it. Push after your first commit and after each one that matters:
+
+```
+git push -u origin HEAD
+```
+
+It opens no pull request, needs no force, and takes the commits as the signer made them, credit line included. Then put the branch and `git rev-parse --short=12 HEAD` on your issue once, so another worker can carry on with `git fetch origin <branch> && git switch <branch>`.
 
 ### Cloud lanes: the clean merge command
 
