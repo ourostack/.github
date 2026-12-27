@@ -570,7 +570,16 @@ export async function runJobs(reader, cache, repo, run, { attempt = run.run_atte
 // Every page of a run's jobs. One page is 100 jobs, and a consuming app's main runs have 200: one failed four test jobs,
 // all on page 2, so the first page alone read "no failed job", called the red infrastructure and re-ran it (2026-11-28).
 // Ten pages bound a runaway listing.
+// A job the repo lists in auto-revert.json's "ignoreJobs" (how its name starts) is left out, as if the run never had it
+// (withoutJobs): Poopalz's Duo tour fails when its Mac is busy, and its own workflow runs it again and says when it's stuck.
+const skipped = (reader, name) => (reader.skipJobs ?? []).some((n) => String(name).startsWith(n));
+export function withoutJobs(a, names = []) {
+  return names.length ? Object.assign(Object.create(a), { skipJobs: names }) : a;
+}
 export async function allJobs(reader, cache, repo, run, opts = {}) {
+  return (await everyJob(reader, cache, repo, run, opts)).filter((j) => !skipped(reader, j.name));
+}
+async function everyJob(reader, cache, repo, run, opts = {}) {
   const jobs = [];
   for (let page = 1; page <= 10; page++) {
     const got = await runJobs(reader, cache, repo, run, { ...opts, page });
@@ -595,6 +604,17 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
   const latest = (r) => (r.run_attempt ?? 1) === 1 && (r.bisect || r.status !== "completed" || (r.conclusion === "cancelled" && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) >= 3 * 60000));
   const green = (r) => isGreen(r) && !r.bisect;
   const upToGreen = (g) => g.slice(0, g.findIndex(green) < 0 ? g.length : g.findIndex(green));
+  // A run red only for jobs the repo leaves out (ignoreJobs) passed everything that counts.
+  if (reader.skipJobs?.length) {
+    for (const g of groups) {
+      for (const r of g) {
+        if (green(r)) break;
+        if (r.status !== "completed" || r.conclusion !== "failure") continue;
+        const red = (await everyJob(reader, cache, repo, r)).filter((j) => RED_JOB.has(j.conclusion));
+        if (red.length && red.every((j) => skipped(reader, j.name))) r.conclusion = "success";
+      }
+    }
+  }
   await prefetchJobs(reader, cache, groups.flatMap(upToGreen).filter(latest));
   for (const sorted of groups) {
     for (const r of sorted) {
@@ -3465,6 +3485,7 @@ export async function waitingFor(repo, workflows, a = api, cache = null) {
 // One repo, one tick.
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
+  a = withoutJobs(a, cfg.ignoreJobs);
   const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));

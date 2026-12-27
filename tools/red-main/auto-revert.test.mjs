@@ -8,7 +8,7 @@ import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, pinned } from "./auto-revert.mjs";
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -2059,6 +2059,34 @@ test("analyse: a job a running run hasn't finished is neither failed nor passed 
   assert.ok(lines.some((l) => /"y works": failing since b{9} \(run \d+\), passing at g{9}/.test(l)) && lines.some((l) => /"lints": failing since b{9}.*, 2 runs/.test(l)), lines.join("\n"));
 });
 
+// Poopalz's Duo tour fails when its Mac is busy (poopalz#273): four of five such runs read as broken code.
+test("check: a job in ignoreJobs is left out: alone it doesn't make main red, and beside a real failure only that one is judged", async () => {
+  const cfg = { workflows: ["ci"], minRedMinutes: 0, ignoreJobs: ["Duo tour / "] };
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const job = (id, name, conclusion) => ({ id, name, status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", conclusion }] });
+  const tour = job(n.id * 10, "Duo tour / iPhone", "failure");
+  const tick = async (jobs, config, newest = n) => {
+    const gh = fakeGitHub([{ ...newest }, g], {}, { jobsOf: { [n.id]: jobs } });
+    const lines = [];
+    await check("o/r", config, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return { said: lines.join("\n"), writes: gh.calls.filter((c) => c[0] === "post") };
+  };
+  const alone = await tick([tour, job(n.id * 10 + 1, "App tests", "success")], cfg);
+  assert.match(alone.said, /main is not red/);
+  assert.deepEqual(alone.writes, [], "nothing is run again or reported");
+  const counted = await tick([tour, job(n.id * 10 + 1, "App tests", "success")], { ...cfg, ignoreJobs: undefined });
+  assert.doesNotMatch(counted.said, /main is not red/, "without the list the same run is red");
+  assert.doesNotMatch((await tick([], cfg)).said, /main is not red/, "a red run with no jobs to read stays red");
+  assert.doesNotMatch((await tick([tour, job(n.id * 10 + 1, "App tests", "failure")], cfg)).said, /main is not red/, "a real failure beside it still counts");
+  const going = { ...n, status: "in_progress", conclusion: null };
+  assert.match((await tick([tour, { ...job(n.id * 10 + 1, "App tests", null), status: "in_progress" }], cfg, going)).said, /main is not red/, "nor does it count while the rest still runs");
+
+  const get = async () => ({ jobs: [tour, job(n.id * 10 + 1, "App tests", "failure")] });
+  const { failures = [] } = await runFailures("o/r", { ...n, id: 991 }, { a: withoutJobs({ get, lines: async function* () {} }, cfg.ignoreJobs), files: [] });
+  assert.ok(!failures.some((f) => /Duo tour/.test(f.job)), "the left-out job is never one of the failures");
+});
+
 test("check: a red run on infrastructure only blames nothing and re-runs its failed and cancelled jobs once", async () => {
   // Tandem's rollup says a cancelled job "cancelled, not judged" with title=infra (2026-11-26: #7039 was blamed for one).
   const g = run({ conclusion: "success", head_sha: sha("g") });
@@ -2290,7 +2318,8 @@ test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-
   assert.deepEqual(t.ignoreWorkflows, ["first-run-gate", "basics"]);
   assert.equal(t.minRedMinutes, 0);
   assert.equal(CONFIG.minRedMinutes, 60);
-  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && r !== "ourostack/anyhoo").every(([, c]) => c.enabled));
+  assert.deepEqual(CONFIG.repos["ourostack/poopalz"].ignoreJobs, ["Duo tour / "], "its own workflow runs a spoiled tour again");
+  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled));
   for (const r of ["hackamore", "ouro-ui-core", "m365crawl", "ouro-ui", "ouro-ui-apple", "anyhoo"]) assert.ok(OWNERS.repos[`ourostack/${r}`], `${r} has an owner`);
 });
 
