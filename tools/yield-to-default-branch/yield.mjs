@@ -2,7 +2,8 @@
 // Pull-request fan-out yields to the default branch: waits while a default-branch run (push to the default branch,
 // merge_group, release) in a busy repository has a job queued without a runner. It may delay, never skip or fail:
 // any API error, 403 or 429 proceeds at once, and the cap proceeds too, except that a merge-group job queued over 10
-// minutes extends the wait up to a hard cap (YIELD_HARD_CAP_MINUTES, default 90).
+// minutes extends the wait up to a hard cap, for a caller that sets one (YIELD_HARD_CAP_MINUTES, below its job's own
+// timeout: GitHub cancels a job past that, and everything behind it, .github#513).
 // Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [YIELD_REPOS="a,b"] [YIELD_CAP_MINUTES=20] [YIELD_RUNNER=ubuntu-latest] node yield.mjs
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -68,7 +69,7 @@ export async function run({
   repos = DEFAULT_REPOS,
   runner = "ubuntu-latest",
   capMs = 20 * 60_000,
-  hardCapMs = 90 * 60_000,
+  hardCapMs = capMs,
   pollMs = 60_000,
   slowPollMs = 120_000,
   rate = () => "",
@@ -146,7 +147,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     repos: repos.length ? repos : DEFAULT_REPOS,
     runner: process.env.YIELD_RUNNER || "ubuntu-latest",
     capMs: Number(process.env.YIELD_CAP_MINUTES || 20) * 60_000,
-    hardCapMs: Number(process.env.YIELD_HARD_CAP_MINUTES || 90) * 60_000,
+    hardCapMs: Number(process.env.YIELD_HARD_CAP_MINUTES || process.env.YIELD_CAP_MINUTES || 20) * 60_000,
     call: gh,
     rate: () => rateLeft(lastLeft),
     log,

@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { rateLeft, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
 
@@ -133,6 +134,23 @@ test("past the cap a merge-group job queued over 10 minutes keeps holding, up to
   const r = await run({ repo: "o/own", repos: [], call, capMs: 5 * 60_000, hardCapMs: 12 * 60_000, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
   assert.equal(r.outcome, "cap");
   assert.ok(r.waitedMs > 5 * 60_000 && r.waitedMs <= 12 * 60_000);
+});
+
+// #513: a starved merge queue stretched the wait to 90 minutes in a job GitHub cancels after 25, and everything behind it.
+test("without a hard cap a starved merge queue doesn't stretch the wait", async () => {
+  let t = NOW;
+  const runs = [{ id: 1, status: "in_progress", event: "merge_group", head_branch: "gh-readonly-queue/main/pr-1" }];
+  const call = fake(base("o/own", runs, { 1: [{ name: "q", status: "queued", created_at: old }] }));
+  const r = await run({ repo: "o/own", repos: [], call, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
+  assert.equal(r.outcome, "cap");
+  assert.ok(r.waitedMs <= 20 * 60_000, `waited ${r.waitedMs / 60_000} minutes`);
+});
+
+test("the shared workflow's job outlasts its hard cap", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/yield-to-default-branch.yml", import.meta.url), "utf8");
+  const [, timeout] = /timeout-minutes: (\d+)/.exec(yml);
+  const [, hard] = /YIELD_HARD_CAP_MINUTES: (\d+)/.exec(yml);
+  assert.ok(Number(timeout) >= Number(hard) + 5, `the job ends at ${timeout} minutes and the wait at ${hard}`);
 });
 
 test("past the cap a main push's queued job does not hold the pull request", async () => {
