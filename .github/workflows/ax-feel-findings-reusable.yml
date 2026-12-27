@@ -1,0 +1,38 @@
+name: File AX Feel's findings (reusable)
+
+# Turns AX Feel's latest result for a tool into issues in the tool's own repository, and opens one when AX Feel has stopped.
+# How to call it: tools/ax-feel-findings/README.md.
+on:
+  workflow_call:
+    inputs:
+      tool:
+        description: "The tool's name in ourostack/ouro-ui's scripts/ax-feel/tools/."
+        type: string
+        required: true
+
+# No permissions here: the job gets what the caller gives it. One this file asked for would stop every caller that doesn't give it.
+jobs:
+  file:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Two at once would each open the same issue.
+    concurrency:
+      group: ax-feel-findings-${{ github.repository }}-${{ inputs.tool }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: tools/ax-feel-findings
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: ""
+      - name: File what agents tripped on
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TOOL: ${{ inputs.tool }}
+        run: node tools/ax-feel-findings/ax-feel-findings.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
