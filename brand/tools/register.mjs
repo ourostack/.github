@@ -13,6 +13,7 @@ import { gh } from "./converge.mjs";
 import { pathToFileURL } from "node:url";
 
 export const LABEL = "register-repositories";
+const BRANCH = "register-repositories-";
 const BY = "Registered by brand/tools/register.mjs";
 export const FILE = "brand/surfaces.json";
 // Its owner has this long to register it, or to delete a throwaway; the audit goes red at 24 hours (pending.mjs).
@@ -70,8 +71,8 @@ export function entriesFor(repo, kinds, registry) {
 
 // The registry with every missing entry added after the last one of its kind, and without this tool's own held entries for
 // a repository that has since been deleted or made private (the audit can't read one, and goes red). Null when nothing changes.
-export function register(registry, missing, listed) {
-  const gone = registry.surfaces.filter((s) => s.held?.startsWith(BY) && !listed.has(s.repo.split("/")[1]));
+export function register(registry, missing, listed, refused = new Set()) {
+  const gone = registry.surfaces.filter((s) => s.held?.startsWith(BY) && !listed.has(s.repo.split("/")[1]) && !refused.has(s.repo.split("/")[1]));
   const surfaces = registry.surfaces.filter((s) => !gone.includes(s));
   const names = new Set(gone.map((s) => s.repo.split("/")[1]));
   for (const repo of [...missing].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -114,9 +115,10 @@ export async function run({ repo, dry = false, call, graphql, now = new Date(), 
   const refused = new Set(mine.filter((i) => i.state === "closed" && !i.pull_request?.merged_at).flatMap((i) => namesIn(i.body)));
   const due = repos.filter((r) => missingKinds(registry, r).length && !refused.has(r.name) && now - new Date(r.created_at) >= OWNER_HOURS * 3600000);
   // The list leaves out custom properties, so read each one itself.
-  const want = register(registry, await Promise.all(due.map((r) => call(`/repos/${org}/${r.name}`))), new Set(repos.map((r) => r.name)));
+  const want = register(registry, await Promise.all(due.map((r) => call(`/repos/${org}/${r.name}`))), new Set(repos.map((r) => r.name)), refused);
 
-  const issue = mine.find((i) => i.state === "open" && i.pull_request);
+  // By its branch, so one whose label never landed is still found and not opened twice.
+  const issue = (await call(`/repos/${repo}/pulls?state=open&per_page=100`)).find((p) => p.head.ref.startsWith(BRANCH) && p.head.repo?.full_name === repo);
   let open;
   if (issue) {
     const pr = await call(`/repos/${repo}/pulls/${issue.number}`);
@@ -139,13 +141,13 @@ export async function run({ repo, dry = false, call, graphql, now = new Date(), 
     const base = await call(`/repos/${repo}/git/commits/${head}`);
     const tree = await call(`/repos/${repo}/git/trees`, { method: "POST", body: { base_tree: base.tree.sha, tree: [{ path: FILE, mode: "100644", type: "blob", content: want.text }] } });
     const commit = await call(`/repos/${repo}/git/commits`, { method: "POST", body: { message: `${TITLE}\n\n${MESSAGE}`, tree: tree.sha, parents: [head] } });
-    const branch = `register-repositories-${commit.sha.slice(0, 10)}`;
+    const branch = `${BRANCH}${commit.sha.slice(0, 10)}`;
     await call(`/repos/${repo}/git/refs`, { method: "POST", body: { ref: `refs/heads/${branch}`, sha: commit.sha } });
     const body = `${MESSAGE}
 
 Changed here: ${want.names.map((n) => `${org}/${n}`).join(", ")}.
 
-A repository that needs no art belongs under \`excluded\` with the reason instead. Comment, push or turn auto-merge off and the job leaves this alone; close it and the job won't ask again for these.
+A repository that needs no art belongs under \`excluded\` with the reason instead. This merges itself once its checks pass. To stop that, run \`gh ouro-pr wait\` on it: the job leaves alone whatever a person has touched. Close it and the job won't ask again for these.
 
 Surface: none, the registry only
 Read by: nobody, brand/tools/register.mjs wrote it from the repositories' own settings

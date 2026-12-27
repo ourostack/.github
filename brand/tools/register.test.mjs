@@ -45,16 +45,17 @@ test("the family is the repository's own property, labs for a fork, and otherwis
 });
 
 // GitHub, as far as run() uses it. The organization lists every registered repository plus the ones given.
-async function go({ repos = [repo(NEW)], pr, closed = [], reviews = [], events = [], refuse }, over = {}) {
+async function go({ text = source, repos = [repo(NEW)], pr, closed = [], reviews = [], events = [], refuse }, over = {}) {
   const did = [];
   const everyone = [...new Set(real.surfaces.filter((s) => s.repo).map((s) => s.repo.split("/")[1]))].filter((n) => !repos.some((r) => r.name === n)).map((n) => repo(n, { archived: true }));
   const open = pr && { state: "open", number: 9, node_id: "PR9", body: `x\n\n<!-- register: ${NEW} -->`, comments: 0, review_comments: 0, commits: 1, draft: false, mergeable: true, auto_merge: {}, head: { sha: "c1" }, ...pr };
   const call = async (path, { method = "GET", body } = {}) => {
     if (method !== "GET") did.push([`${method} ${path.replace("/repos/ourostack/.github", "")}`, body]);
-    if (path.includes("/contents/")) return { content: Buffer.from(source).toString("base64") };
+    if (path.includes("/contents/")) return { content: Buffer.from(text).toString("base64") };
     if (path.includes("/git/ref/")) return { object: { sha: "main1" } };
     if (path.startsWith("/orgs/")) return [...everyone, ...repos];
-    if (path.includes("/issues?")) return [...(open ? [{ ...open, pull_request: {} }] : []), ...closed];
+    if (path.includes("/issues?")) return closed;
+    if (path.includes("/pulls?")) return [{ number: 8, head: { ref: "somebody-elses" } }, ...(open ? [{ ...open, head: { ref: "register-repositories-1", repo: { full_name: "ourostack/.github" } } }] : [])];
     if (path.endsWith("/reviews")) return reviews;
     if (path.includes("/events")) return events;
     if (path.includes("/pulls/")) return open;
@@ -87,7 +88,7 @@ test("nothing is written for a dry run, a repository its owner made under 12 hou
 test("a pull request a person has in hand is left alone, whatever its state", async () => {
   for (const hand of [
     { pr: { comments: 1 } }, { pr: { review_comments: 1 } }, { pr: { commits: 2 } }, { pr: { draft: true } },
-    { pr: {}, reviews: [{}] }, { pr: {}, events: [{ event: "auto_merge_disabled" }] },
+    { pr: {}, reviews: [{}] }, { pr: {}, events: [{ event: "auto_merge_disabled" }] }, { pr: {}, events: [{ event: "head_ref_force_pushed" }] },
   ]) {
     for (const state of [{ auto_merge: null }, { mergeable: false }]) {
       const { action, steps } = await go({ ...hand, pr: { ...hand.pr, ...state } });
@@ -121,4 +122,15 @@ test("one that failed to arm is armed, or merged when it is already green; any o
   assert.deepEqual((await go({ pr: { auto_merge: null } })).steps, [on]);
   for (const says of ["Pull request is in clean status", "Pull request is in unstable status"]) assert.deepEqual((await go({ pr: { auto_merge: null }, refuse: { on, says } })).steps, [on, "mergePullRequest"]);
   await assert.rejects(go({ pr: { auto_merge: null }, refuse: { on, says: "Resource not accessible" } }), /not accessible/);
+});
+
+test("a no to taking out a deleted repository's entries holds too", async () => {
+  const text = register(real, [repo("gone-again")], new Set(["gone-again"])).text;
+  assert.deepEqual((await go({ text, repos: [] })).steps, OPENS);
+  assert.deepEqual((await go({ text, repos: [], closed: [{ state: "closed", pull_request: { merged_at: null }, body: "<!-- register: gone-again -->" }] })).steps, []);
+});
+
+test("no surface is registered twice", () => {
+  const ids = real.surfaces.map((s) => s.id);
+  assert.deepEqual(ids.filter((id, i) => ids.indexOf(id) !== i), []);
 });
