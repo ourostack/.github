@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OWNERS, main, commitVerdicts, episodes, fetchMainRuns, fmtMin, infraFailures, makeGet, markInfra, QuotaFloor, measure, median, route, table } from "./red-main.mjs";
@@ -209,6 +209,72 @@ test("a fix commit whose runs fail keeps the stretch red until a later commit pa
   assert.deepEqual([m.redMinutes, m.waitMinutes, m.episodes], [90, 10, 1]);
 });
 
+test("a red doesn't end on a commit where the workflow that failed didn't run, was skipped or was cancelled (#812)", () => {
+  const next = {
+    "didn't run": [run("b", "docs", "success", 20, 25)],
+    "was skipped": [run("b", "ci", "skipped", 20, 21), run("b", "docs", "success", 20, 25)],
+    "was all that was skipped": [run("b", "ci", "skipped", 20, 21)],
+    "was cancelled by a newer push": [run("b", "ci", "cancelled", 20, 21), run("b", "docs", "success", 20, 25), run("c", "ci", null, 30, 31)],
+  };
+  for (const [why, runs] of Object.entries(next)) {
+    const m = measure([run("a", "ci", "failure", 0, 10), ...runs], { since: at(0), now: at(100) });
+    assert.deepEqual([m.redMinutes, m.open?.name], [90, "ci"], why);
+  }
+  const m = measure([run("a", "ci", "failure", 0, 10), run("b", "docs", "success", 20, 25), run("c", "ci", "success", 40, 45)], { since: at(0), now: at(100) });
+  assert.deepEqual([m.redMinutes, m.episodes, m.open], [30, 1, null]);
+});
+
+test("a red ends once each workflow that failed has passed on some later commit, and until then names one that hasn't", () => {
+  const runs = [run("a", "ci", "failure", 0, 10), run("b", "ci", "success", 20, 25), run("b", "docs", "failure", 20, 26)];
+  const { open } = measure(runs, { since: at(0), now: at(100) });
+  assert.deepEqual([open.since, open.name, open.url], [at(10), "docs", "https://github.com/o/r/actions/runs/b-docs"]);
+  const m = measure([...runs, run("c", "docs", "success", 40, 45)], { since: at(0), now: at(100) });
+  assert.deepEqual([m.redMinutes, m.episodes, m.open], [30, 1, null]);
+});
+
+test("workflows are matched by file, so runs named after their commit still end a red", () => {
+  const path = ".github/workflows/release.yml";
+  const m = measure([run("a", "Release a", "failure", 0, 10, { path }), run("b", "Release b", "success", 20, 25, { path })], { since: at(0), now: at(100) });
+  assert.deepEqual([m.redMinutes, m.open], [10, null]);
+});
+
+test("a re-run doesn't move its commit: a pass on an older commit ends nothing (#812)", () => {
+  const runs = [run("a", "ci", "success", 50, 55, { created_at: T(0) }), run("b", "ci", "failure", 10, 15)];
+  assert.equal(measure(runs, { since: at(0), now: at(100) }).open.minutes, 85);
+});
+
+test("a red whose workflow was disabled or removed ends at the next green head", async () => {
+  const file = (name) => ({ path: `.github/workflows/${name}.yml` });
+  const runs = [run("a", "ci", "failure", 0, 10, file("ci")), run("b", "ci2", "success", 20, 25, file("ci2"))];
+  assert.equal(measure(runs, { since: at(0), now: at(100) }).open.minutes, 90);
+  const saved = { token: process.env.GH_TOKEN, fetch: globalThis.fetch, error: console.error, log: console.log };
+  const reply = (body) => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify(body) });
+  const read = async (files, state = "active") => {
+    let out;
+    globalThis.fetch = async (url) => {
+      if (url.includes("/actions/runs?")) return reply({ total_count: 2, workflow_runs: runs.map((r, i) => ({ ...r, id: i + 1 })) });
+      if (url.endsWith("/contents/.github/workflows")) return Array.isArray(files) ? reply(files) : { ...reply({}), status: files, ok: false, statusText: "" };
+      if (url.endsWith("/actions/workflows/ci.yml")) return reply({ state });
+      return reply(url.includes("/jobs?") ? failedJob() : []);
+    };
+    console.log = (m) => { out = m; };
+    await main(["--days", "1", "--no-cache", "--json"], at(100));
+    return JSON.parse(out)[0].m;
+  };
+  process.env.GH_TOKEN = "t";
+  console.error = () => {};
+  try {
+    for (const m of [await read([file("ci2")]), await read([file("ci"), file("ci2")], "disabled_manually")]) assert.deepEqual([m.redMinutes, m.open], [10, null]);
+    assert.equal((await read([file("ci"), file("ci2")])).open.name, "ci");
+    assert.equal((await read(404)).open, null, "no workflow folder: nothing there can run");
+    assert.equal((await read(502)).open.name, "ci", "a read that fails never hides a red");
+  } finally {
+    if (saved.token === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved.token;
+    Object.assign(globalThis, { fetch: saved.fetch });
+    Object.assign(console, { error: saved.error, log: saved.log });
+  }
+});
+
 test("a fix commit still queued leaves the stretch open", () => {
   const m = measure([run("a", "ci", "failure", 0, 10), run("b", "ci", null, 20, 30)], { since: at(0), now: at(100) });
   assert.deepEqual([m.redMinutes, m.waitMinutes, m.open.minutes], [90, 0, 90]);
@@ -255,6 +321,49 @@ test("markInfra reads only the first failing commit of a red stretch, and again 
   await markInfra("o/r", runs, async (p) => (paths.push(p), get(p)));
   assert.deepEqual(paths.filter((p) => p.includes("/jobs?")).map((p) => /runs\/(\d+)\//.exec(p)[1]), ["1", "5"]);
   assert.equal(measure(runs, { since: at(0), now: at(100) }).episodes, 2);
+});
+
+test("markInfra follows the same rule: a red outlasts a commit its workflow didn't run on, and another workflow's failure is still read", async () => {
+  const runs = [
+    run("a", "ci", "failure", 0, 5, { id: 1 }),
+    run("b", "docs", "success", 10, 15, { id: 2 }),
+    run("c", "ci", "failure", 20, 25, { id: 3 }),
+    run("d", "ci", "success", 30, 35, { id: 4 }),
+    run("d", "docs", "failure", 30, 36, { id: 5 }),
+    run("e", "ci", "success", 40, 45, { id: 6 }),
+  ];
+  const read = [];
+  await markInfra("o/r", runs, async (p) => {
+    const id = /runs\/(\d+)\/jobs/.exec(p)?.[1];
+    if (id) return read.push(id), failedJob(Number(id));
+    if (p.includes("/annotations")) return p.includes("/5/") ? [{ title: "infra", message: "no runner" }] : [];
+    return "exit 1";
+  });
+  assert.deepEqual(read, ["1", "5"]);
+  const m = measure(runs, { since: at(0), now: at(100) });
+  assert.deepEqual([m.redMinutes, m.episodes, m.open], [35, 1, null], "an infra failure during a red doesn't hold it open");
+});
+
+test("a cache kept before runs had their workflow's file is read again, and what was learned about failures stays", async () => {
+  const saved = { token: process.env.GH_TOKEN, fetch: globalThis.fetch, error: console.error, log: console.log };
+  const file = join(mkdtempSync(join(tmpdir(), "red-main-")), "cache.json");
+  const repo = Object.keys(OWNERS.repos)[0];
+  const old = [run("a", "ci", "success", 0, 5, { id: 1 })];
+  writeFileSync(file, JSON.stringify({ infra: { [repo]: { 7: "x" } }, days: { [repo]: { "2026-11-16": old } }, etags: { "/old": { etag: "x", body: { workflow_runs: old } } } }));
+  process.env.GH_TOKEN = "t";
+  const fresh = run("a", "ci", "success", 0, 5, { id: 1, path: ".github/workflows/ci.yml" });
+  globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ total_count: 1, workflow_runs: [fresh] }) });
+  console.error = console.log = () => {};
+  try {
+    await main(["--days", "1", "--cache", file], Date.UTC(2026, 10, 17, 12));
+    const cache = JSON.parse(readFileSync(file, "utf8"));
+    assert.equal(cache.days[repo]["2026-11-16"][0].path, ".github/workflows/ci.yml");
+    assert.deepEqual([cache.etags["/old"], cache.infra[repo][7]], [undefined, "x"]);
+  } finally {
+    if (saved.token === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved.token;
+    Object.assign(globalThis, { fetch: saved.fetch });
+    Object.assign(console, { error: saved.error, log: saved.log });
+  }
 });
 
 test("a run stops at the shared floor, read from X-RateLimit-Remaining, and says when the budget resets", async () => {
