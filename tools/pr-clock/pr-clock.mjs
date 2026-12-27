@@ -13,6 +13,7 @@
 
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
+import { NOBODY, findOwners } from "./red-owner.mjs";
 import { InfraError, callWithInfraRetry, exitInfra } from "../infra/infra.mjs";
 
 export const LIMIT_MIN = 30;
@@ -171,12 +172,11 @@ export function redMains(mains, now) {
     .filter((m) => RED.has(m.commit?.statusCheckRollup?.state) && failed(m.commit.statusCheckRollup))
     .map((m) => {
       const red = checks({ commits: { nodes: [{ commit: m.commit }] } }).filter((c) => c.red && !c.cancelled);
-      const task = /^Desk-Task:\s*(\S+)/m.exec(m.commit.message ?? "")?.[1];
       return {
         main: m,
         age: minutesBetween(landedAt(m.commit), now),
         text: red.length ? `red: ${namesOf(red)}` : "red",
-        owner: task ? `desk \`${task}\`` : "its AGENTS.md (CI)",
+        owner: m.who ?? NOBODY,
       };
     })
     .sort((a, b) => b.age - a.age);
@@ -215,8 +215,8 @@ export function render(allPrs, now, seats, allMains = []) {
   const reds = redMains(allMains.filter((m) => !m.repository?.isPrivate), now);
   const hiddenReds = redMains(allMains.filter((m) => m.repository?.isPrivate), now).length;
   if (reds.length) {
-    out.push(`## 🔴 ${reds.length} red main branch${reds.length === 1 ? "" : "es"}`, "", "A red default branch holds every PR behind it. Its owner fixes it, or reverts, before their next PR.", "");
-    out.push("| Red for | Repository | Latest commit | Likely owner |", "| --: | --- | --- | --- |");
+    out.push(`## 🔴 ${reds.length} red main branch${reds.length === 1 ? "" : "es"}`, "", "A red default branch holds every PR behind it. Its owner fixes it, or reverts, before their next PR. To say who has it, claim its issue: one titled \"main is red\", or labelled `fixes-main`.", "");
+    out.push("| Red for | Repository | Latest commit | Who has it |", "| --: | --- | --- | --- |");
     for (const r of reds) {
       const repo = r.main.repository.nameWithOwner;
       out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.main.commit.oid.slice(0, 7)}](https://github.com/${repo}/commit/${r.main.commit.oid}) ${r.text} | ${r.owner} |`);
@@ -278,7 +278,7 @@ export function render(allPrs, now, seats, allMains = []) {
 
 // PR fields, read per repository. (GitHub's search API returns nothing outside the workflow
 // token's own repository, so the clock lists repositories and reads each one instead.)
-const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
+const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRepository{nameWithOwner} headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
@@ -521,6 +521,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
   await explainRemovals(prs, stalls, now, run, rules);
+  await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
   console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
   return { prs, mains };
 }
