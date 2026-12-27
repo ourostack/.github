@@ -78,6 +78,8 @@ same "a claim that's ready for review gives its commit, dated by the comment's l
   "$(ready_comment MEMBER "$ready_body" | events_of | tr '\n' ' ')"
 same "a ready line beside a wait is held" "ready|held" \
   "$(ready_comment MEMBER "Waiting for review corrections.\\nReady for review: https://github.com/ourostack/example/commit/$sha" | events_of | head -n 1 | cut -d'|' -f1,3)"
+same "a claim and a ready line in a code fence are an example, and the lines after it count" "note claim " \
+  "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
 same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 
@@ -522,7 +524,7 @@ check "it says to claim again" outputs "could not read it back. Claim it again b
 # An issue whose fix is saved as a commit says so to whoever claims it (ourostack/desk#3843).
 saved="https://github.com/ourostack/example/commit/$sha"
 ready7() { ev ready "${2:-ourostack/example}" "" "${3:-$RECENT}" "${1:-$sha}" https://example.test/ready; }
-ready_stub() { stub "$1"; rm -f "$work/stub/commit-pulls"; }
+ready_stub() { stub "$1"; rm -f "$work/stub/commit-pulls" "$work/stub/commit-pulls-refused"; }
 ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"
 expect 0 "an issue with a finished commit can be claimed once its claim has lapsed" ouro "$work/c1/clone" session-b claim 7
 check "the claimant hears that it's built" outputs "#7 is already built: $saved is ready for review. Read https://example.test/ready for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha"
@@ -550,6 +552,13 @@ ready_stub "$(ev ready ourostack/example held "$RECENT" "$sha" https://example.t
 expect 0 "saved work that's held" ouro "$work/c1/clone" session-b claim 7
 check "says so" outputs "#7 has saved work, but it's blocked or waiting: read https://example.test/ready."
 check "and doesn't say to publish it" lacks_out "open the pull request"
+echo '[{"state":"open","merged_at":null,"html_url":"https://example.test/pull/3"}]' >"$work/stub/commit-pulls"
+expect 0 "held work that has a pull request" ouro "$work/c1/clone" session-b claim 7
+check "says both" outputs "#7 already has a pull request, https://example.test/pull/3, but it's blocked or waiting: read https://example.test/ready."
+ready_stub "$(ready7)"; touch "$work/stub/commit-pulls-refused"
+expect 0 "saved work whose pull requests can't be read" ouro "$work/c1/clone" session-b claim 7
+check "says to look for one" outputs "but its pull requests couldn't be read."
+check "and doesn't say to open one" lacks_out "open the pull request"
 ready_stub "$(ready7)"; pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "a ready commit on an issue an open pull request mentions" ouro "$work/c1/clone" session-b claim 7
 check "says to look there first" outputs "Look at https://github.com/ourostack/example/pull/4 first"

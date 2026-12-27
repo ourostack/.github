@@ -221,17 +221,23 @@ claim_lapse_seconds=7200
 # "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
-# this repository's address, so nobody else's line counts. gh's own jq reads the JSON and turns the dates into epoch
+# this repository's address, so nobody else's line counts. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into epoch
 # seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
+    def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
+      ([$l | capture("^\\s{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
+      | if .open == null then (if $m then .open = $m else .out += [$l] end)
+        elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
+        else . end) | .out;
     .[] | . as $c | ($c.user.login // "") as $who | ($c.created_at | fromdateiso8601) as $t
-    | [($c.body // "") | split("\n")[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    | (($c.body // "") | unfenced) as $lines
+    | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
-        ([($c.body // "") | split("\n")[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
-          | ["ready", .r, (if any(($c.body // "") | split("\n")[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+        ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
+          | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end'
@@ -323,14 +329,18 @@ confirm_claim() {
 # claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
 saved_note="" saved_say=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 hold sha at link pr pr_state use
+  local name=$1 n=$2 events=$3 hold sha at link found pr pr_state use unread=""
   saved_note="" saved_say=""
   IFS='|' read -r _ _ hold _ sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
   link="https://github.com/$name/commit/$sha"
   use="git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
-  IFS='|' read -r pr_state pr <<<"$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.state == "open")][0] // [.[] | select(.merged_at)][0]) // empty | "\(.state)|\(.html_url)"' 2>/dev/null)"
-  if [ "$pr_state" = open ]; then
+  found=$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.state == "open")][0] // [.[] | select(.merged_at)][0]) // empty | "\(.state)|\(.html_url)"' 2>/dev/null) || { found="" unread=1; }
+  IFS='|' read -r pr_state pr <<<"$found"
+  if [ "$pr_state" = open ] && [ -n "$hold" ]; then
+    saved_note="The work is already in $pr, but it's held: read $at first."
+    saved_say="#$n already has a pull request, $pr, but it's blocked or waiting: read $at. Settle that first, then carry on there, and don't build it again."
+  elif [ "$pr_state" = open ]; then
     saved_note="The work is already in $pr."
     saved_say="#$n already has a pull request: $pr. Carry on there, and don't build it again."
   elif [ -n "$pr" ]; then
@@ -339,6 +349,9 @@ find_saved_work() {
   elif [ -n "$hold" ]; then
     saved_note="There is saved work, but it's held: read $at before you use it."
     saved_say="#$n has saved work, but it's blocked or waiting: read $at. Settle that first, then carry on from its commit instead of building it again: $use"
+  elif [ -n "$unread" ]; then
+    saved_note="There is finished work: read $at before you build."
+    saved_say="#$n has finished work, $link, but its pull requests couldn't be read. Read $at and look on that commit's page for one before you build or open anything."
   else
     saved_note="It's already built: read $at for what's left, then open the pull request with $link."
     saved_say="#$n is already built: $link is ready for review. Read $at for what's left, then open the pull request from that commit, and don't build it again: $use"
