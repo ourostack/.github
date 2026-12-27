@@ -1,0 +1,35 @@
+{
+  "name": "no-ai-credit-trailer-except-cloud",
+  "target": "branch",
+  "source_type": "Organization",
+  "source": "ourostack",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "exclude": [],
+      "include": [
+        "~DEFAULT_BRANCH",
+        "refs/heads/trial/cloud-credit-line"
+      ]
+    },
+    "repository_name": {
+      "exclude": [],
+      "include": [
+        "~ALL"
+      ],
+      "protected": false
+    }
+  },
+  "rules": [
+    {
+      "type": "commit_message_pattern",
+      "parameters": {
+        "name": "No AI co-author credit, except the line Copilot's cloud adds",
+        "negate": true,
+        "operator": "regex",
+        "pattern": "(?i)co-authored-by:[^\\n]*(([^t]|[^n]t|[^e]nt|[^g]ent)\\[bot\\]|copilot([^-@]|$)|[^+]copilot@|([^4]9|[^9])\\+copilot|anthropic|openai|(claude|chatgpt|codex|gemini|cursor|devin)[^\\n@]*<)"
+      }
+    }
+  ],
+  "bypass_actors": []
+}
