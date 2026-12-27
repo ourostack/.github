@@ -323,7 +323,7 @@ pull() {
   local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
   [ -n "${since[$i]:-}" ] || listen "$i"
   # Refused for want of a place, it listens once more whatever was freed here: another wait may have freed one just before.
-  if [ -z "${again[$i]:-}" ] && ! listening "$i" && grep -q 'limit exceeded' "$heard/$i.why" 2>/dev/null; then
+  if [ -z "${again[$i]:-}" ] && ! listening "$i" && [[ $( { echo "$(<"$heard/$i.why")"; } 2>/dev/null) == *'limit exceeded'* ]]; then
     again[i]=1; free_places; listen "$i"; told=1
   fi
   now=0; while read -r _; do now=$((now + 1)); done 2>/dev/null <"$heard/$i"
