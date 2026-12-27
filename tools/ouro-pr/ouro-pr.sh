@@ -207,6 +207,9 @@ check_caught_by() {
 # The clock the claim rules read: OURO_PR_NOW (epoch seconds, set by the tests) or the time now.
 now_epoch() { printf '%s' "${OURO_PR_NOW:-$(date +%s)}"; }
 
+# Epoch seconds $1 as 14:05, in UTC, with macOS's date or Linux's.
+utc_time() { date -u -r "$1" +%H:%M 2>/dev/null || date -u -d "@$1" +%H:%M; }
+
 # A claim with no sign of life for this long lapses and no longer refuses. A sign of life is a push since the claim
 # to an open PR that references the issue (its head commit's date).
 claim_lapse_seconds=7200
@@ -295,7 +298,8 @@ confirm_claim() {
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
-    [ "$who" != "$session" ] || return 0
+    # Its own lapsed claim is an old read: the comment that renews it isn't there yet.
+    [ "$claim_state|$who" != "live|$session" ] || return 0
     [ "$claim_state" != live ] || break
   done
   if [ "$claim_state" = live ]; then
@@ -430,8 +434,9 @@ check_claims() {
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
 # refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins.
+# This session's own live claim is left alone, and its lapsed one, or one that may have, is renewed.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last
+  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
@@ -441,16 +446,19 @@ do_claim() {
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
   if [ -n "$status" ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
-    if [ "$who" = "$session" ]; then
-      say "#$n is already claimed by $session."
+    if [ "$who|$claim_state" = "$session|live" ]; then
+      ends=$(($(awk -F'|' -v at="$last" '$5 == at { e = $4 } END { print e }' <<<"$events") + claim_lapse_seconds))
+      say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
       assign_issue "$name" "$n" "$assigned"
       return 0
     fi
-    if [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
+    if [ "$who" = "$session" ]; then
+      if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
+      else say "your claim on #$n may have lapsed: its pull requests couldn't be read. Claiming it again renews it."; fi
+    elif [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
       say "$who claimed #$n at $since ($url) and may still be on it, so nothing was claimed. Try again in a few minutes, or ask them."
       exit 1
-    fi
-    if [ "$claim_state" = lapsed ]; then
+    elif [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over"
@@ -465,7 +473,7 @@ do_claim() {
   issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "nothing was claimed"
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
   assign_issue "$name" "$n" "$assigned"
-  if [ "$dry" = 1 ]; then say "dry run: #$n is not claimed."; return 0; fi
+  if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say "claimed #$n as $session."
 }
 
@@ -542,7 +550,7 @@ little_allowance() {
     tolower($1) == "x-ratelimit-remaining:" { left = $2 } tolower($1) == "x-ratelimit-limit:" { limit = $2 }
     tolower($1) == "x-ratelimit-reset:" { reset = $2 } /^$/ { exit } END { print left, limit, reset }') || return 0
   [[ "$left $limit $reset" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] && [ $((left * 10)) -lt "$limit" ] || return 0
-  at=$(date -u -r "$reset" +%H:%M 2>/dev/null || date -u -d "@$reset" +%H:%M)
+  at=$(utc_time "$reset")
   say "our agents share one GitHub account, and it has $left of $limit API calls left until $at UTC. What's using them, and what to do: https://github.com/ourostack/.github/blob/main/tools/api-allowance/README.md"
 }
 
@@ -568,6 +576,7 @@ HELP
 gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
   Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
 HELP
       ;;
     release|unclaim) cat <<'HELP'

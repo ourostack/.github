@@ -29,7 +29,7 @@ A claim lapses when nothing has happened on it for two hours. Something has happ
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
 ```
 
-Its session can still release a lapsed claim, and `gh ouro-pr claim` replaces it.
+Its session can still release a lapsed claim. `gh ouro-pr claim` replaces it, and renews it when it was your own. While your claim is live, the same command adds no comment and says until when it lasts.
 
 ## Taking an issue over
 

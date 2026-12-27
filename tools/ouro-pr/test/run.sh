@@ -155,8 +155,9 @@ check "it says to claim again" outputs "could not read it back. Claim it again b
 stub "$(claim7 session-b)"
 echo alice >"$work/stub/assignees"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
-check "it says so" outputs "#7 is already claimed by session-b"
-check "it assigns and comments nothing" lacks "/assignees"
+check "it says until when" outputs "#7 is already claimed by session-b, until 09:50 UTC."
+check "it assigns nobody" lacks "/assignees"
+check "it adds no comment" lacks "POST repos/ourostack/example/issues/7/comments"
 # Under a tenth of the shared API allowance left: one line says so, and the command carries on (#729).
 stub ""; echo 1200 >"$work/stub/allowance"
 expect 0 "claim works while little of the API allowance is left" ouro "$work/c1/clone" session-b claim 7
@@ -476,6 +477,32 @@ check "the new claim is posted" logged "<!-- ouro-claim: session-b -->"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "a lapsed claim can still be released by its session" ouro "$work/c1/clone" session-a release 7
 check "the release is posted" logged "<!-- ouro-claim-release: session-a -->"
+
+# Claiming again renews this session's own claim once it has lapsed (#828).
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/clone" session-a claim 7
+check "it says the claim had lapsed" outputs "your claim on #7 lapsed (no activity since $OLD_ISO), so claiming it again renews it."
+check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
+check "it says it has the issue" outputs "claimed #7 as session-a."
+expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
+check "it says so" outputs "#7 is already claimed by session-a, until"
+expect 1 "so another session can't take the issue" ouro "$work/c1/clone" session-b claim 7
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$((NOW-3600))|2027-01-15T07:00:00Z"
+expect 0 "a push keeps this session's claim live" ouro "$work/c1/clone" session-a claim 7
+check "it counts from the push" outputs "#7 is already claimed by session-a, until 09:00 UTC."
+check "it adds no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
+expect 0 "a claim of its own that may have lapsed is renewed" ouro "$work/c1/clone" session-a claim 7
+check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+{ claim7 session-a "$OLD" "$OLD_ISO"; claim7 session-b; claim7 session-a; } >"$work/stub/after-comment"
+expect 1 "a session that took the lapsed claim first keeps the issue" ouro "$work/c1/clone" session-a claim 7
+check "it names that session" outputs "session-b claimed #7 first"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+claim7 session-a "$OLD" "$OLD_ISO" >"$work/stub/after-comment"
+expect 1 "a renewal that can't be read back is not reported as made" ouro "$work/c1/clone" session-a claim 7
+check "it says to claim again" outputs "could not read it back. Claim it again before you build."
 
 # --take-over: a reason and a session name are needed; with both, it overrides a live claim.
 stub "$(claim7 session-a)"
