@@ -388,6 +388,7 @@ post_wait() {
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
   say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -570,6 +571,8 @@ HELP
     wait) cat <<'HELP'
 gh ouro-pr wait <pr-or-url> "<what>, because <why>"
   Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
+  goes on the issue, which stays open.
 HELP
       ;;
     claim) cat <<'HELP'

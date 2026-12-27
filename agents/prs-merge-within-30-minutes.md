@@ -64,6 +64,8 @@ gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 
 A pull request can wait on several things. `gh ouro-pr merge <pr>` lists each one with the command that ends it (`--hold <comment>` says which), and it merges once all of them have ended. An end written by hand counts only while one hold stands.
 
+Only wait for what can happen before this pull request merges, such as a test of a build of its branch, or another pull request. A wait for a release made after the merge can never end. Put that test on the issue, and write `Relates to #n` in the description, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. In repositories that run [`see-it-working`](../tools/see-it-working/README.md), somebody is asked to try it once it's out. Elsewhere, say on the issue who will.
+
 If a pull request says "Waiting on", don't merge it another way. If its owner is gone, find out what it waited for, then end it.
 
 ## Question every check that isn't in CI
