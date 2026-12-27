@@ -821,6 +821,7 @@ stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
