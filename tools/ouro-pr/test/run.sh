@@ -724,6 +724,7 @@ check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/
 check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
 check "and the writer is told to get a reader now" outputs "get a reader now"
 check "and how to say who it was" outputs "Read by: <who, and what they found>"
+hold_for=$(sed -nE 's/.*gh ouro-pr wait .* "(.*)"$/\1/p' "$work/out") # run as printed among the waits below
 same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.' \
   'Read by: its writer. A second reader has not seen it.' 'Read by: the author alone.' 'Read by: _no one_ but me' 'Read by: N/A, docs only' 'Read by: its writer, because it is small'; do
@@ -776,8 +777,6 @@ expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
-published hold "Read by: nobody but its writer." >"$work/out" 2>&1
-hold_for=$(sed -nE 's/.*gh ouro-pr wait [^ ]+ "(.*)"$/\1/p' "$work/out")
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
 check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
