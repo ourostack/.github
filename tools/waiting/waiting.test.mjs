@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { answered, fromIssue, heed, lookAt, outcome, render, unanswered, why } from "./waiting.mjs";
+import { answered, fromIssue, heed, lookAt, outcome, render, unanswered, unwatched, why } from "./waiting.mjs";
 
 // Spoonjoy's "Feel of each build" runs of 25 and 26 December 2026, newest first, as GitHub gave them.
 const feel = JSON.parse(readFileSync(new URL("./spoonjoy-feel-runs.json", import.meta.url), "utf8"))
@@ -185,4 +185,46 @@ test("an answer for an older build ends no newer build's wait", async () => {
   const build1 = [1, "success", "2026-12-27T01:00:00Z", "2026-12-27T05:00:00Z", [["Find the published build", "success", 3], ["Feel / Build", "success", 9]]];
   assert.deepEqual(await heeded([again, build2, build1], "2026-12-27T10:13:00Z", "Nothing to do"), [2]);
   assert.deepEqual(await heeded([again, build2, build1], "2026-12-27T10:13:00Z", "", "Not tested: https://github.com/a/a/actions/runs/1 has this build."), [2]);
+});
+
+// Ouro UI's "CI fail-fast" on 27 December 2026: one watcher runs for hours, one waits, and each newer one replaces that one.
+const watcher = (id, conclusion, created_at, started_at, completed_at, event = "workflow_run") => ({ id, event, workflow_id: 9, path: ".github/workflows/ci-fail-fast.yml", display_title: "CI fail-fast", status: completed_at ? "completed" : started_at ? "in_progress" : "pending", conclusion, created_at, updated_at: completed_at ?? created_at,
+  jobs: [{ name: "watch", conclusion, status: completed_at ? "completed" : started_at ? "in_progress" : "queued", created_at, started_at: started_at ?? created_at, completed_at, steps: started_at ? [{}] : [], labels: ["ubuntu-latest"] }] });
+const replaced = (id, made, ended) => watcher(id, "cancelled", made, undefined, ended);
+const watched = [
+  watcher(7, null, "2026-12-27T17:45:20Z"),
+  replaced(6, "2026-12-27T17:43:50Z", "2026-12-27T17:45:31Z"),
+  replaced(5, "2026-12-27T15:11:45Z", "2026-12-27T15:27:52Z"),
+  watcher(4, null, "2026-12-27T14:35:32Z", "2026-12-27T14:42:59Z"),
+  replaced(3, "2026-12-27T12:51:38Z", "2026-12-27T12:52:19Z"),
+  replaced(2, "2026-12-27T09:19:00Z", "2026-12-27T09:30:00Z"),
+  watcher(1, "success", "2026-12-27T09:11:54Z", "2026-12-27T09:18:25Z", "2026-12-27T14:38:53Z"),
+];
+const ids = async (runs, at) => (await unwatched(runs, at, async ({ jobs }) => jobs)).map(({ id }) => id);
+const ouroUi = async (runs, at, path = runs[0].path) => lookAt({ full_name: "ourostack/ouro-ui", default_branch: "main" }, at, async (asked) => {
+  if (/\/workflows\/9$/.test(asked)) return { name: "CI fail-fast", state: "active" };
+  const id = asked.match(/runs\/(\d+)\/jobs/)?.[1];
+  return id ? { jobs: runs.find((run) => run.id === Number(id)).jobs } : { workflow_runs: runs.map((run) => ({ ...run, path })) };
+});
+
+test("runs replaced while a watcher watches aren't waiting", async () => {
+  assert.deepEqual(await ids(watched, "2026-12-27T17:46:00Z"), []);
+  assert.deepEqual(await ouroUi(watched, "2026-12-27T17:46:00Z"), []);
+  // The same runs of any other workflow go on waiting, since there only the replaced run's own work would answer it.
+  assert.equal((await ouroUi(watched, "2026-12-27T17:46:00Z", ".github/workflows/app.yml"))[0].waiting[0].id, 2);
+});
+
+test("a watcher that never gets a machine is listed, from the first run no watcher was there for", async () => {
+  const none = [replaced(6, "2026-12-28T00:30:00Z", "2026-12-28T00:40:00Z"), replaced(5, "2026-12-27T15:11:45Z", "2026-12-27T15:27:52Z"), replaced(3, "2026-12-27T12:51:38Z", "2026-12-27T12:52:19Z"), watched.at(-1)];
+  assert.deepEqual(await ids(none, "2026-12-28T01:00:00Z"), [5, 6]);
+  const [{ waiting, cause }] = await ouroUi(none, "2026-12-28T01:00:00Z");
+  assert.equal(waiting[0].id, 5);
+  assert.equal(cause.job, "watch");
+  assert.deepEqual(await ids(none.slice(0, 3), "2026-12-28T01:00:00Z"), [3, 5, 6]);
+});
+
+test("a watcher still waiting for a machine watches nothing, and one started by hand does", async () => {
+  const queued = [watcher(9, null, "2026-12-27T16:00:00Z"), watched.at(-1)];
+  assert.deepEqual(await ids(queued, "2026-12-28T01:00:00Z"), [9]);
+  assert.deepEqual(await ids([replaced(3, "2026-12-27T08:00:00Z", "2026-12-27T08:05:00Z"), watcher(2, "success", "2026-12-27T06:32:57Z", "2026-12-27T06:35:34Z", "2026-12-27T09:18:20Z", "workflow_dispatch")], "2026-12-27T17:00:00Z"), []);
 });
