@@ -218,8 +218,9 @@ claim_lapse_seconds=7200
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
 # <!-- ouro-claim-release: name --> to release, each a line of its own) makes a claim or release line, and a claim in a
 # comment that opens "Taken over by <session> from <session>:" a takeover line; any other comment makes a note. A line
-# "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name||epoch|commit|url" line,
-# dated by the comment's last edit, because drains edit theirs. Anybody can comment, and GitHub shows a fork's commits under
+# "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
+# dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
+# "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
 # this repository's address, so nobody else's line counts. gh's own jq reads the JSON and turns the dates into epoch
 # seconds, so the script needs nothing else installed.
 claim_events() {
@@ -230,7 +231,7 @@ claim_events() {
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
         ([($c.body // "") | split("\n")[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
-          | ["ready", .r, "", (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+          | ["ready", .r, (if any(($c.body // "") | split("\n")[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end'
@@ -319,23 +320,31 @@ confirm_claim() {
 
 # Finds the finished work somebody saved for issue $2, from its events ($3): the newest "Ready for review:" commit in this
 # repository. Sets saved_note, a line for the claim's comment, because the worker who reads the issue may not be the one who
-# claimed it, and saved_say, what to tell this session. Both are empty when no commit is ready.
+# claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
 saved_note="" saved_say=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 sha at link pr
+  local name=$1 n=$2 events=$3 hold sha at link pr pr_state use
   saved_note="" saved_say=""
-  IFS='|' read -r _ _ _ _ sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
+  IFS='|' read -r _ _ hold _ sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
   link="https://github.com/$name/commit/$sha"
-  pr=$(gh api "repos/$name/commits/$sha/pulls" --jq '[.[] | select(.state == "open" or .merged_at)][0] | .html_url // empty' 2>/dev/null) || pr=""
-  # A copy committed again has another commit, so an open pull request for the issue counts too.
-  [ -n "$pr" ] || pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
-  if [ -n "$pr" ]; then
-    saved_note="Work on this is already in $pr."
-    saved_say="#$n already has $pr. It also had a commit ready for review: $link. Carry on from those, and don't build it again."
+  use="git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
+  IFS='|' read -r pr_state pr <<<"$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.state == "open")][0] // [.[] | select(.merged_at)][0]) // empty | "\(.state)|\(.html_url)"' 2>/dev/null)"
+  if [ "$pr_state" = open ]; then
+    saved_note="The work is already in $pr."
+    saved_say="#$n already has a pull request: $pr. Carry on there, and don't build it again."
+  elif [ -n "$pr" ]; then
+    saved_note="An earlier fix merged in $pr."
+    saved_say="An earlier fix for #$n merged in $pr, and the issue is still open. Check what's still wrong before you build."
+  elif [ -n "$hold" ]; then
+    saved_note="There is saved work, but it's held: read $at before you use it."
+    saved_say="#$n has saved work, but it's blocked or waiting: read $at. Settle that first, then carry on from its commit instead of building it again: $use"
   else
-    saved_note="It's already built: open the pull request with $link."
-    saved_say="#$n is already built: $link is ready for review. Read $at for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
+    saved_note="It's already built: read $at for what's left, then open the pull request with $link."
+    saved_say="#$n is already built: $link is ready for review. Read $at for what's left, then open the pull request from that commit, and don't build it again: $use"
+    # A copy committed again has another commit, so an open pull request that mentions the issue may have this work.
+    pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
+    [ -z "$pr" ] || saved_say="$saved_say. Look at $pr first: it's open and mentions #$n. If it already has this work, carry on there."
   fi
 }
 
@@ -612,7 +621,7 @@ HELP
 gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
   Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
-  When the issue says "Ready for review: <commit>", it says so: open the pull request from that commit.
+  When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
 HELP
       ;;
