@@ -366,7 +366,6 @@ from=$SECONDS; kill "$watch"; wait "$watch"; code=$?; out=""
 is "being told to stop ends it" 143 ""
 soon "at once"; /bin/sleep 0.2; gone "with its listener"
 
-<<<<<<< HEAD
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
 count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
 long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
@@ -423,7 +422,7 @@ long; mkdir -p "$HOME/.cache/gh-cache"; echo refused >"$STUB_DIR/repos_o_r_pulls
 run o/r#1
 log=$(cat "$HOME"/.cache/gh-cache/calls-*.tsv); rm -r "$STUB_DIR/home/.cache"
 [ "$(cut -f2-4,6- <<<"$log" | grep pulls/1 | paste -sd'|' -)" = $'charged\tGET\t/repos/o/r/pulls/1|refused\tGET\t/repos/o/r/pulls/1\tcore\t1767272280|charged\tGET\t/repos/o/r/pulls/1' ] && echo "ok   calls that count are in gh-cache's log" || { echo "FAIL gh-cache's log has: $log"; fails=1; }
-=======
+
 # No place left to listen from: the ones our finished waits hold are freed, and nobody else's.
 types='"com.github.pull_request.state.changed.v1","com.github.pull_request.merge_conflict.v1","com.github.pull_request.head.changed.v1","com.github.pull_request.check_suite.status.changed.v1"'
 held() { printf '{"id":"%s","resourceUrl":"https://github.com/o/r/pull/%s","eventTypes":[%s]}' "$1" "$2" "$3"; }
@@ -444,7 +443,6 @@ full; closed false; : >"$STUB_DIR/freed-elsewhere"
 OURO_WATCH_SECONDS=1 run o/r#1
 is "and when another wait freed the place" 0 "merged"
 if [ -s "$STUB_DIR/listener" ]; then echo "ok   it listens too"; else echo "FAIL it didn't listen"; fails=1; fi
->>>>>>> origin/main
 
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.
