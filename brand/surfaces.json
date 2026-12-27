@@ -180,7 +180,7 @@
       "kind": "github-about",
       "repo": "ourostack/anyhoo",
       "family": "apps",
-      "homepage": "https://ouroboros.bot/anyhoo/"
+      "homepage": "https://mendelow.me/anyhoo/"
     },
     {
       "id": "about:poopalz",
@@ -347,7 +347,7 @@
       "kind": "github-about",
       "repo": "ourostack/drift",
       "family": "apps",
-      "homepage": "https://ouroboros.bot/drift/",
+      "homepage": "https://mendelow.me/drift/",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
     },
     {
@@ -355,7 +355,7 @@
       "kind": "github-about",
       "repo": "ourostack/drift-remote",
       "family": "apps",
-      "homepage": "https://ouroboros.bot/drift/",
+      "homepage": "https://mendelow.me/drift/",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
     },
     {
