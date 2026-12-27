@@ -4,7 +4,13 @@
 
 export const NOBODY = "**Nobody has it**";
 const LAPSE = 2 * 60 * 60 * 1000; // a claim with no push for this long has lapsed, as `gh ouro-pr claim` reads it
+const ARI = "arimendelow";
 const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
+
+// Whose comments count: people with write access. GitHub hides private org members from a workflow's token and calls them
+// CONTRIBUTOR or NONE, so the account every agent here writes from is also known by name.
+export const mayDecide = (comment) => WRITERS.includes(comment.authorAssociation) || comment.author?.login === ARI;
+
 const AGAIN = /^[\s>*_-]*Look again by:[\s*_]*(\d{4}-\d\d-\d\dT[\d:.]+Z)/im;
 const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn main green/i;
 
@@ -49,8 +55,8 @@ export function whoHas(issues, now, pushedAt = () => null) {
   const waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
-    const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
-      .filter((c) => WRITERS.includes(c.authorAssociation)).map((c) => ({ ...c, body: c.body ?? "" }));
+    const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
+      .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments);
     if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) return `\`${claim.session}\` has it: ${link}`;
     if (claim) left ||= `. \`${claim.session}\` stopped: ${link}`;
@@ -63,7 +69,7 @@ export function whoHas(issues, now, pushedAt = () => null) {
   return waits[0] ?? `${NOBODY}${left}`;
 }
 
-const TEXT = "body createdAt authorAssociation userContentEdits(first:50){nodes{diff}}";
+const TEXT = "body createdAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
 
 // Reads the issues about each public red main, and leaves the answer on it as `who`. `rest` reads a REST path. A main
 // whose issues can't be read says so: that isn't the same as nobody.

@@ -403,3 +403,9 @@ test("a list too old to trust turns the run red; a fresh one leaves GitHub's out
   assert.equal(lines.length, 4);
   assert.match(lines[3], /^::warning::.*fetch failed/);
 });
+
+test("a hold counts when GitHub hides that its author is a member, and a stranger's doesn't", () => {
+  const by = (login) => pr({ mergeStateStatus: "CLEAN", comments: { nodes: [{ authorAssociation: "CONTRIBUTOR", author: { login }, body: "Waiting on ourostack/x#1" }] } });
+  assert.deepEqual(standingWaits(by("arimendelow")), ["Waiting on ourostack/x#1"]);
+  assert.deepEqual(standingWaits(by("stranger")), []);
+});

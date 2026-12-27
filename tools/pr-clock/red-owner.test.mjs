@@ -80,3 +80,11 @@ test("issues it can't read are said, never called nobody's", async () => {
   await findOwners([m], [], NOW, async () => { throw new Error("502"); }, null, () => {});
   assert.equal(m.who, "could not read its issues");
 });
+
+// A workflow's token can't see that a private org member is one: on 2026-12-27 the board said nobody had friends-relay's
+// red main, because GitHub called the account that said so a CONTRIBUTOR.
+test("a wait still counts when GitHub hides that its author is a member", () => {
+  const hidden = (login) => ({ ...said(wait("2026-12-30T19:00Z")), authorAssociation: "CONTRIBUTOR", author: { login } });
+  assert.match(whoHas([issue([hidden("arimendelow")])], NOW), /^Waiting until 2026-12-30 19:00 UTC/);
+  assert.equal(whoHas([issue([hidden("stranger")])], NOW), `**Nobody has it**: ${LINK}`);
+});

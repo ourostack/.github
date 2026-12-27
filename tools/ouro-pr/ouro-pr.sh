@@ -330,7 +330,7 @@ holds() {
   local found
   # shellcheck disable=SC2016 # jq variables, not shell ones
   if ! found=$(gh pr view "$1" --json comments --jq '
-    [.comments[] | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+    [.comments[] | select((.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) or .author.login == "arimendelow")
      | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: [], named: false};
         if ($c.said | test("^waiting on"; "i")) then .on += [$c]
