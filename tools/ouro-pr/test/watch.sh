@@ -21,7 +21,8 @@ if [ "$1 $2" = "event listen" ]; then
   /bin/sleep 0.3; cat "$STUB_DIR/events"; exec /bin/sleep 15
 fi
 # The sign-in is what $STUB_DIR/sign-in says, and "secret-1" without it. $STUB_DIR/asked has a line for each time it's read.
-if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1; exit; fi
+if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1
+  [ ! -f "$STUB_DIR/after-read" ] || { mv "$STUB_DIR/after-read" "$STUB_DIR/after-read.run"; bash "$STUB_DIR/after-read.run"; }; exit; fi
 if [ "$2" = graphql ]; then
   echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
@@ -50,7 +51,7 @@ cat >"$STUB_DIR/bin/curl" <<'CURL'
 settings=$(cat) body=""
 case "$*" in *secret*) echo "the sign-in is on the command line" >>"$STUB_DIR/leaked" ;; esac
 [ "$1 $2 $3" = "-q -K -" ] || exit 2
-[ ! -f "$STUB_DIR/no-curl" ] || { echo "curl: (6) Could not resolve host: api.github.com" >&2; exit 6; }
+[ ! -f "$STUB_DIR/no-curl" ] || { [ "$(cat "$STUB_DIR/no-curl")" != once ] || rm "$STUB_DIR/no-curl"; echo "curl: (6) Could not resolve host: api.github.com" >&2; exit 6; }
 while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; shift; done
 value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
 path=$(value 'url = "https://api.github.com/') with=$(value 'header = "Authorization: Bearer ') tag=$(value 'header = "If-None-Match: ' | sed 's/\\"/"/g')
@@ -373,6 +374,17 @@ is "one renewed with no file to show it is found when GitHub refuses the old one
 not "and nothing is said of it" "look"
 count "having read it twice" asked "2xread"
 
+# The old one still works in the next two, so nothing but the watch itself can notice.
+long; echo 'echo secret-2 >"$STUB_DIR/sign-in"; touch "$HOME/Library/Keychains/login.keychain-db"' >"$STUB_DIR/after-read"
+run o/r#1; rm "$STUB_DIR/home/Library/Keychains/login.keychain-db"
+is "a sign-in renewed in the second it was read" 0 "merged"
+[ "$(sed -n '2p' "$STUB_DIR/used")" = secret-2 ] && echo "ok   is used at the next look" || { echo "FAIL it used $(paste -sd' ' - <"$STUB_DIR/used")"; fails=1; }
+
+long; echo 'echo secret-2 >"$STUB_DIR/sign-in"' >"$STUB_DIR/after-curl"
+OURO_WATCH_SIGN_IN_SECONDS=0 run o/r#1
+is "a sign-in renewed where no file shows it" 0 "merged"
+[ "$(sed -n '$p' "$STUB_DIR/used")" = secret-2 ] && echo "ok   is found when it's time to ask again" || { echo "FAIL it used $(paste -sd' ' - <"$STUB_DIR/used")"; fails=1; }
+
 long; echo secret-1 >"$STUB_DIR/revoked"
 run o/r#1
 is "a sign-in that's refused and has no newer one ends it" 2 "gh isn't signed in"
@@ -385,6 +397,11 @@ count "after trying the one it had" graphql.with "1xnone 1xsecret-1"
 long; : >"$STUB_DIR/no-curl"
 run o/r#1
 is "where curl reaches nothing, gh looks" 0 "merged"
+
+long; echo once >"$STUB_DIR/no-curl"
+OURO_WATCH_CURL_AGAIN_SECONDS=0 run o/r#1
+is "where curl fails only at first" 0 "merged"
+[ "$(wc -l <"$STUB_DIR/used")" -gt 5 ] && echo "ok   it does the looks after that" || { echo "FAIL curl looked $(wc -l <"$STUB_DIR/used") times"; fails=1; }
 
 long; mkdir -p "$HOME/.cache/gh-cache"; echo refused >"$STUB_DIR/repos_o_r_pulls_1.2"; pull 1 3 open false blocked
 run o/r#1

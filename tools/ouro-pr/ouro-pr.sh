@@ -606,7 +606,7 @@ watch_them() {
 }
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
-if [ "${1:-}" = watch ]; then shift; in_place=exec; watch_them "$@"; exit $?; fi
+if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
   merge_pr=$2; shift 2

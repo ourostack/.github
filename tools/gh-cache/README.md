@@ -24,7 +24,7 @@ Searches, job logs and a repository's list of latest runs change or can't be com
 
 ## What it saved
 
-It writes a line for each call to GitHub: when, whether it counted, what was asked and the folder it was asked from. For today, by folder:
+It writes a line for each call to GitHub: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20

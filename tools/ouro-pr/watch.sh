@@ -88,15 +88,16 @@ link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]
 # The sign-in, kept in this shell and nowhere else. gh is asked for it again as soon as the keychain or gh's own file has changed,
 # when GitHub refuses it (ask), and after ten minutes in any case, for a machine that keeps it somewhere else. It's gh that
 # renews it, when asked for one that's about to run out.
-sign_in="" signed_at=0 direct=""
+sign_in="" signed_at=0 direct="" gh_until=0
 if [ "${GH_HOST:-github.com}" = github.com ] && command -v curl >/dev/null && command -v jq >/dev/null; then direct=untried; fi
 signed_in() {
   local file
   [ -d "$heard" ] || mkdir -m 700 "$heard" 2>/dev/null
   for file in "$HOME/Library/Keychains/login.keychain-db" "${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"; do
-    [ ! "$file" -nt "$heard/signed" ] || sign_in=""
+    # Two files of the same age count as a change: macOS's bash compares whole seconds.
+    [ ! -e "$file" ] || [ "$heard/signed" -nt "$file" ] || sign_in=""
   done
-  if [ -z "$sign_in" ] || [ $((SECONDS - signed_at)) -ge 600 ]; then
+  if [ -z "$sign_in" ] || [ $((SECONDS - signed_at)) -ge "${OURO_WATCH_SIGN_IN_SECONDS:-600}" ]; then
     : >"$heard/signed" # before it's read, so that a change in the meantime counts
     sign_in=$(gh auth token --hostname github.com 2>/dev/null) || sign_in=""
     signed_at=$SECONDS
@@ -154,7 +155,7 @@ answer="" why=""
 look() {
   local path=$1 filter=$2 i=0 got
   while [ "$i" -lt ${#paths[@]} ] && [ "${paths[$i]}" != "$path" ]; do i=$((i + 1)); done
-  if [ -n "$direct" ] && signed_in; then
+  if [ -n "$direct" ] && [ "$SECONDS" -ge "$gh_until" ] && signed_in; then
     if ask "$path" "${tags[$i]:-}"; then
       case $status in
         304) answer=${kept[$i]}; return 0 ;;
@@ -165,7 +166,9 @@ look() {
       return 0
     fi
     [ "$direct" = untried ] || return 1
-    direct="" # it has never worked here, and gh may know a way that curl doesn't
+    # It has never worked here, and gh may know a way that curl doesn't. It may also have been a bad moment, so curl gets
+    # another try in a minute.
+    gh_until=$((SECONDS + ${OURO_WATCH_CURL_AGAIN_SECONDS:-60}))
   fi
   look_with_gh "$i" "$path" "$filter"
 }
