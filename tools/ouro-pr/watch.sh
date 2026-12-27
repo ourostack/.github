@@ -6,6 +6,9 @@
 # "unchanged" (#729). For a run nearly all are. For a pull request whose checks are running, about half its checks' answers
 # and a fifth of its own are charged. All this only notices that something moved. What it means for a pull request is GitHub's
 # own answer, from one GraphQL question (judge), because only GraphQL knows which checks are required and what's in a queue.
+#
+# A look has to be cheap for the machine too, since a hundred of these may wait on one Mac (#845). So a look that finds nothing
+# new starts one program, curl, and the shell does the rest itself: a gh for each look also read the keychain each time.
 set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
@@ -91,25 +94,108 @@ free_places() {
     if grep -qxF -- "$url" <<<"$closed"; then gh event subscription delete "$id" >/dev/null 2>&1 </dev/null; fi
   done <<<"$ours"
 }
-listening() { [ -f "$heard/$1" ] && [[ " $(jobs -pr | tr '\n' ' ')" == *" ${listeners[$1]:-none} "* ]]; }
+listening() { [ -f "$heard/$1" ] && [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"${listeners[$1]:-none}"$'\n'* ]]; }
 link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
+
+# The sign-in, kept in this shell and nowhere else. gh is asked for it again as soon as the keychain or gh's own file has changed,
+# when GitHub refuses it (ask), and after ten minutes in any case, for a machine that keeps it somewhere else. It's gh that
+# renews it, when asked for one that's about to run out.
+sign_in="" signed_at=0 direct="" gh_until=0
+if [ "${GH_HOST:-github.com}" = github.com ] && command -v curl >/dev/null && command -v jq >/dev/null; then direct=untried; fi
+signed_in() {
+  local file
+  [ -d "$heard" ] || mkdir -m 700 "$heard" 2>/dev/null
+  for file in "$HOME/Library/Keychains/login.keychain-db" "${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}/hosts.yml"; do
+    # Two files of the same age count as a change: macOS's bash compares whole seconds.
+    [ ! -e "$file" ] || [ "$heard/signed" -nt "$file" ] || sign_in=""
+  done
+  if [ -z "$sign_in" ] || [ $((SECONDS - signed_at)) -ge "${OURO_WATCH_SIGN_IN_SECONDS:-600}" ]; then
+    : >"$heard/signed" # before it's read, so that a change in the meantime counts
+    sign_in=$(gh auth token --hostname github.com 2>/dev/null) || sign_in=""
+    signed_at=$SECONDS
+  fi
+  [ -n "$sign_in" ]
+}
+
+# ask <path> <ETag or nothing>: asks GitHub without gh. Sets $status and $tag, and leaves the answer in $heard/body. Fails when
+# no whole answer came, with the reason in $why. The sign-in goes to curl through a pipe, because other people can read a
+# command line. -q leaves out the user's own curl settings, which might print it.
+status="" tag=""
+ask() {
+  local path=$1 old=$2 head code line used counter reset
+  while :; do
+    status="" tag="" counter="" reset="" used=$sign_in
+    : >"$heard/body"
+    head=$({
+      printf 'url = "https://api.github.com/%s"\nheader = "Authorization: Bearer %s"\n' "$path" "$used"
+      [ -z "$old" ] || printf 'header = "If-None-Match: %s"\n' "${old//\"/\\\"}"
+    } | curl -q -K - -sS -L --proto =https --compressed --suppress-connect-headers --connect-timeout 20 --max-time 60 \
+      -A ouro-pr-watch -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28' -D - -o "$heard/body" 2>&1)
+    code=$?
+    while IFS= read -r line; do
+      line=${line%$'\r'}
+      case $line in
+        HTTP/*) status=${line#* }; status=${status%% *}; tag="" ;; # the last one counts, after a redirect
+        [Ee][Tt]ag:*) tag=${line#*: } ;;
+        [Xx]-[Rr]ate[Ll]imit-[Rr]esource:*) counter=${line#*: } ;;
+        [Xx]-[Rr]ate[Ll]imit-[Rr]eset:*) reset=${line#*: } ;;
+      esac
+    done <<<"$head"
+    [ "$code" = 0 ] || { why=${head##*$'\n'}; [ "$status" != 200 ] || why="GitHub's answer was cut off"; return 1; }
+    direct=works
+    note "$path" "$counter" "$reset"
+    # Refused: renewed a moment ago, perhaps. Ask gh, and try once more if it has another one.
+    [ "$status" = 401 ] || return 0
+    sign_in=""
+    signed_in && [ "$sign_in" != "$used" ] || return 0
+  done
+}
+# note <path> <counter> <reset>: adds a call that counted to the log gh-cache keeps on this machine, where it's installed, so that
+# what used up the allowance can still be found there. (tools/gh-cache/README.md)
+note() {
+  local log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache now kind=charged more=""
+  [ "$status" != 304 ] && [ -d "$log" ] || return 0
+  case $status in 403|429) if grep -q 'rate limit' "$heard/body"; then kind=refused more=$'\t'$2$'\t'$3; fi ;; esac
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s\t%s\tGET\t/%s\t%s%s\n' "$now" "$kind" "$1" "$PWD" "$more" >>"$log/calls-${now%T*}.tsv"
+} 2>/dev/null
 
 # look <path> <jq>: puts the answer in $answer. Fails when GitHub gave none, with the reason in $why. An unchanged answer
 # is the one kept from last time.
 paths=() tags=() kept=()
 answer="" why=""
 look() {
-  local path=$1 filter=$2 i=0 raw code status tag ask
+  local path=$1 filter=$2 i=0 got
   while [ "$i" -lt ${#paths[@]} ] && [ "${paths[$i]}" != "$path" ]; do i=$((i + 1)); done
-  ask=(gh api -i "$path" --jq "$filter")
-  if [ "$i" -lt ${#paths[@]} ] && [ -n "${tags[$i]}" ]; then ask+=(-H "If-None-Match: ${tags[$i]}"); fi
-  raw=$("${ask[@]}" 2>&1); code=$?
+  if [ -n "$direct" ] && [ "$SECONDS" -ge "$gh_until" ] && signed_in; then
+    if ask "$path" "${tags[$i]:-}"; then
+      case $status in
+        304) answer=${kept[$i]}; return 0 ;;
+        200) got=$(jq -r "$filter" <"$heard/body" 2>/dev/null) || { why="GitHub's answer was cut off"; return 1; } ;; # keeping it would hide what it lost
+        *) why=$(jq -r '.message // empty' <"$heard/body" 2>/dev/null); why="${why%% If you reach out*} (HTTP $status)"; return 1 ;;
+      esac
+      answer=$got paths[i]=$path tags[i]=$tag kept[i]=$got
+      return 0
+    fi
+    [ "$direct" = untried ] || return 1
+    # It has never worked here, and gh may know a way that curl doesn't. It may also have been a bad moment, so curl gets
+    # another try in a minute.
+    gh_until=$((SECONDS + ${OURO_WATCH_CURL_AGAIN_SECONDS:-60}))
+  fi
+  look_with_gh "$i" "$path" "$filter"
+}
+# look_with_gh <i> <path> <jq>: the same look by gh, where curl can't, or where gh gives no sign-in. gh knows whether there is one.
+look_with_gh() {
+  local i=$1 path=$2 filter=$3 raw code how
+  how=(gh api -i "$path" --jq "$filter")
+  if [ -n "${tags[$i]:-}" ]; then how+=(-H "If-None-Match: ${tags[$i]}"); fi
+  raw=$("${how[@]}" 2>&1); code=$?
   [ "$code" != 4 ] || { why="signed out"; return 1; } # gh's own code for it
   raw=$(tr -d '\r' <<<"$raw")
   status=$(awk 'NR == 1 { print $2 }' <<<"$raw")
   case $status in
     304) answer=${kept[$i]}; return 0 ;;
-    200) [ "$code" = 0 ] || { why="GitHub's answer was cut off"; return 1; } ;; # keeping it would hide what it lost
+    200) [ "$code" = 0 ] || { why="GitHub's answer was cut off"; return 1; } ;;
     *) why=$(tail -n 1 <<<"$raw"); why=${why/ If you reach out*(HTTP/ (HTTP}; return 1 ;;
   esac
   tag=$(awk 'tolower($1) == "etag:" { sub(/^[^ ]* /, ""); print; exit } /^$/ { exit }' <<<"$raw")
@@ -120,29 +206,31 @@ look() {
 # What's known for free about the checks of commit $2 in repository $1: "<stopped> <running>", as counts. A check that waits for
 # somebody's approval has stopped too.
 checks() {
-  local page=1 total=0 all=""
+  local page=1 total=0 all="" line stopped=0 pending=0
   while :; do
     look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
-    total=$(awk '$1 == "total" { print $2; exit }' <<<"$answer")
+    total=${answer%%$'\n'*} total=${total#total }
     all+=$answer$'\n'
     [ $((page * 100)) -lt "${total:-0}" ] || break
     page=$((page + 1))
   done
   look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped" end' || return 1
   all+=$answer
-  answer=$(awk '$1 == "stopped" { s++ } $1 == "pending" { p++ } END { print s + 0, p + 0 }' <<<"$all")
+  while IFS= read -r line; do
+    case $line in stopped) stopped=$((stopped + 1)) ;; pending) pending=$((pending + 1)) ;; esac
+  done <<<"$all"
+  answer="$stopped $pending"
 }
 
 # A run also waits while GitHub checks its environment's branch rule, or for a timer, and that needs nobody (#817). So this
 # puts in $answer the environments that list somebody to approve, or nothing. $1 is the run's address.
 approvers() { look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")'; }
 
-# GitHub's own word on pull request $2 of repository $1, for one point. $answer is "good <what>", "you <what>",
-# "idle <what>" when nothing is running and it still won't merge, or "wait".
-judge() {
-  local got id
+# question <repository> <pull request> <sign-in or nothing>: asks GraphQL. Runs in a $(...), so the sign-in stays there.
+question() {
+  [ -z "$3" ] || export GH_TOKEN=$3
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  got=$(gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
+  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
   state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
@@ -153,7 +241,19 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // "")] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // "")] | @tsv)' 2>&1
+}
+# GitHub's own word on pull request $2 of repository $1, for one point. $answer is "good <what>", "you <what>",
+# "idle <what>" when nothing is running and it still won't merge, or "wait".
+judge() {
+  local got id used=""
+  if [ -n "$direct" ] && signed_in; then used=$sign_in; fi
+  if ! got=$(question "$1" "$2" "$used"); then
+    why=$(tail -n 1 <<<"$got")
+    [[ -n $used && $got == *"HTTP 401"* ]] || return 1
+    sign_in="" # renewed a moment ago, perhaps, so this time gh reads it itself
+    got=$(question "$1" "$2" "") || { why=$(tail -n 1 <<<"$got"); return 1; }
+  fi
   # A waiting check that needs nobody is still running, and moves on by itself.
   for id in $(awk -F'\t' '$1 == "check" && $4 == "WAITING" { print $7 }' <<<"$got" | sort -u); do
     approvers "repos/$1/actions/runs/$id" || return 1
@@ -223,10 +323,10 @@ pull() {
   local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
   [ -n "${since[$i]:-}" ] || listen "$i"
   # Refused for want of a place, it listens once more whatever was freed here: another wait may have freed one just before.
-  if [ -z "${again[$i]:-}" ] && ! listening "$i" && grep -q 'limit exceeded' "$heard/$i.why" 2>/dev/null; then
+  if [ -z "${again[$i]:-}" ] && ! listening "$i" && [[ $( { echo "$(<"$heard/$i.why")"; } 2>/dev/null) == *'limit exceeded'* ]]; then
     again[i]=1; free_places; listen "$i"; told=1
   fi
-  now=$( { wc -l <"$heard/$i"; } 2>/dev/null); now=$((now))
+  now=0; while read -r _; do now=$((now + 1)); done 2>/dev/null <"$heard/$i"
   [ "$now" = "${lines[$i]:-0}" ] || told=1
   # One that has ended is started again, but no sooner than ten minutes after the last start, since it may only end again.
   if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then again[i]=""; listen "$i"; now=0 told=1; fi
@@ -274,7 +374,7 @@ run() {
   esac
 }
 
-started=$(date +%s) blind=""
+started=$SECONDS blind=""
 say "watching ${#items[@]}. Nothing more is printed until one ends or needs you."
 while :; do
   need=0 left=0 unseen=""
@@ -302,7 +402,7 @@ while :; do
     exit 1
   fi
   [ "$left" -gt 0 ] || exit 0
-  if [ -n "$minutes" ] && [ $(($(date +%s) - started)) -ge $((minutes * 60)) ]; then
+  if [ -n "$minutes" ] && [ $((SECONDS - started)) -ge $((minutes * 60)) ]; then
     last="still going after $minutes minutes"; [ -z "$unseen" ] || last+=", as far as could be seen: the last look was refused"
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") $last"; done
     exit 4
