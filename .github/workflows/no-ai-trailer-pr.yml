@@ -27,6 +27,7 @@ jobs:
         continue-on-error: true
         with:
           repository: ourostack/.github
+          ref: main
           path: guard-tools
           sparse-checkout: tools
       - if: steps.tools.outcome != 'success'
@@ -36,6 +37,7 @@ jobs:
         timeout-minutes: 1
         with:
           repository: ourostack/.github
+          ref: main
           path: guard-tools
           sparse-checkout: tools
       - uses: actions/checkout@v4
