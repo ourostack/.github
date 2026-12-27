@@ -343,6 +343,22 @@
       "homepage": "https://hyperellipse.vercel.app"
     },
     {
+      "id": "about:drift",
+      "kind": "github-about",
+      "repo": "ourostack/drift",
+      "family": "apps",
+      "homepage": "https://ouroboros.bot/drift/",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
+      "id": "about:drift-remote",
+      "kind": "github-about",
+      "repo": "ourostack/drift-remote",
+      "family": "apps",
+      "homepage": "https://ouroboros.bot/drift/",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
       "id": "profile",
       "kind": "github-readme",
       "repo": "ourostack/.github",
@@ -571,6 +587,20 @@
       "header": "headers/playwright-focus-proof.webp"
     },
     {
+      "id": "readme:drift",
+      "kind": "github-readme",
+      "repo": "ourostack/drift",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/drift adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:drift-remote",
+      "kind": "github-readme",
+      "repo": "ourostack/drift-remote",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/drift-remote adds the header block, then this hold goes."
+    },
+    {
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
@@ -767,6 +797,20 @@
       "kind": "github-social-preview",
       "repo": "ourostack/playwright-focus-proof",
       "image": "social/playwright-focus-proof.jpg"
+    },
+    {
+      "id": "social:drift",
+      "kind": "github-social-preview",
+      "repo": "ourostack/drift",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/drift.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:drift-remote",
+      "kind": "github-social-preview",
+      "repo": "ourostack/drift-remote",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/drift-remote.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "npm:@ouro.bot/cli",
