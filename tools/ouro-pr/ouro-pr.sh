@@ -501,8 +501,13 @@ coauthored_commits() {
 # The patterns GitHub refuses in commits pushed to branch $2 of repository $1, one on each line. The rules themselves are read,
 # because repositories have different ones. When they can't be read it says so, and GitHub still applies them to the push.
 push_patterns() {
-  gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate and .parameters.operator == "regex") | .parameters.pattern | select(test("co-authored-by"; "i"))' 2>/dev/null ||
+  local patterns
+  # When a call fails, gh still prints GitHub's error, which is no pattern.
+  if patterns=$(gh api "repos/$1/rules/branches/$2" --jq '.[] | select(.type == "commit_message_pattern" and .parameters.negate and .parameters.operator == "regex") | .parameters.pattern | select(test("co-authored-by"; "i"))' 2>/dev/null); then
+    printf '%s\n' "$patterns"
+  else
     say "could not read $1's push rules, so its commits go out as they are."
+  fi
 }
 
 # The commits among $2... whose message one of the patterns in $1 matches. Perl reads GitHub's patterns, and grep doesn't.

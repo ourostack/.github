@@ -618,7 +618,7 @@ same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD
 same "GitHub has no such branch" "" "$(git --git-dir="$work/credit/origin.git" branch --list feature)"
 : >"$work/stub/rules-fail"
 git -C "$clone" checkout -q -b unread main
-credited_commit four "Fourth change"
+credited_commit four "Fourth change {403}"
 stub ""
 expect 1 "when the rules can't be read the commits go out as they are, and GitHub's rule still decides" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 check "it says it could not look" outputs "could not read ourostack/example's push rules"
@@ -670,6 +670,18 @@ expect 0 "ouro-ui's rule takes an ordinary bot" ouro "$clone" session-b --title 
 jq '.rules' "$rule" >"$work/stub/rules"
 stub ""
 expect 1 "the other rule refuses it" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+# Every rule that applies counts, and only the ones GitHub refuses by. The refused commit is the older of two with a credit.
+credit='Co-authored-by: Ada Example <ada@example.com>'
+credited_commit two "Ada's change"
+jq --slurpfile ui "$here/../../no-ai-trailer/ruleset-queue-push-ouro-ui.json" '$ui[0].rules + .rules' "$rule" >"$work/stub/rules"
+stub ""
+expect 1 "a second rule counts, and so does an older commit" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+same "only the refused commit is named" "  $(git -C "$clone" log -1 --format='%h %s' HEAD~1)" "$(grep -E '^  [0-9a-f]{7,} ' "$work/out")"
+for change in '.negate = false' '.operator = "contains"'; do
+  jq ".rules | .[0].parameters |= ($change)" "$rule" >"$work/stub/rules"
+  stub ""
+  expect 0 "a rule with $change isn't one this can read" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md" --dry-run
+done
 rm -f "$work/stub/rules"
 credit='Co-authored-by: Copilot <copilot@example.com>'
 

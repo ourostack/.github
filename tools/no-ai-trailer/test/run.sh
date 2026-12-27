@@ -159,8 +159,12 @@ for l in "${refused[@]}" 'Co-authored-by: Claude'; do
   case $l in *ouro-current*|*dependabot*) continue ;; esac
   expect 1 "ouro-ui's push rule refuses: $(printf %q "$l")" matches "$l" "$ui"
 done
-expect 0 "ouro-ui's push rule differs from the others only in its pattern and in leaving copilot/ branches alone" \
-  jq -e --slurpfile o "$rules/ruleset-queue-push.json" '(.rules[0].parameters.pattern = $o[0].rules[0].parameters.pattern) | .conditions.ref_name.exclude -= ["refs/heads/copilot/**"] | . == $o[0]' "$rules/$ui"
+queue_branches='["~DEFAULT_BRANCH","refs/heads/gh-readonly-queue/**"]'
+expect 0 "the push rule is active, has no bypass, and covers all but the default branch and the queue's own" \
+  jq -e --argjson q "$queue_branches" '.enforcement == "active" and .bypass_actors == [] and .conditions.ref_name == {include: ["~ALL"], exclude: $q}' "$rules/ruleset-queue-push.json"
+expect 0 "ouro-ui's push rule differs only in its pattern and in leaving copilot/ branches alone" \
+  jq -e --slurpfile o "$rules/ruleset-queue-push.json" --argjson q "$queue_branches" '.conditions.ref_name.exclude == $q + ["refs/heads/copilot/**"]
+    and ((.rules[0].parameters.pattern = $o[0].rules[0].parameters.pattern) | .conditions.ref_name.exclude = $q | . == $o[0])' "$rules/$ui"
 expect 0 "the new rule has its own name and label, is active, has no bypass, and covers every default branch and the trial branch" \
   jq -e --slurpfile old "$rules/ruleset.json" '.name != $old[0].name and .rules[0].parameters.name != $old[0].rules[0].parameters.name
     and .enforcement == "active" and .bypass_actors == [] and .conditions.repository_name.include == ["~ALL"] and .conditions.repository_name.exclude == []
@@ -203,13 +207,16 @@ own='{"id":9,"name":"no-ai-credit-trailer","source_type":"Repository","enforceme
 removed yes "--remove takes a repository's own copy when an organization rule is on" "[$own,$(org_rule 2 "$new_name" active)]"
 removed no "--remove keeps it when the organization rule is off" "[$own,$(org_rule 1 $old_name disabled)]"
 
-push_file() { # push_file <repository>: the file its push rule is written from
+push_file() { # push_file <repository> <PUT|POST>: the file its push rule is written from, when it has one already or not
+  local has=""; [ "$2" = POST ] || has=',{"id":7,"name":"no-ai-credit-trailer-on-push"}'
   : > "$tmp/writes"
-  PATH="$tmp/bin2:$PATH" FAKE_WRITES="$tmp/writes" FAKE_QUEUE=1 FAKE_REPO=$1 FAKE_RULES="[$(org_rule 2 "$new_name" active),{\"id\":7,\"name\":\"no-ai-credit-trailer-on-push\"}]" \
+  PATH="$tmp/bin2:$PATH" FAKE_WRITES="$tmp/writes" FAKE_QUEUE=1 FAKE_REPO=$1 FAKE_RULES="[$(org_rule 2 "$new_name" active)$has]" \
     bash "$rules/apply-repo-rulesets.sh" >"$tmp/out" 2>&1
-  sed -n 's|.*PUT repos/ourostack/[^ ]*/rulesets/7 --input .*/\([^ ]*\) --silent|\1|p' "$tmp/writes"
+  sed -n "s|.*-X $2 repos/ourostack/$1/rulesets.* --input .*/\\([^ ]*\\) --silent|\\1|p" "$tmp/writes"
 }
-expect 0 "a repository with a merge queue gets the common push rule" test "$(push_file demo)" = ruleset-queue-push.json
-expect 0 "ouro-ui keeps its own push rule" test "$(push_file ouro-ui)" = "$ui"
+for how in PUT POST; do
+  expect 0 "$how: a repository with a merge queue gets the common push rule" test "$(push_file demo $how)" = ruleset-queue-push.json
+  expect 0 "$how: ouro-ui gets its own push rule" test "$(push_file ouro-ui $how)" = "$ui"
+done
 
 exit $fails

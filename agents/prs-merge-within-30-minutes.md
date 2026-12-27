@@ -139,7 +139,7 @@ A cloud host can stop at any time, and what isn't on GitHub goes with it. Push a
 git push -u origin HEAD
 ```
 
-It opens no pull request, needs no force, and takes the commits as the signer made them, credit line included. Then put the branch and `git rev-parse --short=12 HEAD` on your issue once, so another worker can carry on with `git fetch origin <branch> && git switch <branch>`.
+It opens no pull request, needs no force, and takes the commits as the signer made them, credit line included. Then put the branch and `git rev-parse --short=12 HEAD` on your issue once, so another worker can carry on with `git fetch origin <branch> && git switch -c <branch> FETCH_HEAD`.
 
 ### Cloud lanes: the clean merge command
 
