@@ -679,8 +679,7 @@
       "id": "social:hackamore",
       "kind": "github-social-preview",
       "repo": "ourostack/hackamore",
-      "image": "social/ourostack.jpg",
-      "note": "Its social preview still carries the profile's. Upload social/hackamore.jpg, then point this at it (ourostack/.github#69)."
+      "image": "social/hackamore.jpg"
     },
     {
       "id": "social:homebrew-tap",
