@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Tests for allowance.sh, with test/bin/gh answering for GitHub. Nothing leaves this machine.
+# Tests for allowance.sh, with test/bin/gh answering for GitHub and test/bin/ps for this machine. Nothing leaves this machine.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 STUB_DIR=$(mktemp -d); export STUB_DIR; trap 'rm -rf "$STUB_DIR"' EXIT
-chmod +x "$here/bin/gh"; export PATH="$here/bin:$PATH"
+chmod +x "$here/bin/"*; export PATH="$here/bin:$PATH"
 # 12:30 UTC on 1 January 2026. The first counter began at 12:00 and the second at 12:15.
 export ALLOWANCE_NOW=1767270600
 first=1767272400 second=1767273300
@@ -30,13 +30,16 @@ run --seconds 0
 says "a call with no answer is named, never counted as healthy" "Couldn't read: GraphQL, your account."
 never "no GraphQL line without a reading" "GraphQL: "
 
-# A slow gh started by a named script shows up under that script.
-mkdir "$STUB_DIR/bin"; cp "$(command -v sleep)" "$STUB_DIR/bin/gh"
-printf '#!/usr/bin/env bash\n"%s/bin/gh" 8\n:\n' "$STUB_DIR" >"$STUB_DIR/asks-a-lot.sh"
-(sleep 1; bash "$STUB_DIR/asks-a-lot.sh") >/dev/null 2>&1 &
-run --seconds 4
-says "it counts the gh command" "gh 8"
-says "it names what started it" "asks-a-lot.sh"
+# test/bin/ps answers with ps.1 the first time and ps.2 after that.
+{ echo "  10  1 /bin/zsh -c source /x/shell-snapshots/a.sh && eval 'watch-one'"; echo "  11 10 gh event listen --resource x"; } >"$STUB_DIR/ps.1"
+{ cat "$STUB_DIR/ps.1"; echo "  20  1 bash /x/asks-a-lot.sh"; echo "  21 20 gh pr view 1"; echo "  22 20 /opt/bin/gh pr view 2"; echo "  23 10 gh api user"
+  echo "  24  1 vim gh notes"; } >"$STUB_DIR/ps.2"
+run --seconds 1
+says "it counts what started, not what was already running" "      3  in all"
+never "a command that was already running isn't listed" "gh event listen"
+says "the same command counts together, whatever its path" "      2  gh pr view"
+says "it names what started it" "      2  bash /x/asks-a-lot.sh"
+says "an agent's shell shows the command inside it" "      1  agent shell: 'watch-one'"
 
 run --seconds soon
 if [ "$code" = 2 ]; then echo "ok   a wrong number is refused"; else echo "FAIL exit $code for a wrong number"; fails=1; fi
