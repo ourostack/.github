@@ -184,9 +184,26 @@ answer actions/runs/52000000000 2 '{"status":"in_progress","conclusion":null,"ru
 run https://github.com/o/r/actions/runs/52000000000
 is "a rerun is followed, not the attempt it replaced" 0 "success"
 
-fresh; answer actions/runs/52000000000 1 '{"status":"waiting","conclusion":null,"run_attempt":1}'
+waits='{"status":"waiting","conclusion":null,"run_attempt":1}' done='{"status":"completed","conclusion":"success","run_attempt":1}'
+person='[{"environment":{"name":"live"},"wait_timer":0,"reviewers":[{"type":"User","reviewer":{"login":"o"}}]}]'
+fresh; answer actions/runs/52000000000 1 "$waits"; answer actions/runs/52000000000/pending_deployments 1 "$person"
 run https://github.com/o/r/actions/runs/52000000000
-is "a deployment that needs approval needs you" 1 "waits for somebody to approve"
+is "a deployment that needs approval needs you, and says which" 1 "waits for somebody to approve its deployment: live"
+
+# GitHub checking the environment's branch rule (nothing pending), then a timer: neither needs anybody.
+fresh; answer actions/runs/52000000000 1 "$waits"; answer actions/runs/52000000000 2 "$done"; answer actions/runs/52000000000/attempts/1 1 "$waits"; answer actions/runs/52000000000/attempts/1 3 "$done"
+answer actions/runs/52000000000/pending_deployments 1 '[]'; answer actions/runs/52000000000/pending_deployments 2 '[{"environment":{"name":"live"},"wait_timer":5,"reviewers":[]}]'
+run https://github.com/o/r/actions/runs/52000000000
+is "one that waits for no person is waited for" 0 "actions/runs/52000000000 success"
+
+fresh; answer actions/runs/52000000000 1 "$waits"; answer actions/runs/52000000000/attempts/1 1 "$waits"; answer actions/runs/52000000000/pending_deployments 1 '[]'; answer actions/runs/52000000000/pending_deployments 3 "$person"
+run https://github.com/o/r/actions/runs/52000000000
+is "and one that needs a person later says so then" 1 "approve its deployment: live"
+
+fresh; answer actions/runs/52000000000 1 "$waits"; answer actions/runs/52000000000/attempts/1 1 "$waits"; echo refused >"$STUB_DIR/repos_o_r_actions_runs_52000000000_pending_deployments.1"; answer actions/runs/52000000000/pending_deployments 2 "$person"
+run https://github.com/o/r/actions/runs/52000000000
+is "a refusal to say what it waits for isn't taken for nobody" 1 "couldn't look, and will keep trying"
+is "and it asks again" 1 "approve its deployment: live"
 
 fresh; answer actions/runs/52000000000 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'
 run https://github.com/o/r/actions/runs/52000000000

@@ -171,19 +171,25 @@ pull() {
     *) news=$answer ;;
   esac
 }
+# A run also waits while GitHub checks its environment's branch rule, or for a timer, and that needs nobody (#817). So this
+# reads what it waits for, and it's said only when an environment lists reviewers. $1 is the run's address.
+approvers() {
+  look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")' || return 1
+  [ -z "$answer" ] || news="you waits for somebody to approve its deployment: $answer"
+}
 run() {
   local i=$1 own=repos/${repos[$1]}/actions/runs/${numbers[$1]} status conclusion attempt
   # A run's own address never answers "unchanged", and its attempt's does. A rerun is a new attempt, so before the end of
   # one is believed, the run is asked again.
   if [ -n "${attempts[$i]}" ]; then
     look "$own/attempts/${attempts[$i]}" '.status' || return 1
-    [ "$answer" = completed ] || [ "$answer" = waiting ] || return 0
+    case $answer in completed) ;; waiting) approvers "$own"; return ;; *) return 0 ;; esac
   fi
   look "$own" '[.status, (.conclusion // ""), (.run_attempt | tostring)] | join("|")' || return 1
   IFS='|' read -r status conclusion attempt <<<"$answer"
   attempts[i]=$attempt
   case $status:$conclusion in
-    waiting:*) news="you waits for somebody to approve its deployment" ;;
+    waiting:*) approvers "$own" || return 1 ;;
     completed:success|completed:skipped|completed:neutral) news="good $conclusion" ;;
     completed:*) news="you $conclusion" ;;
   esac
