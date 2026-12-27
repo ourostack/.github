@@ -723,8 +723,11 @@ expect 0 "a pull request nobody else read is still published" published r1 "What
 check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
 check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
 check "and the writer is told to get a reader now" outputs "get a reader now"
+tail -2 "$work/out" >"$work/last"
+check "in the last two lines, for a writer who keeps only those" grep -q "get a reader now.*gh ouro-pr wait.*--done-waiting" "$work/last"
+same "once" 1 "$(grep -c "get a reader now" "$work/out")"
 check "and how to say who it was" outputs "Read by: <who, and what they found>"
-hold_for=$(sed -nE 's/.*gh ouro-pr wait .* "(.*)"$/\1/p' "$work/out") # run as printed among the waits below
+hold_for=$(sed -nE 's/.*gh ouro-pr wait [^"]*"([^"]*)".*/\1/p' "$work/out") # run as printed among the waits below
 same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.' \
   'Read by: its writer. A second reader has not seen it.' 'Read by: the author alone.' 'Read by: _no one_ but me' 'Read by: N/A, docs only' 'Read by: its writer, because it is small'; do

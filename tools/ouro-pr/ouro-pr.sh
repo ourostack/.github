@@ -105,6 +105,13 @@ run_main_copy() {
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 say_watch() { say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1"; }
+# One line, just above the address that ends the output: writers often keep only the last few lines (#754).
+say_unread() {
+  if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
+    say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
+    unread=""
+  fi
+}
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
 
@@ -1004,13 +1011,6 @@ if [ -z "$url" ]; then
   else
     url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
-  if [ -n "$unread" ] && [ "$dry" != 1 ]; then
-    say "$url says nobody but its writer has read it. If somebody has, put them on its \"Read by:\" line. If not, get a reader now, however small the change is and whatever tests pass:"
-    say "  1. gh ouro-pr wait $url \"a reader, because nobody else has read it\""
-    say "  2. Have a fresh agent read the issue and the diff, fix what it finds, and put \"Read by: <who, and what they found>\" in the body."
-    say "  3. gh ouro-pr merge $url --done-waiting \"<what they found>\""
-    say "If it has merged by then, what the reader finds goes in a new pull request."
-  fi
 else
   say "PR already open: $url"
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
@@ -1029,7 +1029,7 @@ waits=$(standing "$held")
 if [ -n "$waits" ]; then
   say "pushed, with auto-merge left off."
   say_holds "$url" "$waits"
-  echo "$url"
+  say_unread; echo "$url"
   exit 0
 fi
 
@@ -1046,7 +1046,7 @@ required=$(required_checks "$name" "$base")
 if [ "$auto" != true ]; then
   say "GitHub offers no auto-merge in $name (private repository on a free plan)."
   say "Merge it the moment it is green: gh ouro-pr merge $url"
-  echo "$url"
+  say_unread; echo "$url"
   exit 0
 fi
 if [ "$queue" = true ]; then
@@ -1063,14 +1063,16 @@ else
     say_watch "$url"
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     say "could not turn on auto-merge: $err"
-    echo "$url"
+    say_unread; echo "$url"
     exit 1
   else
     say "auto-merge can't wait on anything here: waiting for this PR's own checks, then merging."
     sleep 10
+    say_unread # before the wait, so there is time to act on it
     if ! merge_after_checks "$url" "$method" --delete-branch; then echo "$url"; exit 1; fi
   fi
 fi
+say_unread
 echo "$url"
 }
 
