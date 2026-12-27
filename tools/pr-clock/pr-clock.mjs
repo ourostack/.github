@@ -13,6 +13,7 @@
 
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
+import { NOBODY, findOwners, mayDecide } from "./red-owner.mjs";
 import { InfraError, callWithInfraRetry, exitInfra } from "../infra/infra.mjs";
 
 export const LIMIT_MIN = 30;
@@ -57,8 +58,7 @@ function namesOf(list, max = 2) {
 // holds reads them the same way.
 export function standingWaits(pr) {
   let on = [], named = false;
-  for (const { authorAssociation, body, url } of pr.comments?.nodes ?? []) {
-    if (!["OWNER", "MEMBER", "COLLABORATOR"].includes(authorAssociation)) continue;
+  for (const { body, url } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
     const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
     if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
     else if (/^no longer waiting( on|:|$)/i.test(said)) {
@@ -73,8 +73,15 @@ export function standingWaits(pr) {
 
 // What is holding the PR, as { kind, text }. kind drives the icon and the sort.
 export function blocker(pr, now) {
+  const { kind, text } = holding(pr, now);
+  const byChecks = ["red", "pending", "green", "blocked"].includes(kind);
+  return { kind, text: byChecks && pr.commits?.nodes?.[0]?.commit?.checksUnread ? `${text} (some of its checks couldn't be read)` : text };
+}
+
+function holding(pr, now) {
   const all = checks(pr);
-  const red = all.filter((c) => c.red);
+  // One that failed is named before those cancelled around it.
+  const red = all.filter((c) => c.red).sort((a, b) => Number(Boolean(a.cancelled)) - Number(Boolean(b.cancelled)));
   const pending = all.filter((c) => !c.done);
   const waitingOnAri =
     (pr.reviewRequests?.nodes ?? []).some((r) => r.requestedReviewer?.login === ARI) ||
@@ -171,12 +178,11 @@ export function redMains(mains, now) {
     .filter((m) => RED.has(m.commit?.statusCheckRollup?.state) && failed(m.commit.statusCheckRollup))
     .map((m) => {
       const red = checks({ commits: { nodes: [{ commit: m.commit }] } }).filter((c) => c.red && !c.cancelled);
-      const task = /^Desk-Task:\s*(\S+)/m.exec(m.commit.message ?? "")?.[1];
       return {
         main: m,
         age: minutesBetween(landedAt(m.commit), now),
         text: red.length ? `red: ${namesOf(red)}` : "red",
-        owner: task ? `desk \`${task}\`` : "its AGENTS.md (CI)",
+        owner: m.who ?? NOBODY,
       };
     })
     .sort((a, b) => b.age - a.age);
@@ -215,8 +221,8 @@ export function render(allPrs, now, seats, allMains = []) {
   const reds = redMains(allMains.filter((m) => !m.repository?.isPrivate), now);
   const hiddenReds = redMains(allMains.filter((m) => m.repository?.isPrivate), now).length;
   if (reds.length) {
-    out.push(`## 🔴 ${reds.length} red main branch${reds.length === 1 ? "" : "es"}`, "", "A red default branch holds every PR behind it. Its owner fixes it, or reverts, before their next PR.", "");
-    out.push("| Red for | Repository | Latest commit | Likely owner |", "| --: | --- | --- | --- |");
+    out.push(`## 🔴 ${reds.length} red main branch${reds.length === 1 ? "" : "es"}`, "", "A red default branch holds every PR behind it. Its owner fixes it, or reverts, before their next PR. To say who has it, claim its issue: one titled \"main is red\", or labelled `fixes-main`.", "");
+    out.push("| Red for | Repository | Latest commit | Who has it |", "| --: | --- | --- | --- |");
     for (const r of reds) {
       const repo = r.main.repository.nameWithOwner;
       out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.main.commit.oid.slice(0, 7)}](https://github.com/${repo}/commit/${r.main.commit.oid}) ${r.text} | ${r.owner} |`);
@@ -278,13 +284,14 @@ export function render(allPrs, now, seats, allMains = []) {
 
 // PR fields, read per repository. (GitHub's search API returns nothing outside the workflow
 // token's own repository, so the clock lists repositories and reads each one instead.)
-const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
+const CHECKS = `pageInfo{hasNextPage endCursor} nodes{__typename
+... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}`;
+const PR_FIELDS = `id number title url createdAt isDraft body headRefName headRepository{nameWithOwner} headRefOid baseRefName baseRefOid isMergeQueueEnabled author{login} repository{nameWithOwner autoMergeAllowed isPrivate}
 mergeable mergeStateStatus reviewDecision autoMergeRequest{enabledAt} mergeQueueEntry{state position enqueuedAt}
 assignees(first:5){nodes{login}} labels(first:10){nodes{name}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
-comments(last:100){nodes{body authorAssociation url}}
-commits(last:1){nodes{commit{message statusCheckRollup{contexts(first:100){nodes{__typename
-... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}`;
+comments(last:100){nodes{body authorAssociation author{login} url}}
+commits(last:1){nodes{commit{oid message statusCheckRollup{contexts(first:100){${CHECKS}}}}}}`;
 
 // GitHub 5xx and network errors are transient: retry them with backoff (1s, 2s, 4s, 8s) before failing.
 export async function fetchRetry(url, init, { tries = 5, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), doFetch = fetch } = {}) {
@@ -333,8 +340,7 @@ export async function listRepos(owners = OWNERS) {
 }
 
 const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
-statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} nodes{__typename
-... on CheckRun{name status conclusion startedAt} ... on StatusContext{context state createdAt}}}}}}}
+statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} ${CHECKS}}}}}}
 mergeQueue{entries{totalCount}}`;
 
 export async function fetchOpenPrs() {
@@ -478,6 +484,26 @@ async function explainRemovals(prs, stalls, now, run, rules) {
 }
 
 // The open PRs and each repository's default branch, read in the same queries.
+// The checks past the first 100, added to a commit read above. ouro-ui's heads carry over 130, and the failing one was on the
+// second page while the board named two cancelled ones (#694). It asks for that same commit, so a push meanwhile mixes
+// nothing in. When a page can't be read, the commit says so and nobody takes the list for the whole.
+export async function readRestOfChecks(full, commit, run) {
+  const [owner, name] = full.split("/").map((s) => JSON.stringify(s));
+  const contexts = commit?.statusCheckRollup?.contexts;
+  try {
+    while (contexts?.pageInfo?.hasNextPage) {
+      const after = contexts.pageInfo.endCursor;
+      const page = (await run(`query{repository(owner:${owner},name:${name}){object(oid:${JSON.stringify(commit.oid)}){... on Commit{statusCheckRollup{contexts(first:100,after:${JSON.stringify(after)}){${CHECKS}}}}}}}`))?.repository?.object?.statusCheckRollup?.contexts;
+      if (!page?.nodes || (page.pageInfo?.hasNextPage && page.pageInfo.endCursor === after)) throw new Error("no next page");
+      contexts.nodes.push(...page.nodes);
+      contexts.pageInfo = page.pageInfo;
+    }
+  } catch (err) {
+    commit.checksUnread = true;
+    console.error(`could not read every check of ${full}@${commit.oid}: ${err.message}`);
+  }
+}
+
 export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString()) {
   const repos = repoList ?? (await listRepos());
   // An empty list means the token could not read the owners, never that all is clear.
@@ -520,7 +546,10 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   }
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
+  for (const pr of prs.filter((p) => minutesBetween(p.createdAt, now) >= LIMIT_MIN)) await readRestOfChecks(pr.repository.nameWithOwner, pr.commits?.nodes?.[0]?.commit, run);
+  for (const { main } of redMains(mains, now)) await readRestOfChecks(main.repository.nameWithOwner, main.commit, run);
   await explainRemovals(prs, stalls, now, run, rules);
+  await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
   console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
   return { prs, mains };
 }

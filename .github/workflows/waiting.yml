@@ -1,0 +1,35 @@
+name: Waiting too long
+
+# Keeps one issue current: what has waited over 8 hours for an answer in our public repositories, oldest first.
+# It only shows, and no check depends on it. tools/waiting/waiting.mjs says how it decides.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tools/waiting/**", ".github/workflows/waiting.yml"]
+  pull_request:
+    paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: waiting-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  look:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test the list
+        run: node --test tools/waiting/waiting.test.mjs
+      - name: Look, and update the issue (a pull request only prints it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: node tools/waiting/waiting.mjs ${{ github.event_name != 'pull_request' && '--update-issue' || '' }} | tee -a "$GITHUB_STEP_SUMMARY"

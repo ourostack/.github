@@ -20,7 +20,8 @@
     "ouro-ui-nav-lab": "Throwaway mockups of ui.ouroboros.bot's header, to try on a phone (its README says it is not the site). It is archived once a design ships in ouro-ui, so it carries no README header or social preview.",
     "ouro-current-fixture-windows": "Test repository for Ouro Current: it pins Ouro UI for Windows at an old release so Ouro Current has something to update. It carries no README header or social preview on purpose; its About line says what it is.",
     "adoption-evidence": "Data repository for the Ouro UI adoption ledger (https://ui.ouroboros.bot/adoption/): private products' CI writes one JSON file each with its own deploy key, and the ledger reads them. Nobody browses it, so it carries no README header or social preview; its About line says what it is.",
-    "ourostack.github.io": "The organization's Pages site, created 2026-12-22 only to forward ourostack.github.io addresses that moved when gatefold was renamed anyhoo (Anyhoo 1.0's App Store listing links to them). Nobody browses it, so it carries no README header or social preview; its About line says what it is."
+    "ourostack.github.io": "The organization's Pages site, created 2026-12-22 only to forward ourostack.github.io addresses that moved when gatefold was renamed anyhoo (Anyhoo 1.0's App Store listing links to them). Nobody browses it, so it carries no README header or social preview; its About line says what it is.",
+    "spoonjoy-apple-builds": "Build runner only: it holds one job that builds spoonjoy/spoonjoy-apple on GitHub's Macs, and no code. Nobody browses it, so it carries no README header or social preview; its About line says what it is."
   },
   "outOfScope": "App icons (Ouro MD's icon, the Apple apps' icons) are product identity, not brand surfaces; they are not changed by a brand update. GitHub organization avatar is the approved rich Ouro render (2026-10-14); the Ouro Labs enterprise shows the same render and is registered below as enterprise:avatar so the audit notices if they drift apart.",
   "surfaces": [
@@ -293,6 +294,13 @@
       "family": "ouro-ui"
     },
     {
+      "id": "about:spoonjoy-apple-builds",
+      "kind": "github-about",
+      "repo": "ourostack/spoonjoy-apple-builds",
+      "family": "tools",
+      "homepage": "https://spoonjoy.app"
+    },
+    {
       "id": "about:playwright",
       "kind": "github-about",
       "repo": "ourostack/playwright",
@@ -333,6 +341,22 @@
       "repo": "ourostack/hyperellipse",
       "family": "labs",
       "homepage": "https://hyperellipse.vercel.app"
+    },
+    {
+      "id": "about:drift",
+      "kind": "github-about",
+      "repo": "ourostack/drift",
+      "family": "apps",
+      "homepage": "https://ouroboros.bot/drift/",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
+      "id": "about:drift-remote",
+      "kind": "github-about",
+      "repo": "ourostack/drift-remote",
+      "family": "apps",
+      "homepage": "https://ouroboros.bot/drift/",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
     },
     {
       "id": "profile",
@@ -563,6 +587,20 @@
       "header": "headers/playwright-focus-proof.webp"
     },
     {
+      "id": "readme:drift",
+      "kind": "github-readme",
+      "repo": "ourostack/drift",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/drift adds the header block, then this hold goes."
+    },
+    {
+      "id": "readme:drift-remote",
+      "kind": "github-readme",
+      "repo": "ourostack/drift-remote",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/drift-remote adds the header block, then this hold goes."
+    },
+    {
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
@@ -759,6 +797,20 @@
       "kind": "github-social-preview",
       "repo": "ourostack/playwright-focus-proof",
       "image": "social/playwright-focus-proof.jpg"
+    },
+    {
+      "id": "social:drift",
+      "kind": "github-social-preview",
+      "repo": "ourostack/drift",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-25) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/drift.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:drift-remote",
+      "kind": "github-social-preview",
+      "repo": "ourostack/drift-remote",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/drift-remote.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "npm:@ouro.bot/cli",

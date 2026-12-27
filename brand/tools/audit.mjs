@@ -160,8 +160,11 @@ const checks = {
       const data = await ghJson(`/repos/${s.repo}/contents/${s.path}`);
       text = Buffer.from(data.content, "base64").toString("utf8");
     } else {
-      const data = await ghJson(`/repos/${s.repo}/readme`);
-      text = Buffer.from(data.content, "base64").toString("utf8");
+      // A repository with no README yet is a problem to report (or hold), not a failure to check. A repository that can't be
+      // read at all still fails: ghJson throws for it.
+      const res = await get(`https://api.github.com/repos/${s.repo}/readme`, ghHeaders());
+      if (res.status === 404) await ghJson(`/repos/${s.repo}`);
+      text = res.status === 404 ? "" : Buffer.from((await ghJson(`/repos/${s.repo}/readme`)).content, "base64").toString("utf8");
     }
     const head = text.split("\n").slice(0, 25).join("\n");
     const url = raw(s.header);

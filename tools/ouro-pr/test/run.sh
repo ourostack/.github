@@ -85,13 +85,14 @@ RECENT=$((NOW-600)); RECENT_ISO=2027-01-15T07:50:00Z   # ten minutes ago
 OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours ago
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
-  : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/commit-date"
-  rm -f "$work/stub/fail" "$work/stub/after-comment"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
-# pushes <url<TAB>head sha>: what the stub gh lists as the open PRs that reference issue 7; commit_date <epoch|created_at>:
-# the committer date it answers for a head commit.
+# pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
+# pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
 pushes() { printf '%s\n' "$1" >"$work/stub/pushes"; }
-commit_date() { printf '%s\n' "$1" >"$work/stub/commit-date"; }
+pushed_at() { printf '%s\n' "$1" >"$work/stub/pushed-at"; }
+refuse() { printf '%s\n' "$1" >"$work/stub/refuse"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
   local clone=$1 sess=$2; shift 2
@@ -113,8 +114,8 @@ new_repo "$work/c1"
 stub "$(claim7 session-a)"
 expect 1 "claim refuses an issue another session holds" ouro "$work/c1/clone" session-b claim 7
 check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
-check "the refused claim assigns and comments nothing" lacks "issue edit"
-check "the refused claim comments nothing" lacks "issue comment"
+check "the refused claim assigns and comments nothing" lacks "/assignees"
+check "the refused claim comments nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
 stub "" open
 expect 2 "claim needs a session name" ouro "$work/c1/clone" "" claim 7
 check "the missing name is said" outputs "claim needs a session name: set OURO_SESSION or pass --as <name>"
@@ -122,7 +123,7 @@ stub "$(claim7 session-a)"
 expect 1 "--as overrides OURO_SESSION" ouro "$work/c1/clone" session-a claim 7 --as session-b
 stub ""
 expect 0 "claiming a free issue assigns the claimant and comments the marker" ouro "$work/c1/clone" session-b claim 7
-check "the claimant is assigned to the issue" logged "issue edit 7 --repo ourostack/example --add-assignee @me"
+check "the claimant is assigned to the issue" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the comment says so, with the hidden marker" logged "<!-- ouro-claim: session-b -->"
 stub ""
 { claim7 session-a; claim7 session-b; } >"$work/stub/after-comment"
@@ -137,25 +138,74 @@ stub ""
 expect 1 "a claim that can't be read back is not reported as made" ouro "$work/c1/clone" session-b claim 7
 check "it says to claim again" outputs "could not read it back. Claim it again before you build."
 stub "$(claim7 session-b)"
+echo alice >"$work/stub/assignees"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
 check "it says so" outputs "#7 is already claimed by session-b"
-check "it assigns and comments nothing" lacks "issue edit"
+check "it assigns and comments nothing" lacks "/assignees"
+# Claiming works while GraphQL's allowance is used up, and says what was and wasn't done when GitHub refuses a step (#744).
+graphql='^(api graphql|issue |pr |repo )'
+git clone -q "$work/c1/origin.git" "$work/c9" && git -C "$work/c9" remote set-url origin https://github.com/ourostack/example.git
+stub ""; refuse "$graphql"
+expect 0 "claim works without GraphQL" ouro "$work/c9" session-b claim 7
+check "the claim is posted" logged "<!-- ouro-claim: session-b -->"
+stub "$(claim7 session-b)"; refuse "$graphql"
+expect 0 "release works without GraphQL" ouro "$work/c9" session-b release 7
+check "the release is posted" logged "<!-- ouro-claim-release: session-b -->"
+stub "$(claim7 session-a)"; refuse "$graphql"
+expect 0 "a takeover works without GraphQL" ouro "$work/c9" session-b claim 7 --take-over "stopped"
+for origin in git@github.com:ourostack/example.git https://x-access-token:secret@github.com/ourostack/example ssh://git@github.com/ourostack/example.git ssh://git@ssh.github.com:443/ourostack/example.git; do
+  git -C "$work/c9" remote set-url origin "$origin"
+  stub ""; refuse "$graphql"
+  expect 0 "it reads the repository from ${origin/secret@/...@}" ouro "$work/c9" session-b claim 7
+done
+stub ""; refuse 'POST .*/comments'
+expect 1 "a refused claim comment fails" ouro "$work/c1/clone" session-b claim 7
+check "it says nothing was claimed" outputs "GitHub refused the comment on #7, so nothing was claimed."
+check "nobody is assigned to an issue that isn't claimed" lacks "issues/7/assignees"
+stub ""; refuse 'POST .*/assignees'
+expect 1 "a refused assignment fails" ouro "$work/c1/clone" session-b claim 7
+check "it says the claim stands" outputs "#7 is claimed, but GitHub didn't assign it to alice. Run the same command again to finish."
+stub ""; : >"$work/stub/ignore-assignee"
+expect 1 "an assignment GitHub quietly ignores fails too" ouro "$work/c1/clone" session-b claim 7
+stub ""; refuse '^api user '
+expect 0 "a token with no user can still claim" ouro "$work/c1/clone" session-b claim 7
+check "it says nobody is assigned" outputs "It isn't assigned, because GitHub gave no user for this token."
+stub "$(claim7 session-b)"; echo bob >"$work/stub/assignees"
+expect 0 "claiming again finishes the assignment" ouro "$work/c1/clone" session-b claim 7
+check "it assigns" logged "issues/7/assignees"
+check "it doesn't claim twice" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-b)"; refuse 'POST .*/comments'
+expect 1 "a refused release fails" ouro "$work/c1/clone" session-b release 7
+check "it says it wasn't released" outputs "GitHub refused the comment on #7, so it was not released."
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
+expect 1 "a claim that only looks lapsed because the pushes can't be read isn't taken" ouro "$work/c1/clone" session-b claim 7
+check "it says who may still be on it" outputs "session-a claimed #7 at $OLD_ISO (https://example.test/c1) and may still be on it, so nothing was claimed."
 stub "" closed
 expect 2 "a closed issue has nothing to claim" ouro "$work/c1/clone" session-b claim 7
 stub "$(claim7 session-b)"
 expect 0 "release by the holder comments the release marker" ouro "$work/c1/clone" session-b release 7
 check "the release marker is posted" logged "<!-- ouro-claim-release: session-b -->"
-check "the release does not unassign" lacks "issue edit"
+check "the release does not unassign" lacks "/assignees"
 stub "$(claim7 session-b)"
 expect 0 "unclaim is release: it needs no commits ahead and posts the release marker" ouro "$work/c1/clone" session-b unclaim 7
 check "unclaim posts the release marker" logged "<!-- ouro-claim-release: session-b -->"
 check "unclaim opens no pull request" lacks "pr create"
 stub "$(claim7 session-a)"
 expect 0 "release by another session does nothing" ouro "$work/c1/clone" session-b release 7
-check "no comment is posted" lacks "issue comment"
+check "no comment is posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
 expect 2 "claim with no issue number is a usage error" ouro "$work/c1/clone" session-b claim
 expect 0 "help lists the claim commands and the probe flag" ouro "$work/c1/clone" "" --help
 check "help names claim, release, --as, --take-over and --probe" bash -c "grep -qF 'gh ouro-pr claim <issue>' '$work/out' && grep -qF -- '--probe' '$work/out' && grep -qF -- 'release <issue>' '$work/out' && grep -qF -- '--as name' '$work/out' && grep -qF -- '--take-over' '$work/out'"
+
+# Each command has its own help, and asking for it does nothing else (#771).
+for command in merge wait claim release unclaim; do
+  for flag in --help -h; do
+    stub ""
+    expect 0 "$command $flag prints help" ouro "$work/c1/clone" session-b "$command" "$flag"
+    check "it is the help for $command" outputs "gh ouro-pr ${command/unclaim/release} <"
+    check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+  done
+done
 
 # Opening a pull request refuses before anything is pushed.
 new_repo "$work/r1"
@@ -372,15 +422,29 @@ check "it says the claim lapsed despite the comment" outputs "ouro-pr: the claim
 check "the branch is pushed" pushed "$work/l2" feature
 new_repo "$work/l3"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
-pushes "https://github.com/ourostack/example/pull/3	abc123"
-commit_date "$RECENT|$RECENT_ISO"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
+pushed_at "$RECENT|$RECENT_ISO"
 expect 1 "a claim with a recent push to a PR that references the issue still refuses" ouro "$work/l3/clone" session-b --body-file "$body"
 check "nothing was pushed" not_pushed "$work/l3" feature
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature
+https://github.com/ourostack/example/pull/4	ourostack/gone	feature"
+pushed_at "$RECENT|$RECENT_ISO"; refuse 'repos/ourostack/gone/'
+expect 1 "a push that was read still counts when another PR's can't be" ouro "$work/l3/clone" session-b --body-file "$body"
+new_repo "$work/l4"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
+expect 0 "taking over on publishing works when the pushes can't be read" ouro "$work/l4/clone" session-b --take-over "stopped" --body-file "$body"
+check "the takeover is posted" logged "Taken over by session-b from session-a: stopped"
+new_repo "$work/l5"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; : >"$work/stub/pushed-at"
+expect 0 "a PR with no push on record is no sign of life" ouro "$work/l5/clone" session-b --body-file "$body"
+check "the lapse is said" outputs "the claim on #7 by session-a lapsed"
 new_repo "$work/l6"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
-pushes "https://github.com/ourostack/example/pull/3	abc123"
-commit_date "$((OLD-100))|2027-01-15T05:28:20Z"
-expect 0 "a referencing PR whose head commit predates the claim is no sign of life" ouro "$work/l6/clone" session-b --body-file "$body"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
+pushed_at "$((OLD-100))|2027-01-15T05:28:20Z"
+expect 0 "a referencing PR last pushed before the claim is no sign of life" ouro "$work/l6/clone" session-b --body-file "$body"
 check "the lapse is said" outputs "the claim on #7 by session-a lapsed"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "a lapsed claim is replaced by claim, with its own marker" ouro "$work/c1/clone" session-b claim 7
@@ -397,7 +461,7 @@ check "it says it needs a reason" outputs "--take-over needs a reason"
 expect 2 "--take-over with a blank reason fails" ouro "$work/c1/clone" session-b --take-over "   " --body-file "$body"
 expect 2 "--take-over without a session name fails" ouro "$work/c1/clone" "" --take-over "plan changed" --body-file "$body"
 check "it says it needs a session name" outputs "--take-over needs a session name"
-check "it posts nothing" lacks "issue comment"
+check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
 new_repo "$work/t1"
 stub "$(claim7 session-a)"
 expect 0 "--take-over with a reason takes a live claim over and proceeds" ouro "$work/t1/clone" session-b --take-over "session-a stopped at the plan" --body-file "$body"
@@ -409,11 +473,11 @@ check "the PR is opened" logged "pr create"
 new_repo "$work/t2"
 stub "$(claim7 session-a)"
 expect 0 "--take-over in a dry run only prints" ouro "$work/t2/clone" session-b --take-over "plan changed" --dry-run --body-file "$body"
-check "the takeover is printed, not posted" outputs "[dry-run] gh issue comment 7"
+check "the takeover is printed, not posted" outputs "[dry-run] gh api --method POST repos/ourostack/example/issues/7/comments"
 check "nothing is pushed" not_pushed "$work/t2" feature
 stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
-check "the taker is assigned" logged "issue edit 7 --repo ourostack/example --add-assignee @me"
+check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 check "no separate claim is posted" lacks "Claimed by session-b"
 stub "$(claim7 session-a)"
@@ -785,5 +849,52 @@ GH
   echo "ok   one writer per advisory: a second PR naming the same one is refused before a push, --take-over passes"
 )
 one_writer_tests || fails=1
+
+# .github#528: a public repository's text is read for internal names before anything is pushed.
+names_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; exit 1; }
+  tmp="$work/names"; tools=$(cd "$(dirname "$script")/../internal-names" && pwd)
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
+  "pr view "*) exit 1 ;;
+  "pr list "*) echo "[]" ;;
+  "api repos/ourostack/example --jq .private") echo "${FAKE_PRIVATE:-false}" ;;
+  *contents/tools/internal-names/check.mjs) cat "$NAMES_TOOLS/check.mjs" ;;
+  *contents/tools/internal-names/hashes.txt) [ -z "${FAKE_NO_LIST:-}" ] || exit 1; printf 'made-up-app' | shasum -a 256 | cut -c1-64 ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  git commit -q --allow-empty -m base && git push -q origin main && git checkout -q -b topic && git commit -q --allow-empty -m "Add a thing"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 NAMES_TOOLS="$tools"
+  try() { bash "$script" --dry-run --title "$1" --body-file "$tmp/body" >"$tmp/out" 2>&1; }
+  refused() {
+    if try "$1"; then fail "text that names an internal app was let through ($2): $(cat "$tmp/out")"; fi
+    grep -qF "is named in $2. ourostack/example is public" "$tmp/out" || fail "it doesn't say where ($2): $(cat "$tmp/out")"
+    if grep -q "git push\|gh pr create" "$tmp/out"; then fail "the refused text got as far as a push"; fi
+    if grep -qi "made-up-app" "$tmp/out"; then fail "it repeats the name: $(cat "$tmp/out")"; fi
+  }
+  printf 'Seen in an app.\n' >"$tmp/body"
+  try "Add a thing" || fail "clean text was refused: $(cat "$tmp/out")"
+  grep -q "gh pr create" "$tmp/out" || fail "clean text opened nothing"
+  refused "Add made-up-app" "the title"
+  printf 'Fine here.\n\nSeen in made-up-app.\n' >"$tmp/body"
+  refused "Add a thing" "the body (line 3)"
+  FAKE_PRIVATE=true try "Add a thing" || fail "a private repository was refused: $(cat "$tmp/out")"
+  FAKE_REPO=o/r try "Add a thing" || fail "a repository outside ourostack was refused: $(cat "$tmp/out")"
+  FAKE_NO_LIST=1 try "Add a thing" || fail "a list it couldn't read stopped the pull request: $(cat "$tmp/out")"
+  grep -q "couldn't check the text for internal names" "$tmp/out" || fail "it doesn't say the check didn't run"
+  printf 'Fine.\n' >"$tmp/body"
+  git commit -q --allow-empty -m "Copy made-up-app"
+  refused "Add a thing" "the message of commit $(git rev-parse --short=12 HEAD)"
+  echo "ok   internal names (#528): a title, body or commit that holds one is refused before a push, without repeating it"
+)
+names_tests || fails=1
 
 exit $fails

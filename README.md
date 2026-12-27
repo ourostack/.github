@@ -6,6 +6,13 @@
 
 This repository holds the [organization profile](profile/README.md) and shared GitHub brand images.
 
+**To change something here, take a small copy.** A normal clone downloads 3.3 GB of art. This takes seconds and about 6 MB ([more in AGENTS.md](AGENTS.md#get-a-small-copy-of-this-repository)):
+
+```sh
+git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git
+cd .github && git sparse-checkout add agents tools .github
+```
+
 The rich renders are the primary marks. Use one-colour silhouettes only for tiny placements and outline needs.
 
 - `brand/ouro.png`: approved Ouro rich render, with its background removed.
