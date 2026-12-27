@@ -67,6 +67,18 @@ refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to 
 same "closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not" "1 2 3 4 5 9 " "$refs"
 same "a dot in the repository name is a dot, not any character" "3 " "$(printf 'Fixes ourostack/.github#3\nFixes ourostackxgithub#4\n' | lib closing_issues ourostack/.github | tr '\n' ' ')"
 
+# A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
+sha=0123456789abcdef0123456789abcdef01234567
+events_of() { jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
+ready_comment() { # ready_comment <author association> <body>
+  printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"alice"}}]' "$2" "$1"
+}
+ready_body="Tests pass.\\n\\nReady for review: https://github.com/ourostack/example/commit/$sha\\n<!-- ouro-claim: a -->"
+same "a claim that's ready for review gives its commit, dated by the comment's last edit" "ready|ourostack/example||$((1800000000-600))|$sha|u claim|a|alice|$((1800000000-10800))|2027-01-15T05:00:00Z|u " \
+  "$(ready_comment MEMBER "$ready_body" | events_of | tr '\n' ' ')"
+same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
+same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
+
 # The stub gh and the script in a clone.
 # new_repo <dir>: a bare origin with main, and a clone on branch feature with one commit that is not pushed.
 new_repo() {
@@ -504,6 +516,37 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 claim7 session-a "$OLD" "$OLD_ISO" >"$work/stub/after-comment"
 expect 1 "a renewal that can't be read back is not reported as made" ouro "$work/c1/clone" session-a claim 7
 check "it says to claim again" outputs "could not read it back. Claim it again before you build."
+
+# An issue whose fix is saved as a commit says so to whoever claims it (ourostack/desk#3843).
+saved="https://github.com/ourostack/example/commit/$sha"
+ready7() { ev ready "${2:-ourostack/example}" "" "${3:-$RECENT}" "${1:-$sha}" https://example.test/ready; }
+ready_stub() { stub "$1"; rm -f "$work/stub/commit-pulls"; }
+ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"
+expect 0 "an issue with a finished commit can be claimed once its claim has lapsed" ouro "$work/c1/clone" session-b claim 7
+check "the claimant hears that it's built" outputs "#7 is already built: $saved is ready for review. Read https://example.test/ready for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha"
+check "the claim links the commit, for a worker who only reads the issue" logged "Claimed by session-b: building this now. It's already built: open the pull request with $saved."
+check "the claim keeps its marker" logged "<!-- ouro-claim: session-b -->"
+expect 0 "claiming again" ouro "$work/c1/clone" session-b claim 7
+check "says it again" outputs "#7 is already built: $saved"
+ready_stub "$({ claim7 session-a; ready7; })"
+expect 0 "a takeover of finished work" ouro "$work/c1/clone" session-b claim 7 --take-over "it can't publish"
+check "says it's built" outputs "#7 is already built: $saved"
+check "and links the commit on the issue" grep -qxF "It's already built: open the pull request with $saved." "$work/stub/log"
+older=fedcba9876543210fedcba9876543210fedcba98
+ready_stub "$({ ready7; ready7 "$older" ourostack/example "$OLD"; ready7 "$older" ourostack/other "$NOW"; })"
+expect 0 "of several ready commits" ouro "$work/c1/clone" session-b claim 7
+check "the newest in this repository is the one" outputs "#7 is already built: $saved"
+ready_stub "$(ready7)"; echo '[{"state":"closed","merged_at":null,"html_url":"https://example.test/pull/2"},{"state":"open","merged_at":null,"html_url":"https://example.test/pull/3"}]' >"$work/stub/commit-pulls"
+expect 0 "a ready commit that already has a pull request" ouro "$work/c1/clone" session-b claim 7
+check "points to the pull request that's open" outputs "#7 already has https://example.test/pull/3"
+check "and asks for no second one" lacks_out "git fetch origin"
+ready_stub "$(ready7)"; pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "a ready commit whose copy is in an open pull request for the issue" ouro "$work/c1/clone" session-b claim 7
+check "points to that pull request" outputs "#7 already has https://github.com/ourostack/example/pull/4"
+ready_stub ""
+expect 0 "an issue with no ready commit" ouro "$work/c1/clone" session-b claim 7
+check "is claimed as before" logged "Claimed by session-b: building this now."
+check "with nothing about finished work" lacks_out "already built"
 
 # --take-over: a reason and a session name are needed; with both, it overrides a live claim.
 stub "$(claim7 session-a)"

@@ -217,15 +217,22 @@ claim_lapse_seconds=7200
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
 # <!-- ouro-claim-release: name --> to release, each a line of its own) makes a claim or release line, and a claim in a
-# comment that opens "Taken over by <session> from <session>:" a takeover line; any other comment makes a note. gh's own
-# jq reads the JSON and turns the dates into epoch seconds, so the script needs nothing else installed.
+# comment that opens "Taken over by <session> from <session>:" a takeover line; any other comment makes a note. A line
+# "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name||epoch|commit|url" line,
+# dated by the comment's last edit, because drains edit theirs. Anybody can comment, and GitHub shows a fork's commits under
+# this repository's address, so nobody else's line counts. gh's own jq reads the JSON and turns the dates into epoch
+# seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
     .[] | . as $c | ($c.user.login // "") as $who | ($c.created_at | fromdateiso8601) as $t
     | [($c.body // "") | split("\n")[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
-    | if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
+    | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
+        ([($c.body // "") | split("\n")[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
+          | ["ready", .r, "", (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+      else empty end),
+      if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | [(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|") end'
 }
 
@@ -310,6 +317,28 @@ confirm_claim() {
   exit 1
 }
 
+# Finds the finished work somebody saved for issue $2, from its events ($3): the newest "Ready for review:" commit in this
+# repository. Sets saved_note, a line for the claim's comment, because the worker who reads the issue may not be the one who
+# claimed it, and saved_say, what to tell this session. Both are empty when no commit is ready.
+saved_note="" saved_say=""
+find_saved_work() {
+  local name=$1 n=$2 events=$3 sha at link pr
+  saved_note="" saved_say=""
+  IFS='|' read -r _ _ _ _ sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
+  [ -n "$sha" ] || return 0
+  link="https://github.com/$name/commit/$sha"
+  pr=$(gh api "repos/$name/commits/$sha/pulls" --jq '[.[] | select(.state == "open" or .merged_at)][0] | .html_url // empty' 2>/dev/null) || pr=""
+  # A copy committed again has another commit, so an open pull request for the issue counts too.
+  [ -n "$pr" ] || pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
+  if [ -n "$pr" ]; then
+    saved_note="Work on this is already in $pr."
+    saved_say="#$n already has $pr. It also had a commit ready for review: $link. Carry on from those, and don't build it again."
+  else
+    saved_note="It's already built: open the pull request with $link."
+    saved_say="#$n is already built: $link is ready for review. Read $at for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
+  fi
+}
+
 # Posts comment $3 on issue $2. $4 says what isn't done if GitHub refuses it.
 issue_comment() {
   if ! run gh api --method POST "repos/$1/issues/$2/comments" --silent -f body="$3"; then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
@@ -332,8 +361,8 @@ assign_issue() {
 
 # Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
 take_over_issue() {
-  local name=$1 n=$2 session=$3 from=$4 reason=$5
-  issue_comment "$name" "$n" "$(printf 'Taken over by %s from %s: %s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "$session")" "it was not taken over"
+  local name=$1 n=$2 session=$3 from=$4 reason=$5 gap=$'\n\n'
+  issue_comment "$name" "$n" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over"
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
   confirm_claim "$name" "$n" "$session"
   say "took #$n over from $from."
@@ -444,12 +473,14 @@ do_claim() {
   assigned=${issue_state#*|}; issue_state=${issue_state%%|*}
   [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to claim."; exit 2; }
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was claimed."; exit 1; }
+  find_saved_work "$name" "$n" "$events"
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
   if [ -n "$status" ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ "$who|$claim_state" = "$session|live" ]; then
       ends=$(($(awk -F'|' -v at="$last" '$5 == at { e = $4 } END { print e }' <<<"$events") + claim_lapse_seconds))
       say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
+      [ -z "$saved_say" ] || say "$saved_say"
       assign_issue "$name" "$n" "$assigned"
       return 0
     fi
@@ -463,6 +494,7 @@ do_claim() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over"
+      [ -z "$saved_say" ] || say "$saved_say"
       assign_issue "$name" "$n" "$assigned"
       return 0
     else
@@ -471,8 +503,9 @@ do_claim() {
     fi
   fi
   # The claim first, so that whatever is refused after it, the issue is claimed.
-  issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "nothing was claimed"
+  issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.%s\n\n<!-- ouro-claim: %s -->' "$session" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed"
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
+  [ -z "$saved_say" ] || say "$saved_say"
   assign_issue "$name" "$n" "$assigned"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say "claimed #$n as $session. If you later take on more under it, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
@@ -579,6 +612,7 @@ HELP
 gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
   Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  When the issue says "Ready for review: <commit>", it says so: open the pull request from that commit.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
 HELP
       ;;
