@@ -25,4 +25,26 @@ jobs:
     if: ${{ !cancelled() && (needs.yield.result == 'success' || needs.yield.result == 'skipped') }}
 ```
 
+## Let a release have the next Mac
+
+A finished build waits for a Mac like everything else. While one waited 65 minutes on 25 December, 68 Mac jobs that had asked after it got theirs first, 16 of them on the same kind of Mac (#740). With `to: releases`, pull request and trial runs wait in one Linux job while a release listed in `RELEASES` (`yield.mjs`) has a job without a runner, and then go:
+
+```yaml
+jobs:
+  yield:
+    permissions:
+      contents: read
+      actions: read
+    uses: ourostack/.github/.github/workflows/yield-to-default-branch.yml@main
+    with: { to: releases, runner: macos-26, cap-minutes: 10 }
+  mac-tests:
+    needs: yield
+```
+
+Give `yield` no `if:`. It goes at once on the default branch, on tags and in the merge queue, and GitHub would skip every job behind a skipped one.
+
+- **It only holds back jobs that haven't asked for a Mac yet.** A release still waits behind the ones that asked before it, and behind workflows that don't use this.
+- **It costs about ten API calls a look**, and two or three while a release waits. When GitHub refuses, the job goes.
+- **Add an app's release workflow to `RELEASES` when it gets one.** Private repositories can't be on it, because another repository's token can't read them.
+
 Test: `node --test tools/yield-to-default-branch/yield.test.mjs`.

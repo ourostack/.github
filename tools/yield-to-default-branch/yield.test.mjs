@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { rateLeft, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
+import { RELEASES, rateLeft, releaseWaiting, repoList, run, runnerFamily, waitingOn } from "./yield.mjs";
 
 const NOW = Date.parse("2026-11-22T20:00:00Z");
 const old = "2026-11-22T19:50:00Z";
@@ -178,4 +178,67 @@ test("past the first cap it polls every two minutes, and logs the API calls left
   assert.deepEqual(sleeps.slice(0, 3), [60_000, 60_000, 60_000]);
   assert.ok(sleeps.slice(3).every((ms) => ms === 120_000));
   assert.match(logs[0], /API calls left: 812/);
+});
+
+// #740: a finished TestFlight build waited 47 minutes for a Mac behind pull request checks and trial runs.
+const mac = [{ name: "Publish", status: "queued", created_at: old, labels: ["xcode-27"] }];
+const release = (runs, jobs = {}) => fake({
+  "repos/o/app/actions/workflows/testflight.yml/runs?per_page=20": { workflow_runs: runs },
+  "repos/o/other/actions/workflows/release.yml/runs?per_page=20": { workflow_runs: [] },
+  ...Object.fromEntries(Object.entries(jobs).map(([id, j]) => [`repos/o/app/actions/runs/${id}/jobs?filter=latest&per_page=100&page=1`, { jobs: j }])),
+});
+const look = (call, more = {}) => releaseWaiting({ releases: ["other/release.yml", "app/testflight.yml"], owner: "o", call, now: NOW, runner: "macos-26", ...more });
+const flight = { id: 7, status: "in_progress", event: "workflow_run", head_branch: "main" };
+
+test("a TestFlight run that another run started, with no Mac yet, holds a job on any Mac", () => {
+  const w = look(release([flight], { 7: mac }));
+  assert.equal(w[0].job, "Publish");
+  assert.equal(w[0].release, "app/testflight.yml");
+  assert.deepEqual(look(release([flight], { 7: mac }), { runner: "ubuntu-latest" }), []);
+});
+
+test("a release that has its Mac, a finished one, a pull request's and a rehearsal hold nothing", () => {
+  assert.deepEqual(look(release([flight], { 7: [{ ...mac[0], status: "in_progress" }] })), []);
+  // Their jobs are never read: the fake has none.
+  for (const over of [{ status: "completed" }, { event: "pull_request" }, { head_branch: "rehearse/v2" }, { head_branch: "probe/x" }]) {
+    assert.deepEqual(look(release([{ ...flight, ...over }])), [], JSON.stringify(over));
+  }
+});
+
+test("a release workflow that is gone doesn't hide the others, and a refusal lets everything go", () => {
+  assert.equal(look(release([flight], { 7: mac }), { releases: ["gone/release.yml", "app/testflight.yml"] }).length, 1);
+  assert.throws(() => look(() => { throw new Error("HTTP 403"); }));
+});
+
+test("waiting for a release reads the one that waited first, and goes once it has its Mac", async () => {
+  let t = NOW;
+  const seen = [];
+  let looks = 0;
+  const tree = release([flight]);
+  const call = (p) => (seen.push(p), p.includes("/jobs") ? { jobs: [{ ...mac[0], status: ++looks <= 2 ? "queued" : "in_progress" }] } : tree(p));
+  const r = await run({ repo: "o/own", releases: ["other/release.yml", "app/testflight.yml"], runner: "xcode-27", call, sleep: async (ms) => (t += ms), clock: () => t, log() {} });
+  assert.equal(r.outcome, "clear");
+  assert.equal(r.polls, 2);
+  assert.match(seen[3], /app\/actions\/workflows\/testflight/, "the second look starts with it");
+  assert.equal(seen.length, 3 + 2 + 3);
+});
+
+test("the releases it knows are written as repository/workflow file", () => {
+  for (const r of RELEASES) assert.match(r, /^[\w.-]+\/[\w-]+\.yml$/);
+});
+
+test("the shared workflow holds no release, main run or merge queue for a release, and never skips its job", () => {
+  const yml = readFileSync(new URL("../../.github/workflows/yield-to-default-branch.yml", import.meta.url), "utf8");
+  const job = yml.slice(yml.indexOf("\njobs:"));
+  assert.doesNotMatch(job, /^    if:/m);
+  const waits = (event_name, ref_type, ref_name) => {
+    const [, expr] = /^ {8}if: \$\{\{ (inputs\.to .*) \}\}$/m.exec(job);
+    return Function("inputs", "github", `return ${expr}`)({ to: "releases" }, { event_name, ref_type, ref_name, event: { repository: { default_branch: "main" } } });
+  };
+  assert.equal(waits("pull_request", "branch", "12/merge"), true);
+  assert.equal(waits("push", "branch", "probe/x"), true);
+  assert.equal(waits("workflow_dispatch", "branch", "a-trial"), true);
+  assert.equal(waits("push", "branch", "main"), false);
+  assert.equal(waits("push", "tag", "v1"), false);
+  assert.equal(waits("merge_group", "branch", "gh-readonly-queue/main/pr-1"), false);
 });
