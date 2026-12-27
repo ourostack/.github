@@ -715,7 +715,7 @@ rm -f "$work/stub/queue"
 published() { # published <name of a new repository> <body> <flags...>: publishes it; the body it opened with is in $work/stub/created-body
   local name=$1; printf '%s\n' "$2" >"$work/read-body.md"; shift 2
   new_repo "$work/$name"; echo one >"$work/$name/clone/one"; git -C "$work/$name/clone" add one; git -C "$work/$name/clone" commit -q -m "Add one"
-  stub ""; ouro "$work/$name/clone" s --title "Add one" --body-file "$work/read-body.md" "$@"
+  stub ""; [ -z "${refused:-}" ] || refuse "$refused"; ouro "$work/$name/clone" s --title "Add one" --body-file "$work/read-body.md" "$@"
 }
 lacks_nobody() { ! grep -q 'nobody but' "$work/stub/created-body"; }
 said_who() { grep -ic 'read by:' "$work/stub/created-body"; }
@@ -723,9 +723,25 @@ expect 0 "a pull request nobody else read is still published" published r1 "What
 check "its body says so" grep -qx "Read by: nobody but its writer." "$work/stub/created-body"
 check "below what the writer said" grep -qx "What it does." "$work/stub/created-body"
 check "and the writer is told to get a reader now" outputs "get a reader now"
+told_last() { # the message is there once, on the line above the address, for a writer who keeps only the last lines
+  [ "$(grep -c "get a reader now" "$work/out")" = 1 ] && tail -1 "$work/out" | grep -q '^https://' &&
+    tail -2 "$work/out" | grep -q "get a reader now.*gh ouro-pr wait.*--done-waiting"
+}
+check "at the end of what it says" told_last
 check "and how to say who it was" outputs "Read by: <who, and what they found>"
-hold_for=$(sed -nE 's/.*gh ouro-pr wait .* "(.*)"$/\1/p' "$work/out") # run as printed among the waits below
+hold_for=$(sed -nE 's/.*gh ouro-pr wait [^"]*"([^"]*)".*/\1/p' "$work/out") # run as printed among the waits below
 same "the writer's own file is left alone" "What it does." "$(cat "$work/read-body.md")"
+merges_by() { echo "{\"data\":{\"repository\":{\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"mergeQueue\":$1}}}" >"$work/stub/queue"; }
+echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
+merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
+check "with the message at the end" told_last
+merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
+check "with the message at the end" told_last
+refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
+check "with the message at the end" told_last
+refused="mergeQueue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
+check "with the message at the end" told_last
+refused=""; rm -f "$work/stub/queue" "$work/stub/rules"
 for line in 'Read by: nobody but its writer, because it is one eight-line function.' '**Read by:** Nobody but its writer. Its self-check runs in CI.' \
   'Read by: its writer. A second reader has not seen it.' 'Read by: the author alone.' 'Read by: _no one_ but me' 'Read by: N/A, docs only' 'Read by: its writer, because it is small'; do
   expect 0 "a reason for no reader is published: $line" published "skip${#line}" "$line"
