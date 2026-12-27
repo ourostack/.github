@@ -26,6 +26,8 @@ const DAYS = 14; // a wait older than this has other problems, and each day cost
 const OWNERS = ["ourostack", "spoonjoy"];
 const TITLE = "Waiting too long for an answer";
 const LABEL = "waiting-too-long";
+// One run at a time does the work of every run asked for until it ends, so newer ones are replaced on purpose.
+const WATCHERS = new Set(["ourostack/ouro-ui/.github/workflows/ci-fail-fast.yml"]);
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 const stamp = (time) => iso(Date.parse(time)).slice(0, 16).replace("T", " ");
 
@@ -102,6 +104,25 @@ export async function unanswered(runs, at, jobsOf) {
     let worked = false;
     for (const run of longestFirst(waiting, at)) if ((await jobsOf(run)).length) { worked = true; break; }
     if (!worked) return [];
+  }
+  return waiting.reverse();
+}
+
+/** A watcher's runs that no watcher was there for: the ones made since the last one with a machine ended, and its next in line. */
+export async function unwatched(runs, at, jobsOf) {
+  const waiting = [];
+  for await (const run of runs) {
+    if (run.created_at > at) continue;
+    const came = outcome(run, at);
+    if (came === "nothing to do") continue;
+    // A cancelled one is left waiting: nearly all were replaced, and reading the jobs of each costs a call.
+    const ran = came === "no answer" ? [] : (await jobsOf(run)).filter((job) => job.steps?.length && job.started_at <= at);
+    if (ran.length) {
+      const ended = ran.map((job) => (job.status === "completed" && job.completed_at < at ? job.completed_at : at)).sort().at(-1);
+      // The next in line was often made while this one still watched. Once this one has ended, that one waits too.
+      return waiting.filter((run) => run.created_at > ended || (ended < at && outcome(run, at) === "open")).reverse();
+    }
+    waiting.push(run);
   }
   return waiting.reverse();
 }
@@ -207,7 +228,7 @@ export async function lookAt({ full_name: repo, default_branch: branch }, at, re
   for (const [id, { path }] of suspects) {
     if (!path.startsWith(".github/")) continue; // GitHub's own, such as Pages
     const late = (runs) => runs.length && minutesBetween(runs[0].created_at, at) >= LATE_MIN;
-    let waiting = await unanswered(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
+    let waiting = await (WATCHERS.has(`${repo}/${path}`) ? unwatched : unanswered)(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
     if (late(waiting)) waiting = await heed(waiting, at, jobsOf, ({ id }) => read(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!late(waiting)) continue;
     // One that was deleted or switched off will never answer.
