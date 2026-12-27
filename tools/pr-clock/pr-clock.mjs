@@ -188,14 +188,15 @@ export function redMains(mains, now) {
     .sort((a, b) => b.age - a.age);
 }
 
-// A merge queue with entries whose default branch has not merged for longer than STALL_DEFAULT_MIN. The queue's own
-// limit is the bar: checkResponseTimeout is how long it lets one group's checks run, so a gap past it (never under
-// 30 minutes) means groups are being cancelled or refused, not slowly built. Unknown: 60 minutes.
+// A merge queue with entries whose default branch has not merged for too long. The bar is the queue's own limit
+// (checkResponseTimeout, how long it lets one group's checks run), never under 30 minutes and never over STALL_MAX_MIN:
+// a queue given longer so that a wait for a Mac drops nothing still shows here after two hours. Unknown: 60 minutes.
 // Each main may carry `queue` { configuration{checkResponseTimeout}, entries{totalCount} } and `removals` [{ createdAt, reason, actor }].
 export const STALL_DEFAULT_MIN = 60;
+export const STALL_MAX_MIN = 120;
 export function stallThreshold(queue) {
   const t = queue?.configuration?.checkResponseTimeout;
-  return t > 0 ? Math.max(LIMIT_MIN, t / 60) : STALL_DEFAULT_MIN;
+  return t > 0 ? Math.min(STALL_MAX_MIN, Math.max(LIMIT_MIN, t / 60)) : STALL_DEFAULT_MIN;
 }
 export function stalledQueues(mains, now) {
   return mains

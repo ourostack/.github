@@ -200,6 +200,12 @@ test("a queue with entries and no merge past its limit is stalled; healthy and q
   assert.equal(stalledQueues([main(null, { queue: queue(1, { configuration: null }) })], NOW)[0].limit, 60);
 });
 
+test("a queue allowed four hours for its checks still counts as stalled after two", () => {
+  const slow = (committedDate) => main(null, { queue: queue(47, { configuration: { checkResponseTimeout: 14400 } }), commit: { oid: "a", committedDate } });
+  assert.deepEqual(stalledQueues([slow("2026-11-07T17:59:00Z")], NOW).map((q) => [q.age, q.limit]), [[121, 120]]);
+  assert.deepEqual(stalledQueues([slow("2026-11-07T18:01:00Z")], NOW), []);
+});
+
 test("a queue is judged by when main's tip merged, not its squash commit's older date", () => {
   const merged = (mergedAt) => main(null, { queue: queue(55), commit: { oid: "a", committedDate: "2026-11-07T18:00:00Z", associatedPullRequests: { nodes: [{ mergedAt }] } } });
   assert.deepEqual(stalledQueues([merged("2026-11-07T19:45:00Z")], NOW), []);
