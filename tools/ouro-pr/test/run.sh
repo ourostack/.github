@@ -996,6 +996,7 @@ one_writer_tests() (
   mkdir -p "$tmp/bin"
   cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
+case "$*" in *refUpdateRule*) echo "false false --squash 0"; exit ;; esac
 case "$1 $2" in
   "repo view") echo "o/r main" ;;
   "pr view") exit 1 ;;
@@ -1050,6 +1051,7 @@ names_tests() (
   cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
+  *refUpdateRule*) echo "false false --squash 0" ;;
   "repo view "*) echo "${FAKE_REPO:-ourostack/example} main" ;;
   "pr view "*) exit 1 ;;
   "pr list "*) echo "[]" ;;

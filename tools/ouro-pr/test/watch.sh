@@ -257,6 +257,17 @@ run --checks o/r#1
 is "--checks with no checks ends well" 0 "has no checks to wait for"
 if [ "$(cat "$STUB_DIR/graphql.looks")" = 2 ]; then echo "ok   once it has looked twice"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 2"; fails=1; fi
 
+by() { sed "s/\"workflowRun\":{/&\"event\":\"$1\",/"; }
+for first in '"FAILURE"|failed: test' '"STALE"|failed: test'; do
+  fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$passing"
+  judged 1 UNSTABLE "" false "$(context test "${first%%|*}" false 2026-01-01T02:00:00Z | by pull_request)" "$(context test '"SUCCESS"' false 2026-01-01T03:00:00Z | by push)"
+  run --checks o/r#1
+  is "--checks: a push's passing run doesn't hide the pull request's ${first%%|*}" 1 "${first#*|}"
+done
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN auto false "$good"
+run --checks o/r#1
+is "--checks ends though auto-merge is on" 0 "its checks passed"
+
 # REST refuses everything, and GraphQL still answers (#831).
 fresh; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; judged 1 BLOCKED "" false "$going"; judged 2 CLEAN "" false "$good"
 run --checks o/r#1
@@ -265,6 +276,7 @@ if [ "$(cat "$STUB_DIR/repos_o_r_pulls_1.looks")" = 11 ]; then echo "ok   asked 
 fresh; pull 1 1 open false blocked; echo refused >"$STUB_DIR/repos_o_r_commits_aaa_check-runs.1"; judged 1 BLOCKED auto false "$bad"
 run o/r#1
 is "and when one failed" 1 "failed: lint"
+not "with nothing about trying again, since it has ended" "keep trying"
 
 run nonsense
 is "it says what it can't watch" 2 "isn't a pull request or a run"

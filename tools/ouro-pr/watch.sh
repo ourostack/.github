@@ -135,13 +135,13 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
   state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
-    ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId workflow{name}}}}
+    ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{workflowRun{databaseId event workflow{name}}}}
     ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring)] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // "")] | @tsv)' 2>&1) || { why=$(tail -n 1 <<<"$got"); return 1; }
   # A waiting check that needs nobody is still running, and moves on by itself.
   for id in $(awk -F'\t' '$1 == "check" && $4 == "WAITING" { print $7 }' <<<"$got" | sort -u); do
     approvers "repos/$1/actions/runs/$id" || return 1
@@ -152,8 +152,11 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
     $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
+    # Nothing but this stands between --checks and a merge, so a run for a push can't stand in for the pull request's own.
+    only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
     $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6 }
     END {
+      if (only_checks && itself == "auto") itself = "" # whoever asked will merge it
       if (began > left) out = "" # every check began after it left the queue, so an older commit was pushed since
       for (k in how) {
         any = 1
@@ -276,7 +279,7 @@ while :; do
     esac
   done
   # A refused look hasn't looked at anything, so it's said, once, and the wait goes on.
-  if [ -n "$unseen" ] && [ -z "$blind" ]; then say "couldn't look, and will keep trying: $unseen"; blind=1
+  if [ -n "$unseen" ] && [ -z "$blind" ] && [ "$left" -gt 0 ]; then say "couldn't look, and will keep trying: $unseen"; blind=1
   elif [ -z "$unseen" ] && [ -n "$blind" ]; then say "looking again."; blind=""; fi
   if [ "$need" = 1 ]; then
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") still going"; done

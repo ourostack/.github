@@ -746,7 +746,8 @@ query($owner:String!,$repo:String!,$base:String!,$ref:String!){repository(owner:
       else answer=$why; fi
     fi
   fi
-  say "couldn't read which checks $2 requires in $1: $(tail -n 1 <<<"$answer")"
+  answer=$(tail -n 1 <<<"$answer")
+  say "couldn't read which checks $2 requires in $1: ${answer:-GitHub gave no answer}"
   return 1
 }
 nothing_merges_it() { say "not merged, and nothing will merge it until you run: gh ouro-pr merge $1"; }

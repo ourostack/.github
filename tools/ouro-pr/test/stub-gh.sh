@@ -78,6 +78,7 @@ case "$*" in
     if [ -f "$STUB_DIR/rules-fail" ]; then printf '{\n  "message": "API rate limit exceeded",\n  "status": "403"\n}\n'; exit 1; fi
     [ -f "$STUB_DIR/rules" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/rules" ;;
+  "api repos/ourostack/example/branches/main --jq .protection"*) echo 0 ;;
   "api repos/ourostack/example --jq "*) echo "true --squash" ;;
   "pr merge --auto "*)
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
