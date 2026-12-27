@@ -58,12 +58,15 @@ unread=$(printf '%s\n' "$readings" | grep '^unread' | cut -d'|' -f5 | sort -u | 
 echo
 echo "gh commands seen starting on this machine in $seconds seconds (it looks about 3 times a second, so it misses the quickest; other machines share the allowance and aren't seen):"
 end=$(($(date +%s) + seconds))
+# The first look is what was already running, so it only fills in who started what.
+{ ps -axo pid=,ppid=,command= 2>/dev/null; echo "- - looked"
 while [ "$(date +%s)" -lt "$end" ]; do
   ps -axo pid=,ppid=,command= 2>/dev/null
   sleep 0.3
-done | awk '
+done; } | awk '
+  $1 == "-" { counting = 1; next }
   { pid = $1; parent = $2; $1 = ""; $2 = ""; sub(/^ +/, ""); command[pid] = $0 }
-  $1 ~ /(^|\/)gh$/ && !(pid in seen) { seen[pid] = $0; from[pid] = parent }
+  $1 ~ /(^|\/)gh$/ && !(pid in known) { known[pid] = 1; if (counting) { seen[pid] = $0; from[pid] = parent } }
   # Every agent shell starts with the same long preamble every time, so show the command inside it.
   function short(text,  at) {
     if (text ~ /shell-snapshots/ && (at = index(text, "eval "))) text = "agent shell: " substr(text, at + 5)
