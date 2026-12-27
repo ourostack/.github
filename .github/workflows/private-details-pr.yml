@@ -35,6 +35,7 @@ jobs:
         continue-on-error: true
         with:
           repository: ourostack/.github
+          ref: main
           path: guard-tools
           sparse-checkout: tools
           persist-credentials: false
@@ -45,6 +46,7 @@ jobs:
         timeout-minutes: 1
         with:
           repository: ourostack/.github
+          ref: main
           path: guard-tools
           sparse-checkout: tools
           persist-credentials: false
