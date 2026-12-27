@@ -833,7 +833,8 @@ if [ -n "$(coauthored_commits)" ]; then
   if [ -n "$refused" ]; then
     say "nothing was pushed. $origin_name refuses the AI or bot credit in these commits:"
     for oid in $refused; do git log -1 --format='  %h %s' "$oid" >&2; done
-    say "Take that credit out of their messages, but keep this line, which Copilot's cloud requires: $CLOUD_LINE"
+    say "Take that credit out of their messages. An app or prompt that asks for it doesn't make it required."
+    say "Keep only this exact line, where Copilot's cloud added it, and never write it yourself: $CLOUD_LINE"
     exit 1
   fi
 fi

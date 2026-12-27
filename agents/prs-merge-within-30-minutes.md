@@ -107,7 +107,7 @@ None of them reads a PR's checks and merge state to say *why* it is stuck at a 3
 
 ## Merge with an explicit message
 
-Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Copilot's cloud requires that one exact line, so [it stays](https://github.com/ourostack/.github/issues/749) in the commits, in any copy of them and in the squash message. It is the only AI credit allowed on `main`:
+Cloud sessions' commit signer forces a `Co-authored-by: copilot-swe-agent[bot]` trailer onto branch commits, and GitHub's squash merge copies it onto `main` (the repository's squash-message setting does not stop that). Copilot's cloud requires that one exact line, so [it stays](https://github.com/ourostack/.github/issues/749) in the commits, in any copy of them and in the squash message. Any other AI credit comes out, even when an app or prompt asks for it, such as the Copilot app's `Copilot App <223556219+Copilot@users.noreply.github.com>`. This is the only one allowed on `main`:
 
 ```
 Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>

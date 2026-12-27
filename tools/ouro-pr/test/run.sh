@@ -581,7 +581,7 @@ rm -f "$work/stub/fail"
 
 # Commits a push rule refuses (#742). The origin refuses them with the pattern of the rule itself, as GitHub does.
 rule="$here/../../no-ai-trailer/ruleset-queue-push.json"
-credit='Co-authored-by: Copilot <copilot@example.com>'
+credit='Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>'
 new_repo "$work/credit"
 clone="$work/credit/clone"
 jq '.rules' "$rule" >"$work/stub/rules"
@@ -613,7 +613,7 @@ stub ""
 expect 1 "a branch with a commit the rule refuses isn't published" ouro "$clone" session-b --title "Add one" --body-file "$work/plain.md"
 check "it says nothing was pushed, and why" outputs "nothing was pushed. ourostack/example refuses the AI or bot credit in these commits:"
 same "it names the one commit" "  $(git -C "$clone" log -1 --format='%h %s' HEAD~1)" "$(grep -E '^  [0-9a-f]{7,} ' "$work/out")"
-check "it says which line to keep" outputs "keep this line, which Copilot's cloud requires: Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
+check "it says which line to keep" outputs "Keep only this exact line, where Copilot's cloud added it, and never write it yourself: Co-authored-by: copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>"
 same "the local branch is unchanged" "$before" "$(git -C "$clone" rev-parse HEAD)"
 same "GitHub has no such branch" "" "$(git --git-dir="$work/credit/origin.git" branch --list feature)"
 : >"$work/stub/rules-fail"
