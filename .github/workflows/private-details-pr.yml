@@ -25,7 +25,7 @@ jobs:
   guard:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       # GitHub sometimes leaves a checkout hanging (ourostack/ouroboros#3779), so each gets a minute, then one more try in a
       # fresh folder, since a stopped git can still be writing to the old one. A second failure fails the check.
@@ -79,4 +79,8 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
-        run: node ../guard-tools/tools/private-details/check.mjs "$BASE...$HEAD"
+        # Reading what changed downloads the files' old contents, which can hang as a checkout can. Only that is tried again:
+        # 124 is timeout's own code, so what the check finds is never asked twice.
+        run: |
+          check() { timeout 60 node ../guard-tools/tools/private-details/check.mjs "$BASE...$HEAD"; }
+          check || { code=$?; [ "$code" = 124 ] || exit "$code"; echo "Stopped after a minute. Trying once more."; check; }

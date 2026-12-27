@@ -14,7 +14,7 @@ const inputs = (text) => text.split(/\n +with:\n/)[1]?.replace(/\n(?! {10}).*/gs
 test("a workflow that fetches this repository's scripts fetches only those", () => {
   const found = files.flatMap((f) => checkouts(f).filter((s) => line(s.text, "repository") === "ourostack/.github").map((s) => [f, line(s.text, "sparse-checkout")]));
   assert.ok(found.length >= 13, `found only ${found.length}`);
-  assert.deepEqual(found.filter(([, only]) => !only?.startsWith("tools")), []);
+  assert.deepEqual(found.filter(([, only]) => !["tools", "tools/see-it-working"].includes(only)), []);
 });
 
 for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
@@ -28,10 +28,15 @@ for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
       assert.equal(line(retry.text, "continue-on-error"), undefined);
       assert.equal(inputs(retry.text), inputs(first.text), "the second try fetches the same thing");
       assert.equal(line(retry.before, "if"), `steps.${id}.outcome != 'success'`);
-      assert.ok(line(retry.before, "run").includes(`mv ${path} ${path}-stalled`), "the second try starts in a fresh folder");
+      assert.equal(line(retry.before, "run"), `if [ -e ${path} ]; then mv ${path} ${path}-stalled; fi`, "the second try starts in a fresh folder");
     }
+    const text = readFileSync(new URL(file, dir), "utf8");
+    assert.equal(text.match(/continue-on-error/g).length, 2, "only the first tries may fail");
+    const checks = steps(file).filter((s) => s.includes("/check."));
+    assert.equal(checks.length, 2);
+    for (const s of checks) assert.ok([undefined, "github.event_name == 'pull_request'", "${{ !cancelled() }}"].includes(line(s, "if")), "a check isn't skipped");
     const limits = all.map((s) => Number(line(s.text, "timeout-minutes")));
-    const job = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(readFileSync(new URL(file, dir), "utf8"))[1]);
-    assert.ok(limits.every((m) => m > 0) && limits.reduce((a, b) => a + b) < job, "every try fits in the job's own limit");
+    const job = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(text)[1]);
+    assert.ok(limits.every((m) => m > 0) && limits.reduce((a, b) => a + b) + (text.includes("timeout 60") ? 2 : 0) < job, "every try fits in the job's own limit");
   });
 }
