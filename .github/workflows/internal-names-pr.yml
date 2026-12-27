@@ -21,12 +21,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # GitHub sometimes leaves a checkout hanging (ourostack/ouroboros#3779), so each gets a minute, then one more try in a
+      # fresh folder, since a stopped git can still be writing to the old one. A second failure fails the check.
       - uses: actions/checkout@v4
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           repository: ourostack/.github
           path: guard-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - if: steps.tools.outcome != 'success'
+        run: if [ -e guard-tools ]; then mv guard-tools guard-tools-stalled; fi
+      - uses: actions/checkout@v4
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          repository: ourostack/.github
+          path: guard-tools
+          sparse-checkout: tools
           persist-credentials: false
       - uses: actions/checkout@v4
+        id: repo
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: repo
+          fetch-depth: 0
+          filter: tree:0
+          persist-credentials: false
+      - if: steps.repo.outcome != 'success'
+        run: if [ -e repo ]; then mv repo repo-stalled; fi
+      - uses: actions/checkout@v4
+        if: steps.repo.outcome != 'success'
+        timeout-minutes: 1
         with:
           path: repo
           fetch-depth: 0
