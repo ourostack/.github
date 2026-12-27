@@ -59,7 +59,16 @@ case "$*" in
       exit
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
+    if [[ "$*" == *"baseRefOid,headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"baseRefOid,headRefOid,statusCheckRollup"* ]]; then
+      jq '. + {changedFiles: 1, statusCheckRollup: []}' "$STUB_DIR/pr"; exit
+    fi
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
+  "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
+    cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md"}]]' ;;
+  "api repos/ourostack/example/contents/.github/workflows?ref=base1")
+    cat "$STUB_DIR/workflows" 2>/dev/null || echo '[]' ;;
+  "api -H Accept: application/vnd.github.raw repos/ourostack/example/contents/.github/workflows/"*)
+    cat "$STUB_DIR/workflow" ;;
   "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
     [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
     [ -f "$STUB_DIR/commits" ] || exit 0

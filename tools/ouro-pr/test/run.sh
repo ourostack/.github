@@ -1040,6 +1040,33 @@ check "and never asks for auto-merge" lacks "pr merge --auto"
 stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
+check "and says no checks run" outputs "no checks run on this pull request"
+echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
+check "it pins the observed head" logged "--match-head-commit head1"
+printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
+: >"$work/stub/log"
+expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
+check "it explains the uncertainty" outputs "could not tell whether checks are still to come"
+check "it names the command without waiting" outputs "to merge without waiting: gh pr merge"
+check "it does not merge" lacks "pr merge --squash"
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.md"\n' >"$work/stub/workflow"
+expect 1 "unsupported exclusions cannot prove that no workflow runs" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\n' >"$work/stub/workflow"
+expect 0 "paths-ignore can exclude every changed file" ouro "$clone" s merge 5
+printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
+expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
+echo '[[{"filename":".github/workflows/ci.yml"}]]' >"$work/stub/files"
+expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
+rm -f "$work/stub/files"
+refuse "contents/.github/workflows"
+expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
+rm -f "$work/stub/refuse"
+rm -f "$work/stub/workflows" "$work/stub/workflow"
 rm -f "$work/stub/no-checks"; stub ""
 : >"$work/stub/checks-fail"; : >"$work/stub/log"
 expect 1 "a failed check stops it" ouro "$clone" s merge 5

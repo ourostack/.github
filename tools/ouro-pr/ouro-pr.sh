@@ -854,13 +854,106 @@ unheld() {
   say_holds "$1" "$waits"
   return 1
 }
+# Succeeds only when every workflow at the base is provably excluded by its path filters.
+no_workflows_for_pr() (
+  local pr=$1 repo number info base head count files listing path encoded dir n=0
+  repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
+  command -v ruby >/dev/null || return 1
+  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,changedFiles,statusCheckRollup) || return 1
+  base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  head=$(jq -er '.headRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . < 3000)' <<<"$info") || return 1
+  jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
+  files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
+  files=$(jq -ce --argjson count "$count" '
+    add | select(type == "array" and length == $count)
+    | select(all(.[]; (.filename | type == "string") and
+        (if .status == "renamed" then .previous_filename | type == "string" else true end)))
+    | map([.filename, .previous_filename // empty]) | flatten
+    | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
+  listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base") || return 1
+  jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
+  dir=$(mktemp -d) || return 1
+  trap 'rm -rf "$dir"' EXIT
+  printf '%s' "$files" >"$dir/files"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    encoded=$(jq -rn --arg path "$path" '$path | split("/") | map(@uri) | join("/")') || return 1
+    n=$((n + 1))
+    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$base" >"$dir/$n" || return 1
+  done < <(jq -r '.[] | select(.path | test("\\.ya?ml$"; "i")) | .path' <<<"$listing")
+  if [ "$n" -gt 0 ]; then ruby -rjson -rpsych -e '
+    files = JSON.parse(File.read(ARGV.shift))
+    def match_path(pattern, path)
+      regex = +"\\A"
+      parts = pattern.chars
+      until parts.empty?
+        c = parts.shift
+        if c == "*" && parts.first == "*"
+          parts.shift
+          if parts.first == "/"
+            parts.shift
+            regex << "(?:.*/)?"
+          else
+            regex << ".*"
+          end
+        elsif c == "*"
+          regex << "[^/]*"
+        else
+          regex << Regexp.escape(c)
+        end
+      end
+      !!Regexp.new(regex + "\\z").match(path)
+    end
+    ARGV.each do |name|
+      doc = Psych.safe_load_file(name, aliases: false)
+      raise "invalid workflow" unless doc.is_a?(Hash)
+      events = doc.fetch("on") { doc.fetch(true) }
+      events = {events => nil} if events.is_a?(String)
+      events = events.to_h { |e| [e, nil] } if events.is_a?(Array) && events.all? { |e| e.is_a?(String) }
+      raise "invalid events" unless events.is_a?(Hash)
+      raise "other automatic checks possible" unless (events.keys - %w[pull_request pull_request_target schedule workflow_dispatch]).empty?
+      %w[pull_request pull_request_target].each do |event|
+        next unless events.key?(event)
+        options = events[event]
+        raise "unfiltered event" unless options.is_a?(Hash)
+        paths = options["paths"]
+        ignored = options["paths-ignore"]
+        raise "unfiltered event" if (!!paths == !!ignored)
+        patterns = paths || ignored
+        raise "invalid paths" unless patterns.is_a?(Array) && !patterns.empty?
+        raise "unsupported pattern" unless patterns.all? { |pattern|
+          pattern.is_a?(String) && pattern.match?(/\A[[:alnum:]_.\/\-\*]+\z/) &&
+            pattern.split("/").all? { |part| !part.include?("**") || part == "**" }
+        }
+        matches = files.map { |file| patterns.any? { |pattern| match_path(pattern, file) } }
+        raise "workflow may run" if paths ? matches.any? : !matches.all?
+      end
+    end
+  ' "$dir/files" "$dir"/[0-9]* 2>/dev/null || return 1; fi
+  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup) || return 1
+  jq -e --arg base "$base" --arg head "$head" '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
+  printf '%s\n' "$head"
+)
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
 # the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 code=0; shift
-  watch_them --checks "$pr" >&2 || code=$?
+  local pr=$1 code=0 head command; shift
+  watch_them --merge-checks "$pr" >&2 || code=$?
   case $code in
     0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
+    3)
+      if head=$(no_workflows_for_pr "$pr"); then
+        say "no checks run on this pull request: its changed files are excluded from the base workflows."
+        unheld "$pr" && merge_with_message "$@" --match-head-commit "$head" "$pr"
+      else
+        say "could not tell whether checks are still to come; not merging."
+        if merge_message "$pr" && add_cloud_line "$pr"; then
+          printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
+          say "to merge without waiting: ${command% }"
+        fi
+        return 1
+      fi ;;
     1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
     *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
   esac

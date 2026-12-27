@@ -300,6 +300,10 @@ run --checks o/r#1
 is "--checks with no checks ends well" 0 "has no checks to wait for"
 if [ "$(cat "$STUB_DIR/graphql.looks")" = 2 ]; then echo "ok   once it has looked twice"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 2"; fails=1; fi
 
+fresh; pull 1 1 open false clean; judged 1 CLEAN "" false
+run --merge-checks o/r#1
+is "--merge-checks distinguishes an empty rollup from passing checks" 3 "no checks reported"
+
 by() { sed "s/\"workflowRun\":{/&\"event\":\"$1\",/"; }
 for first in '"FAILURE"|failed: test' '"STALE"|failed: test'; do
   fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$passing"
