@@ -389,8 +389,10 @@ not "and nothing is said of it" "look"
 count "having read it twice" asked "2xread"
 
 # The old one still works in the next two, so nothing but the watch itself can notice.
-long; echo 'echo secret-2 >"$STUB_DIR/sign-in"; touch "$HOME/Library/Keychains/login.keychain-db"' >"$STUB_DIR/after-read"
-run o/r#1; rm "$STUB_DIR/home/Library/Keychains/login.keychain-db"
+# Linux's bash compares fractions of a second, so there the keychain is given the marker's exact time. macOS's mktemp ignores TMPDIR.
+long; mkdir "$STUB_DIR/tmp"
+echo 'echo secret-2 >"$STUB_DIR/sign-in"; key="$HOME/Library/Keychains/login.keychain-db"; touch -r "$STUB_DIR"/tmp/*/signed "$key" 2>/dev/null || touch "$key"' >"$STUB_DIR/after-read"
+TMPDIR="$STUB_DIR/tmp" run o/r#1; rm "$STUB_DIR/home/Library/Keychains/login.keychain-db"
 is "a sign-in renewed in the second it was read" 0 "merged"
 [ "$(sed -n '2p' "$STUB_DIR/used")" = secret-2 ] && echo "ok   is used at the next look" || { echo "FAIL it used $(paste -sd' ' - <"$STUB_DIR/used")"; fails=1; }
 
