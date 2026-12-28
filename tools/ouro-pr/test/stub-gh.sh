@@ -4,7 +4,8 @@
 # where events are the "kind|session|login|epoch|created_at|url" lines that gh's own jq prints), the open PRs that reference
 # it (from $STUB_DIR/pushes, the same form), and no open PR for the branch. A claim it is asked to post joins the events,
 # unless a $STUB_DIR/after-comment file says what they are then; its link ends in #issuecomment-2. An after-unassign file says
-# what they are after an unassignment. A comment it is asked to delete leaves them. The
+# what they are after an unassignment. A comment it is asked to delete leaves them, and one it is asked to change is put last with its new
+# marker; $STUB_DIR/body has the text of every comment that is read whole. The
 # one it was last asked to post, in $STUB_DIR/posted, is read with the script's own jq, and as edited while there is a $STUB_DIR/edited file. A $STUB_DIR/fail file makes every read fail.
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
@@ -37,6 +38,17 @@ case "$*" in
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
     fi
     echo "https://example.test/7#issuecomment-2" ;;
+  "api repos/ourostack/example/issues/comments/"*" --jq .body") cat "$STUB_DIR/body" ;;
+  "api --method PATCH repos/ourostack/example/issues/comments/"*)
+    printf '%s\n' "${@: -1}" | sed '1s/^body=//' >"$STUB_DIR/body"
+    url="https://example.test/7#issuecomment-${4##*/}"; all=$*; from=${all##* from }; by=${all##*<!-- ouro-claim*: }; by=${by%% *}
+    grep -vF "$url" "$STUB_DIR/events" >"$STUB_DIR/kept"
+    case "$all" in
+      *"<!-- ouro-claim-release: "*) echo "release|$by|alice|$OURO_PR_NOW|now|$url" ;;
+      *"Taken over by "*) echo "by|$by|alice|$OURO_PR_NOW|now|$url"; echo "takeover|$by|${from%%:*}|$OURO_PR_NOW|now|$url" ;;
+      *) echo "claim|$by|alice|$OURO_PR_NOW|now|$url" ;;
+    esac >>"$STUB_DIR/kept"
+    mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
   "api repos/ourostack/example/issues/comments/"*)
     if [ -f "$STUB_DIR/edited" ]; then echo false; elif [ ! -f "$STUB_DIR/posted" ]; then echo true
     else jq -Rrs '{created_at: "now", updated_at: "now", body: sub("^body="; "")} | '"${@: -1}" "$STUB_DIR/posted"; fi ;;

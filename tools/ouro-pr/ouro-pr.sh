@@ -268,6 +268,7 @@ now_epoch() { printf '%s' "${OURO_PR_NOW:-$(date +%s)}"; }
 
 # Epoch seconds $1 as 14:05, in UTC, with macOS's date or Linux's.
 utc_time() { date -u -r "$1" +%H:%M 2>/dev/null || date -u -d "@$1" +%H:%M; }
+utc_stamp() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
 
 # A claim with no sign of life for this long lapses and no longer refuses. A sign of life is a push since the claim
 # to an open PR that references the issue (its head commit's date).
@@ -283,7 +284,8 @@ claim_lapse_seconds=7200
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
-# worker to it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# worker to it. A line "Claimed at: <time>" dates the claim in its comment, because edit_claim renews and hands on by editing; it's never
+# taken as later than the comment's last edit. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -298,15 +300,18 @@ claim_events() {
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
+    | ([$lines[] | capture("^Claimed at: (?<t>\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ)").t] | last // "") as $said
+    | ([$t, ([($said | fromdateiso8601? // $t), (($c.updated_at // $c.created_at) | fromdateiso8601)] | min)] | max) as $at
+    | (if $at == $t then $c.created_at else ($at | todate) end) as $iso
     | (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
-      else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
+      else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $at, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
-        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|")) end'
+        ((if .r then ["release", .s, $who, $t, $c.created_at] elif $from then ["takeover", .s, $from, $at, $iso] else ["claim", .s, $who, $at, $iso] end) + [$c.html_url] | join("|")) end'
 }
 
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
@@ -353,7 +358,7 @@ issue_events() {
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} kind sess from epoch iso url events
   local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state lost=""
-  events=$(cat)
+  events=$(sort -s -t'|' -k4,4n) # a renewed claim is later than its comment's place in the list
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
@@ -426,7 +431,7 @@ unassign_user() {
 
 # Reads issue $2 again after session $3 claimed it or took it over, since another session may have done the same between
 # the read and the comment. Stops this run (exit 1) unless $3 has it, and then deletes its claim. GitHub can be a moment
-# behind, so it looks three times, and another session has the issue only once this run's own comment ($posted) shows too:
+# behind, so it looks three times, and another session has the issue only once this run's own claim ($posted) shows too:
 # until then, the claim it just took over looks as if it still stands. $4 is who was assigned before the claim.
 confirm_claim() {
   local name=$1 n=$2 session=$3 before=$4 try events claim_state="" who="" since="" url="" holder
@@ -436,7 +441,7 @@ confirm_claim() {
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     # Its own lapsed claim is an old read: the comment that renews it isn't there yet.
     [ "$claim_state|$who" != "live|$session" ] || return 0
-    if [ "$claim_state" = live ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
+    if [ "$claim_state" = live ] && awk -F'|' -v session="$session" -v url="$posted" '($1 == "claim" || $1 == "takeover") && $2 == session && $6 == url { seen = 1 } END { exit !seen }' <<<"$events"; then
       # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
       holder=$(claimant_user "$who" "$events")
       if [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$before," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
@@ -524,6 +529,47 @@ issue_comment() {
   if ! posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3"); then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
 }
 
+# Changes the claim that stands on issue $2 where it is, comment $5, instead of posting one more: agents share an account, and GitHub stops
+# it from posting for a while when it posts too often (#963). $6 is how: "renew" for its own session $3, "take" for $3 taking it from its
+# holder $4, or "release". $7 has the issue's events, and $8 the new text, which a renewal doesn't need because it keeps what is there.
+# It sets posted like issue_comment. It fails, and the caller posts, unless the comment is this gh user's own, still holds
+# that claim, has nothing in it a new text would lose, and changing it leaves the issue with the right holder: without a claim that took
+# another one over, for one, the older claim would stand again.
+#
+# Two sessions that change one comment in the same second or two both think they have it. So a first claim is always a new comment, and so
+# is a takeover that doesn't name the holder with --from.
+edit_claim() {
+  local name=$1 n=$2 session=$3 who=$4 url=$5 how=$6 events=$7 text=${8:-} marker="<!-- ouro-claim: $4 -->" now at by body rest lines="" want="" left holder more=""
+  case $url in *"#issuecomment-"*) ;; *) return 1 ;; esac
+  [ -n "$user_login" ] || read_user
+  by=$(awk -F'|' -v url="$url" '($1 == "claim" || $1 == "by") && $6 == url { user = $3 } END { print user }' <<<"$events")
+  if [ -z "$by" ] || [ "$by" != "$user_login" ]; then return 1; fi
+  now=$(now_epoch); at=$(utc_stamp "$now")
+  case $how in
+    renew) want="live|$session"; lines="claim|$session|$by|$now|$at|$url"; more=", still working on this." ;;
+    take) want="live|$session"; lines="by|$session|$by|$now|$at|$url"$'\n'"takeover|$session|$who|$now|$at|$url" ;;
+  esac
+  left=$({ awk -F'|' -v url="$url" '!($6 == url && ($1 == "claim" || $1 == "by" || $1 == "takeover"))' <<<"$events"; printf '%s\n' "$lines"; } | claim_status "$now" "$claim_lapse_seconds")
+  IFS='|' read -r left holder _ <<<"$left"
+  [ "$left${holder:+|$holder}" = "$want" ] || return 1
+  body=$(gh api "repos/$name/issues/comments/${url##*#issuecomment-}" --jq .body 2>/dev/null | tr -d '\r') || return 1
+  grep -qxF -- "$marker" <<<"$body" || return 1
+  if [ "$how" = renew ]; then text=$body
+  else
+    rest=$(grep -vxE -e '[[:space:]]*' -e 'Claimed at: [-0-9]+T[0-9:]+Z(, still working on this\.)?' -e "$marker" -e "Claimed by $who: building this now\." \
+      -e "Claim renewed by $who: still working on this\." -e "Taken over by $who from [A-Za-z0-9._-]+: .*" <<<"$body") || rest=""
+    [ -z "$rest" ] || return 1
+  fi
+  [ "$how" = release ] || text=$(awk -v line="Claimed at: $at$more" -v marker="<!-- ouro-claim: $session -->" '
+    /^Claimed at: [-0-9]+T[0-9:]+Z/ { old = 1; next }
+    old && /^[[:space:]]*$/ { old = 0; next }
+    { old = 0 }
+    $0 == marker { print line "\n" }
+    { print }' <<<"$text")
+  run gh api --method PATCH "repos/$name/issues/comments/${url##*#issuecomment-}" --silent -f body="$text" || return 1
+  posted=$url
+}
+
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 user_login="" assign_got=""
@@ -543,27 +589,29 @@ say_assigned() {
 }
 
 # Posts session $3's claim, comment $4, on issue $2, assigns the issue and stops this run unless the claim stands. $5 says
-# what isn't done if GitHub refuses the comment, and $6 who was assigned before.
+# what isn't done if GitHub refuses the comment, and $6 who was assigned before. $7 to $10, when given, are edit_claim's $4 to $7: the
+# claim to change instead, if it can be.
 #
 # The assignment is the very next call after the comment. Reading the claim back can take a minute on a busy machine, and a
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
 post_claim() {
   local name=$1 n=$2 session=$3
   if [ "$dry" = 1 ]; then
-    issue_comment "$name" "$n" "$4" "$5"
+    { [ -n "${8:-}" ] && edit_claim "$name" "$n" "$session" "$7" "$8" "$9" "${10}" "$4"; } || issue_comment "$name" "$n" "$4" "$5"
     run gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=@me"
     return 0
   fi
   read_user
-  issue_comment "$name" "$n" "$4" "$5"
+  { [ -n "${8:-}" ] && edit_claim "$name" "$n" "$session" "$7" "$8" "$9" "${10}" "$4"; } || issue_comment "$name" "$n" "$4" "$5"
   assign_user "$name" "$n"
   confirm_claim "$name" "$n" "$session" "$6"
 }
 
-# Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
+# Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it. With $7, the
+# claim's link, and $8, the issue's events, the claim's own comment is changed if it can be.
 take_over_issue() {
   local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 gap=$'\n\n'
-  post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned"
+  post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned" "$from" "${7:-}" take "${8:-}"
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
   say "took #$n over from $from."
 }
@@ -874,7 +922,7 @@ check_claims() {
 # and the second's claim is deleted.
 # This session's own live claim is left alone, and its lapsed one, or one that may have, is renewed.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends holder opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends holder renewed="" given="" opening="Claimed by $session: building this now."
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
@@ -909,6 +957,7 @@ do_claim() {
     fi
     if [ "$who" = "$session" ]; then
       opening="Claim renewed by $session: still working on this."
+      [ -n "$saved_note" ] || renewed=$url
       if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
       else say "your claim on #$n may have lapsed: its pull requests couldn't be read. Claiming it again renews it."; fi
     elif [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
@@ -917,7 +966,8 @@ do_claim() {
     elif [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
-      take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
+      [ -z "$take_over_from" ] || given=$url
+      take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned" "$given" "$events"
       [ -z "$saved_say" ] || say "$saved_say"
       [ "$dry" = 1 ] || say_assigned "$n"
       return 0
@@ -936,7 +986,7 @@ do_claim() {
   fi
   # The claim first, so that whatever is refused after it, the issue is claimed.
   # It assigns even if the issue looked assigned before: another session's release may have unassigned it since.
-  post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed" "$assigned"
+  post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed" "$assigned" "$session" "$renewed" renew "$events"
   [ -z "$saved_say" ] || say "$saved_say"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say_assigned "$n"
@@ -1005,13 +1055,13 @@ release_words() {
 # ask (#860). The session's own words win over what the folder shows, because one folder can hold work for several issues.
 # Only the session that holds the claim can release it, lapsed or not.
 do_release() {
-  local name=$1 n=$2 session=$3 left=$4 to=$5 now events status who here says issue_state assigned
+  local name=$1 n=$2 session=$3 left=$4 to=$5 now events status who url here says issue_state assigned
   [ -n "$session" ] || { say "release needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was released."; exit 1; }
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
-  who=""
-  [ -z "$status" ] || IFS='|' read -r _ who _ _ _ <<<"$status"
+  who="" url=""
+  [ -z "$status" ] || IFS='|' read -r _ who _ url _ <<<"$status"
   if [ "$who" != "$session" ]; then
     if [ -n "$to" ]; then say "#$n is not claimed by $session: nothing to hand over."; return 1; fi
     say "#$n is not claimed by $session: nothing to release."; return 0
@@ -1021,7 +1071,7 @@ do_release() {
     assigned=${issue_state#*|}; issue_state=${issue_state%%|*}
     [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to hand over."; exit 1; }
     says=$(printf '%s' "$left" | tr '\r\n' '  ')
-    take_over_issue "$name" "$n" "$to" "$session" "$says" "$assigned"
+    take_over_issue "$name" "$n" "$to" "$session" "$says" "$assigned" "$url" "$events"
     [ "$dry" = 1 ] || say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
     return 0
   fi
@@ -1032,7 +1082,8 @@ do_release() {
   fi
   if [ -n "$left" ]; then says=$(printf '%s\n' "$left" | release_words); else says=".${left_note:+$'\n\n'$left_note}"; fi
   unassign_issue "$name" "$n" "$session"
-  issue_comment "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again"
+  says=$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")
+  edit_claim "$name" "$n" "$session" "$session" "$url" release "$events" "$says" || issue_comment "$name" "$n" "$says" "it was not released. Run the same command again"
   say "released #$n."
   if [ -n "$left_unsaved" ]; then say "some of the work in this folder isn't on GitHub, so nobody else can get it. If it's for #$n, push it and comment on #$n with its branch."
   elif [ -z "$left$left_note" ]; then say "the release doesn't say whether you left any work, so the next session may wait to ask. Comment on #$n that nothing was started, or where the work is. Next time: gh ouro-pr release $n \"nothing was started\"."; fi
