@@ -268,10 +268,10 @@ claim_lapse_seconds=7200
 # "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
-# this repository's address, so nobody else's line counts. A release with handoff text also makes a "release-info" line,
-# dated by its last edit; a bare "Released by <session>." is not handoff text. A line in a code fence is an example and
-# never counts. gh's own jq reads the JSON and turns the dates into epoch
-# seconds, so the script needs nothing else installed.
+# this repository's address, so nobody else's line counts. A release from somebody with write access that says more than
+# "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
+# worker to it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
@@ -284,13 +284,14 @@ claim_events() {
     | (($c.body // "") | unfenced) as $lines
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
-    | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
+    | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null) as $writer
+    | (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
-        (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
+        (if $writer and .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|")) end'
 }

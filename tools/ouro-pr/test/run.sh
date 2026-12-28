@@ -83,11 +83,13 @@ same "a claim and a ready line in a code fence are an example, and the lines aft
 same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 same "a release with handoff text has a handoff event" "release-info release " \
-  "$(printf '[%s]' "$(comment 'Released by a: start from the newer work.\n\n<!-- ouro-claim-release: a -->')" | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+  "$(ready_comment MEMBER 'Released by a: start from the newer work.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
 same "a bare release has no handoff event" "release" \
-  "$(printf '[%s]' "$(comment 'Released by a.\n\n<!-- ouro-claim-release: a -->')" | events_of | cut -d'|' -f1)"
+  "$(ready_comment MEMBER 'Released by a.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
 same "a release with separate handoff text has a handoff event" "release-info release " \
-  "$(printf '[%s]' "$(comment 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->')" | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+  "$(ready_comment MEMBER 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a passer-by's release sends nobody to its text" "release" \
+  "$(ready_comment NONE 'Released by a: start from my copy.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
 same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
   "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
@@ -675,7 +677,7 @@ check "the claim links the commit, for a worker who only reads the issue" logged
 check "the claim keeps its marker" logged "<!-- ouro-claim: session-b -->"
 handoff_events=$(jq -n --arg sha "$sha" '[
   {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
-  {body: "Released by session-a: start from all the newer commits.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", user: {login: "alice"}}
+  {body: "Released by session-a: start from all the newer commits.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
 ]' | events_of)
 ready_stub "$handoff_events"
 expect 0 "a later release with handoff text and saved work" ouro "$work/c1/clone" session-b claim 7
@@ -684,7 +686,7 @@ check "the session hears the release first and keeps the saved work" outputs "Re
 check "the older commit is not prescribed for a new pull request" lacks_out "open the pull request from that commit"
 edited_handoff_events=$(jq -n --arg sha "$sha" '[
   {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
-  {body: "Released by session-a: newer instructions.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T05:00:00Z", updated_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", user: {login: "alice"}}
+  {body: "Released by session-a: newer instructions.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T05:00:00Z", updated_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
 ]' | events_of)
 ready_stub "$edited_handoff_events"
 expect 0 "a release edited after the saved note" ouro "$work/c1/clone" session-b claim 7
