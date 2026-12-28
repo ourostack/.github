@@ -21,9 +21,17 @@ export async function sharedPasskey({ load = () => createRequire(import.meta.url
   return cli.sharedPasskeySignIn(VAULT_AGENT, "github.com");
 }
 
+const BUTTON = `[...document.querySelectorAll("button, a.btn, input[type=submit]")]
+    .find((e) => e.offsetParent !== null && !e.disabled && /^(Sign in with a passkey|Continue with passkey)$/i.test((e.innerText || e.value || "").trim()))`;
+// GitHub adds the button from a script, on a busy Mac over a minute after the form, and a press before that script is there
+// does nothing. The page's load event doesn't show it, and can itself be slower than Playwright's 30 seconds. "none" is a page with neither the button nor the sign-in form.
+const READY = `(() => {
+  const button = ${BUTTON};
+  if (button && customElements.get("webauthn-get")) return "ready";
+  return button || document.querySelector('input[name="password"]') ? "wait" : "none";
+})()`;
 const PRESS = `(() => {
-  const button = [...document.querySelectorAll("button, a.btn, input[type=submit]")]
-    .find((e) => e.offsetParent !== null && !e.disabled && /^(Sign in with a passkey|Continue with passkey)$/i.test((e.innerText || e.value || "").trim()));
+  const button = ${BUTTON};
   if (button) button.click();
   return !!button;
 })()`;
@@ -72,11 +80,16 @@ export async function signInAfresh(page, user, { signIn = signInWithPasskey, ...
   }
 }
 
+// Chosen by the agent that fixed this, 28 December 2026: the slowest button seen took over a minute, at a load of about 800,
+// so five minutes is a guess with room to spare. It matches github-owner-browser.cjs in ourostack/ouroboros.
+const BUTTON_MS = 300_000;
+
 /**
- * Signs `page`'s browser in to github.com as `user` and returns the login. It presses the passkey button once and never
- * retries: a refusal, a human check or any other page stops with what GitHub showed, for the caller to report.
+ * Signs `page`'s browser in to github.com as `user` and returns the login. It waits up to
+ * `buttonMs` for the passkey button to work, saves the next count, presses once and never retries: a refusal, a human
+ * check or any other page stops with what GitHub showed, for the caller to report.
  */
-export async function signInWithPasskey(page, user, { passkey = sharedPasskey, timeoutMs = 45_000 } = {}) {
+export async function signInWithPasskey(page, user, { passkey = sharedPasskey, timeoutMs = 45_000, buttonMs = BUTTON_MS } = {}) {
   const key = await passkey();
   if (key.username?.toLowerCase() !== user.toLowerCase()) throw refuse(`the shared GitHub passkey signs in ${key.username || "an unnamed account"}, not ${user}`);
   const cdp = await page.context().newCDPSession(page);
@@ -85,12 +98,18 @@ export async function signInWithPasskey(page, user, { passkey = sharedPasskey, t
   const answer = async () => {
     await cdp.send("WebAuthn.enable", {});
     ({ authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } }));
-    await page.goto("https://github.com/login", { waitUntil: "load" });
+    await page.goto("https://github.com/login", { waitUntil: "domcontentloaded", timeout: buttonMs });
+    for (const end = Date.now() + buttonMs; ;) {
+      const state = await page.evaluate(READY).catch(() => "wait"); // the page is between two documents
+      if (state === "ready") break;
+      if (state === "none" || Date.now() >= end) throw refuse(`GitHub's sign-in page offered no working passkey button, so the passkey was not pressed. The page showed ${await whatPageShows(page)}. Don't retry; report it`);
+      await page.waitForTimeout(1000);
+    }
     // The key goes in only once its next count is saved, so nothing can sign with a count the vault doesn't hold.
     // The authenticator adds one for each signature, so it starts one below the number to send.
     const send = await key.next(0);
     await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: { ...key.credential, signCount: send - 1 } });
-    if (!(await page.evaluate(PRESS))) throw refuse(`GitHub's sign-in page offered no passkey button. The page showed ${await whatPageShows(page)}. Don't retry; report it`);
+    if (!(await page.evaluate(PRESS))) throw refuse(`GitHub's sign-in page took its passkey button away before it could be pressed. The page showed ${await whatPageShows(page)}. Don't retry; report it`);
     let seen = { login: "", path: new URL(page.url()).pathname };
     for (const end = Date.now() + timeoutMs; Date.now() < end;) {
       await page.waitForTimeout(1000);
@@ -98,7 +117,9 @@ export async function signInWithPasskey(page, user, { passkey = sharedPasskey, t
       if (seen.login.toLowerCase() === user.toLowerCase()) return seen.login;
       if (seen.trouble) break;
     }
-    throw refuse(`GitHub did not accept the passkey for sign-in as ${user}. The page showed ${describe(seen)}. Don't retry; report it`);
+    const signed = await count().then((n) => n >= send, () => undefined);
+    const what = signed === false ? `The passkey was pressed but did not sign, for sign-in as ${user}` : `GitHub did not accept the passkey for sign-in as ${user}`;
+    throw refuse(`${what}. The page showed ${describe(seen)}. Don't retry; report it`);
   };
   let outcome;
   try { outcome = { login: await answer() }; } catch (error) { outcome = { error }; }
