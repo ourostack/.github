@@ -15,6 +15,7 @@
     "hyperellipse": "Fork of mikhailmogilnikov/hyperellipse, the corner-shape polyfill Ouro UI's squircles use where a browser has no native corner-shape (ourostack/ouro-ui-core docs/decisions/2026-11-13-squircles-switch-avatars.md). Its main mirrors upstream exactly until we need to tweak it, so it keeps upstream's README; its About line (labs) says why we fork it.",
     "image-gen-mcp": "Archived.",
     "drain-claims-probe": "Throwaway repository for testing issue claims; it needs no README header or social preview.",
+    "credit-line-probe": "Throwaway repository for testing how a released Desk merges the credit line Copilot's cloud requires (ourostack/desk#4107); it needs no README header or social preview.",
     "npm:ouro.bot": "The ouro.bot npm wrapper ships no README; its page says so. If it ever ships one, add it here.",
     "my-agent": "The companion to the blog post \"Just give the model a keyboard\" (https://ouroboros.bot/blog/build-ai-agent-from-scratch/): a tiny agent a reader studies line by line. Its own AGENTS.md allows no extra files, so it has no README and no header; its social preview carries the brand (social:my-agent).",
     "ouro-current-fixture-android": "Test repository for Ouro Current: it pins Ouro UI for Android at an old release so Ouro Current has something to update. It carries no README header or social preview on purpose; its About line says what it is.",
@@ -294,6 +295,13 @@
       "repo": "ourostack/drain-claims-probe",
       "family": "tools",
       "held": "Confirm the tools family and set the repository's topic and family property, then remove this hold."
+    },
+    {
+      "id": "about:credit-line-probe",
+      "kind": "github-about",
+      "repo": "ourostack/credit-line-probe",
+      "family": "desk",
+      "held": "Registered by brand/tools/register.mjs's convention (written by hand), so its job removes this entry once this throwaway repository is deleted. If the repository stays, set its topic and family property, then remove this hold."
     },
     {
       "id": "about:ouro-current-fixture-windows",

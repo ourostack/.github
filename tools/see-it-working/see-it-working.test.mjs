@@ -10,14 +10,21 @@ const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", c
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
-function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0) }) {
+function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
   const wrote = [], logged = [], asked = [];
   const call = (args) => {
     const all = args.join(" ");
     asked.push(all);
+    if (args[0] === "issue" && args[1] === "create" && all.includes("see-it-working-source") && failSource) throw new Error("cannot create warning");
     if (args[0] !== "api") return wrote.push(args), "";
+    if (all.includes("/issues?state=all&labels=see-it-working-source")) return sourceIssues.map((i) => i.number).join("\n");
+    if (all.includes("/tags?")) {
+      if (failTags) throw new Error("unavailable");
+      return tagNames.join("\n");
+    }
     if (all.includes("search(")) return merged.map((p) => JSON.stringify(p)).join("\n");
-    if (all.includes("/releases?")) return JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
+    if (all.includes("/releases?")) return args.includes("--paginate") ? releases.filter((r) => !r.draft).map((r) => r.tag_name).join("\n") :
+      JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
     const way = Object.keys(out).find((k) => all.includes({ tags: "refs(", deployments: "deployments(", branch: "/commits/release ", runs: "/actions/workflows/deploy.yml/runs?" }[k]));
     if (way) return out[way].map((r) => JSON.stringify(r)).join("\n");
     const changed = all.match(/(?:pulls|commits)\/(\w+)/);
@@ -29,10 +36,47 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
     return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : lists).map((i) => JSON.stringify(i)).join("\n");
   };
-  run({ repo: "o/r", ships, from, pullsFrom, call, log: (l) => logged.push(l) });
+  run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
   return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request )?\S*#\d.*/gm) })) };
 }
+
+test("stable version tags ahead of Releases open one actionable issue, never another on later runs", () => {
+  const more = { releases: [release("v1.2.9", 12)], tagNames: ["v1.2.10", "v1.2.9", "v9.0.0-rc.1", "other"] };
+  const first = repo(more);
+  assert.equal(first.wrote.length, 1);
+  assert.ok(first.asked.some((a) => a.includes("--title See-it-working may be missing tagged releases") && a.includes("`v1.2.10`") && a.includes("`v1.2.9`")));
+  assert.ok(first.asked.some((a) => a.includes("--paginate repos/o/r/tags?per_page=100")));
+  const again = repo({ ...more, sourceIssues: [{ number: 50, title: "Renamed warning" }] });
+  assert.deepEqual(again.wrote, []);
+  assert.match(again.logged.join("\n"), /v1\.2\.10/);
+  assert.deepEqual(repo({ ...more, dryRun: true }).wrote, []);
+});
+
+test("matching versions, prereleases, and tag-based shipping do not report a Release gap", () => {
+  for (const options of [
+    { releases: [release("v1.2.10", 12)], tagNames: ["v1.2.9", "v1.2.10", "v2.0.0-rc.1"] },
+    { releases: [release("v1.2.10", 12)], tagNames: ["v1.2.10"], ships: "tags:v", out: { tags: [] } },
+  ]) assert.deepEqual(repo(options).wrote, []);
+});
+
+test("the comparison includes Releases beyond the pages needed for listing fixes", () => {
+  const recent = Array.from({ length: 100 }, (_, i) => release(`other-${i}`, 12));
+  const r = repo({ releases: [...recent, release("v1.2.10", 8)], tagNames: ["v1.2.10"] });
+  assert.deepEqual(r.wrote, []);
+});
+
+test("a missing Release is reported, and a failed check never prevents listing fixes", () => {
+  const missing = repo({ releases: [], tagNames: ["v1.0.0"] });
+  assert.equal(missing.wrote.length, 1);
+  assert.ok(missing.asked.some((a) => a.includes("newest version Release: none")));
+  const failed = repo({ failTags: true, issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] } });
+  assert.deepEqual(failed.wrote[0].fixes, ["- #1 in v2"]);
+  assert.match(failed.logged.join("\n"), /Could not check.*unavailable/);
+  const noWrite = repo({ failSource: true, tagNames: ["v3.0.0"], issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] } });
+  assert.deepEqual(noWrite.wrote[0].fixes, ["- #1 in v2"]);
+  assert.match(noWrite.logged.join("\n"), /Could not check.*cannot create warning/);
+});
 
 test("a release opens one list of the fixes it holds, however each issue was closed", () => {
   const r = repo({ issues: [issue(1, [pr(11)]), issue(2, [pr(12)]), issue(3, [pr(13)])], inside: { v2: ["c11", "c12"] } });
