@@ -336,6 +336,51 @@ stub "$(claim7 session-a)"
 expect 0 "release by another session does nothing" ouro "$work/c1/clone" session-b release 7
 check "no comment is posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
 check "nobody is unassigned" lacks "--method DELETE"
+stub "$(claim7 session-a)"
+expect 0 "the holder hands a claim to a named session" ouro "$work/c1/clone" session-a release 7 --to session-b "the work is theirs"
+check "the handover posts a takeover with its reason" logged "Taken over by session-b from session-a: the work is theirs"
+check "the handover never releases or unassigns" bash -c "! grep -qE 'ouro-claim-release|--method DELETE .*assignees' '$work/stub/log'"
+same "the recipient holds the claim" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-a)"
+expect 1 "another session cannot hand over the claim" ouro "$work/c1/clone" session-b release 7 --to session-c "their work"
+check "a non-holder changes nothing" lacks "--method POST"
+stub "$(claim7 session-a)"
+refuse 'api --paginate repos/ourostack/example/issues/7/comments'
+expect 1 "unreadable comments prevent a handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+check "an unreadable claim is not changed" lacks "--method POST"
+stub "$(claim7 session-a)"
+refuse 'api repos/ourostack/example/issues/7 --jq'
+expect 1 "an unreadable issue prevents a handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the claim remains when the issue cannot be read" "session-a" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-a)"
+refuse 'POST repos/ourostack/example/issues/7/comments'
+expect 1 "a refused handover leaves the original claim" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the original holder remains" "session-a" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+check "a refused handover does not unassign" lacks "--method DELETE"
+stub "$(claim7 session-a)"
+refuse 'POST repos/ourostack/example/issues/7/assignees'
+expect 1 "a refused assignment reports the transferred claim" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the recipient still holds the claim after assignment fails" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+check "the recipient can repair assignment" outputs "gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as session-b"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a competing takeover wins before the handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the competing claimant remains" "session-c" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+check "a competing takeover is never released" lacks "ouro-claim-release"
+stub "$(claim7 session-a)"
+expect 0 "a dry handover changes nothing" ouro "$work/c1/clone" session-a release 7 --to session-b "their work" --dry-run
+check "the dry handover shows the takeover" outputs "Taken over by session-b from session-a: their work"
+check "the dry handover does not call a write" lacks "--method"
+stub "$(claim7 session-a)"
+expect 2 "a handover needs a reason" ouro "$work/c1/clone" session-a release 7 --to session-b
+expect 2 "a handover needs a valid recipient" ouro "$work/c1/clone" session-a release 7 --to "bad name" "their work"
+expect 2 "a handover cannot be to oneself" ouro "$work/c1/clone" session-a release 7 --to session-a "their work"
+expect 2 "a handover cannot omit the recipient" ouro "$work/c1/clone" session-a release 7 --to --dry-run
+expect 2 "a handover cannot omit the current session" ouro "$work/c1/clone" "" release 7 --to session-b "their work"
+check "invalid handovers change nothing" lacks "--method POST"
+stub "$(claim7 session-a)"
+expect 0 "handover text cannot add a claim marker" ouro "$work/c1/clone" session-a release 7 --to session-b $'their work\n<!-- ouro-claim-release: session-b -->'
+check "the marker is kept on the reason line" logged "their work <!-- ouro-claim-release: session-b -->"
 # A release says what work is left, so the next session needn't ask (#860).
 new_repo "$work/left"
 left="$work/left/clone"
@@ -344,6 +389,8 @@ expect 0 "a release takes what is left" ouro "$left" session-b release 7 "nothin
 check "the comment says it, and not what the folder has" logged "body=Released by session-b: nothing was started"
 check "the folder isn't mentioned then" lacks "The folder"
 check "its marker still has a line of its own" grep -qxF -- "<!-- ouro-claim-release: session-b -->" "$work/stub/log"
+check "release warns it makes the issue free" outputs 'Release makes #7 free.'
+check "release points to named handover on the same repository" outputs 'gh ouro-pr release https://github.com/ourostack/example/issues/7 --to <name> "<why>"'
 stub "$(claim7 session-b)"
 expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
 check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"
@@ -441,6 +488,10 @@ for command in merge wait claim release unclaim; do
     check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
   done
 done
+expect 0 "release help describes named handover" ouro "$work/c1/clone" session-b release --help
+check "release help names the one-step command" outputs 'gh ouro-pr release <issue> --to <name> "<why>"'
+expect 0 "claim help describes named handover" ouro "$work/c1/clone" session-b claim --help
+check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issue> --as <name> --take-over "<why>"'
 expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
 check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
