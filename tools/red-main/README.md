@@ -95,9 +95,39 @@ jobs:
 
 The repository must be able to use the public `ourostack/.github` workflow (Settings > Actions > General, for private repositories in other orgs). The workflow reads everything, check runs, `title=infra` annotations and the repository's history (a blobless git clone) included, with the caller's `GITHUB_TOKEN` (so the caller must grant `contents: read`, `checks: read`, `actions: read` and `pull-requests: read`, the last for `commits/{sha}/pulls` without which a caller that keeps its own read-only permissions fails every run with `Resource not accessible by integration`; a fine-grained `AUTO_REVERT_TOKEN` cannot read Checks), and uses `AUTO_REVERT_TOKEN` only for the writes: the comments on pull requests, and the verify, cause and bisect branches and their dispatches (contents, pull-requests, issues and actions write; the report issue is opened with `ISSUE_TOKEN`, the caller's `GITHUB_TOKEN`, which the shared workflow's job asks `issues: write` for; the workflow must have a `workflow_dispatch` trigger, or two red runs in a row confirm instead). If annotations cannot be read, auto-revert treats the failure as "can't tell" and does not judge it. Without the token, `GITHUB_TOKEN` does the writes too (contents, pull-requests and actions write). To make auto-revert ignore a workflow whose red says nothing about the commit before it (a gate that checks only the newest commit), add its file name without `.yml` (or its workflow name) to that repository's `"ignoreWorkflows"` list in `auto-revert.json`; its runs are not read, so they neither start nor extend a red stretch. The list applies to caller workflows too (`--self` reads the repository's row), so a caller adds nothing to its own file. A repository that keeps the central PAT for its reports can still get the early re-run: its caller passes `with: { rerun-only: true }` and grants the permissions above (the shared workflow's job declares them, and a caller can't grant less), uses only `actions: write` for the re-run, and reports nothing. Add `"enabled": false` rows to `auto-revert.json` only for repositories the central cron should cover.
 
+**A release that fails after main's checks passed** needs its own caller, because everything above reads only main's push runs, and a release that starts when another workflow finishes is a `workflow_run` run (#908). `release-report-reusable.yml` keeps one issue in the app's repository on the steps its releases fail at, naming each step and the commit it was building, and closes it once later releases get past them all. A run replaced by a newer commit, a job that never got a Mac and a release started by hand open nothing. What counts as a failure or a pass is at the top of [`release-runs.mjs`](release-runs.mjs).
+
+The release workflow's `run-name` must end in the 40-character commit it builds, since a `workflow_run` run's own `head_sha` can be newer. Then add this file, with the release workflow's name, file and `run-name` prefix, and the name of the step that hands the build to people:
+
+```yaml
+name: Report a failed release
+on:
+  workflow_run:
+    workflows: [TestFlight]
+    types: [completed]
+    branches: [main]
+permissions:
+  actions: read
+  checks: read
+  contents: read
+  issues: write
+jobs:
+  report:
+    # Cancelled ones too: a release that ran out of time ends as cancelled.
+    if: github.event.workflow_run.conclusion != 'skipped'
+    uses: ourostack/.github/.github/workflows/release-report-reusable.yml@main
+    with:
+      run-id: ${{ github.event.workflow_run.id }}
+      workflow: testflight.yml
+      run-name-prefix: "TestFlight "
+      publish-step: Publish exact candidate to Spoonjoy Internal
+```
+
+To see what it would have done about a past run, writing nothing: `node tools/red-main/release-runs.mjs --repo owner/repo --workflow testflight.yml --run-id <id> --name-prefix "TestFlight " --publish-step "<step>"`.
+
 **A repository that is left out gets named.** Once a day, `watched.mjs` keeps one issue here that lists every repository running checks on main that neither `auto-revert.json` nor `CALLERS` covers. To leave one out on purpose, add it to `LEFT_OUT` there with why (#772).
 
-List the caller file in `CALLERS` in [`callers.mjs`](callers.mjs). A caller that grants less than the shared job asks for fails every run at startup, before any step logs why; that is how #578's `issues: write` stopped every caller. So on every pull request, `callers.mjs` checks that each listed caller grants what the job asks for. To give the job a new permission, first merge it into every caller's `permissions:`, then add it to the job.
+List an auto-revert caller's file in `CALLERS` in [`callers.mjs`](callers.mjs) (not a `release-report-reusable.yml` caller's, which grants less). A caller that grants less than the shared job asks for fails every run at startup, before any step logs why; that is how #578's `issues: write` stopped every caller. So on every pull request, `callers.mjs` checks that each listed caller grants what the job asks for. To give the job a new permission, first merge it into every caller's `permissions:`, then add it to the job.
 
 ### teams-microsoft/tandem
 
