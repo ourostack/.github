@@ -7,6 +7,7 @@ export async function runsInRange(repo, from, to, get) {
   async function read(start, end) {
     const query = `/repos/${repo}/actions/runs?created=${encodeURIComponent(`${iso(start)}..${iso(end)}`)}&per_page=100`;
     const first = await get(`${query}&page=1`);
+    if (!Number.isInteger(first?.total_count) || !Array.isArray(first.workflow_runs)) throw new Error("Run list is malformed");
     if (first.total_count > 1000) {
       if (end - start < 2000) throw new Error("Too many runs in one second; the scan is incomplete");
       const mid = Math.floor((start + end) / 2000) * 1000;
@@ -22,6 +23,7 @@ export async function runsInRange(repo, from, to, get) {
       count += data.workflow_runs.length;
       if (data.workflow_runs.length < 100) break;
       data = await get(`${query}&page=${++page}`);
+      if (!Array.isArray(data?.workflow_runs)) throw new Error("Run list is malformed");
     }
     if (count < first.total_count) throw new Error("Run list changed during the scan; retry");
   }
@@ -51,7 +53,7 @@ export function sampleRuns(runs, limit = 50) {
   return selected;
 }
 
-export async function readRecords(repo, now, get, cache = {}) {
+export async function readRecords(repo, now, get, cache = {}, onCache = () => {}) {
   const runs = await runsInRange(repo, now - 11 * DAY, now, get);
   const records = [];
   for (const run of sampleRuns(runs)) {
@@ -62,6 +64,8 @@ export async function readRecords(repo, now, get, cache = {}) {
         const jobs = [];
         for (let page = 1; ; page++) {
           const result = await get(`/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
+          if (!Number.isInteger(result?.total_count) || !Array.isArray(result.jobs)) throw new Error("Job list is malformed");
+          if (result.jobs.some((job) => job.status !== "completed")) throw new Error("An attempt has unfinished jobs; retry");
           jobs.push(...result.jobs.map((job) => ({ run, job, attempt })));
           if (result.jobs.length < 100) {
             if (jobs.length < result.total_count) throw new Error("Job list is incomplete; retry");
@@ -71,6 +75,7 @@ export async function readRecords(repo, now, get, cache = {}) {
         attempts.push(...jobs);
       }
       cache[cacheKey] = attempts;
+      onCache(cache);
     }
     records.push(...cache[cacheKey]);
   }

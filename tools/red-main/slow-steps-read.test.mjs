@@ -24,7 +24,7 @@ test("reads earlier attempts and caches completed jobs", async () => {
   const get = async (path) => {
     calls.push(path);
     if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { run_attempt: 2 })] };
-    return { total_count: 1, jobs: [{ name: "test", conclusion: path.includes("/attempts/1/") ? "failure" : "success" }] };
+    return { total_count: 1, jobs: [{ name: "test", status: "completed", conclusion: path.includes("/attempts/1/") ? "failure" : "success" }] };
   };
   const cache = {};
   const records = await readRecords("example/project", now, get, cache);
@@ -55,6 +55,13 @@ test("overlaps split ranges so boundary runs cannot fall through", async () => {
 test("does not cache incomplete jobs", async () => {
   const cache = {};
   await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
-    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 2, jobs: [{ name: "test" }] }, cache), /incomplete/);
+    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 2, jobs: [{ name: "test", status: "completed" }] }, cache), /incomplete/);
+  assert.deepEqual(cache, {});
+});
+
+test("never caches unfinished jobs", async () => {
+  const cache = {};
+  await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
+    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 1, jobs: [{ status: "in_progress" }] }, cache), /unfinished/);
   assert.deepEqual(cache, {});
 });
