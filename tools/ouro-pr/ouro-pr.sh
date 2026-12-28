@@ -440,20 +440,24 @@ confirm_claim() {
 # claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
 saved_note="" saved_say=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state use unread=""
+  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state into use unread=""
   saved_note="" saved_say=""
   IFS='|' read -r _ _ hold dated sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
   IFS='|' read -r _ _ _ release_at _ release_link <<<"$(awk -F'|' '$1 == "release-info"' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   link="https://github.com/$name/commit/$sha"
   use="git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
-  found=$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.state == "open")][0] // [.[] | select(.merged_at)][0]) // empty | "\(.state)|\(.html_url)"' 2>/dev/null) || { found="" unread=1; }
-  IFS='|' read -r pr_state pr <<<"$found"
+  # Branches built on the commit contain it too, so their pull requests are listed beside the one that is this work (#914).
+  # One that merged into the default branch comes first, then an open one that ends at the commit. One that merged into
+  # another branch comes last, because that hasn't shipped it.
+  found=$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.merged_at and .base.ref == .base.repo.default_branch)] + [.[] | select(.state == "open" and .head.sha == "'"$sha"'")] + [.[] | select(.state == "open")] + [.[] | select(.merged_at)])[0] // empty | "\(.state)|\(.html_url)|\(if .base.ref == .base.repo.default_branch then "" else .base.ref end)"' 2>/dev/null) || { found="" unread=1; }
+  IFS='|' read -r pr_state pr into <<<"$found"
+  [ -z "$into" ] || into=", but only into the branch $into"
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
     saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
     if [ -n "$hold" ]; then saved_note="$saved_note The saved work is held; settle that before using it."; fi
     if [ "$pr_state" = open ]; then saved_note="$saved_note The saved commit has an open pull request: $pr."
-    elif [ -n "$pr" ]; then saved_note="$saved_note An earlier fix merged in $pr."
+    elif [ -n "$pr" ]; then saved_note="$saved_note An earlier fix merged in $pr$into."
     elif [ -n "$unread" ]; then saved_note="$saved_note Its pull requests couldn't be read."; fi
     saved_say=$saved_note
     pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
@@ -467,8 +471,10 @@ find_saved_work() {
     saved_note="The work is already in $pr."
     saved_say="#$n already has a pull request: $pr. Carry on there, and don't build it again."
   elif [ -n "$pr" ]; then
-    saved_note="An earlier fix merged in $pr."
-    saved_say="An earlier fix for #$n merged in $pr, and the issue is still open. Check what's still wrong before you build."
+    saved_note="An earlier fix merged in $pr$into."
+    saved_say="An earlier fix for #$n merged in $pr$into, and the issue is still open. Check what's still wrong before you build."
+    pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
+    [ -z "$pr" ] || saved_say="$saved_say Look at $pr first: it's open and mentions #$n."
   elif [ -n "$hold" ]; then
     saved_note="There is saved work, but it's held: read $at before you use it."
     saved_say="#$n has saved work, but it's blocked or waiting: read $at. Settle that first, then carry on from its commit instead of building it again: $use"

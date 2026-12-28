@@ -780,6 +780,28 @@ ready_stub "$(ready7)"; echo '[{"state":"closed","merged_at":"2027-01-01T00:00:0
 expect 0 "a ready commit that merged, on an issue that's open" ouro "$work/c1/clone" session-b claim 7
 check "says to look at what's still wrong" outputs "An earlier fix for #7 merged in https://example.test/pull/2, and the issue is still open."
 check "and doesn't say it's built" lacks_out "already built"
+# Branches built on the commit contain it too, so GitHub lists their pull requests with it (#914).
+pull_of() { # pull_of <number> <open|merged> <head> [<base>]
+  jq -nc --arg n "$1" --arg how "$2" --arg head "$3" --arg base "${4:-main}" '{state: (if $how == "open" then "open" else "closed" end),
+    merged_at: (if $how == "merged" then "2027-01-01T00:00:00Z" else null end), html_url: ("https://example.test/pull/" + $n), head: {sha: $head}, base: {ref: $base, repo: {default_branch: "main"}}}'
+}
+ready_stub "$(ready7)"; { pull_of 3 open "$older"; pull_of 4 open "$older" feature; pull_of 2 merged "$sha"; } | jq -s . >"$work/stub/commit-pulls"
+expect 0 "a ready commit that merged, with open pull requests built on it" ouro "$work/c1/clone" session-b claim 7
+check "names the one that merged" outputs "An earlier fix for #7 merged in https://example.test/pull/2, and the issue is still open."
+check "and on the issue too" logged "Claimed by session-b: building this now. An earlier fix merged in https://example.test/pull/2."
+ready_stub "$(ready7)"; { pull_of 3 open "$older"; pull_of 4 open "$sha"; } | jq -s . >"$work/stub/commit-pulls"
+expect 0 "a ready commit in several open pull requests" ouro "$work/c1/clone" session-b claim 7
+check "names the one that ends at it" outputs "#7 already has a pull request: https://example.test/pull/4. Carry on there, and don't build it again."
+ready_stub "$(ready7)"; { pull_of 2 merged "$sha" feature; pull_of 3 open "$older"; } | jq -s . >"$work/stub/commit-pulls"
+expect 0 "a ready commit that merged only into another branch" ouro "$work/c1/clone" session-b claim 7
+check "names the open one that brings it to main" outputs "#7 already has a pull request: https://example.test/pull/3."
+ready_stub "$(ready7)"; pull_of 2 merged "$sha" feature | jq -s . >"$work/stub/commit-pulls"
+expect 0 "a ready commit that merged only into another branch, with nothing open" ouro "$work/c1/clone" session-b claim 7
+check "says it isn't on main" outputs "An earlier fix for #7 merged in https://example.test/pull/2, but only into the branch feature, and the issue is still open."
+ready_stub "$(ready7)"; pull_of 2 merged "$sha" | jq -s . >"$work/stub/commit-pulls"
+pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "a ready commit that merged, with an open pull request that mentions the issue" ouro "$work/c1/clone" session-b claim 7
+check "names both" outputs "An earlier fix for #7 merged in https://example.test/pull/2, and the issue is still open. Check what's still wrong before you build. Look at https://github.com/ourostack/example/pull/4 first"
 ready_stub "$(ev ready ourostack/example held "$RECENT" "$sha" https://example.test/ready)"
 expect 0 "saved work that's held" ouro "$work/c1/clone" session-b claim 7
 check "says so" outputs "#7 has saved work, but it's blocked or waiting: read https://example.test/ready."
