@@ -1529,6 +1529,7 @@ no_workflows_for_pr() (
           ignored = options["branches-ignore"]
           raise "unsupported branch filter" if (!!branches == !!ignored)
           patterns = branches || ignored
+          patterns = [patterns] if patterns.is_a?(String)
           raise "unsupported branch filter" unless supported?(patterns)
           matches = patterns.any? { |pattern| match_path(pattern, branch) }
           next if branches ? !matches : matches
