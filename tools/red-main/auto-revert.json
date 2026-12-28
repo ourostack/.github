@@ -16,6 +16,7 @@
     "ourostack/ouro-work-substrate": { "enabled": true },
     "ourostack/friends": { "enabled": true },
     "ourostack/apple-distribution-kit": { "enabled": true },
+    "ourostack/app-services": { "enabled": true },
     "ourostack/drift": { "enabled": true },
     "ourostack/factory": { "enabled": true },
     "ourostack/get-the-app": { "enabled": true },
