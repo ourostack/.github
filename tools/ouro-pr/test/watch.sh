@@ -639,7 +639,7 @@ answer issues/1/comments_2 1 "[$(remark robin "$new" "On the second page")]"
 run o/r#1 --comments
 is "a hundred comments have a second page" 1 "robin wrote"
 since=2026-01-01T00:00:00Z
-long; answer pulls/1/comments 1 "[$(drafted robin "$old" 2026-01-01T00:00:00Z "Written long before")]"; answer pulls/1/reviews 1 "[$(remark robin 2026-01-01T00:00:00Z "" COMMENTED)]"
+long; answer pulls/1/comments 1 "[$(drafted robin "$old" 2026-01-01T00:00:00Z "Written long before")]"; answer pulls/1/reviews 1 "[$(remark robin 2026-01-01T00:00:00Z "" COMMENTED | sed 's/"user"/"id":5,&/')]"
 run o/r#1 --since "$since"
 is "a line comment counts from when its review was sent, that second included" 1 "robin wrote at $since"
 long; answer issues/1/comments 1 "[$(remark robin "$new" 'You wrote:\n> <!-- ouro-drain-status -->\nNo, look at `<!-- ouro-drain-status -->` again')]"
@@ -721,6 +721,71 @@ not "one's own answer is" "mine wrote"
 is "and the next command leaves out the same" 1 "Z --skip queue-status --skip https://github.com/o/r/pull/1#issuecomment-12"
 run o/r#1 --skip "some body"
 is "--skip takes an app or a link" 2 "--skip needs the name of an app"
+# A job and the pull request it's for: the wait is for the job.
+long; pull 1 9 open false blocked; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null}'; answer actions/runs/5 3 '{"status":"completed","conclusion":"success"}'
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since"
+is "a wait is over when what it's for is done, whatever it also listens to" 0 "actions/runs/5"
+is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
+not "not something it asks for" "to go on waiting"
+long; pull 1 9 open false blocked; pull 2 1 closed true unknown; run o/r#2 --hear o/r#1 --since "$since"
+is "the same for a pull request that merged" 0 "nothing is left to wait for"
+long; pull 1 9 open false blocked; run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
+answer actions/runs/5 1 '{"status":"in_progress","conclusion":null}'; run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
+is "each command with --hear says what it leaves out" 4 "--hear only listens, and says nothing of the checks there"
+# One named twice.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
+for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
+  # shellcheck disable=SC2086 # two or three arguments
+  run $both --since "$since"
+  is "named both ways ($both), its checks are watched" 1 "failed"
+  is "and its approvals heard" 1 "ann wrote"
+  if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL more than once: $out"; fails=1; fi
+done
+# A run that waits for a person's yes.
+long; answer actions/runs/5 1 '{"status":"waiting","conclusion":null}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+is "a run that waits for approval isn't dropped silently" 1 "https://github.com/o/r/actions/runs/5 would end the next wait at once, so it's left out. Once somebody has approved it: gh ouro-pr watch https://github.com/o/r/actions/runs/5"
+is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+# When it began to listen.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
+is "a wait says from when it listens, for one that's killed" 0 "listening from 2026-12-28T08:09:10Z. If this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:10Z"
+long; run o/r#1 --since "$since"
+not "but not when it was told" "listening from"
+long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --comments
+is "refused at its first look, it still says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+# Apps whose name has no [bot], and links as GitHub gives them.
+app() { remark "$@" | sed 's/"user":{/"user":{"type":"Bot",/'; }
+long; answer pulls/1/reviews 1 "[$(app Copilot "$new" "I looked" COMMENTED)]"; run o/r#1 --since "$since"
+is "an app without [bot] in its name gets the hint too" 1 "if all Copilot posts is a status on a timer, add --skip Copilot"
+run o/r#1 --since "$since" --skip copilot
+is "and is left out by its name" 0 "merged"
+long; answer issues/1/comments 1 "[$(remark Copilot "$new" "I am a person")]"; run o/r#1 --since "$since" --skip Copilot
+is "but a person of that name is heard" 1 "Copilot wrote"
+long; answer pulls/1/comments 1 "[$(remark mine "$new" "My answer" | sed 's/#mine/#discussion_r77/')]"
+for link in https://github.com/o/r/pull/1#discussion_r77 https://github.com/O/R/pull/1/files#r77 https://github.com/o/r/pull/1/files/abc123#r77; do
+  run o/r#1 --since "$since" --skip "$link"
+  is "--skip knows a comment by $link" 0 "merged"
+done
+for wrong in https://github.com/o/r/pull/1 https://github.com/o/r/pull/1#robin https://example.com/o/r/pull/1#discussion_r77 'x"y'; do
+  run o/r#1 --skip "$wrong"
+  is "--skip '$wrong' is refused" 2 "--skip needs the name of an app"
+done
+# Words written in the second the next wait starts from.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:10Z "First" | sed 's/#robin/#issuecomment-1/')]"; run o/r#1 --since "$since"
+is "words of that very second are left out of the next wait" 1 "--since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#issuecomment-1"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:10Z "First" | sed 's/#robin/#issuecomment-1/'),$(remark ann 2026-12-28T08:09:10Z "Second" | sed 's/#ann/#issuecomment-2/')]"
+run o/r#1 --since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#issuecomment-1
+is "and others of that second are heard" 1 "ann wrote"
+not "but not those" "robin wrote"
+long; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:09Z "First")]"; run o/r#1 --since "$since"
+not "earlier ones need no flag" "--skip https"
+# Edits aren't new words, in any of the three.
+edited='"updated_at":"2089-01-01T00:00:00Z"'
+long; answer issues/1/comments 1 "[$(remark a "$old" Mended | sed "s/\"user\"/$edited,&/")]"; answer pulls/1/comments 1 "[$(drafted b "$old" 2089-01-01T00:00:00Z Mended)]"
+answer pulls/1/reviews 1 "[$(remark c "$old" Mended COMMENTED | sed "s/\"user\"/$edited,\"id\":5,&/")]"; run o/r#1 --since "$since"
+is "an edit doesn't end the wait" 0 "merged"
+not "nor is it told of" wrote
 for wrong in "" yesterday '2026-01-01T00:00:00Z"' 2026-13-01T00:00:00Z 2026-01-01T24:00:00Z "$new"; do
   run o/r#1 --since "$wrong"
   is "--since '$wrong' isn't a time" 2 "--since needs a time in UTC"
