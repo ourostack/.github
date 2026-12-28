@@ -62,8 +62,8 @@ jobs:
           BRAND_COMMIT: ${{ github.sha }}
         run: node brand/tools/converge.mjs
 
-  # Opens one pull request that registers public repositories missing from brand/surfaces.json, with held placeholders, before
-  # they turn main red. It signs in as the Ouro Merge Keeper app, because a pull request opened with the workflow's own token
+  # Opens one pull request that registers public repositories missing from brand/surfaces.json, with held placeholders.
+  # It signs in as the Ouro Merge Keeper app, because a pull request opened with the workflow's own token
   # starts no checks.
   register:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
