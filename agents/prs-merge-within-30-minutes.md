@@ -48,15 +48,15 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
 
-### If a doubt or an extra turns up once it's open
+### If a doubt turns up once it's open
 
-If the change is wrong, could hurt someone, or needs a test to establish that it is safe or correct, take it out of the queue and fix or hold it. Say so on the pull request at once, or anyone may merge it when it goes green:
+Somebody asks for one more test, or you see something CI doesn't cover. Say so on the pull request at once, or anyone may merge it when it goes green:
 
 ```bash
 gh ouro-pr wait <pr> "<what>, because <why>"
 ```
 
-It comments "Waiting on ..." and turns auto-merge off. Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--hold <the comment's link>`, which rewrites the wait instead of adding one. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
+It comments "Waiting on ...", turns auto-merge off and takes the pull request out of the merge queue if it's in one. Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--hold <the comment's link>`, which rewrites the wait instead of adding one. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
 
 ```bash
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
@@ -64,13 +64,20 @@ gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 
 A pull request can wait on several things. `gh ouro-pr merge <pr>` lists each one with the command that ends it (`--hold <comment>` says which), and it merges once all of them have ended. An end written by hand counts only while one hold stands.
 
-If the queued change is right and the addition is extra, leave it queued and open a second pull request. Leaving loses the first one's wait and place; `gh ouro-pr status <pr>` shows its wait and how many are behind it. For an extra that touches the same files, start a new branch at the fetched queued head, commit only the extra, and open a second PR against the same target without auto-merge (for example, `gh pr create --base <target> --head <new-branch>` after pushing it). Once the first merges, inspect the second PR's diff and checks, then queue it with `gh ouro-pr merge <pr>`. A rebasing queue can skip the already-applied first commit; if the second conflicts or its diff is wrong, start from the latest target, cherry-pick only the extra, resolve and test it, and replace the second PR. Don't merge the target into either branch to resolve a conflict on a REBASE queue.
-
 Only wait for what can happen before this pull request merges, such as a test of a build of its branch, or another pull request. A wait for a release made after the merge can never end. Put that test on the issue, and write `Relates to #n` in the description, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. In repositories that run [`see-it-working`](../tools/see-it-working/README.md), somebody is asked to try it once it's out. Elsewhere, say on the issue who will.
 
 If a pull request says "Waiting on", don't merge it another way. If its owner is gone, find out what it waited for, then end it.
 
-To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It says whether it is in the merge queue (with its position, enqueue time, wait and number behind it), set to merge once green, waiting on a named hold, or has nothing set to merge it. The queue count is a snapshot, not a prediction. It shows a named hold even when the pull request is also queued or set to merge. Do not infer that nothing will merge it from `autoMergeRequest` alone: GitHub clears that field when it enters the queue.
+To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It says whether it is in the merge queue (with its position, when it joined, how long it has waited and how many are behind it), set to merge once green, waiting on a named hold, or has nothing set to merge it. It shows a named hold even when the pull request is also queued or set to merge. Do not infer that nothing will merge it from `autoMergeRequest` alone: GitHub clears that field when it enters the queue.
+
+### If you have something to add once it's in a merge queue
+
+GitHub refuses a push to a queued branch. Which way to go depends on the change that's queued:
+
+- **It's wrong, or would hurt someone:** take it out with `gh ouro-pr wait <pr> "<the fix>, because <why>"`, push the fix, then end the wait.
+- **It's right, and this is extra** (docs, a test, a next step): leave it queued and open a second pull request. Taken out, a finished change goes to the back and people wait hours longer for it. `gh ouro-pr status <pr>` says how long it has waited and how many are behind it.
+
+If the second one doesn't touch the lines the first one changes, start it from the target as usual. If it does, start it from the first one's last commit, commit only the extra, and publish it with `gh ouro-pr` and its own title and description.
 
 ## Question every check that isn't in CI
 

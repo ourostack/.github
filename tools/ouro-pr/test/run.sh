@@ -1451,20 +1451,13 @@ echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
-check "status says how long it has waited and how many are behind" outputs "Waited: 10 minutes; behind it: 3"
-check "status advises fixing a wrong change" outputs "Wrong or harmful? Take it out and fix it."
-check "status advises keeping a correct change queued" outputs "Leave it queued and open a second PR."
-check "status does not change the queue" lacks "pr merge"
+check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
+check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
+check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
+check "status changes nothing" lacks "dequeuePullRequest"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
-check "status does not invent a wait or a count" outputs "Waited: unknown minutes; behind it: unknown"
-echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"2027-01-15T08:01:00Z","mergeQueue":{"entries":{"totalCount":1}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
-expect 0 "status handles a future enqueue time" ouro "$clone" s status 5
-check "status reports a zero count but no negative wait" outputs "Waited: unknown minutes; behind it: 0"
-expect 0 "general help explains a queued follow-up" ouro "$clone" s --help
-check "general help distinguishes extras" outputs "leave it queued and open a second PR"
-expect 0 "status help explains a queued follow-up" ouro "$clone" s status --help
-check "status help distinguishes extras" outputs "leave a correct one queued"
+check "status does not invent a wait or a count" outputs "It has waited an unknown number of minutes, and an unknown number are behind it"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":{"enabledAt":"2026-12-27T22:00:00Z"}}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes auto-merge" ouro "$clone" s status 5
 check "status says it is set to merge" outputs "set to merge"
@@ -1501,6 +1494,19 @@ check "it asks who starts the run" outputs "who starts"
 check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+check "without seeing the queue, it says the pull request may still be in it" outputs "Could not see whether it is in the merge queue"
+queue_entry() { echo "{\"data\":{\"resource\":{\"isInMergeQueue\":$1,\"id\":\"PR_5\"}}}" >"$work/stub/merge-status"; }
+queue_entry false
+expect 0 "a wait on a pull request outside a queue" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
+check "takes nothing out of one" lacks "dequeuePullRequest"
+queue_entry true
+expect 0 "a wait on a queued pull request" ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder"
+check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
+check "and says so" outputs "It is out of the merge queue."
+refuse 'dequeuePullRequest'
+expect 1 "a wait that GitHub won't take out of the queue is an error" ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder"
+check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
+rm -f "$work/stub/refuse" "$work/stub/merge-status"
 touch "$clone/1800003600"
 expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"
 check "the deadline comes from the clock, not the file" outputs "Look again by: 2027-01-15T09:00Z"

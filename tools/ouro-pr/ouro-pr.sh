@@ -17,20 +17,22 @@
 # For merge, wait, claim and release, a number uses -R/--repo, then GH_REPO, then the checkout. Use a URL without -R.
 # On a checkless merge, a check nobody requires can still arrive after the merge.
 #
-# A doubt about whether the pull request is safe or correct: say so, and nothing merges it meanwhile.
-#   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
+# A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
+#   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off, takes it out of the merge
+#                                                                    # queue and comments "Waiting on ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
 # It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
 # once they all have.
-# If a queued change is wrong or could hurt someone, take it out and fix it. If it is right and the addition is extra,
-# leave it queued and open a second PR. To touch the same files, branch from the queued head, commit only the extra, and
-# open the second PR against the same target without auto-merge. Once the first merges, inspect the second's diff and
-# checks, then queue it. If it conflicts, put only the extra on a fresh branch from the target and replace the second PR.
-# See the rule below for details. Leaving the queue loses its wait and place; status shows the wait and how many are behind.
+#
+# Something to add to a pull request that is already in a merge queue, where GitHub refuses a push:
+#   The queued change is wrong or would hurt someone: take it out with gh ouro-pr wait, fix it, then end the wait.
+#   It is right, and this is extra (docs, a test, a next step): leave it queued and open a second pull request. If that
+#   touches the same files, start its branch from the queued one's last commit. Taking the first one out sends it to the back.
+#   gh ouro-pr status <number-or-url> says how long it has waited and how many are behind it.
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
 #   gh ouro-pr watch <number-or-url>... [--any]            # until all have merged or passed, or the first does with --any
-#   gh ouro-pr status <number-or-url>                     # where it stands, and the cost of leaving a queue
+#   gh ouro-pr status <number-or-url>                     # where a pull request stands now
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
@@ -682,10 +684,13 @@ merge_status() {
     position=$(jq -r '.mergeQueueEntry.position // "unknown"' <<<"$info")
     enqueued=$(jq -r '.mergeQueueEntry.enqueuedAt // "unknown"' <<<"$info")
     say "$url is in the merge queue: position $position, since $enqueued."
-    elapsed=$(jq -r --argjson now "$(now_epoch)" 'try ((.mergeQueueEntry.enqueuedAt | fromdateiso8601) as $start | if $start <= $now then (($now - $start) / 60 | floor | tostring) else "unknown" end) catch "unknown"' <<<"$info")
-    behind=$(jq -r '.mergeQueueEntry | if (.position | type) == "number" and (.mergeQueue.entries.totalCount | type) == "number" and .position >= 1 and .mergeQueue.entries.totalCount >= .position then (.mergeQueue.entries.totalCount - .position | tostring) else "unknown" end' <<<"$info")
-    say "Waited: $elapsed minutes; behind it: $behind (a snapshot). Leaving loses its place and wait."
-    say "Wrong or harmful? Take it out and fix it. Right, with an extra? Leave it queued and open a second PR."
+    elapsed=$(jq -r --argjson now "$(now_epoch)" '(try (.mergeQueueEntry.enqueuedAt | fromdateiso8601) catch $now + 1) as $start |
+      if $start <= $now then (($now - $start) / 60 | floor) else "an unknown number of" end' <<<"$info")
+    behind=$(jq -r '((.mergeQueueEntry.mergeQueue.entries.totalCount // 0) - (.mergeQueueEntry.position // 1)) as $behind |
+      if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
+    say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
+    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request, from its last commit if it touches the same files."
+    say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."
   elif [ -z "$waits" ]; then
@@ -713,8 +718,26 @@ do_wait() {
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
+# Takes $1 out of the merge queue if it is in one: turning auto-merge off leaves it there, and it would still merge.
+leave_queue() {
+  local info id
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  if info=$(gh api graphql -f url="$1" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id isInMergeQueue}}}' \
+    --jq '.data.resource | "\(.isInMergeQueue) \(.id)"' 2>/dev/null); then
+    [ "${info%% *}" = true ] || return 0
+    id=${info#* }
+    # shellcheck disable=SC2016
+    if run gh api graphql -f id="$id" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' >/dev/null; then
+      say "It is out of the merge queue."
+      return 0
+    fi
+    say "It is STILL IN THE MERGE QUEUE and can merge: GitHub refused to take it out. Run gh ouro-pr wait again, or choose Remove from queue on $1"
+    return 1
+  fi
+  say "Could not see whether it is in the merge queue, where it could still merge. Look: gh ouro-pr status $1"
+}
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold queued=0
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -745,6 +768,8 @@ post_wait() {
   # shellcheck disable=SC2016 # the backticks are Markdown
   body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
     "$first" "$deadline" "$lines" "$rest" "${session:+ (it was $session)}" "$url" "$url")
+  # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
+  leave_queue "$url" || queued=1
   if [ -n "$hold" ]; then
     repo=${url#https://github.com/}
     run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
@@ -770,6 +795,7 @@ post_wait() {
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
+  [ "$queued" = 0 ]
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -1109,7 +1135,7 @@ gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--t
 HELP
       ;;
     watch) watch_them --help ;;
-    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset. For a queued PR, shows its wait and how many are behind; fix a wrong or harmful change, but leave a correct one queued and put extras in a second PR." ;;
+    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset. For a queued one, also how long it has waited, how many are behind it, and what to do when you have something to add." ;;
     *) return 1 ;;
   esac
 }
