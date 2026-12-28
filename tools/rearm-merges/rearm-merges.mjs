@@ -400,10 +400,16 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
-  nodes{nameWithOwner defaultBranchRef{name} mergeQueue{configuration{mergeMethod} entries(first:50){nodes{id state enqueuedAt headCommit{oid}
+  nodes{nameWithOwner defaultBranchRef{name} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
     pullRequest{id number title mergeable mergeStateStatus headRefName
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
+
+const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
+  mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
+    pullRequest{id number title mergeable mergeStateStatus headRefName
+      autoMergeRequest{mergeMethod commitHeadline commitBody}
+      commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
 // A red rollup counts every check, optional ones too. For those PRs, ask which failed checks the base requires.
 // A head can carry more contexts than one page holds (a run cancelled by concurrency stays beside its replacement),
@@ -433,12 +439,18 @@ export function queueEntries() {
   for (;;) {
     const d = gql(QUEUES_QUERY, { org: ORG, ...(after ? { after } : {}) }).organization.repositories;
     for (const repo of d.nodes) {
-      for (const e of repo.mergeQueue?.entries?.nodes ?? []) {
-        out.push({
-          ...e, pullRequest: e.pullRequest && withRequiredContexts(e.pullRequest),
-          repo: repo.nameWithOwner, base: repo.defaultBranchRef?.name ?? "main",
-          queueMethod: repo.mergeQueue.configuration?.mergeMethod,
-        });
+      let page = repo.mergeQueue?.entries;
+      while (page) {
+        for (const e of page.nodes ?? []) {
+          out.push({
+            ...e, pullRequest: e.pullRequest && withRequiredContexts(e.pullRequest),
+            repo: repo.nameWithOwner, base: repo.defaultBranchRef?.name ?? "main",
+            queueMethod: repo.mergeQueue.configuration?.mergeMethod,
+          });
+        }
+        if (!page.pageInfo?.hasNextPage) break;
+        const [owner, name] = repo.nameWithOwner.split("/");
+        page = gql(MORE_ENTRIES, { owner, name, after: page.pageInfo.endCursor }).repository?.mergeQueue?.entries;
       }
     }
     if (!d.pageInfo.hasNextPage) return out;

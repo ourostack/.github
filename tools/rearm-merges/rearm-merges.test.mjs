@@ -466,6 +466,23 @@ test("queueEntries reads every page of a red head's contexts", () => {
   }
 });
 
+test("queueEntries reads entries beyond the first page in order", (t) => {
+  const pr = (n) => ({ id: `P${n}`, number: n });
+  const nodes = Array.from({ length: 50 }, (_, i) => ({ pullRequest: pr(i + 1) }));
+  setTransport((q, v) => {
+    if (/organization/.test(q)) return { organization: { repositories: {
+      pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: "o/r", defaultBranchRef: { name: "main" },
+        mergeQueue: { configuration: { mergeMethod: "REBASE" }, entries: { nodes, pageInfo: { hasNextPage: true, endCursor: "next" } } } }],
+    } } };
+    assert.deepEqual(v, { owner: "o", name: "r", after: "next" });
+    return { repository: { mergeQueue: { entries: { nodes: [{ pullRequest: pr(51) }], pageInfo: { hasNextPage: false } } } } };
+  });
+  t.after(() => setTransport(null));
+  const entries = queueEntries();
+  assert.deepEqual(entries.map((e) => e.pullRequest.number), Array.from({ length: 51 }, (_, i) => i + 1));
+  assert.equal(entries[50].queueMethod, "REBASE");
+});
+
 test("stuckReason keeps an entry whose only failed check is optional", () => {
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", false))), T0 + 3600000), null);
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", true))), T0 + 3600000), "failed-checks");
