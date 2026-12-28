@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
+import { removeOwnFailures } from "./own-tests.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 // A trailer-style line ("Co-authored-by: ...") that names an AI tool or a bot.
@@ -655,6 +656,17 @@ function printSkipped(skipped) {
 function run() {
   const args = new Set(process.argv.slice(2));
   const opts = { dryRun: args.has("--dry-run") };
+  // One queue's trouble doesn't stop the rest of the pass.
+  try {
+    removeOwnFailures(gql, opts);
+  } catch (err) {
+    const msg = errorText(err).trim().split("\n")[0];
+    if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg)) console.log(`::warning title=infra::own tests: ${msg}; the next tick tries again`);
+    else {
+      console.log(`failed on the own-tests pass: ${msg}`);
+      process.exitCode = 1;
+    }
+  }
   const entries = queueEntries();
   const queued = processQueue(entries, opts);
   if (queued.failed > 0) process.exitCode = 1;
