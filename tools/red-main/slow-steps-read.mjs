@@ -1,0 +1,78 @@
+// Read all events, not just pushes to the default branch. Completed jobs are immutable within an attempt.
+const DAY = 86400000;
+const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
+
+export async function runsInRange(repo, from, to, get) {
+  const found = new Map();
+  async function read(start, end) {
+    const query = `/repos/${repo}/actions/runs?created=${encodeURIComponent(`${iso(start)}..${iso(end)}`)}&per_page=100`;
+    const first = await get(`${query}&page=1`);
+    if (first.total_count > 1000) {
+      if (end - start < 2000) throw new Error("Too many runs in one second; the scan is incomplete");
+      const mid = Math.floor((start + end) / 2000) * 1000;
+      await read(start, mid);
+      await read(mid + 1000, end);
+      return;
+    }
+    let page = 1;
+    let data = first;
+    let count = 0;
+    while (true) {
+      for (const run of data.workflow_runs) found.set(run.id, run);
+      count += data.workflow_runs.length;
+      if (data.workflow_runs.length < 100) break;
+      data = await get(`${query}&page=${++page}`);
+    }
+    if (count < first.total_count) throw new Error("Run list changed during the scan; retry");
+  }
+  await read(from, to);
+  return [...found.values()];
+}
+
+// Keep every failure, timeout and rerun. Sample successful first attempts across each workflow/day.
+export function sampleRuns(runs, limit = 50) {
+  const selected = [];
+  const buckets = new Map();
+  for (const run of runs) {
+    if (run.status !== "completed") continue;
+    if (run.conclusion !== "success" || run.run_attempt > 1) {
+      selected.push(run);
+      continue;
+    }
+    const k = `${run.path}\n${run.created_at.slice(0, 10)}`;
+    if (!buckets.has(k)) buckets.set(k, []);
+    buckets.get(k).push(run);
+  }
+  for (const bucket of buckets.values()) {
+    bucket.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
+    if (bucket.length <= limit) selected.push(...bucket);
+    else for (let i = 0; i < limit; i++) selected.push(bucket[Math.floor((i + 0.5) * bucket.length / limit)]);
+  }
+  return selected;
+}
+
+export async function readRecords(repo, now, get, cache = {}) {
+  const runs = await runsInRange(repo, now - 11 * DAY, now, get);
+  const records = [];
+  for (const run of sampleRuns(runs)) {
+    const cacheKey = `${repo}/${run.id}/${run.run_attempt}`;
+    if (!cache[cacheKey]) {
+      const attempts = [];
+      for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
+        const jobs = [];
+        for (let page = 1; ; page++) {
+          const result = await get(`/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
+          jobs.push(...result.jobs.map((job) => ({ run, job, attempt })));
+          if (result.jobs.length < 100) {
+            if (jobs.length < result.total_count) throw new Error("Job list is incomplete; retry");
+            break;
+          }
+        }
+        attempts.push(...jobs);
+      }
+      cache[cacheKey] = attempts;
+    }
+    records.push(...cache[cacheKey]);
+  }
+  return records;
+}
