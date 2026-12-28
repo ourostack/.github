@@ -369,11 +369,11 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
             r.infra = "startup_failure";
             return;
           }
-          const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`);
+          const { jobs, total_count: all = jobs.length } = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt ?? 1}/jobs?per_page=100`);
           let failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "startup_failure");
           // GitHub cancels a job it finds no machine for, and the run still fails. A cancelled job that ran steps hit its limit.
           const cancelled = jobs.filter((j) => j.conclusion === "cancelled");
-          if (!failed.length && cancelled.every(neverStarted)) failed = cancelled;
+          if (!failed.length && all <= jobs.length && cancelled.every(neverStarted)) failed = cancelled;
           if (!failed.length) return;
           // Each failed job is read at once; the run is infra only when every one is.
           const reasons = await Promise.all(
@@ -420,9 +420,16 @@ async function cannotRun(repo, workflows, get) {
 // nothing about them. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
 // a busy main's last 100 runs cover a few hours.
 export async function redNow(repo, branch, get = ghGet) {
-  const pushes = async (from, status, count) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&status=${status}&per_page=${count}`)).workflow_runs;
-  const failures = await pushes("runs", "failure", 100);
-  const passes = (await Promise.all([...new Set(failures.map((r) => r.workflow_id))].map((id) => pushes(`workflows/${id}/runs`, "success", 1)))).flat();
+  const pushes = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&${query}`)).workflow_runs;
+  // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
+  const settled = async (r) => {
+    while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`);
+    return r;
+  };
+  const [failed, recent] = await Promise.all([pushes("runs", "status=failure&per_page=100"), pushes("runs", "per_page=100").then((l) => Promise.all(l.map(settled)))]);
+  const failures = [...new Map([...failed, ...recent.filter((r) => r.conclusion === "failure")].map((r) => [r.id, r])).values()];
+  const passes = (await Promise.all([...new Set(failures.map((r) => r.workflow_id))].map(async (id) =>
+    recent.find((r) => r.workflow_id === id && r.conclusion === "success") ?? (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean);
   const since = failures.filter((r) => !passes.some((p) => p.workflow_id === r.workflow_id && ms(p.created_at) > ms(r.created_at)));
   const unfixed = new Map();
   for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
