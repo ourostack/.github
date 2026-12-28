@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
+import { failsItsOwnTests, removeOwnFailures } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -960,4 +961,70 @@ test("the run fails on a real error whose command quotes a failure, and only war
   main(() => { throw ghFailed("gh: API rate limit exceeded"); }, (l) => lines.push(l));
   assert.match(lines[0], /^::warning title=infra::.*gh: HTTP 502/);
   assert.match(lines[1], /rate limit is exhausted/);
+});
+
+// A queue, front first, as GitHub answers: one [number, {job: conclusion}] a group, each built on the one before it.
+// A null conclusion is a job still going, and only then is its workflow still going too.
+const queueOf = (...groups) => ({
+  defaultBranchRef: { target: { oid: "main" } },
+  mergeQueue: { entries: { nodes: groups.map(([number, jobs], i) => ({
+    baseCommit: { oid: i ? `h${groups[i - 1][0]}` : "main" },
+    pullRequest: { id: `P${number}`, number, url: `https://github.com/ourostack/ouroboros/pull/${number}` },
+    headCommit: { oid: `h${number}`, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: Object.entries({ changes: "SUCCESS", ...jobs }).map(([name, conclusion]) => ({
+      name, conclusion, startedAt: "2026-12-28T14:00:00Z", detailsUrl: `https://example.test/${number}`,
+      checkSuite: { status: Object.values(jobs).includes(null) ? "IN_PROGRESS" : "COMPLETED", workflowRun: { workflow: { name: "rust" } } },
+    })) } } },
+  })) } },
+});
+const pass = { sim: "SUCCESS" }, fail = { sim: "FAILURE" }, going = { sim: null };
+const culprit = (...groups) => failsItsOwnTests(queueOf(...groups), ["gate"])?.pullRequest.number ?? null;
+
+test("a queued PR fails its own tests when the job passed before it and fails in two builds on top (#954)", () => {
+  assert.equal(culprit([1, pass], [2, fail], [3, fail], [4, fail]), 2);
+  assert.equal(culprit([2, fail], [3, fail], [4, fail]), 2, "built straight on main");
+  assert.equal(culprit([1, pass], [2, fail], [3, going], [4, fail], [5, fail]), 2, "a build on top still going doesn't clear it");
+});
+
+test("a failure that may not be the PR's own keeps it in the queue (#954)", () => {
+  assert.equal(culprit([1, pass], [2, fail], [3, fail]), null, "one repeat can be chance");
+  assert.equal(culprit([1, pass], [2, fail], [3, fail], [4, pass], [5, fail]), null, "it passed with the change in it");
+  assert.equal(culprit([1, going], [2, fail], [3, fail], [4, fail]), null, "the build ahead hasn't said yet");
+  assert.equal(culprit([1, { sim: "CANCELLED" }], [2, fail], [3, fail], [4, fail]), null, "the build ahead was cancelled");
+  assert.equal(culprit([1, pass], [2, { gate: "FAILURE" }], [3, { gate: "FAILURE" }], [4, { gate: "FAILURE" }]), null, "a summary job alone");
+});
+
+test("a group that skipped the job is passed over, so the PR ahead of it is found (#954: #4315 was green only because it ran no tests)", () => {
+  assert.equal(culprit([1, pass], [2, fail], [3, {}], [4, fail], [5, fail]), 2, "the job isn't listed");
+  assert.equal(culprit([1, pass], [2, fail], [3, { sim: "SKIPPED" }], [4, fail], [5, fail]), 2);
+  assert.equal(culprit([1, { other: null }], [2, fail], [3, fail], [4, fail]), null, "not listed yet, in a workflow still going");
+});
+
+test("only a chain that reaches main can clear what came before (#954)", () => {
+  const repository = queueOf([2, fail], [3, fail], [4, fail]);
+  repository.mergeQueue.entries.nodes[0].baseCommit.oid = "gone";
+  assert.equal(failsItsOwnTests(repository), null);
+});
+
+test("the newest run of a rerun job counts (#954)", () => {
+  const repository = queueOf([1, pass], [2, fail], [3, fail], [4, fail]);
+  const { nodes } = repository.mergeQueue.entries.nodes[1].headCommit.statusCheckRollup.contexts;
+  nodes.unshift({ ...nodes.find((c) => c.name === "sim"), conclusion: "SUCCESS", startedAt: "2026-12-28T15:00:00Z" });
+  assert.equal(failsItsOwnTests(repository), null);
+});
+
+test("it takes out one PR a queue and says why, and a dry run only says so (#954)", () => {
+  const writes = [];
+  const gql = (query, vars) => {
+    if (!query.startsWith("mutation")) return { repository: queueOf([1, pass], [2, fail], [3, fail], [4, fail]) };
+    writes.push([/\{(\w+)\(input/.exec(query)[1], vars]);
+    return {};
+  };
+  const logs = [];
+  const queues = { "ourostack/ouroboros": [] };
+  assert.equal(removeOwnFailures(gql, { dryRun: true, log: (m) => logs.push(m), queues }), 0);
+  assert.deepEqual(writes, []);
+  assert.match(logs[0], /^would dequeue ourostack\/ouroboros#2: sim fails .* #3, #4$/);
+  assert.equal(removeOwnFailures(gql, { log: () => {}, queues }), 1);
+  assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [["dequeuePullRequest", "P2"], ["addComment", "P2"]]);
+  assert.match(writes[1][1].b, /\[`sim`\]\(https:\/\/example\.test\/2\).*#3, #4[^]*gh ouro-pr merge https:\/\/github\.com\/ourostack\/ouroboros\/pull\/2/);
 });
