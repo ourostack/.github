@@ -579,7 +579,8 @@ is "--since hears what was said before the wait began" 1 "robin wrote"
 long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; answer pulls/1/comments 1 "[$(remark robin "$new" "On line 3")]"
 run o/r#1 --since 2026-01-01T00:00:00Z
 is "a refused look is said, and what others heard still is" 1 "couldn't look, and will keep trying"
-is "and the next wait starts from before it" 1 "--since 2026-01-01T00:00:00Z"
+is "with what it couldn't read, and from when" 1 "Read those since 2026-01-01T00:00:00Z yourself"
+not "and the next wait doesn't tell the same words again" "watch https://github.com/o/r/pull/1 --since 2026-01-01"
 fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; run o/r#1 --comments --for 0
 is "with its time up it gives the command that goes on" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 20"
 fresh; pull 1 1 closed true unknown; answer issues/1/comments 1 "[$(remark robin "$new" "One more thing")]"
