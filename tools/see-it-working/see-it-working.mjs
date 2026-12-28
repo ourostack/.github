@@ -12,7 +12,7 @@ const SOURCE_LABEL = "see-it-working-source";
 export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
-export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its description says which fault it fixes, so read that but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
+export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its description says which fault it fixes, if any, so read that but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
 // A pull request that names no issue is listed when its description says nobody has tried it on the real thing. Of 1,289 merged in our
 // repositories from 26 to 28 December 2026, 39 closed no issue and said so; 369 closed none and had a "Caught by:" line, too many to try.
 const UNTRIED_FROM = "2026-12-25T00:00Z";
@@ -38,9 +38,11 @@ Four kinds need something else in that comment:
 
 For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs. Give it a line of its own that says \`Look again by: YYYY-MM-DDTHH:MMZ\`, in UTC and at most a week away, so a script finds this list when it's due. On the next line, say what ends the wait and who looks. Whoever looks then deletes that line or moves its time.
 
+**A pull request may only mention an issue.** In a line such as "#15 for #9", if #15's description doesn't say it fixes any part of #9, there's nothing to try. Say so here, not on #9, and go on to the next line. Go by what it says it fixed, not by the word before the number: a real fix may only say "Relates to #9".
+
 If you start virtual machines on a Mac or PC that other agents use, make one base disk image for this check and give each release its own machine, on a throwaway copy of it (QEMU's \`snapshot=on\` drops everything written inside when it exits, so use a separate overlay file if a test must survive that). Before you finish, copy out the logs you need, shut down the machines you started, and delete the disk images you made or downloaded for this check. If you're not sure one is yours, leave it. Keep your notes, scripts and logs.
 
-Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, or has one of the four kinds of comment above.`;
+Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, said here to be only a mention, or has one of the four kinds of comment above.`;
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const lines = (text) => text.split("\n").filter((line) => line.trim());
