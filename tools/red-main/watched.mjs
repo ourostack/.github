@@ -20,7 +20,7 @@ export const LEFT_OUT = {
   "spoonjoy/.github": "runs only a copy of the brand audit, which reports here",
 };
 
-const watched = new Set([...Object.entries(CONFIG.repos).filter(([, c]) => c.enabled).map(([r]) => r), ...CALLERS.map((c) => c.split("/").slice(0, 2).join("/"))]);
+export const watched = new Set([...Object.entries(CONFIG.repos).filter(([, c]) => c.enabled).map(([r]) => r), ...CALLERS.map((c) => c.split("/").slice(0, 2).join("/"))]);
 
 export async function unwatched(get, now = Date.now(), known = (r) => watched.has(r) || r in LEFT_OUT) {
   const found = [];
