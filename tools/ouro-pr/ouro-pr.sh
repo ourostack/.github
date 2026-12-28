@@ -240,8 +240,9 @@ claim_lapse_seconds=7200
 # "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
-# this repository's address, so nobody else's line counts. A release with handoff text also makes a "release-info" line;
-# a bare "Released by <session>." is not handoff text. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into epoch
+# this repository's address, so nobody else's line counts. A release with handoff text also makes a "release-info" line,
+# dated by its last edit; a bare "Released by <session>." is not handoff text. A line in a code fence is an example and
+# never counts. gh's own jq reads the JSON and turns the dates into epoch
 # seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -262,7 +263,7 @@ claim_events() {
       if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
-          ["release-info", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
+          ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|")) end'
 }
 

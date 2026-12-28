@@ -88,6 +88,8 @@ same "a bare release has no handoff event" "release" \
   "$(printf '[%s]' "$(comment 'Released by a.\n\n<!-- ouro-claim-release: a -->')" | events_of | cut -d'|' -f1)"
 same "a release with separate handoff text has a handoff event" "release-info release " \
   "$(printf '[%s]' "$(comment 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->')" | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
+  "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
 # The stub gh and the script in a clone.
 # new_repo <dir>: a bare origin with main, and a clone on branch feature with one commit that is not pushed.
@@ -678,6 +680,14 @@ expect 0 "a later release with handoff text and saved work" ouro "$work/c1/clone
 check "the claim leads with the release and keeps the saved work" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
 check "the session hears the release first and keeps the saved work" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
 check "the older commit is not prescribed for a new pull request" lacks_out "open the pull request from that commit"
+edited_handoff_events=$(jq -n --arg sha "$sha" '[
+  {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
+  {body: "Released by session-a: newer instructions.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T05:00:00Z", updated_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", user: {login: "alice"}}
+]' | events_of)
+ready_stub "$edited_handoff_events"
+expect 0 "a release edited after the saved note" ouro "$work/c1/clone" session-b claim 7
+check "the claim leads with the edited release" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the session hears the edited release first" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
 ready_stub "$handoff_events"; echo '[{"state":"open","html_url":"https://example.test/pull/3"}]' >"$work/stub/commit-pulls"
 expect 0 "a newer release when the saved commit has a pull request" ouro "$work/c1/clone" session-b claim 7
 check "the existing pull request is still reported" outputs "The saved commit has an open pull request: https://example.test/pull/3."
