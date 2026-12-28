@@ -404,12 +404,27 @@ async function cannotRun(repo, workflows, get) {
   const own = workflows.filter((w) => w.startsWith(".github/workflows/"));
   if (!own.length) return new Set();
   const listed = await get(`/repos/${repo}/contents/.github/workflows`).catch((err) => {
-    if (err.message.startsWith("404")) return []; // main has no workflow folder any more
+    if (/\b404\b/.test(err.message)) return []; // main has no workflow folder any more
     throw err;
   });
   const files = new Set(listed.map((f) => f.path));
   const off = await Promise.all(own.map(async (w) => !files.has(w) || (await get(`/repos/${repo}/actions/workflows/${w.split("/").pop()}`)).state !== "active"));
   return new Set(own.filter((_, i) => off[i]));
+}
+
+// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failing run since it
+// last passed on a push. Only main's own push runs count: a pull request's or a merge queue's run on the same commit says
+// nothing about them. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
+// a busy main's last 100 runs cover a few hours.
+export async function redNow(repo, branch, get = ghGet) {
+  const pushes = async (from, status, count) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&status=${status}&per_page=${count}`)).workflow_runs;
+  const failures = await pushes("runs", "failure", 100);
+  const passes = (await Promise.all([...new Set(failures.map((r) => r.workflow_id))].map((id) => pushes(`workflows/${id}/runs`, "success", 1)))).flat();
+  const since = failures.filter((r) => !passes.some((p) => p.workflow_id === r.workflow_id && ms(p.created_at) > ms(r.created_at)));
+  const unfixed = new Map();
+  for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
+  const gone = await cannotRun(repo, [...unfixed.keys()], get);
+  return [...unfixed.values()].filter((f) => !gone.has(f.workflow));
 }
 
 export const defaultCache = () => process.env.RED_MAIN_CACHE ?? join(homedir(), ".cache", "red-main.json");

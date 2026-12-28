@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
+    paths: ["tools/pr-clock/**", "tools/red-main/red-main.mjs", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
   pull_request:
-    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
+    paths: ["tools/pr-clock/**", "tools/red-main/red-main.mjs", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
 
 permissions:
   contents: read
