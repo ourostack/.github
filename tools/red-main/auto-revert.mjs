@@ -86,7 +86,7 @@
 //      it. The runs go one pair at a time, and one cause check is in flight in a repository at once ("causePairs", #625). A
 //      parent that failed it too is a race on main, and stops the check; no cause found is no report: either way the flake
 //      issue gets a line. A reproduced culprit picked from several pull requests (revertOnlyNamed) gets a cause check of one run at each
-//      side, and is reported when it proves the cause; otherwise it gets a suspect issue.
+//      side, and is reported when it proves the cause; otherwise it gets a suspect issue, which names the others tied with it.
 // Then it reports each culprit (report): one comment on its pull request naming each failure it earned (reproduced, or
 // found by its cause check), its job and file, the runs it failed and passed in, and how to fix it forward, and one open
 // issue labelled fixes-main and with its lane labels, assigned to its author, naming its commits' sessions when it has no
@@ -2885,14 +2885,35 @@ export const FLAKE_MARKER = "Written by tools/red-main/auto-revert.mjs in ourost
 
 export const SUSPECT_MARKER = "Opened by tools/red-main/auto-revert.mjs in ourostack/.github instead of a revert:";
 // One open issue per suspect pull request, for its lane: what failed, the range, and why it wasn't reported as the cause.
-export async function suspectIssue(repo, c, reason, { run, apply, log = console.log, a = api, lists = null }) {
+// The other pull requests tied with suspect `c` for its failures, as lines for its issue. A failure in `before` (keys that
+// failed at its parent too) is older than it, so only the older ones are named for that. suspectIssue passes the suspect with
+// only the failures that were judged (`judged`): one main already had names nobody.
+export function otherSuspects(c, before = []) {
+  const older = new Map();
+  const tied = new Map();
+  for (const x of c.failures) {
+    // Ties are newest first.
+    const ties = x.blame?.ties ?? [];
+    const at = ties.findIndex((t) => t.pr === c.pr);
+    if (at < 0) continue;
+    const was = before.includes(x.failure.key);
+    for (const t of was ? ties.slice(at + 1) : ties) if (t.pr !== c.pr) (was ? older : tied).set(t.pr, t);
+  }
+  const list = (m) => [...m.values()].slice(0, 10).map((t) => `#${t.pr}`).join(", ") + (m.size > 10 ? ` and ${m.size - 10} more` : "");
+  return [
+    ...(older.size ? [`Look at these first: ${list(older)}. A failure above was already there just before #${c.pr}, and they are older and as close to it.`] : []),
+    ...(tied.size ? [`As close to a failure above as #${c.pr}, and not checked on their own for it: ${list(tied)}.`] : []),
+  ];
+}
+
+export async function suspectIssue(repo, c, reason, { run, before = [], judged = c, apply, log = console.log, a = api, lists = null }) {
   const title = `Main red: #${c.pr} is one suspect of several for main's ${run.name}`;
   log(`  ${apply ? "" : "would "}open issue "${title}"`);
   if (!apply) return null;
   const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   if (open.some((i) => String(i.body ?? "").includes(SUSPECT_MARKER) && i.title === title)) return log(`  already open`);
   const lines = c.failures.map((r) => `- ${r.failure.test ? `\`${r.failure.test}\` (${r.failure.file ?? r.failure.jobs.join(", ")})` : `job \`${r.failure.job}\``}: first failed in ${r.first.html_url} (${short(r.first.head_sha)}), passed in ${r.base.html_url} (${short(r.base.head_sha)}); ${r.prs} pull requests between.`);
-  const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
+  const body = [`Main's \`${run.name}\` is red (${run.html_url}). ${reason}, so it is not reported as the cause.`, "", ...lines, "", ...otherSuspects(judged, before).flatMap((l) => [l, ""]), `#${c.pr}'s lane: check whether it's yours, and fix it forward. ${SUSPECT_MARKER}`].join("\n");
   lists?.clear();
   const made = await a.post(`/repos/${repo}/issues`, { title, body }, { made: openIssue(a, repo, title, SUSPECT_MARKER) });
   log(`  opened ${made?.html_url ?? "the issue"}`);
@@ -3966,7 +3987,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     const keys = c.failures.map((x) => x.failure.key);
     // Each side's runs that judged (one cancelled, or failed on infrastructure only, judged nothing and is no pass).
     const judged = sides.map((side) => side.filter((x) => x.keys));
-    const found = (v) => {
+    // `before`: the failures that failed at the parent too, so they are older than the culprit.
+    const found = (v) => ({ ...verdict(v), before: keys.filter((k) => judged[0].some((x) => x.keys.has(k))) });
+    const verdict = (v) => {
       // No failure of the culprit's matches the verdict's key (no keys at all: causeVerdict falls back to keys[0]): nothing to
       // name, so no cause is found, rather than a throw that ends the repository's whole check (2026-12-03).
       const f = c.failures.find((x) => x.failure?.key === v.key)?.failure;
@@ -4154,7 +4177,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               const proven = !culpritNow.failures.some((x) => x.unproven);
               if (d.action === "report" && proven) d = reproducedNow(culpritNow) ?? d;
               if (d.action === "report" && proven) d = (await byCause(culpritNow, r.newest, picked)) ?? d;
-              if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason };
+              if (picked && (d.action === "race" || d.action === "inconclusive")) d = { action: "issue", reason: d.reason, before: d.before };
             }
             log(`  culprit #${c.pr} "${c.subject.slice(0, 90)}": ${d.action === "report" ? (d.reason === "reproduced" ? "report" : `report: ${d.reason}`) : `${d.action === "wait" ? "report pending" : d.action === "issue" ? "a suspect issue" : "not reporting"}: ${d.reason}`}`);
             if (d.action === "flake") {
@@ -4184,7 +4207,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action === "issue") {
-              await suspectIssue(repo, c, d.reason, { run: r.newest, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, `the issue for #${c.pr}`) || log(`  could not open the issue for #${c.pr}: ${e.message}`));
+              await suspectIssue(repo, c, d.reason, { run: r.newest, before: d.before, judged: culpritNow, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, `the issue for #${c.pr}`) || log(`  could not open the issue for #${c.pr}: ${e.message}`));
               continue;
             }
             if (d.action !== "report") continue;
