@@ -1142,8 +1142,36 @@ GH_REPO=wrong/repo expect 0 "an explicit repository overrides GH_REPO" ouro "$cl
 check "the explicit repository wins" outputs "https://github.com/other/repo/pull/12"
 for command in claim release unclaim; do
   stub ""
-  expect 1 "$command reads the selected repository" ouro "$clone" s "$command" 7 -R other/repo
+  result=0; [ "$command" != claim ] || result=2
+  expect "$result" "$command reads the selected repository" ouro "$clone" s "$command" 7 -R other/repo
   check "$command does not read the checkout's issue" logged "repos/other/repo/issues/7"
+done
+stub ""
+GH_REPO=other/repo expect 2 "GH_REPO selects the issue repository" ouro "$clone" s claim 7
+check "the selected issue is read" logged "repos/other/repo/issues/7"
+GH_REPO=wrong/repo expect 2 "the explicit issue repository overrides GH_REPO" ouro "$clone" s claim 7 --repo=other/repo
+check "the explicit issue repository is read" logged "repos/other/repo/issues/7"
+stub ""; waiting_pr
+expect 0 "wait accepts -R before its reason" ouro "$clone" s wait 12 -R other/repo "a reader, because it needs one"
+check "the wait still uses the selected URL" logged "pr comment https://github.com/other/repo/pull/12"
+stub ""; waiting_pr
+jq '.url = "https://github.com/other/repo/pull/12" | .number = 12' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
+GH_REPO=wrong/repo expect 0 "merge acts on the selected repository, not the checkout or GH_REPO" ouro "$clone" s merge 12 -R other/repo
+check "the merge is sent to the resolved URL" logged "https://github.com/other/repo/pull/12"
+check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
+check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
+rm -f "$work/stub/rules"
+for command in merge wait claim release; do
+  stub ""
+  case $command in
+    wait) args=(wait https://github.com/other/repo/pull/12 "a reader, because it needs one") ;;
+    merge) args=(merge https://github.com/other/repo/pull/12) ;;
+    *) args=("$command" 'other/repo#7') ;;
+  esac
+  expect 2 "$command refuses a repository selector with a qualified target" ouro "$clone" s "${args[@]}" -R wrong/repo
+  check "the conflict is explained" outputs "cannot be combined with a repository-qualified target"
+  check "the conflict causes no write" lacks "--method"
 done
 for command in merge wait claim release unclaim; do
   stub ""
@@ -1151,8 +1179,17 @@ for command in merge wait claim release unclaim; do
   expect 2 "$command refuses unknown flags" ouro "$clone" s "${args[@]}" --unknown
   check "the rejected flag is named" outputs "--unknown"
   check "nothing is written for an unknown flag" lacks "--method"
+  check "no PR is changed for an unknown flag" lacks "pr comment"
+  check "no PR is merged for an unknown flag" lacks "pr merge"
   expect 2 "$command refuses a missing repository" ouro "$clone" s "${args[@]}" -R
+  expect 2 "$command refuses an invalid repository" ouro "$clone" s "${args[@]}" --repo invalid
 done
+stub ""
+expect 2 "merge refuses another command as an extra argument" ouro "$clone" s merge 12 claim 7
+check "the extra argument is named" outputs "extra argument: claim"
+check "the extra argument starts no issue operation" lacks "/issues/"
+expect 2 "merge refuses an empty target" ouro "$clone" s merge "" --dry-run
+expect 2 "wait refuses an empty target" ouro "$clone" s wait "" "a reader, because it needs one"
 stub ""
 expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
 check "the rejected status option is named" outputs "-R"
@@ -1552,7 +1589,7 @@ echo 1 >"$work/stub/merge-fails"; : >"$work/stub/log"
 expect 0 "a refusal once is asked again" ouro "$clone" s merge 5
 echo 2 >"$work/stub/merge-fails"
 expect 1 "a refusal twice is an error" ouro "$clone" s merge 5
-check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge 5"
+check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/merge-fails"
 check "with auto-merge" logged "pr merge --auto --squash"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"
