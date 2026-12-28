@@ -13,18 +13,6 @@ on:
         description: "Only re-run the failed jobs of a first red push run (needs actions write, nothing else); the report stays with the central cron."
         type: boolean
         default: false
-      release-run-id:
-        description: "Report one completed release workflow_run instead of judging main's push runs."
-        type: number
-        default: 0
-      release-workflow:
-        description: "The release workflow file, for example release.yml."
-        type: string
-        default: ""
-      release-run-name-prefix:
-        description: "The exact prefix before the 40-character built commit SHA in the release run name."
-        type: string
-        default: ""
     secrets:
       token:
         description: "Optional PAT or App token, used only for writes (the report issue and comment, and the verify, cause and bisect branches and their workflow_dispatch); reads, check runs and annotations included, use the caller's GITHUB_TOKEN. Without it the caller's GITHUB_TOKEN is used, which needs issues: write for the report issue."
@@ -32,7 +20,6 @@ on:
 
 jobs:
   auto-revert:
-    if: inputs.release-run-id == 0
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -67,31 +54,3 @@ jobs:
         run: |
           flag=""; [ "$APPLY" = "true" ] && flag="--apply"; [ "$RERUN_ONLY" = "true" ] && flag="$flag --rerun-only"
           node .ouro-tools/tools/red-main/auto-revert.mjs --self "$REPO" $flag --cache "$RUNNER_TEMP/auto-revert/jobs.json" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
-
-  release-run:
-    if: inputs.release-run-id > 0
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      checks: read
-      issues: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ourostack/.github
-          ref: main
-          path: .ouro-tools
-          sparse-checkout: tools
-      - name: Report the completed release run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          RELEASE_RUN_ID: ${{ inputs.release-run-id }}
-          RELEASE_WORKFLOW: ${{ inputs.release-workflow }}
-          RELEASE_RUN_NAME_PREFIX: ${{ inputs.release-run-name-prefix }}
-          APPLY: ${{ inputs.apply }}
-        shell: bash
-        run: |
-          flag=""; [ "$APPLY" = "true" ] && flag="--apply"
-          node .ouro-tools/tools/red-main/release-runs.mjs $flag 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

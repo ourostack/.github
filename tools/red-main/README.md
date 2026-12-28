@@ -95,27 +95,33 @@ jobs:
 
 The repository must be able to use the public `ourostack/.github` workflow (Settings > Actions > General, for private repositories in other orgs). The workflow reads everything, check runs, `title=infra` annotations and the repository's history (a blobless git clone) included, with the caller's `GITHUB_TOKEN` (so the caller must grant `contents: read`, `checks: read`, `actions: read` and `pull-requests: read`, the last for `commits/{sha}/pulls` without which a caller that keeps its own read-only permissions fails every run with `Resource not accessible by integration`; a fine-grained `AUTO_REVERT_TOKEN` cannot read Checks), and uses `AUTO_REVERT_TOKEN` only for the writes: the comments on pull requests, and the verify, cause and bisect branches and their dispatches (contents, pull-requests, issues and actions write; the report issue is opened with `ISSUE_TOKEN`, the caller's `GITHUB_TOKEN`, which the shared workflow's job asks `issues: write` for; the workflow must have a `workflow_dispatch` trigger, or two red runs in a row confirm instead). If annotations cannot be read, auto-revert treats the failure as "can't tell" and does not judge it. Without the token, `GITHUB_TOKEN` does the writes too (contents, pull-requests and actions write). To make auto-revert ignore a workflow whose red says nothing about the commit before it (a gate that checks only the newest commit), add its file name without `.yml` (or its workflow name) to that repository's `"ignoreWorkflows"` list in `auto-revert.json`; its runs are not read, so they neither start nor extend a red stretch. The list applies to caller workflows too (`--self` reads the repository's row), so a caller adds nothing to its own file. A repository that keeps the central PAT for its reports can still get the early re-run: its caller passes `with: { rerun-only: true }` and grants the permissions above (the shared workflow's job declares them, and a caller can't grant less), uses only `actions: write` for the re-run, and reports nothing. Add `"enabled": false` rows to `auto-revert.json` only for repositories the central cron should cover.
 
-**A release run that follows main's checks** can use the same reusable workflow without changing push-run judging. Add a caller in that repository with a `workflow_run` trigger for its release workflow on `main` and `types: [completed]`, then pass `release-run-id: ${{ github.event.workflow_run.id }}`, `release-workflow: release.yml`, and the exact `release-run-name-prefix` before the built commit's 40-character SHA. Grant the caller `actions: read`, `checks: read`, and `issues: write`. The shared job reads that run's jobs and steps, takes the built SHA from its run name (not `head_sha`), and opens or updates one marked issue only when a failed step is present. Cancelled runs and failures with no failed step are ignored; a later successful run closes the issue only when it built the same commit or a descendant. `workflow_run` triggers are repository-local, so this small caller is required in each consuming repository; adding a workflow name to the central push-run list is not enough.
+**A release that fails after main's checks passed** needs its own caller, because everything above reads only main's push runs, and a release that starts when another workflow finishes is a `workflow_run` run (#908). `release-report-reusable.yml` opens one issue in the app's repository when a step of the release fails, naming the commit it built and the step, and closes it when a later release gets past that step. A run replaced by a newer commit and a job that never got a Mac open nothing. What counts as a failure or a pass is at the top of [`release-runs.mjs`](release-runs.mjs).
+
+The release workflow's `run-name` must end in the 40-character commit it builds, since a `workflow_run` run's own `head_sha` can be newer. Then add this file, with the release workflow's name, file and `run-name` prefix:
 
 ```yaml
-name: Report release failures
+name: Report a failed release
 on:
   workflow_run:
-    workflows: [Release]
+    workflows: [TestFlight]
     types: [completed]
     branches: [main]
 permissions:
   actions: read
-  checks: read
+  contents: read
   issues: write
 jobs:
-  release-run:
-    uses: ourostack/.github/.github/workflows/auto-revert-reusable.yml@main
+  report:
+    # Most releases are cancelled for a newer commit, and those need no runner.
+    if: github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure'
+    uses: ourostack/.github/.github/workflows/release-report-reusable.yml@main
     with:
-      release-run-id: ${{ github.event.workflow_run.id }}
-      release-workflow: release.yml
-      release-run-name-prefix: "Release "
+      run-id: ${{ github.event.workflow_run.id }}
+      workflow: testflight.yml
+      run-name-prefix: "TestFlight "
 ```
+
+To see what it would have done about a past run, writing nothing: `node tools/red-main/release-runs.mjs --repo owner/repo --workflow testflight.yml --run-id <id> --name-prefix "TestFlight "`.
 
 **A repository that is left out gets named.** Once a day, `watched.mjs` keeps one issue here that lists every repository running checks on main that neither `auto-revert.json` nor `CALLERS` covers. To leave one out on purpose, add it to `LEFT_OUT` there with why (#772).
 

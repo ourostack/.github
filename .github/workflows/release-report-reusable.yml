@@ -1,0 +1,53 @@
+name: Report a failed release (reusable)
+
+# Opens one issue in the calling repository when its release workflow fails in a step of its own, and closes it when a later
+# release gets past that step. The caller file is in tools/red-main/README.md; what counts is in tools/red-main/release-runs.mjs.
+# It is its own file because GitHub makes a caller grant what every job in the called file asks for, skipped ones too, and
+# auto-revert-reusable.yml's job asks for contents: write.
+on:
+  workflow_call:
+    inputs:
+      run-id:
+        description: "The finished release run: github.event.workflow_run.id."
+        type: string
+        required: true
+      workflow:
+        description: "The release workflow's file name, such as testflight.yml."
+        type: string
+        required: true
+      run-name-prefix:
+        description: "What the release's run-name has before the 40-character commit it built, its space included."
+        type: string
+        required: true
+      apply:
+        description: "Open, update and close the issue. False only prints what it would do."
+        type: boolean
+        default: true
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Report the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run-id }}
+          WORKFLOW: ${{ inputs.workflow }}
+          PREFIX: ${{ inputs.run-name-prefix }}
+          APPLY: ${{ inputs.apply && '--apply' || '' }}
+        shell: bash
+        run: |
+          node .ouro-tools/tools/red-main/release-runs.mjs --repo "$REPO" --workflow "$WORKFLOW" --run-id "$RUN_ID" --name-prefix "$PREFIX" $APPLY 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
