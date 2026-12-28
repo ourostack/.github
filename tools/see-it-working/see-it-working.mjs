@@ -122,10 +122,10 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
       });
       if (behind.length) {
         const details = [...new Set(behind.map(({ latest, released }) => `- Newest version tag: \`${latest}\`; newest version Release: ${released ? `\`${released}\`` : "none"}.`))].join("\n");
-        log(`${SOURCE_TITLE}:\n${details}`);
+        log(`${repo}: ${SOURCE_TITLE}:\n${details}`);
         if (!dryRun) {
-          const found = JSON.parse(call(["issue", "list", "-R", repo, "--state", "all", "--label", SOURCE_LABEL, "--json", "number,title", "--limit", "100"]));
-          if (!found.some((i) => i.title === SOURCE_TITLE)) {
+          const found = lines(call(["api", "--paginate", `repos/${repo}/issues?state=all&labels=${SOURCE_LABEL}&per_page=100`, "--jq", ".[] | select(.pull_request == null) | .number"]));
+          if (!found.length) {
             call(["label", "create", SOURCE_LABEL, "-R", repo, "--force", "--color", "0E8A16", "--description", "A possible gap in release discovery"]);
             call(["issue", "create", "-R", repo, "--title", SOURCE_TITLE, "--label", SOURCE_LABEL, "--body", `This repository reads GitHub Releases for its see-it-working list, but a newer stable version tag exists:\n\n${details}\n\nCheck how people get releases. If tags are what ships, set \`ships\` to \`tags:\` followed by the version tag prefix and shipped paths, and make the workflow run after the tag is created. If Releases are what ships, no change is needed.`]);
           }
