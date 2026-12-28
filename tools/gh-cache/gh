@@ -1,6 +1,7 @@
 #!/bin/bash
-# Installed as ~/.local/bin/gh, ahead of the real gh. Reads that GitHub answers "unchanged" for free go through gh_cache.py.
-# Everything else, and anything that goes wrong here, is the real gh untouched. README.md says why, and how to turn it off.
+# Installed as ~/.local/bin/gh, ahead of the real gh. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
+# and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
+# here, is the real gh untouched. README.md says why, and how to turn it off.
 real="" first="" past=""
 set -f; IFS=: # no here-strings: they need a temporary file, and gh has to work without one
 for folder in $PATH; do
@@ -15,12 +16,14 @@ unset IFS; set +f
 real=${real:-$first}
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 helper=$(dirname "$0")/../share/gh-cache/gh_cache.py
+proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
 case "${1:-} ${2:-}" in
+  "issue create"|"issue new") helper=${helper%/*}/closest.py proxy="" ;;
   "run view"|"run list"|"run watch"|"workflow view"|"workflow list"|"api "?*) ;;
   *) exec "$real" "$@" ;;
 esac
-case " $* " in *" graphql "*) exec "$real" "$@" ;; esac # one address for every question, so nothing to compare
-[ -z "${GH_CACHE_OFF:-}${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}" ] && [ -f "$helper" ] || exec "$real" "$@"
+case "$1 $* " in "api "*" graphql "*) exec "$real" "$@" ;; esac # one address for every question, so nothing to compare
+[ -z "${GH_CACHE_OFF:-}$proxy" ] && [ -f "$helper" ] || exec "$real" "$@"
 # A real Python, never a stand-in that picks one: those can fail, and by then plain gh could no longer take over. macOS's own
 # /usr/bin/python3 is such a stand-in for one of the first two.
 # shellcheck disable=SC2093 # the first one found takes over

@@ -32,7 +32,7 @@ case "$*" in
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
     else
       all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
-      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      case "$all" in *"Taken over by "*) kind=takeover; echo "by|${by%% *}|alice|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events" ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
     fi
     echo "https://example.test/7#issuecomment-2" ;;
@@ -57,6 +57,9 @@ case "$*" in
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
+  "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
+    [ -f "$STUB_DIR/published" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
@@ -100,6 +103,9 @@ case "$*" in
   "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
   "api -i repos/ourostack/example/commits/head1/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  "api graphql "*isInMergeQueue*)
+    [ -f "$STUB_DIR/merge-status" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*mergeStateStatus*) # what watch.sh judges a pull request by
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     how=SUCCESS; [ ! -f "$STUB_DIR/checks-fail" ] || how=FAILURE

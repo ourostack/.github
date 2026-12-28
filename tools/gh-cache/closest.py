@@ -1,0 +1,93 @@
+"""closest.py <real gh> issue create ...: shows the open issues closest to the one being filed, then becomes the real gh.
+
+The list goes to the error stream, before gh runs, so the new issue's link is still the last line and all of the output.
+It never stops a filing: without a title, or when the search is slow, refused or empty, gh files with nothing said.
+"""
+import json, os, re, subprocess, sys
+
+OURS = "ourostack"  # searched whole; anywhere else, only the repository being filed in
+SHOWN, OWN = 5, 3
+SECONDS = 15
+
+
+def flags(args):
+    """The flags given, by the names used here, in any of the ways gh takes them. A flag's value is never read as a flag."""
+    names, given, rest = {"-t": "--title", "-R": "--repo", "-w": "--web", "-e": "--editor", "-h": "--help"}, {}, iter(args)
+    for a in rest:
+        if a == "--":
+            break
+        if a.startswith("--"):
+            name, equals, value = a.partition("=")
+        else:
+            name, equals, value = a[:2], a[2:], a[2:].lstrip("=")
+        name = names.get(name, name)
+        if name.startswith("-"):
+            given[name] = value if equals or name in ("--web", "--editor", "--help") else next(rest, None)
+    return given
+
+
+def repository(given):
+    """owner/name, from the flag, GH_REPO, or the folder's remotes in the order gh looks at them."""
+    named = given.get("--repo") or os.environ.get("GH_REPO")
+    if not named:
+        lines = subprocess.run(["git", "config", "--get-regexp", r"^remote\..*\.(url|gh-resolved)$"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5).stdout.splitlines()
+        urls, chosen = {}, None
+        for line in lines:
+            key, _, value = line.partition(" ")
+            remote, _, kind = key[len("remote."):].rpartition(".")
+            if kind == "url":
+                urls.setdefault(remote, value)
+            else:
+                chosen = remote if value == "base" else chosen
+                named = named or (value if "/" in value else None)
+        if not named:
+            order = [chosen, "upstream", "github", "origin"] + sorted(urls)
+            named = next(urls[r] for r in order if r in urls)
+    return re.search(r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", named)[1]
+
+
+def query(title, repo):
+    # A quote, a bracket or OR in the title turns GitHub's search by meaning off, a colon can make a filter of a word, and a
+    # query much past 200 characters is refused.
+    words = re.sub(r"[^\w\s'.,/#-]|(?<!\S)-+|\b(?:AND|OR|NOT)\b", " ", title)
+    words = " ".join(words.split())[:180]
+    where = "org:" + OURS if repo.split("/")[0].lower() == OURS else "repo:" + repo
+    return words and "%s is:issue is:open %s" % (words, where)
+
+
+def closest(real, title, repo):
+    q = query(title, repo)
+    if not q:
+        return []
+    r = subprocess.run([real, "api", "-X", "GET", "search/issues", "-f", "search_type=hybrid", "-f", "per_page=30", "-f", "q=" + q],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SECONDS)
+    found = json.loads(r.stdout)["items"] if r.returncode == 0 else []
+    # GitHub often puts other repositories' issues above the one here that covers this, so a few from here follow its first five.
+    own = [i for i in found if i["repository_url"].lower().endswith("/repos/" + repo.lower())][:OWN]
+    return found[:SHOWN] + [i for i in own if i not in found[:SHOWN]]
+
+
+def note(issues):
+    lines = ["Your issue is being filed. What's new about it? One of these open issues may already cover it, so read any that looks close",
+             "before you move on:", ""]
+    for i in issues:
+        lines += ["  " + "".join(c if c.isprintable() else " " for c in i["title"]), "    " + i["html_url"]]
+    lines += ["", "If one covers it, comment there with whatever yours adds, then close yours:",
+              "  gh issue close <the link below> --duplicate-of <that issue's link>",
+              "If none does, leave yours open. Sharing a topic isn't enough: it has to be the same problem.", ""]
+    return "\n".join(lines)
+
+
+def main(real, args):
+    try:
+        given = flags(args[2:])
+        if given.get("--title") and sys.stderr and not {"--web", "--help"} & set(given):
+            issues = closest(real, given["--title"], repository(given))
+            if issues:
+                print(note(issues), file=sys.stderr, flush=True)
+    except Exception:
+        pass
+    os.execv(real, [real] + args)
+
+
+main(sys.argv[1], sys.argv[2:])
