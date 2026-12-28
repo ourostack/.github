@@ -7,9 +7,9 @@
 //
 // - The commit is read from the run's name. A workflow_run run's own head_sha is main's head when the run was made, which can
 //   be newer than what it built.
-// - A failure is a step that failed, or that ran until its job's time limit, in a run that failed. A run replaced by a newer
-//   commit is cancelled, and a job that never got a Mac, or lost it, has neither. A job marked continue-on-error counts only
-//   when its run failed for another reason, such as a job that never got a Mac.
+// - A failure is a step that failed in a run that failed, or a step that ran until its job's time limit, which alone ends the
+//   run as cancelled. A run replaced by a newer commit, and a job that never got a Mac or lost it, have neither. A job marked
+//   continue-on-error counts only when its run failed for another reason, such as a job that never got a Mac.
 // - Only runs that follow main's checks open or add to the issue. A release started by hand has someone watching it, and can
 //   name a commit that main never had. One that passes can still close the issue.
 // - Each failed step stays on the issue until a later release passes that step. A run's conclusion alone proves nothing: a
@@ -99,12 +99,13 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, publishSte
   // Whether run `r` shows a failure is over, given its jobs.
   const published = (r, jobs) => r.conclusion === "success" && steps(jobs, (j, s) => s.name === publishStep && s.conclusion === "success").length > 0;
   const clears = async (failure, r, jobs) => (passedStep(jobs, failure) || published(r, jobs)) && isLater(failure, r);
-  // GitHub ends a job at its time limit as cancelled, as it does one whose Mac died; only the job's annotation tells them apart.
+  // GitHub ends a job at its time limit as cancelled, with an annotation. A Mac that died gets the same one, but its step is
+  // never closed.
   const timedOut = async (jobs) => {
     const out = [];
-    for (const job of jobs.filter((j) => j.conclusion === "cancelled" && j.runner_name)) {
+    for (const job of jobs.filter((j) => j.conclusion === "cancelled" && j.runner_name && j.steps?.every((s) => s.status === "completed"))) {
       const notes = await a.get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
-      if (notes.some((n) => /exceeded the maximum execution time/.test(n.message))) out.push(...steps([job], (_, s) => s.status === "in_progress" || s.conclusion === "cancelled").slice(0, 1));
+      if (notes.some((n) => /exceeded the maximum execution time/.test(n.message))) out.push(...steps([job], (_, s) => s.conclusion === "cancelled").slice(0, 1));
     }
     return out;
   };
@@ -114,16 +115,21 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, publishSte
     log(`${repo}: run ${runId} ("${run.name}") isn't a release of main named "${prefix}<commit>" from ${workflow}; nothing to report`);
     return;
   }
-  if (!judged(run)) {
+  if (!judged(run) && run.conclusion !== "cancelled") {
     log(`${repo}: run ${runId} is ${run.conclusion ?? run.status}; nothing to report`);
     return;
   }
   const sha = releaseSha(run.name, prefix);
   const jobs = await jobsOf(run);
-  const failing = run.conclusion === "failure" && run.event === "workflow_run"
-    ? [...steps(jobs, (j, step) => j.conclusion === "failure" && step.conclusion === "failure"), ...(await timedOut(jobs))]
+  const failed = run.conclusion === "failure" ? steps(jobs, (j, step) => j.conclusion === "failure" && step.conclusion === "failure") : [];
+  const failing = run.conclusion !== "success" && run.event === "workflow_run"
+    ? [...failed, ...(await timedOut(jobs))]
       .filter((f, i, all) => all.findIndex((g) => sameStep(f, g)) === i).map((f) => ({ ...f, sha, run: run.id, started: started(run) }))
     : [];
+  if (run.conclusion === "cancelled" && !failing.length) {
+    log(`${repo}: run ${runId} was cancelled, and no step ran out of time; nothing to report`);
+    return;
+  }
   const marker = markerOf(repo, workflow);
   const issues = await wholeList((path) => a.get(path), `/repos/${repo}/issues?state=open&creator=${encodeURIComponent(REPORTER)}&per_page=100`, isIssue);
   if (!issues) throw new Error(`can't read ${repo}'s open issues`);

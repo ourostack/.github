@@ -13,7 +13,7 @@ const run = (id, sha, conclusion, extra = {}) => ({
   id, name: `Release ${sha}`, event: "workflow_run", head_branch: "main", head_sha: "f".repeat(40), path: `.github/workflows/${WORKFLOW}`,
   status: "completed", conclusion, created_at: at(id), run_started_at: at(id), ...extra,
 });
-const step = (name, conclusion) => ({ name, conclusion });
+const step = (name, conclusion) => ({ name, status: "completed", conclusion });
 // A job named after the commit it builds, as spoonjoy-apple's is.
 const archive = (sha, conclusion, steps = [step("Build", conclusion)]) => ({ name: `Archive at ${sha}`, conclusion, steps });
 const noMac = { name: "Launch smoke", conclusion: "cancelled", steps: [] };
@@ -119,12 +119,17 @@ test("a job that may fail in a release that passed, and a release started by han
   assert.deepEqual(await report(run(5, OLD, "failure", { event: "workflow_dispatch" }), { jobs: { 5: [archive(OLD, "failure")] } }), []);
 });
 
-test("a build that ran until its time limit opens an issue, and one whose Mac died doesn't", async () => {
-  const hung = { ...archive(OLD, "cancelled", [step("Setup", "success"), { name: "Build", status: "in_progress", conclusion: null }]), id: 70, runner_name: "Mac" };
-  const jobs = { 5: [hung] };
-  const [{ opened }] = await report(run(5, OLD, "failure"), { jobs, notes: { 70: [{ message: "The job has exceeded the maximum execution time of 1h0m0s" }] } });
-  assert.deepEqual(recorded(opened.body).map((f) => f.step), ["Build"]);
-  assert.deepEqual(await report(run(5, OLD, "failure"), { jobs, notes: { 70: [{ message: "The hosted runner lost communication with the server." }] } }), []);
+test("a build that ran until its time limit opens an issue, and one that was stopped or whose Mac died doesn't", async () => {
+  const ended = (last) => ({ 5: [{ ...archive(OLD, "cancelled", [step("Setup", "success"), last]), id: 70, runner_name: "Mac" }] });
+  const closed = ended(step("Build", "cancelled"));
+  const notes = { 70: [{ message: "The job has exceeded the maximum execution time of 1h0m0s" }] };
+  // GitHub ends the run as cancelled when the time limit is all that went wrong.
+  for (const conclusion of ["cancelled", "failure"]) {
+    const [{ opened }] = await report(run(5, OLD, conclusion), { jobs: closed, notes });
+    assert.deepEqual(recorded(opened.body).map((f) => f.step), ["Build"]);
+    assert.deepEqual(await report(run(5, OLD, conclusion), { jobs: closed, notes: { 70: [{ message: "The operation was canceled." }] } }), []);
+    assert.deepEqual(await report(run(5, OLD, conclusion), { jobs: ended({ name: "Build", status: "in_progress", conclusion: null }), notes }), []);
+  }
 });
 
 test("a step's name can't end the comment that records it", () => {

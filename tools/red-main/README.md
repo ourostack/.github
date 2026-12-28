@@ -113,8 +113,8 @@ permissions:
   issues: write
 jobs:
   report:
-    # Most releases are cancelled for a newer commit, and those need no runner.
-    if: github.event.workflow_run.conclusion == 'success' || github.event.workflow_run.conclusion == 'failure'
+    # Cancelled ones too: a release that ran out of time ends as cancelled.
+    if: github.event.workflow_run.conclusion != 'skipped'
     uses: ourostack/.github/.github/workflows/release-report-reusable.yml@main
     with:
       run-id: ${{ github.event.workflow_run.id }}
