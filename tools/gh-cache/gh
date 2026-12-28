@@ -10,7 +10,7 @@ passed=: turns=0
 if [ -n "${GH_CACHE_PASSED:-}" ]; then
   turns=${GH_CACHE_PASSED%%:*} by=${GH_CACHE_PASSED#*:} ran=${GH_CACHE_PASSED#*:*:}
   case $turns in *[!0-9]*|"") turns=0 ;; esac
-  if [ "${by%%:*}" = "$$" ] || [ "$turns" -ge 9 ]; then passed=:$ran: # 9: never round for ever, whatever is in between
+  if [ "${by%%:*}" = "$$" ] || [ "$turns" -ge 9 ]; then passed=:$ran: # 9: no script goes round for ever, whatever is in between
   else
     caller=" $(/bin/ps -ww -o args= -p "$PPID" 2>/dev/null) "
     case $caller in *"/gh_cache.py "*|*"/closest.py "*) passed=:$ran: ;; esac
