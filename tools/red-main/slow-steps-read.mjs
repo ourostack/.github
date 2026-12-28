@@ -11,7 +11,7 @@ export async function runsInRange(repo, from, to, get) {
       if (end - start < 2000) throw new Error("Too many runs in one second; the scan is incomplete");
       const mid = Math.floor((start + end) / 2000) * 1000;
       await read(start, mid);
-      await read(mid + 1000, end);
+      await read(mid, end);
       return;
     }
     let page = 1;

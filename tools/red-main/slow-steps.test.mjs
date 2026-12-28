@@ -29,6 +29,18 @@ test("needs ten earlier samples from the same workflow and job", () => {
   const other = baseline();
   other[0].job.name = "other";
   assert.equal(detect([...other, record(20, -60, 500)], now).length, 0);
+  const duplicates = baseline().slice(1);
+  duplicates.push({ ...duplicates[0], attempt: 2 });
+  assert.equal(detect([...duplicates, record(20, -60, 500)], now).length, 0);
+});
+
+test("includes completed unsuccessful steps in the baseline", () => {
+  const varied = baseline();
+  for (const r of varied.slice(-2)) {
+    r.job.steps[0].conclusion = "failure";
+    r.job.steps[0].completed_at = new Date(Date.parse(r.job.steps[0].started_at) + 70000).toISOString();
+  }
+  assert.equal(detect([...varied, record(20, -60, 500)], now).length, 0);
 });
 
 test("does not name steps with a variable baseline", () => {
@@ -45,8 +57,11 @@ test("finds a failed step on an earlier attempt which later passed", () => {
   assert.equal(detect([failed, record(21, -120, 10, { attempt: 2 })], now).length, 0);
 });
 
-test("does not blame the step marked when a job times out", () => {
+test("reports a recovered timeout without blaming the step marked at timeout", () => {
   const timedOut = record(20, -120, 10, { step: "failure", job: "timed_out" });
   const passed = record(20, -120, 10, { attempt: 2 });
-  assert.equal(detect([timedOut, passed], now).length, 0);
+  const found = detect([timedOut, passed], now);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].step, "(unknown step in test)");
+  assert.equal(found[0].timeout, true);
 });

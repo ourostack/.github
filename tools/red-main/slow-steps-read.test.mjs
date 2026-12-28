@@ -40,6 +40,18 @@ test("refuses an incomplete run listing", async () => {
   })), /incomplete|changed/);
 });
 
+test("overlaps split ranges so boundary runs cannot fall through", async () => {
+  const paths = [];
+  const get = async (path) => {
+    const range = decodeURIComponent(path.match(/created=([^&]+)/)[1]);
+    paths.push(range);
+    if (paths.length === 1) return { total_count: 1001, workflow_runs: [] };
+    return { total_count: 1, workflow_runs: [run(1)] };
+  };
+  assert.equal((await runsInRange("example/project", now - 10000, now, get)).length, 1);
+  assert.equal(paths[1].split("..")[1], paths[2].split("..")[0]);
+});
+
 test("does not cache incomplete jobs", async () => {
   const cache = {};
   await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")

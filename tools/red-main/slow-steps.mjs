@@ -18,20 +18,22 @@ export function detect(records, now = Date.now()) {
     if (!Number.isFinite(at)) continue;
     for (const step of record.job.steps ?? []) {
       const seconds = duration(step);
-      if (step.conclusion !== "success" || !Number.isFinite(seconds) || seconds < 0) continue;
+      if (step.conclusion === "skipped" || !Number.isFinite(seconds) || seconds < 0) continue;
       const k = key(record, step);
-      if (!samples.has(k)) samples.set(k, []);
-      samples.get(k).push({ at, seconds, run: record.run.id });
+      if (!samples.has(k)) samples.set(k, new Map());
+      const byRun = samples.get(k);
+      const previous = byRun.get(record.run.id);
+      if (!previous || record.attempt > previous.attempt) byRun.set(record.run.id, { at, seconds, run: record.run.id, attempt: record.attempt });
     }
   }
   const incidents = new Map();
   function add(record, step, kind, extra = {}) {
     const at = time(record.run.created_at);
     if (at < now - 7 * DAY || at > now) return;
-    const k = JSON.stringify([record.run.id, step.name]);
+    const k = JSON.stringify([record.run.id, record.job.name, step.name]);
     const previous = incidents.get(k);
     const event = previous ?? {
-      step: step.name, run: record.run.id, url: record.run.html_url,
+      step: step.name, job: record.job.name, run: record.run.id, url: record.run.html_url,
       at: record.run.created_at, timeout: false, kinds: [],
     };
     event.timeout ||= record.job.conclusion === "timed_out";
@@ -46,7 +48,7 @@ export function detect(records, now = Date.now()) {
     for (const step of record.job.steps ?? []) {
       const seconds = duration(step);
       if (!Number.isFinite(seconds) || seconds < 0) continue;
-      const values = (samples.get(key(record, step)) ?? [])
+      const values = [...(samples.get(key(record, step))?.values() ?? [])]
         .filter((s) => s.at >= at - 4 * DAY && s.at < at && s.run !== record.run.id)
         .map((s) => s.seconds).sort((a, b) => a - b);
       if (values.length < 10) continue;
@@ -68,8 +70,17 @@ export function detect(records, now = Date.now()) {
   for (const attempts of jobs.values()) {
     attempts.sort((a, b) => a.attempt - b.attempt);
     for (const record of attempts) {
-      if (record.job.conclusion !== "failure") continue;
+      if (!["failure", "timed_out"].includes(record.job.conclusion)) continue;
       if (!attempts.some((later) => later.attempt > record.attempt && later.job.conclusion === "success")) continue;
+      if (record.job.conclusion === "timed_out") {
+        const stalled = [...incidents.values()].filter((event) => event.run === record.run.id && event.job === record.job.name && event.kinds.includes("stall"));
+        if (stalled.length) {
+          for (const event of stalled) if (!event.kinds.includes("recovered")) event.kinds.push("recovered");
+        } else {
+          add(record, { name: `(unknown step in ${record.job.name})` }, "recovered");
+        }
+        continue;
+      }
       for (const step of record.job.steps ?? []) {
         if (step.conclusion === "failure") add(record, step, "recovered");
       }
