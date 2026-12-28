@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { LABEL, FRESH_MS, main } from "./queue-fixes-first.mjs";
 
@@ -221,4 +224,23 @@ test("a search that still finds a pull request without the label changes nothing
   const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], staleSearch: true });
   await main(nine, g.deps);
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7"]);
+});
+
+// Every other test hands main() a stand-in for the call to GitHub, which hid that the real one broke the run (28 December 2026).
+test("a change made through the real gh command doesn't end the run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "queue-fixes-first-"));
+  const path = process.env.PATH;
+  const moved = fix(7, 1, { mergeQueueEntry: { position: 1, jump: true } });
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { search: { nodes: [moved] } } }));
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\ncat "${dir}/answer.json"\n`, { mode: 0o755 });
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  const logs = [];
+  let clock = NOW;
+  try {
+    await main(nine, { now: () => clock, sleep: async (ms) => { clock += ms; }, log: (line) => logs.push(line) });
+  } finally {
+    process.env.PATH = path;
+    rmSync(dir, { recursive: true });
+  }
+  assert.match(logs.join(), /#7: it has been to the front, so its label comes off/);
 });

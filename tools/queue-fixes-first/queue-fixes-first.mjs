@@ -166,7 +166,7 @@ export async function look({ gql, sleep, log, now, failed = [], tried = new Set(
   return again;
 }
 
-function realGql(query, vars) {
+async function realGql(query, vars) {
   try {
     return JSON.parse(execFileSync("gh", ghArgs(query, vars), { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).data;
   } catch (err) {
