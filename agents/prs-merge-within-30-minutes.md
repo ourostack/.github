@@ -93,9 +93,14 @@ The [PR clock](#the-pr-clock) names every late PR and what is holding it. Whoeve
 
 Draining someone else's late PR is fine when its owner is gone; read the PR and its linked task first, and don't push into a branch another agent is still working on: comment instead.
 
-### A fix for the queue itself goes first
+### A fix for the queue or a red main goes first
 
-A pull request that stops the merge queue failing or stalling (a known flaky test, a lost machine, a failed run that waits for its other jobs) shouldn't wait behind the failures it fixes. Label it `fixes-the-queue` as soon as its auto-merge is on. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost, and takes the label off. If the repository doesn't have the label, make it: `gh label create fixes-the-queue -R <repo> -d "Goes to the front of the merge queue at its next restart"`. Never move a pull request to the front by hand: a jump restarts every build in progress.
+A pull request that turns a red main green, or stops the merge queue failing or stalling (a known flaky test, a lost machine), shouldn't wait behind the failures it fixes. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost. It finds the fix by itself in every repository with a queue:
+
+- **A red main:** the pull request closes the open issue about it ("main is red" in the title, or labelled `fixes-main`). If it closes no such issue, label the pull request `fixes-main` as soon as its auto-merge is on.
+- **The queue:** label the pull request `fixes-the-queue`.
+
+If the repository doesn't have the label, make it with `gh label create <label> -R <repo>`. Never move a pull request to the front by hand: a jump restarts every build in progress.
 
 ## The PR clock
 
