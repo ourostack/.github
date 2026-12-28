@@ -340,6 +340,8 @@ for command in merge wait claim release unclaim; do
     check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
   done
 done
+expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
+check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
 # Opening a pull request refuses before anything is pushed.
 new_repo "$work/r1"
@@ -1116,6 +1118,17 @@ echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflow
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
+: >"$work/stub/diff-timeout"; : >"$work/stub/log"
+expect 1 "a timed-out diff keeps watching rather than taking the shortcut" ouro "$clone" s merge 5
+check "a timed-out diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a timed-out diff does not merge automatically" lacks "pr merge --squash"
+check "a timed-out diff resumes watching" bash -c '[ "$(grep -c "^api graphql --paginate " "$1")" -ge 3 ]' _ "$work/stub/log"
+rm -f "$work/stub/diff-timeout"
+echo '[[{"filename":"README.md"}]]' >"$work/stub/files"; : >"$work/stub/log"
+expect 1 "a changed file without its status is an incomplete diff" ouro "$clone" s merge 5
+check "an incomplete diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "an incomplete diff does not merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/files"
 jq '.statusCheckRollup = []' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
 : >"$work/stub/late-check"
 : >"$work/stub/log"
@@ -1189,7 +1202,7 @@ expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
 expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
-echo '[[{"filename":".github/workflows/ci.yml"}]]' >"$work/stub/files"
+echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
 expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
 rm -f "$work/stub/files"
 refuse "contents/.github/workflows"

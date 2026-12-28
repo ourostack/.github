@@ -82,7 +82,8 @@ case "$*" in
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
   "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
-    cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md"}]]' ;;
+    if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
+    cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md","status":"modified"}]]' ;;
   "api repos/ourostack/example/contents/.github/workflows?ref=base1")
     cat "$STUB_DIR/workflows" 2>/dev/null || echo '[]' ;;
   "api -H Accept: application/vnd.github.raw repos/ourostack/example/contents/.github/workflows/"*)

@@ -11,6 +11,7 @@
 # Run from a clone (bash <clone>/tools/ouro-pr/ouro-pr.sh [flags]), it runs main's copy all the same: it fetches it
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
 # Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url>
+# On a checkless merge, a check nobody requires can still arrive after the merge.
 #
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
 #   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
@@ -715,6 +716,7 @@ command_help() {
     merge) cat <<'HELP'
 gh ouro-pr merge <pr-or-url> [--dry-run]
   Merges it when its checks pass, with a clean message. A link works from anywhere; a number means this folder's repository.
+  On a checkless merge, a check nobody requires can still arrive after the merge.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
   Ends the wait on it first. --hold says which comment, when more than one holds it.
 HELP
@@ -953,8 +955,10 @@ no_workflows_for_pr() (
   jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
   files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
   files=$(jq -ce --argjson count "$count" '
-    add | select(type == "array" and length == $count)
+    select(type == "array" and all(.[]; type == "array"))
+    | add | select(type == "array" and length == $count)
     | select(all(.[]; (.filename | type == "string") and
+        (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")) and
         (if .status == "renamed" then .previous_filename | type == "string" else true end)))
     | map([.filename, .previous_filename // empty]) | flatten
     | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
@@ -1068,7 +1072,8 @@ merge_after_checks() {
         printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
         say "to merge without waiting: ${command% }"
       fi
-      return 1 ;;
+      say "continuing to watch; nothing will merge it automatically."
+      watch_them "$pr" >&2 ;;
     1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
     *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
   esac
