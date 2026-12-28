@@ -722,29 +722,43 @@ do_wait() {
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
 # Takes $1 out of the merge queue if it is in one: turning auto-merge off leaves it there, and it would still merge.
-leave_queue() {
-  local info id
-  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  if info=$(gh api graphql -f url="$1" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id state isInMergeQueue}}}' \
-    --jq '.data.resource | if .state == "MERGED" then "MERGED" else "\(.isInMergeQueue) \(.id)" end' 2>/dev/null); then
-    if [ "$info" = MERGED ]; then
-      say "$1 HAS ALREADY MERGED, so it can't wait. If it's wrong, fix or revert it in a new pull request now."
-      return 2
-    fi
-    [ "${info%% *}" = true ] || return 0
-    id=${info#* }
-    # shellcheck disable=SC2016
-    if run gh api graphql -f id="$id" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' >/dev/null; then
-      say "It is out of the merge queue."
-      return 0
-    fi
-    say "It is STILL IN THE MERGE QUEUE and can merge: GitHub refused to take it out. Run gh ouro-pr wait again, or choose Remove from queue on $1"
-    return 1
-  fi
-  say "Could not see whether it is in the merge queue, where it could still merge. Look: gh ouro-pr status $1"
+stop_merging() {
+  local url=$1 info id tried=0
+  # Auto-merge first: with it on, a pull request can join the queue right after the look below. This fails when it was off
+  # already, and GitHub ignores it for one that's queued.
+  run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
+  [ "$dry" = 0 ] || return 0
+  while :; do
+    # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+    info=$(gh api graphql -f url="$url" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id state isInMergeQueue autoMergeRequest{enabledAt}}}}' \
+      --jq '.data.resource | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued \(.id)" elif .autoMergeRequest then "auto" else "off" end' 2>/dev/null) || info=unknown
+    case $info in
+      off)
+        [ "$tried" = 0 ] || say "It is out of the merge queue."
+        return 0 ;;
+      merged)
+        say "$url HAS ALREADY MERGED, so it can't wait. If it's wrong, fix or revert it in a new pull request now."
+        return 2 ;;
+      auto)
+        say "AUTO-MERGE IS STILL ON, so it can merge: GitHub refused to turn it off. Run gh ouro-pr wait again, or choose Disable auto-merge on $url"
+        return 1 ;;
+      queued\ *)
+        if [ "$tried" = 1 ]; then
+          say "It is STILL IN THE MERGE QUEUE and can merge: GitHub refused to take it out. Run gh ouro-pr wait again, or choose Remove from queue on $url"
+          return 1
+        fi
+        id=${info#queued }
+        # shellcheck disable=SC2016
+        gh api graphql -f id="$id" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' >/dev/null || true
+        tried=1 ;;
+      *)
+        say "COULD NOT SEE whether it is set to merge or in a merge queue, so it may still merge. Look: gh ouro-pr status $url"
+        return 1 ;;
+    esac
+  done
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold queued=0
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -776,8 +790,8 @@ post_wait() {
   body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
     "$first" "$deadline" "$lines" "$rest" "${session:+ (it was $session)}" "$url" "$url")
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
-  leave_queue "$url" || queued=$?
-  [ "$queued" != 2 ] || return 1
+  stop_merging "$url" || stopped=$?
+  [ "$stopped" != 2 ] || return 1
   if [ -n "$hold" ]; then
     repo=${url#https://github.com/}
     run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
@@ -786,9 +800,11 @@ post_wait() {
     printf '%s\n' "$posted"
     id=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
   fi
-  # Fails when auto-merge was off already, which is what is wanted.
-  run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
-  say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  if [ "$stopped" = 0 ]; then
+    say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  else
+    say "The wait on ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
+  fi
   if ! grep -qiE 'who (starts|runs)|(starts|runs) (it|the|this|that) |(starts|runs) (it|this|that)([.,;]|$)|will (start|run) |(started|run) by [^[:space:]]|runner:' <<<"$text"; then
     say "Say who starts it, so a later reader knows who will."
   fi
@@ -803,7 +819,7 @@ post_wait() {
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
-  [ "$queued" = 0 ]
+  [ "$stopped" = 0 ]
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -1111,7 +1127,9 @@ HELP
       ;;
     wait) cat <<'HELP'
 gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
-  Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
+  the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
+  It fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
