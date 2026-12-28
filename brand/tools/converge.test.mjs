@@ -5,26 +5,39 @@ import { decide, gh, keyOf, render } from "./converge.mjs";
 const issue = { number: 7 };
 const A = ["site:ouroboros.bot", "social:housesitter"];
 
+const audited = (ids, unchecked = 0, status = "stale") => ({ summary: { unchecked }, items: ids.map((id) => ({ id, status, problems: ["wrong bytes"] })) });
+const act = (report, issue, lastKey) => {
+  const { action, key } = decide({ report, issue, lastKey });
+  return key ? `${action} ${key}` : action;
+};
+
 test("stale surfaces and no open issue opens one", () => {
-  assert.deepEqual(decide({ staleIds: A, issue: null }), { action: "open", key: keyOf(A) });
+  assert.equal(act(audited(A), null), `open ${keyOf(A)}`);
 });
 
 test("an open issue gets a comment only when the stale set changed", () => {
-  assert.deepEqual(decide({ staleIds: A, issue, lastKey: keyOf(A) }), { action: "none" });
-  assert.deepEqual(decide({ staleIds: [...A].reverse(), issue, lastKey: keyOf(A) }), { action: "none" });
-  assert.deepEqual(decide({ staleIds: A.slice(0, 1), issue, lastKey: keyOf(A) }), { action: "comment", key: keyOf(A.slice(0, 1)) });
-  assert.equal(decide({ staleIds: A, issue, lastKey: undefined }).action, "comment");
+  assert.equal(act(audited(A), issue, keyOf(A)), `none ${keyOf(A)}`);
+  assert.equal(act(audited([...A].reverse()), issue, keyOf(A)), `none ${keyOf(A)}`);
+  assert.equal(act(audited(A.slice(0, 1)), issue, keyOf(A)), `comment ${keyOf(A.slice(0, 1))}`);
+  assert.equal(act(audited(A), issue, undefined), `comment ${keyOf(A)}`);
 });
 
 test("a green audit closes the open issue and does nothing without one", () => {
-  assert.deepEqual(decide({ staleIds: [], issue }), { action: "close" });
-  assert.deepEqual(decide({ staleIds: [], issue: null }), { action: "none" });
+  assert.equal(act(audited([]), issue), "close");
+  assert.equal(act(audited([]), null), "none");
+});
+
+test("a surface that couldn't be checked hides no stale one, and keeps the issue open", () => {
+  assert.equal(act(audited(A, 1), null), `open ${keyOf(A)}`);
+  assert.equal(act(audited(A, 1), issue, "old"), `comment ${keyOf(A)}`);
+  assert.equal(act(audited([], 1), issue), "none");
 });
 
 test("an unregistered repository on main opens the one issue, like a stale surface", () => {
   const ids = ["unregistered:my-agent"];
-  assert.deepEqual(decide({ staleIds: ids, issue: null }), { action: "open", key: keyOf(ids) });
-  assert.match(render([{ id: ids[0], status: "unregistered", problems: ["ourostack/my-agent has no README or social preview entry in brand/surfaces.json"] }], keyOf(ids)), /unregistered:my-agent/);
+  const report = audited(ids, 0, "unregistered");
+  assert.equal(act(report, null), `open ${keyOf(ids)}`);
+  assert.match(render(report.items, keyOf(ids)), /unregistered:my-agent/);
 });
 
 test("a new repository inside its grace window is listed with its creator and what to add", () => {
