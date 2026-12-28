@@ -12,18 +12,21 @@ export const OWN_TESTS_QUEUES = {
 export const FAILURES_ON_TOP = 2;
 const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
 
-const JOBS = `statusCheckRollup{contexts(first:100){totalCount nodes{... on CheckRun{name conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}}}}}`;
+const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}}}";
+const JOBS = `statusCheckRollup{contexts(first:100){${CHECKS}}}`;
 const GROUPS_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{oid ... on Commit{${JOBS}}}}
-  pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{comments(last:10){nodes{body createdAt}}}}
   mergeQueue{entries(first:50){nodes{baseCommit{oid} headCommit{oid ${JOBS}} pullRequest{id number url}}}}}}`;
+const MORE_CHECKS = `query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$after){${CHECKS}}}}}}}`;
+const COMMENTS = `query($owner:String!,$name:String!,$since:DateTime!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:100,after:$after,orderBy:{field:UPDATED_AT,direction:DESC}){
+  pageInfo{hasNextPage endCursor} nodes{updatedAt timelineItems(since:$since,last:50,itemTypes:[ISSUE_COMMENT]){nodes{... on IssueComment{body createdAt}}}}}}}`;
 
 // The newest run of each job on a commit.
-function jobsOf(commit) {
+function jobsOf(commit, counted = () => true) {
   const jobs = new Map();
   for (const c of commit?.statusCheckRollup?.contexts?.nodes ?? []) {
     const workflow = c?.checkSuite?.workflowRun?.workflow?.name;
-    if (!workflow) continue;
+    if (!workflow || !counted(c)) continue;
     const key = `${workflow} / ${c.name}`;
     // A rerun that hasn't started has no start time yet, and it's the newest.
     const at = c.startedAt ?? "9";
@@ -32,46 +35,65 @@ function jobsOf(commit) {
   return jobs;
 }
 
+// Main's commit has its queue build's jobs and then a push run of the same ones, which may be skipped or still going.
+const finished = (c) => c.conclusion === "SUCCESS" || c.conclusion === "FAILURE";
+
 // Each group being built, front first.
-export function builtGroups(repository) {
-  return (repository?.mergeQueue?.entries?.nodes ?? []).filter((e) => e?.headCommit && e.baseCommit && e.pullRequest).map((e) => {
-    if (e.headCommit.statusCheckRollup?.contexts?.totalCount > 100) throw new Error(`the queue build of #${e.pullRequest.number} has more than 100 checks: read every page before judging it`);
-    return { head: e.headCommit.oid, base: e.baseCommit.oid, pullRequest: e.pullRequest, jobs: jobsOf(e.headCommit) };
-  });
+export const builtGroups = (repository) => (repository?.mergeQueue?.entries?.nodes ?? []).filter((e) => e?.headCommit && e.baseCommit && e.pullRequest)
+  .map((e) => ({ head: e.headCommit.oid, base: e.baseCommit.oid, pullRequest: e.pullRequest, jobs: jobsOf(e.headCommit) }));
+
+function readGroups(gql, owner, name) {
+  const { repository } = gql(GROUPS_QUERY, { owner, name });
+  for (const commit of [repository?.defaultBranchRef?.target, ...(repository?.mergeQueue?.entries?.nodes ?? []).map((e) => e?.headCommit)]) {
+    const all = commit?.statusCheckRollup?.contexts;
+    for (let page = all; page?.pageInfo?.hasNextPage;) {
+      page = gql(MORE_CHECKS, { owner, name, oid: commit.oid, after: page.pageInfo.endCursor }).repository.object.statusCheckRollup.contexts;
+      all.nodes.push(...page.nodes);
+    }
+  }
+  return repository;
 }
 
-const lastRemoval = (repository) => (repository?.pullRequests?.nodes ?? []).flatMap((pr) => pr?.comments?.nodes ?? [])
-  .filter((c) => c.body.includes(MARKER)).map((c) => c.createdAt).sort().at(-1) ?? "";
+// Whether this took a PR out at or after that time. Its comment updates the PR, so PRs last updated before then can't hold one.
+export function removedSince(gql, owner, name, since) {
+  // No cursor on the first page: gh sends a null one as the word "null", which GitHub refuses.
+  for (let cursor = {}; ;) {
+    const { nodes, pageInfo } = gql(COMMENTS, { owner, name, since, ...cursor }).repository.pullRequests;
+    if (nodes.some((pr) => pr.timelineItems.nodes.some((c) => c.createdAt >= since && c.body.includes(MARKER)))) return true;
+    if (!pageInfo.hasNextPage || nodes.at(-1).updatedAt < since) return false;
+    cursor = { after: pageInfo.endCursor };
+  }
+}
 
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
 // here, failed again in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
 // everybody would take out one PR after another, each blamed by a pass from before the trouble.
-export function failsItsOwnTests(repository, counts) {
+export function failsItsOwnTests(repository, counts, removed = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
-  const before = (group) => byHead.get(group.base)?.jobs ?? (main && group.base === main.oid ? jobsOf(main) : new Map());
+  const before = (group) => byHead.get(group.base)?.jobs ?? (main && group.base === main.oid ? jobsOf(main, finished) : new Map());
   const contains = (group, other) => {
     let at = group;
     for (let i = 0; at && i < groups.length; i++) if ((at = byHead.get(at.base)) === other) return true;
     return false;
   };
-  const removedAt = lastRemoval(repository);
   for (const group of groups) {
     const onTop = groups.filter((g) => contains(g, group));
     for (const [key, job] of group.jobs) {
       if (job.conclusion !== "FAILURE" || !counts.test(job.name)) continue;
       const passed = before(group).get(key);
-      if (passed?.conclusion !== "SUCCESS" || passed.at <= removedAt) continue;
+      if (passed?.conclusion !== "SUCCESS") continue;
       if (onTop.some((g) => g.jobs.get(key)?.conclusion === "SUCCESS")) continue;
       const again = onTop.filter((g) => g.jobs.get(key)?.conclusion === "FAILURE").map((g) => g.pullRequest.number);
-      if (again.length >= FAILURES_ON_TOP) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, again };
+      if (again.length >= FAILURES_ON_TOP && !removed(passed.at)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, again };
     }
   }
   return null;
 }
 
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`;
 const STILL_IN = `query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}`;
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
@@ -81,12 +103,12 @@ export function whyItLeft({ pullRequest, job, url, again }) {
 }
 
 // At most one a queue each run: taking it out rebuilds every group behind it, so what they said no longer counts.
-export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES } = {}) {
+export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES, sleep = sleepSync } = {}) {
   let removed = 0;
   for (const [repo, counts] of Object.entries(queues)) {
     const [owner, name] = repo.split("/");
-    const { repository } = gql(GROUPS_QUERY, { owner, name });
-    const found = failsItsOwnTests(repository, counts);
+    const repository = readGroups(gql, owner, name);
+    const found = failsItsOwnTests(repository, counts, (since) => removedSince(gql, owner, name, since));
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
@@ -106,7 +128,8 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       refused = err;
     }
     // A dequeue can work and still answer with an error, or be denied without one, so look before saying it's out.
-    if (gql(STILL_IN, { id }).node?.isInMergeQueue !== false) throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
+    const left = () => gql(STILL_IN, { id }).node?.isInMergeQueue === false;
+    if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
     removed++;
     log(`dequeued ${what}`);
     gql(COMMENT, { id, b: whyItLeft(found) });
