@@ -4,11 +4,8 @@ A reformed merge queue leaves the old groups' `merge_group` runs going, and they
 for. `.github/workflows/orphan-runs-reusable.yml` cancels the calling repository's runs whose group commit is not a
 current queue entry, with that repository's own `GITHUB_TOKEN` (`actions: write`), so no personal token is needed.
 
-Cleanup jobs can run side by side: a pending job replaced by a concurrency group leaves a cancelled check on its
-merge-group commit. Each job uses one Linux runner (up to five minutes), reads queued runs, in-progress runs and the
-queue in three API requests, and sends one cancellation request per candidate (at most 200 per scan). Concurrent scans
-may repeat those requests; a run that finishes before a cancellation is treated as already done. Checkout and setup
-also have their own network overhead.
+Cleanup jobs run side by side. A concurrency group would let a newer one replace a waiting one, which leaves a red cross
+on that group's commit once it lands on `main`. Two that cancel the same run do no harm.
 
 Add this to any repository that has a merge queue, as `.github/workflows/orphan-runs.yml`:
 
