@@ -545,6 +545,8 @@ done
 mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)
 if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
+long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
+
 # What people say on it (--comments). Times are far in the past or the future, so that the clock can't matter.
 old=2020-01-01T00:00:00Z new=2090-01-01T00:00:00Z
 # remark <who> <when> <words> [<review state>]
@@ -627,7 +629,6 @@ unset OURO_WATCH_RENEW_SECONDS
 
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
 count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
-long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
 long; run o/r#1
 is "a long wait ends as it should" 0 "merged"
 count "and reads the sign-in once" asked "1xread"
