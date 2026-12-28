@@ -494,8 +494,12 @@ export function stuckReason(entry, now = Date.now()) {
 const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`;
 const COMMENTS = `query($id:ID!){node(id:$id){... on PullRequest{comments(last:50){nodes{body}}}}}`;
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
-const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue headRefOid baseRefName baseRef{target{oid}}}}}`;
+const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue mergeQueueEntry{state} headRefOid baseRefName baseRef{target{oid}}}}}`;
 export const MAX_QUEUE_REMOVALS = 3;
+// GitHub has built these on top of the entries ahead, so they apply cleanly there, and removing one restarts every
+// build behind it. An entry with no build of its own (QUEUED or UNMERGEABLE) restarts nothing: ouroboros#4329 to #4331
+// left on 28 December and the builds behind them carried on.
+const BUILDING = new Set(["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]);
 
 function queueOrder(entries, now) {
   const queues = new Map();
@@ -529,6 +533,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   let failed = 0;
   const skipped = [];
   let conflictsSelected = 0;
+  let unchecked = 0;
   try {
     for (const entry of queueOrder(entries, now)) {
       const pr = entry.pullRequest;
@@ -539,6 +544,12 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       if (why === "failed-checks") {
         // Required check failures have their existing independent removal path.
       } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
+        if (BUILDING.has(entry.state)) continue;
+        const repairable = why === "unmergeable" && !blocker;
+        if (conflictsSelected >= MAX_QUEUE_REMOVALS && !repairable) {
+          unchecked++;
+          continue;
+        }
         let verdict;
         try {
           verdict = checker.check(entry);
@@ -547,7 +558,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         }
         if (verdict === "conflict") {
           why = "conflict";
-        } else if (why !== "unmergeable" || blocker) {
+        } else if (!repairable) {
           if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
           else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
           continue;
@@ -569,8 +580,9 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         if (why === "conflict") {
           const current = gql(QUEUED_HEAD, { id: pr.id }).node;
           if (current?.state !== "OPEN" || !current.isInMergeQueue || current.headRefOid !== pr.headRefOid ||
-              current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid) {
-            log(`left ${name} in the queue: head, base or queue membership changed`);
+              current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid ||
+              BUILDING.has(current.mergeQueueEntry?.state)) {
+            log(`left ${name} in the queue: its head, base or place in the queue changed`);
             continue;
           }
         }
@@ -588,6 +600,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           const action = blocker ? "Rebase onto" : "Rebase or merge";
           comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
         } else {
+          // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
+          // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
           if (updateBranch(pr, log, name)) ensureQueueChecks(pr, log, name, { checkAttempts, checkWaitMs, sleep });
           const { headline, body } = messageFor({ ...pr, body: "" });
           gql(ENABLE, { id: pr.id, m: pr.autoMergeRequest?.mergeMethod ?? "SQUASH", h: headline, b: body });
@@ -609,6 +623,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         }
       }
     }
+    if (unchecked) log(`removal limit reached: ${unchecked} more queued PRs wait for the next run's conflict check`);
   } finally {
     checker.close();
   }

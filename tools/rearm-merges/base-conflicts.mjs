@@ -19,6 +19,7 @@ function git(dir, args, timeout, env) {
 // Exit 1 is Git's conflict result; errors, missing objects and timeouts are not conflicts.
 export function checkBaseConflict(dir, base, head, { deadline = Date.now() + COMMAND_BUDGET_MS, env = process.env, now = Date.now, runGit = git } = {}) {
   if (!OID.test(base ?? "") || !OID.test(head ?? "")) return "missing commit IDs";
+  if (now() >= deadline) return "repository time budget exhausted";
   const run = (args) => runGit(dir, args, Math.min(COMMAND_BUDGET_MS, deadline - now()), env);
   if (![0, 129].includes(run(["replay", "-h"]))) return "git replay unavailable";
   if (run(["merge-base", base, head]) !== 0) return "merge base unavailable";

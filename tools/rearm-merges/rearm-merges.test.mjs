@@ -562,7 +562,7 @@ test("base conflict checks agree, disagree, or fail closed using real local comm
   assert.equal(checkBaseConflict(dir, base, initial), "clean");
   assert.match(checkBaseConflict(dir, base, reverted), /disagreement/);
   assert.match(checkBaseConflict(dir, base, "f".repeat(40)), /unavailable/);
-  assert.match(checkBaseConflict(dir, base, conflicting, { deadline: Date.now() - 1 }), /unavailable/);
+  assert.match(checkBaseConflict(dir, base, conflicting, { deadline: Date.now() - 1 }), /time budget/);
   assert.match(checkBaseConflict(dir, base, conflicting, { runGit: () => 1 }), /replay unavailable/);
 });
 
@@ -657,6 +657,20 @@ test("confirmed conflicts are removed front first with a per-run cap", (t) => {
   assert.ok(logs.some((m) => /removal limit/.test(m)));
 });
 
+test("an entry GitHub is already building is never taken out for a conflict", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const pr = (id) => ({ id, number: 1, mergeable: "UNKNOWN", headRefOid: head });
+  const now = { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } };
+  const writes = recordMutations(t, (_q, v) => ({ node: { ...now, mergeQueueEntry: { state: v.id === "started" ? "AWAITING_CHECKS" : "UNMERGEABLE" }, comments: { nodes: [] } } }));
+  const entries = [
+    ...["AWAITING_CHECKS", "MERGEABLE", "LOCKED"].map((state) => entry({ state, baseOid: base }, pr(state))),
+    entry({ baseOid: base }, pr("started")), // its build began after the queue was read
+    entry({ baseOid: base, state: "UNMERGEABLE", queueMethod: "REBASE" }, pr("waiting")),
+  ];
+  processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: () => {} });
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["waiting"]);
+});
+
 test("a changed base or queue membership prevents removal", (t) => {
   const base = "a".repeat(40), head = "b".repeat(40);
   const current = { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } };
@@ -728,7 +742,7 @@ test("a branch already up to date with its base is not a failure: the PR is stil
 });
 
 test("a GitHub transient failure on one PR warns and is not counted as a failure: the next tick retries it", () => {
-  for (const path of ["prs"]) {
+  for (const path of ["queue", "prs"]) {
     const lines = [];
     setTransport((q) => {
       if (/updatePullRequestBranch/.test(q)) throw Object.assign(new Error("x"), { stderr: "gh: Something went wrong while executing your query on 2026-11-25T16:20:05Z." });
@@ -754,7 +768,7 @@ test("a workflow-scope refusal comments once, is skipped not failed, and a genui
   const refusal = "gh: Pull request refusing to allow a Personal Access Token to create or update workflow .github/workflows/ci.yml without workflow scope";
   const app = "gh: refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission";
   for (const [msg, failed] of [[refusal, 0], [app, 0], ["boom", 1]]) {
-    for (const path of ["prs"]) {
+    for (const path of ["queue", "prs"]) {
       const added = [];
       let prior = [];
       setTransport((q, v) => {
