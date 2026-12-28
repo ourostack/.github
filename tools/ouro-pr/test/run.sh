@@ -1850,6 +1850,14 @@ expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
 check "an unfiltered push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
 printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 0 "a push limited to another branch does not hold a checkless merge" ouro "$clone" s merge 5
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"cccccccccccccccccccccccccccccccccccccccc"}]' >"$work/stub/workflows-head"
+printf 'on: push\n' >"$work/stub/workflow-head"; : >"$work/stub/log"
+expect 1 "an older copy on the head branch without the branch limit still holds the merge" ouro "$clone" s merge 5
+check "it names the head branch's copy" outputs "workflow .github/workflows/ci.yml on the pull request branch, trigger push:"
+check "the older copy never merges" lacks "pr merge --squash"
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n' >"$work/stub/workflow-head"
+expect 0 "only the pushes in the head branch's copy count" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-head" "$work/stub/workflow-head"
 printf 'on:\n  push:\n    branches: ["fea*"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 1 "a push pattern matching the head branch can still report a check" ouro "$clone" s merge 5
 check "a matching push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"

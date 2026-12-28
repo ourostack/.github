@@ -1424,9 +1424,21 @@ workflow_listing() {
   jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and startswith(".github/workflows/") and (split("/") | all(.[]; . != "." and . != "..")) and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
   printf '%s\n' "$listing"
 }
-# Succeeds only when every workflow at the base is provably excluded.
+# same_workflows <repo> <commit> <commit>: succeeds only when both commits hold the same workflow files.
+same_workflows() {
+  local repo=$1 commit listing seen=""
+  [ "$2" != "$3" ] || return 0
+  for commit in "$2" "$3"; do
+    listing=$(workflow_listing "$repo" "$commit") || return 1
+    listing=$(jq -ce 'select(all(.[]; .sha | type == "string" and test("^[0-9a-f]{40}$"))) | map([.path, .sha]) | sort | select(length == (unique_by(.[0]) | length))' <<<"$listing") || return 1
+    seen=${seen:-$listing}
+  done
+  [ "$seen" = "$listing" ] || { say "base workflows changed since checks were watched; not merging."; return 1; }
+}
+# Succeeds only when every workflow at the base is provably excluded, and every push workflow at the head: a push runs the
+# branch's own copy, which can be older than the base's.
 no_workflows_for_pr() (
-  local pr=$1 watched_base=$2 base_ref=$3 repo number info base head head_ref count commits files listing old_listing path encoded dir n=0
+  local pr=$1 watched_base=$2 base_ref=$3 ref repo number info base head head_ref count commits files listing head_listing path encoded dir n=0
   repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   command -v ruby >/dev/null || return 1
   info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,changedFiles,statusCheckRollup) || return 1
@@ -1449,34 +1461,30 @@ no_workflows_for_pr() (
     | map([.filename, .previous_filename // empty]) | flatten
     | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
   listing=$(workflow_listing "$repo" "$base") || return 1
-  if [ "$base" != "$watched_base" ]; then
-    old_listing=$(workflow_listing "$repo" "$watched_base") || return 1
-    for info in "$listing" "$old_listing"; do
-      jq -e 'all(.[]; .sha | type == "string" and test("^[0-9a-f]{40}$")) and ([.[].path] | length == (unique | length))' <<<"$info" >/dev/null || return 1
-    done
-    if [ "$(jq -c 'sort_by(.path) | map([.path, .sha])' <<<"$listing")" != "$(jq -c 'sort_by(.path) | map([.path, .sha])' <<<"$old_listing")" ]; then
-      say "base workflows changed since checks were watched; not merging."
-      return 1
-    fi
-  fi
+  same_workflows "$repo" "$watched_base" "$base" || return 1
+  head_listing=$(workflow_listing "$repo" "$head") || return 1
+  listing=$(jq -cn --argjson base "$listing" --argjson head "$head_listing" --arg base_oid "$base" --arg head_oid "$head" '
+    [$base[] | {path, ref: $base_oid, push_only: false}]
+    + [$head[] | . as $file | select(any($base[]; .path == $file.path and .sha == $file.sha and .sha != null) | not) | {path, ref: $head_oid, push_only: true}]
+    | map(select(.path | test("\\.ya?ml$"; "i")))') || return 1
   dir=$(mktemp -d) || return 1
   trap 'rm -rf "$dir"' EXIT
   printf '%s' "$files" >"$dir/files"
-  jq -c '[.[] | select(.path | test("\\.ya?ml$"; "i")) | .path]' <<<"$listing" >"$dir/paths"
-  while IFS= read -r path; do
+  printf '%s' "$listing" >"$dir/workflows"
+  while IFS=' ' read -r ref path; do
     [ -n "$path" ] || continue
     encoded=$(jq -rn --arg path "$path" '$path | split("/") | map(@uri) | join("/")') || return 1
     n=$((n + 1))
     printf -v path '%06d' "$n"
-    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$base" >"$dir/$path" || {
+    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$ref" >"$dir/$path" || {
       say "workflow $encoded, trigger unknown: could not read workflow."
       return 1
     }
-  done < <(jq -r '.[] | select(.path | test("\\.ya?ml$"; "i")) | .path' <<<"$listing")
+  done < <(jq -r '.[] | "\(.ref) \(.path)"' <<<"$listing")
   if [ "$n" -gt 0 ]; then ruby -rjson -rpsych -e '
     files = JSON.parse(File.read(ARGV.shift))
     branch = ARGV.shift
-    workflow_paths = JSON.parse(File.read(ARGV.shift))
+    workflows = JSON.parse(File.read(ARGV.shift))
     def match_path(pattern, path)
       regex = +"\\A"
       parts = pattern.chars
@@ -1527,6 +1535,7 @@ no_workflows_for_pr() (
         end
         raise "automatic checks may still run"
       end
+      next if workflows[i]["push_only"]
       %w[pull_request pull_request_target].each do |trigger|
         next unless events.key?(trigger)
         event = trigger
@@ -1542,14 +1551,14 @@ no_workflows_for_pr() (
         raise "workflow may run" if paths ? matches.any? : !matches.all?
       end
       rescue StandardError => e
-        warn "ouro-pr: workflow #{workflow_paths[i]}, trigger #{event}: #{e.message}"
+        warn "ouro-pr: workflow #{workflows[i]["path"]}#{" on the pull request branch" if workflows[i]["push_only"]}, trigger #{event}: #{e.message}"
         exit 1
       end
     end
-  ' "$dir/files" "$head_ref" "$dir/paths" "$dir"/[0-9]* || return 1; fi
+  ' "$dir/files" "$head_ref" "$dir/workflows" "$dir"/[0-9]* || return 1; fi
   # Recheck after reading workflow files so a check suite registered during that inspection isn't mistaken for none.
   info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup) || return 1
-  jq -e --arg ref "$base_ref" --arg base "$base" --arg head "$head" --arg branch "$head_ref" '.baseRefName == $ref and .baseRefOid == $base and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
+  jq -e --arg ref "$base_ref" --arg head "$head" --arg branch "$head_ref" '.baseRefName == $ref and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
   printf '%s %s %s\n' "$base" "$head" "$head_ref"
 )
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
@@ -1565,9 +1574,6 @@ merge_after_checks() {
       repo=${pr#https://github.com/}; repo=${repo%/pull/*}
       state=$(gh pr view "$pr" --json baseRefName,baseRefOid --jq '"\(.baseRefName) \(.baseRefOid)"' 2>/dev/null) || state=""
       read -r base_ref base_oid <<<"$state"
-      attempt=0
-      while [ "$attempt" -lt 3 ]; do
-      attempt=$((attempt + 1))
       if [ -n "$base_ref" ] && [ "$base_ref" = "$watched_ref" ] && [ -n "$watched_base" ] &&
           state=$(no_workflows_for_pr "$pr" "$watched_base" "$base_ref") && read -r base_oid head head_ref <<<"$state" &&
           [ -n "$watched_head" ] && [ "$head" = "$watched_head" ] && [ "$head_ref" = "$watched_branch" ]; then
@@ -1576,28 +1582,28 @@ merge_after_checks() {
           if info=$(how_it_merges "$repo" "$base_ref" complete); then
             read -r _ queue _ required <<<"$info"
             if [ "$queue" = false ] && [ "$required" = 0 ]; then
-              # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
-              info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup 2>/dev/null) || info=""
-              if jq -e --arg ref "$base_ref" --arg base "$base_oid" --arg head "$head" --arg branch "$head_ref" \
-                  '.baseRefName == $ref and .baseRefOid == $base and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
-                  <<<"$info" >/dev/null; then
-                say "no checks run on this pull request: its changed files are excluded from the base workflows."
-                # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
-                merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
-                return $?
-              fi
-              say "the check rollup or base changed while confirming no workflows run."
+              # The last rule read follows message preparation; a PR snapshot with a base known to hold the watched workflows
+              # follows it immediately before the merge. A busy base can move between the two, so compare again when it does.
+              for attempt in 1 2 3 4 5; do
+                info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup 2>/dev/null) || break
+                jq -e --arg ref "$base_ref" --arg head "$head" --arg branch "$head_ref" \
+                  '.baseRefName == $ref and (.baseRefOid | type == "string" and length > 0) and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
+                  <<<"$info" >/dev/null || break
+                state=$(jq -r '.baseRefOid' <<<"$info")
+                if [ "$state" = "$base_oid" ]; then
+                  say "no checks run on this pull request: its changed files are excluded from the base workflows."
+                  # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
+                  merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
+                  return $?
+                fi
+                same_workflows "$repo" "$watched_base" "$state" || break
+                base_oid=$state
+              done
+              say "the pull request, its checks or the base workflows changed while confirming no workflows run (look $attempt)."
             fi
           fi
         fi
       fi
-      # Retry only a base move, never a new head, retarget, or check.
-      info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup 2>/dev/null) || info=""
-      if ! jq -e --arg ref "$watched_ref" --arg base "$base_oid" --arg head "$watched_head" --arg branch "$watched_branch" \
-          '.baseRefName == $ref and (.baseRefOid | type == "string" and length > 0) and .baseRefOid != $base and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
-          <<<"$info" >/dev/null; then break; fi
-      base_oid=$(jq -r '.baseRefOid' <<<"$info")
-      done
       if [ "$queue" = true ] || [[ $required =~ ^[1-9][0-9]*$ ]]; then
         say "required checks or a merge queue are configured; not merged."
       else
