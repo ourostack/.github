@@ -20,18 +20,13 @@ When two sessions claim together, the first claim stands. `gh ouro-pr claim` rea
 
 When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which posts a takeover for the named session without first releasing the claim. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. The equivalent takeover command is `gh ouro-pr claim <issue> --as <name> --take-over "<why>"`.
 
-## What `gh ouro-pr` refuses
+## Publishing alongside a claim
 
-Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. For each one that is open and carries another session's live claim, it stops and publishes nothing:
+Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. When another session has a live claim, it names the claimant and the last sign of work, but publishes anyway. It tells the claimant on the issue where to find the pull request. Publishing does not take or release the claim; `Relates to` does not close the issue.
 
-```
-ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>). Coordinate with that session, have it run gh ouro-pr release <issue>, or take the issue over with --take-over "<reason>".
-ouro-pr: nothing was pushed or opened.
-```
+A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped: a failed read never blocks a publish. Claiming an issue for new work still refuses when another session holds it.
 
-With no session name set, it refuses the same way and asks for `OURO_SESSION` or `--as`. A claim your own session holds passes. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped: a failed read never blocks a publish.
-
-A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). A lapsed claim no longer refuses; `gh ouro-pr` says so in one line and goes on:
+A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). `gh ouro-pr` says when a claim has lapsed and goes on:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
