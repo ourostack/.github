@@ -16,7 +16,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { baseConflictChecker } from "./base-conflicts.mjs";
+import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 // A trailer-style line ("Co-authored-by: ...") that names an AI tool or a bot.
@@ -496,10 +496,6 @@ const COMMENTS = `query($id:ID!){node(id:$id){... on PullRequest{comments(last:5
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
 const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue mergeQueueEntry{state} headRefOid baseRefName baseRef{target{oid}}}}}`;
 export const MAX_QUEUE_REMOVALS = 3;
-// GitHub has built these on top of the entries ahead, so they apply cleanly there, and removing one restarts every
-// build behind it. An entry with no build of its own (QUEUED or UNMERGEABLE) restarts nothing: ouroboros#4329 to #4331
-// left on 28 December and the builds behind them carried on.
-const BUILDING = new Set(["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]);
 
 function queueOrder(entries, now) {
   const queues = new Map();
@@ -545,7 +541,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         // Required check failures have their existing independent removal path.
       } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
         if (BUILDING.has(entry.state)) continue;
-        const repairable = why === "unmergeable" && !blocker;
+        const repairable = entry.state === "UNMERGEABLE" && !blocker;
         if (conflictsSelected >= MAX_QUEUE_REMOVALS && !repairable) {
           unchecked++;
           continue;
@@ -563,6 +559,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
           continue;
         } else {
+          why = "unmergeable";
           log(`could not confirm a conflict for ${name} (${verdict}); keeping the stale-base repair`);
         }
       } else if (why !== "unmergeable") {

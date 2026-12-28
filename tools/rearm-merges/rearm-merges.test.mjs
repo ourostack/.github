@@ -506,7 +506,7 @@ test("stuckReason keeps an entry whose only failed check is optional", () => {
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", true))), T0 + 3600000), "failed-checks");
 });
 
-test("processQueue still repairs a stale base when conflict checking cannot confirm a conflict", () => {
+for (const mergeable of ["UNKNOWN", "CONFLICTING"]) test(`processQueue still repairs a stale base when conflict checking cannot confirm a conflict (${mergeable})`, () => {
   const calls = [];
   setTransport((q, v) => {
     calls.push([q.match(/dequeuePullRequest|updatePullRequestBranch|closePullRequest|reopenPullRequest|enablePullRequestAutoMerge|addComment|comments\(|commits\(last:1\)/)?.[0], v.id]);
@@ -515,7 +515,7 @@ test("processQueue still repairs a stale base when conflict checking cannot conf
   });
   const r = processQueue([
     entry({}, { mergeable: "CONFLICTING" }),
-    entry({ state: "UNMERGEABLE" }, { id: "P2", number: 8, mergeable: "UNKNOWN" }),
+    entry({ state: "UNMERGEABLE" }, { id: "P2", number: 8, mergeable }),
   ], {
     now: T0,
     checker: { check: () => "fetch failed", close: () => {} },
@@ -560,10 +560,17 @@ test("base conflict checks agree, disagree, or fail closed using real local comm
   assert.equal(checkBaseConflict(dir, base, conflicting), "conflict");
   assert.equal(checkBaseConflict(dir, initial, conflicting), "clean");
   assert.equal(checkBaseConflict(dir, base, initial), "clean");
-  assert.match(checkBaseConflict(dir, base, reverted), /disagreement/);
-  assert.match(checkBaseConflict(dir, base, "f".repeat(40)), /unavailable/);
+  assert.equal(checkBaseConflict(dir, base, reverted), "clean");
+  assert.match(checkBaseConflict(dir, base, "f".repeat(40)), /merge base unavailable/);
+  git("checkout", "-q", initial);
+  git("merge", "-q", "--no-ff", "-m", "merge", git("commit-tree", `${initial}^{tree}`, "-p", initial, "-m", "side"));
+  const merged = commit("merged topic\n", "after the merge");
+  assert.match(checkBaseConflict(dir, base, merged, { queueMethod: "REBASE" }), /disagreement/);
+  assert.match(checkBaseConflict(dir, base, merged), /disagreement/);
+  for (const queueMethod of ["MERGE", "SQUASH"]) assert.equal(checkBaseConflict(dir, base, merged, { queueMethod }), "conflict");
+  assert.match(checkBaseConflict(dir, base, conflicting, { queueMethod: "MERGE", runGit: (_d, a) => a[0] === "merge-tree" ? 1 : 0 }), /disagreement/);
   assert.match(checkBaseConflict(dir, base, conflicting, { deadline: Date.now() - 1 }), /time budget/);
-  assert.match(checkBaseConflict(dir, base, conflicting, { runGit: () => 1 }), /replay unavailable/);
+  assert.match(checkBaseConflict(dir, base, conflicting, { runGit: (_d, a) => a[0] === "merge-base" ? 0 : 1 }), /replay unavailable/);
 });
 
 test("the checker fetches a blobless local remote and detects a real conflict", (t) => {
@@ -588,12 +595,18 @@ test("the checker fetches a blobless local remote and detects a real conflict", 
   const head = commit("topic");
   git("update-ref", "refs/pull/1/head", head);
   const e = entry({ baseOid: base }, { number: 1, mergeable: "UNKNOWN", headRefOid: head });
+  let warmed;
   const checker = baseConflictChecker([e], { token: "", runGit: (cwd, args, timeout, env) => {
     const actual = args[0] === "remote" && args[1] === "add" ? [...args.slice(0, -1), `file://${dir}`] : args;
-    return spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...actual], { env, stdio: "ignore" }).status;
+    const { status } = spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...actual], { env, stdio: "ignore" });
+    if (args.at(-1) === "warm") {
+      warmed = [base, head].map((c) => spawnSync("git", ["-C", cwd, "cat-file", "-e", `${c}:file`], { env: { ...env, GIT_NO_LAZY_FETCH: "1" } }).status);
+    }
+    return status;
   } });
   try {
     assert.equal(checker.check(e), "conflict");
+    assert.deepEqual(warmed, [0, 0], "the files each merge needs are downloaded side by side, before the checks");
   } finally {
     checker.close();
   }
