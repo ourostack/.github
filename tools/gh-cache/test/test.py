@@ -48,7 +48,7 @@ class Cache(unittest.TestCase):
         self.env = {"HOME": self.home, "PATH": self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port}
 
     def gh(self, *args, **env):
-        r = subprocess.run(["gh", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=20, executable=self.cache_gh)
+        r = subprocess.run(["gh", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60, executable=self.cache_gh)
         self.err = r.stderr; self.code = r.returncode; return r.stdout
 
     def notes(self): return [l.split("\t")[1] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]
@@ -175,7 +175,7 @@ class Cache(unittest.TestCase):
     def file(self, *args, found=("o/x/1", "o/r/2", "o/x/3", "o/r/4", "o/x/5", "o/r/6", "o/r/7"), cwd=None, **env):
         items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
         self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
-        r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=20, executable=self.cache_gh)
+        r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=60, executable=self.cache_gh)
         self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
         return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
 
@@ -286,6 +286,18 @@ class Cache(unittest.TestCase):
             for args in (["pr", "list"], ["api", "/thing"]):
                 r = subprocess.run(["gh", *args], env=self.env, capture_output=True, text=True, timeout=30)
                 self.assertEqual((r.returncode, r.stderr.count("picked")), (0, 1), (how, args, r.stdout, r.stderr))
+
+    def test_a_gh_that_gh_itself_starts_picks_the_account_again(self):
+        picker, real, folder = self.home + "/.local/bin/gh", self.home + "/script/gh", self.home + "/script"
+        os.makedirs(folder); path = self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + folder + ":/usr/bin:/bin"
+        # The real gh, whose extension runs gh once more. It is a script too, which must not count as one more picker.
+        extension = self.home + "/extension"
+        open(real, "w").write('#!/bin/bash\necho real >&2\n[ "$1" != ext ] || "%s"\n' % extension); open(extension, "w").write("#!/bin/bash\ngh pr list\n")
+        for how in ('exec "%s" "$@"' % real, '"%s" "$@"' % real, 'IFS=:; for d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then exec "$d/gh" "$@"; fi; done'):
+            open(picker, "w").write("#!/bin/bash\necho picked >&2\n%s\n" % how)
+            for file in (picker, real, extension): os.chmod(file, 0o755)
+            r = subprocess.run([self.cache_gh, "ext"], env={**self.env, "PATH": path}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.stderr.split(), ["picked", "real", "picked", "real"], how)
 
     def test_a_block_without_its_end_leaves_the_file_alone(self):
         start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"

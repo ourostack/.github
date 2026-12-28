@@ -3,9 +3,22 @@
 # and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
 # here, is the real gh untouched. README.md says why, and how to turn it off.
 real="" first="" past="" self="" kind="" script=""
-# A program that picks the account may look for gh by name and find this one again. GH_CACHE_PASSED names the ones already run, so
-# this one then goes on to the next.
-passed=:${GH_CACHE_PASSED:-}:
+# A program that picks the account may look for gh by name and find this one again, which then goes on to the next. GH_CACHE_PASSED
+# says how often it was handed on, which process set it and which programs it ran. It counts only when one of those called this one:
+# straight away, from itself or from the helper. Anything the real gh starts, such as an extension, inherits it and has to pick anew.
+passed=: turns=0
+if [ -n "${GH_CACHE_PASSED:-}" ]; then
+  turns=${GH_CACHE_PASSED%%:*} by=${GH_CACHE_PASSED#*:} ran=${GH_CACHE_PASSED#*:*:}
+  case $turns in *[!0-9]*|"") turns=0 ;; esac
+  if [ "${by%%:*}" = "$$" ] || [ "$turns" -ge 9 ]; then passed=:$ran: # 9: never round for ever, whatever is in between
+  else
+    caller=" $(/bin/ps -ww -o args= -p "$PPID" 2>/dev/null) "
+    case $caller in *"/gh_cache.py "*|*"/closest.py "*) passed=:$ran: ;; esac
+    set -f; IFS=:
+    for program in $ran; do case $caller in *" $program "*) passed=:$ran: ;; esac; done
+    unset IFS; set +f
+  fi
+fi
 set -f; IFS=: # no here-strings: they need a temporary file, and gh has to work without one
 for folder in $PATH; do
   if [ "${folder:-.}/gh" -ef "$0" ]; then past=1 real="" self=1
@@ -13,8 +26,8 @@ for folder in $PATH; do
     # Another copy of this one, such as the one-line ~/.local/bin/gh install.sh leaves. Its second line names gh_cache.py.
     top="" second=""; { read -r top; read -r second; } 2>/dev/null <"${folder:-.}/gh"
     case $second in *gh_cache.py*) past=1; continue ;; esac
-    [ -n "$first" ] || { first=${folder:-.}/gh; script=$top; }
     case $passed in *":${folder:-.}/gh:"*) past=1; continue ;; esac
+    [ -n "$first" ] || { first=${folder:-.}/gh; script=$top; }
     # Only what comes after this one, so that two programs in front of gh can't send each other round in circles.
     [ -z "$past" ] || [ -n "$real" ] || { real=${folder:-.}/gh; kind=$top; }
     [ -z "$self" ] || break
@@ -23,7 +36,7 @@ done
 unset IFS; set +f
 [ -n "$real" ] || { real=$first; kind=$script; }
 unset GH_CACHE_PASSED
-case $kind in "#!"*) export GH_CACHE_PASSED="$real$passed" ;; esac
+case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; esac
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 helper=$(dirname "$0")/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}

@@ -98,8 +98,12 @@ if [ "${1:-}" != --set-up ]; then
 fi
 
 mkdir -p "$bin"
-ln -sfn ../current/gh "$bin/gh"
-ln -sfn ../current/gh-cache "$bin/gh-cache"
+for name in gh gh-cache; do
+  [ "$(readlink "$bin/$name")" != "../current/$name" ] || continue
+  # Renamed into place, so that there is a gh at every moment.
+  ln -sfn "../current/$name" "$bin/$name.new"
+  if [ "$(uname -s)" = Darwin ]; then mv -fh "$bin/$name.new" "$bin/$name"; else mv -fT "$bin/$name.new" "$bin/$name"; fi
+done
 cat >"$bin/update" <<'EOF'
 #!/bin/bash
 exec /bin/bash "$HOME/.local/share/gh-cache/current/update.sh"
