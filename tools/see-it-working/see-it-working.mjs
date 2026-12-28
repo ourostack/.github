@@ -14,7 +14,7 @@ export const PULLS = `A line such as "#15 for #9" is one pull request for an iss
 // A pull request that names no issue is listed when its description says nobody has tried it on the real thing. Of 1,289 merged in our
 // repositories from 26 to 28 December 2026, 39 closed no issue and said so; 369 closed none and had a "Caught by:" line, too many to try.
 const UNTRIED_FROM = "2026-12-25T00:00Z";
-const UNTRIED = /\b(?:nobody|no one|not|never|\w+n['’]t)\b[^.\n]{0,40}\b(?:tried|tested|checked|seen|run|used)\b[^.\n]{0,60}\b(?:real|by hand|in a release|TestFlight)\b/i;
+const UNTRIED = /\b(?:nobody|no one|not|never|(?:has|have|had|was|were|did)n['’]t)\b[^.\n]{0,40}\b(?:tried|tested|checked|seen|run|used)\b[^.\n]{0,60}\b(?:real|by hand|in a release|TestFlight)\b/i;
 export const ALONE = `A line such as "pull request #15" is a fix that no issue asked for. Its description is the report: it says what went wrong and what nobody has tried, so read that but not its code, and try that. Comment on the pull request. If it still goes wrong, open an issue that links to it.`;
 export const BODY = `The releases below have these fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
 
