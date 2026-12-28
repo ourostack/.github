@@ -1126,6 +1126,39 @@ new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+stub ""; waiting_pr; : >"$work/stub/target-repo"
+for flag in -R --repo; do
+  expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
+  check "the merge uses the resolved URL" outputs "https://github.com/other/repo/pull/12"
+  expect 0 "wait resolves a number in the selected repository ($flag)" ouro "$clone" s wait 12 "a reader, because it needs one" "$flag" other/repo
+  check "the wait comments on that URL" logged "pr comment https://github.com/other/repo/pull/12"
+done
+stub ""; waiting_pr
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for merge" ouro "$clone" s merge 12 --dry-run
+check "the merge keeps that URL" outputs "https://github.com/other/repo/pull/12"
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for wait" ouro "$clone" s wait 12 "a reader, because it needs one"
+check "the wait uses that URL" logged "pr comment https://github.com/other/repo/pull/12"
+GH_REPO=wrong/repo expect 0 "an explicit repository overrides GH_REPO" ouro "$clone" s merge 12 -R other/repo --dry-run
+check "the explicit repository wins" outputs "https://github.com/other/repo/pull/12"
+for command in claim release unclaim; do
+  stub ""
+  expect 1 "$command reads the selected repository" ouro "$clone" s "$command" 7 -R other/repo
+  check "$command does not read the checkout's issue" logged "repos/other/repo/issues/7"
+done
+for command in merge wait claim release unclaim; do
+  stub ""
+  case $command in wait) args=(wait 5 "a reader, because it needs one") ;; *) args=("$command" 5) ;; esac
+  expect 2 "$command refuses unknown flags" ouro "$clone" s "${args[@]}" --unknown
+  check "the rejected flag is named" outputs "--unknown"
+  check "nothing is written for an unknown flag" lacks "--method"
+  expect 2 "$command refuses a missing repository" ouro "$clone" s "${args[@]}" -R
+done
+stub ""
+expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
+check "the rejected status option is named" outputs "-R"
+expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
+check "the rejected watch option is named" outputs "-R"
+rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5

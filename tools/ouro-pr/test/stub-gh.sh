@@ -68,6 +68,15 @@ case "$*" in
     [ -f "$STUB_DIR/published" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
+    if [ -f "$STUB_DIR/target-repo" ] && [[ "$*" == *" --json url --jq .url" ]]; then
+      repo=${GH_REPO:-ourostack/example}
+      args=("$@")
+      for ((i=0; i<${#args[@]}; i++)); do
+        case "${args[$i]}" in -R|--repo) repo=${args[$((i+1))]} ;; esac
+      done
+      case "$3" in https://github.com/*) echo "$3" ;; *) echo "https://github.com/$repo/pull/$3" ;; esac
+      exit
+    fi
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
       exit
