@@ -54,6 +54,8 @@ Use it deliberately: the comment is the record that the claimant was overridden,
 
 When another open PR already closes an issue this PR closes, `gh ouro-pr` still opens this PR. It turns the closing keyword into `Relates to #<issue>` in its body, so the issue closes once, by the other PR, and prints that PR's link so the two sessions can coordinate or close one.
 
+A closing word before an open pull request, as in `fixes: owner/repo#n`, closes that pull request when this one merges. `gh ouro-pr` turns it into `Relates to` in the body in the same way, says so and opens the PR. It leaves the title and commit messages alone and says when they need rewording.
+
 ## One writer per advisory
 
 A new security advisory fails every open branch at once and has no issue to claim. When another open PR names the same GHSA or RUSTSEC advisory in its title or body, `gh ouro-pr` publishes nothing and prints that PR's link. If it is the same fix, wait for it to merge. If yours is different work, pass `--take-over "<reason>"`. So name the advisory's ID in the pull request that fixes it.
