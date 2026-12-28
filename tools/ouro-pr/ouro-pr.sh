@@ -731,7 +731,7 @@ stop_merging() {
   while :; do
     # shellcheck disable=SC2016 # GraphQL variables, not shell ones
     info=$(gh api graphql -f url="$url" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id state isInMergeQueue autoMergeRequest{enabledAt}}}}' \
-      --jq '.data.resource | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued \(.id)" elif .autoMergeRequest then "auto" else "off" end' 2>/dev/null) || info=unknown
+      --jq '.data.resource | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued \(.id)" elif .autoMergeRequest then "auto" elif .isInMergeQueue == false then "off" else "unknown" end' 2>/dev/null) || info=unknown
     case $info in
       off)
         [ "$tried" = 0 ] || say "It is out of the merge queue."
@@ -800,7 +800,9 @@ post_wait() {
     printf '%s\n' "$posted"
     id=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
   fi
-  if [ "$stopped" = 0 ]; then
+  if [ "$dry" = 1 ]; then
+    say "This was a dry run, so $url doesn't wait on anything yet."
+  elif [ "$stopped" = 0 ]; then
     say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
   else
     say "The wait on ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."

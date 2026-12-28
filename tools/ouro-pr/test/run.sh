@@ -1515,12 +1515,16 @@ check "and writes no wait" lacks "pr comment"
 stub ""; waiting_pr; entry OPEN false '{\"enabledAt\":\"2027-01-15T07:50:00Z\"}' | tr -d '\\' >"$work/stub/merge-status"
 expect 1 "one that is still set to merge is an error" wait_wrong
 check "and says so" outputs "AUTO-MERGE IS STILL ON"
+stub ""; waiting_pr; echo '{"data":{"resource":null}}' >"$work/stub/merge-status"
+expect 1 "an empty answer about the queue is an error" wait_wrong
+rm -f "$work/stub/merge-status"
 stub ""; waiting_pr; refuse 'isInMergeQueue'
 expect 1 "a wait that can't see the queue is an error" wait_wrong
 check "and says it may still merge" outputs "COULD NOT SEE"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
 expect 0 "a dry run of a wait" wait_wrong --dry-run
 check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "or that it waits" lacks_out "now waits on"
 check "and takes nothing out" lacks "dequeuePullRequest"
 rm -f "$work/stub/merge-status"
 stub ""; waiting_pr
