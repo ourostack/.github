@@ -26,7 +26,7 @@
 #   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
 # In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
 #   gh ouro-pr release <issue> "nothing was started"      # (also: unclaim) says you have stopped and what you left, such as
-#                                                         # a branch or commit; the assignee stays
+#                                                         # a branch or commit, and unassigns you
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
 # comments never count. Opening a PR for an open issue with a live claim by another
@@ -547,7 +547,7 @@ do_claim() {
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over"
       [ -z "$saved_say" ] || say "$saved_say"
-      assign_issue "$name" "$n" "$assigned"
+      assign_issue "$name" "$n" ""
       return 0
     else
       # An earlier run may have left one it couldn't read back or delete.
@@ -560,7 +560,8 @@ do_claim() {
   issue_comment "$name" "$n" "$(printf 'Claimed by %s: building this now.%s\n\n<!-- ouro-claim: %s -->' "$session" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed"
   if [ "$dry" != 1 ]; then confirm_claim "$name" "$n" "$session"; fi
   [ -z "$saved_say" ] || say "$saved_say"
-  assign_issue "$name" "$n" "$assigned"
+  # Always, though it may have looked assigned before the claim: another session's release may have unassigned it since.
+  assign_issue "$name" "$n" ""
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say "claimed #$n as $session. If you later take on more under it, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
 }
@@ -609,10 +610,37 @@ do_release() {
   # On one line with the name, so nothing in it reads as a marker or a "Ready for review:" line.
   left=$(printf '%s' "$left" | tr '\r\n' '  ')
   if [ -n "$left" ]; then says=": $left"; else says=".${left_note:+$'\n\n'$left_note}"; fi
-  issue_comment "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released"
-  say "released #$n. The assignee is unchanged."
+  unassign_issue "$name" "$n"
+  issue_comment "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again"
+  say "released #$n."
   if [ -n "$left_unsaved" ]; then say "some of the work in this folder isn't on GitHub, so nobody else can get it. If it's for #$n, push it and comment on #$n with its branch."
   elif [ -z "$left$left_note" ]; then say "the release doesn't say whether you left any work, so the next session may wait to ask. Comment on #$n that nothing was started, or where the work is. Next time: gh ouro-pr release $n \"nothing was started\"."; fi
+}
+
+# Takes this session's gh user off issue $2, since an issue left assigned looks taken to everyone who searches for work
+# nobody is on. Whatever happens here, the release goes on.
+#
+# Sessions share GitHub accounts, so this may take off the user of a session that has just claimed the issue. A claim
+# assigns after it's posted, so one posted after the read below assigns itself. One posted before it is seen here, and put back.
+unassign_issue() {
+  local name=$1 n=$2 login got events who
+  if [ "$dry" = 1 ]; then run gh api --method DELETE "repos/$name/issues/$n/assignees" -f "assignees[]=@me"; return 0; fi
+  if ! login=$(gh api user --jq .login 2>/dev/null) || [ -z "$login" ]; then
+    say "#$n's assignees are unchanged, because GitHub gave no user for this token. If it's still assigned to you, run: gh issue edit https://github.com/$name/issues/$n --remove-assignee <your user>"
+    return 0
+  fi
+  if ! got=$(gh api --method DELETE "repos/$name/issues/$n/assignees" -f "assignees[]=$login" --jq '[.assignees[].login] | join(",")') || [[ ",$got," = *",$login,"* ]]; then
+    say "GitHub didn't unassign $login, so #$n still looks taken. Run: gh issue edit https://github.com/$name/issues/$n --remove-assignee $login"
+    return 0
+  fi
+  events=$(claim_events "$name" "$n") || events=""
+  IFS='|' read -r _ who _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+  if [ -n "$who" ] && [ "$who" != "$session" ] && awk -F'|' -v who="$who" -v login="$login" '$1 == "claim" && $2 == who && $3 == login { found = 1 } END { exit !found }' <<<"$events"; then
+    say "$who has claimed #$n, so it stays assigned to $login."
+    gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=$login" --silent || say "GitHub didn't assign it again. $who can run gh ouro-pr claim again to finish."
+  else
+    say "unassigned $login from #$n."
+  fi
 }
 
 # The repository "origin" names, as owner/name, by the name it has now. gh repo view answers through GraphQL, so it is only
@@ -709,7 +737,7 @@ HELP
       ;;
     release|unclaim) cat <<'HELP'
 gh ouro-pr release <issue> ["<what is left>"] [--as <name>]
-  Says this session has stopped working on it. unclaim is the same. Only the session that claimed it can release it.
+  Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
   Without it, a run in a clone of the issue's repository says what that folder has: commits, pushed or not, and changed files.
 HELP

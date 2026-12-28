@@ -105,7 +105,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -239,7 +239,7 @@ check "it assigns" logged "issues/7/assignees"
 check "it doesn't claim twice" lacks "POST repos/ourostack/example/issues/7/comments"
 stub "$(claim7 session-b)"; refuse 'POST .*/comments'
 expect 1 "a refused release fails" ouro "$work/c1/clone" session-b release 7
-check "it says it wasn't released" outputs "GitHub refused the comment on #7, so it was not released."
+check "it says it wasn't released" outputs "GitHub refused the comment on #7, so it was not released. Run the same command again."
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 1 "a claim that only looks lapsed because the pushes can't be read isn't taken" ouro "$work/c1/clone" session-b claim 7
 check "it says who may still be on it" outputs "session-a claimed #7 at $OLD_ISO (https://example.test/c1) and may still be on it, so nothing was claimed."
@@ -248,7 +248,30 @@ expect 2 "a closed issue has nothing to claim" ouro "$work/c1/clone" session-b c
 stub "$(claim7 session-b)"
 expect 0 "release by the holder comments the release marker" ouro "$work/c1/clone" session-b release 7
 check "the release marker is posted" logged "<!-- ouro-claim-release: session-b -->"
-check "the release does not unassign" lacks "/assignees"
+check "the release unassigns its own user" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+check "it says so" outputs "unassigned alice from #7."
+check "it unassigns while the claim still stands" bash -c "grep -E 'DELETE .*/assignees|POST .*/comments' '$work/stub/log' | head -n 1 | grep -q DELETE"
+stub "$(claim7 session-b)"; refuse 'DELETE .*/assignees'
+expect 0 "a refused unassignment still releases" ouro "$work/c1/clone" session-b release 7
+check "the claim is released" logged "<!-- ouro-claim-release: session-b -->"
+check "it says how to unassign" outputs "GitHub didn't unassign alice, so #7 still looks taken. Run: gh issue edit https://github.com/ourostack/example/issues/7 --remove-assignee alice"
+stub "$(claim7 session-b)"; : >"$work/stub/ignore-assignee"
+expect 0 "an unassignment GitHub quietly ignores still releases" ouro "$work/c1/clone" session-b release 7
+check "it says the user is still assigned" outputs "GitHub didn't unassign alice"
+stub "$(claim7 session-b)"; refuse '^api user '
+expect 0 "a token with no user can still release" ouro "$work/c1/clone" session-b release 7
+check "it says how to unassign by hand" outputs "--remove-assignee <your user>"
+# Two sessions that share a GitHub account: the claim that replaces a lapsed one keeps its assignee.
+stub "$(claim7 session-b "$OLD" "$OLD_ISO")"; { claim7 session-b "$OLD" "$OLD_ISO"; ev claim session-a alice "$RECENT" "$RECENT_ISO" https://example.test/c2; } >"$work/stub/after-unassign"
+expect 0 "a release while another session on the same account claims" ouro "$work/c1/clone" session-b release 7
+check "it puts the account back" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub ""; echo alice >"$work/stub/assignees"
+expect 0 "a claim on an issue that already looked assigned" ouro "$work/c1/clone" session-b claim 7
+check "it assigns after its claim, in case a release unassigned it since" logged "--method POST repos/ourostack/example/issues/7/assignees"
+stub "$(claim7 session-b)"
+expect 0 "a dry run of release" ouro "$work/c1/clone" session-b release 7 --dry-run
+check "it shows the unassignment" outputs "DELETE repos/ourostack/example/issues/7/assignees"
+check "it changes nothing" lacks "--method"
 stub "$(claim7 session-b)"
 expect 0 "unclaim is release: it needs no commits ahead and posts the release marker" ouro "$work/c1/clone" session-b unclaim 7
 check "unclaim posts the release marker" logged "<!-- ouro-claim-release: session-b -->"
@@ -256,6 +279,7 @@ check "unclaim opens no pull request" lacks "pr create"
 stub "$(claim7 session-a)"
 expect 0 "release by another session does nothing" ouro "$work/c1/clone" session-b release 7
 check "no comment is posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
+check "nobody is unassigned" lacks "--method DELETE"
 # A release says what work is left, so the next session needn't ask (#860).
 new_repo "$work/left"
 left="$work/left/clone"
