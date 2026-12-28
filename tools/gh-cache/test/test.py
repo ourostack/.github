@@ -279,6 +279,22 @@ class Cache(unittest.TestCase):
         self.assertFalse(os.path.exists(home + "/.zlogin"), "the installer made it")
         self.assertIn("EXISTING_PROFILE_SETUP=kept", open(home + "/.profile").read())
 
+    def test_a_program_that_looks_for_gh_by_name_isnt_sent_round_in_circles(self):
+        picker = self.home + "/.local/bin/gh"
+        for how in ("exec ", ""):
+            open(picker, "w").write('#!/bin/bash\necho picked >&2\nIFS=:\nfor d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then %s"$d/gh" "$@"; exit; fi; done\n' % how); os.chmod(picker, 0o755)
+            for args in (["pr", "list"], ["api", "/thing"]):
+                r = subprocess.run(["gh", *args], env=self.env, capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, r.stderr.count("picked")), (0, 1), (how, args, r.stdout, r.stderr))
+
+    def test_a_block_without_its_end_leaves_the_file_alone(self):
+        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"
+        for text in ("export A=1\n" + start + "export KEEP=2\n", start + "export KEEP=2\n" + start + "x=1\n" + end):
+            for how in ("--set-up", "--uninstall"):
+                open(self.home + "/.zshrc", "w").write(text)
+                r = subprocess.run(["bash", TOOL + "/install.sh", how], env=self.env, capture_output=True, text=True)
+                self.assertEqual((r.returncode, open(self.home + "/.zshrc").read()), (0, text), r.stderr); self.assertIn(".zshrc was left as it is", r.stderr)
+
     def test_the_earlier_place_leads_to_the_version_kept_up_to_date(self):
         old = self.home + "/.local/bin/gh"; share = self.home + "/.local/share/gh-cache"
         fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); _, remote = self.remote_repo(fixture)
@@ -307,7 +323,8 @@ class Cache(unittest.TestCase):
         git = shutil.which("git"); stubbin = home + "/stubbin"; os.makedirs(stubbin)
         shutil.copy(HERE + "/git-stub", stubbin + "/git"); os.chmod(stubbin + "/git", 0o755)
         with open(source + "/tools/gh-cache/README.md", "a") as f: f.write("\nnew commit\n")
-        subprocess.run([git, "add", "tools/gh-cache/README.md"], cwd=source, check=True)
+        with open(source + "/tools/gh-cache/install.sh", "a") as f: f.write("touch ~/set-up-again\n")
+        subprocess.run([git, "add", "tools/gh-cache"], cwd=source, check=True)
         subprocess.run([git, "commit", "-qm", "next"], cwd=source, check=True)
         subprocess.run([git, "push", "-q", remote, "main"], cwd=source, check=True)
         new_commit = subprocess.check_output([git, "--git-dir", remote, "rev-parse", "refs/heads/main"], text=True).strip()
@@ -317,8 +334,6 @@ class Cache(unittest.TestCase):
         self.assertNotEqual(failed.returncode, 0); self.assertEqual(os.readlink(root + "/current"), before)
         partial = update({**stub, "GH_CACHE_GIT_MODE": "partial-checkout"})
         self.assertNotEqual(partial.returncode, 0); self.assertEqual(os.readlink(root + "/current"), before)
-        os.makedirs(root + "/bin")
-        os.symlink("../current/gh", root + "/bin/gh")
         status = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": root + "/bin:/usr/bin:/bin"}, capture_output=True, text=True).stdout
         self.assertIn("behind:", status); self.assertIn("PATH: gh here is gh-cache's", status)
         status_without_daemon_path = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True).stdout
@@ -326,6 +341,7 @@ class Cache(unittest.TestCase):
         os.makedirs(root + "/releases/long-gone"); os.utime(root + "/releases/long-gone", (1, 1))
         latest = update()
         self.assertEqual(latest.returncode, 0, latest.stdout + latest.stderr)
+        self.assertTrue(os.path.exists(home + "/set-up-again"), "a change to the installer has to arrive too")
         self.assertEqual(sorted(os.listdir(root + "/releases")), sorted([before.rsplit("/", 1)[-1], new_commit]))
         self.assertEqual((update().returncode, update().stdout), (0, ""))
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")

@@ -22,7 +22,7 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 - **It's in `~/.local/share/gh-cache/bin`,** put first in `PATH` by a marked block in your zsh and bash startup files. Another program at `~/.local/bin/gh`, such as one that picks the account, is left alone, and `gh-cache` runs it as if it were `gh`.
 - **A daemon has its own `PATH`,** which those files don't change. Run the status command from something the daemon starts. If `gh` there isn't this one, put `~/.local/share/gh-cache/bin` first in the daemon's `PATH` and restart it.
-- **On a Mac, a LaunchAgent looks for a new version every 15 minutes** (`bot.ouro.gh-cache.update`). It uses `git`, so it takes nothing from the API allowance. A new version is used only once all of its files are there, so a failed update leaves the working one in place, and `status` says why it failed. On Linux, run `~/.local/share/gh-cache/bin/update` from cron.
+- **On a Mac, a LaunchAgent looks for a new version every 15 minutes** (`bot.ouro.gh-cache.update`). It uses `git`, so it takes nothing from the API allowance. A new version is used only once all of its files are there, so a failed update leaves the working one in place, and `status` says why it failed. The new version then sets itself up again, so a change to the startup files or the LaunchAgent arrives too; a changed LaunchAgent takes effect the next time you log in. On Linux, run `~/.local/share/gh-cache/bin/update` from cron.
 
 ## What it does
 

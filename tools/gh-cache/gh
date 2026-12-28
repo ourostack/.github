@@ -2,22 +2,28 @@
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
 # and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
 # here, is the real gh untouched. README.md says why, and how to turn it off.
-real="" first="" past="" self=""
+real="" first="" past="" self="" kind="" script=""
+# A program that picks the account may look for gh by name and find this one again. GH_CACHE_PASSED names the ones already run, so
+# this one then goes on to the next.
+passed=:${GH_CACHE_PASSED:-}:
 set -f; IFS=: # no here-strings: they need a temporary file, and gh has to work without one
 for folder in $PATH; do
   if [ "${folder:-.}/gh" -ef "$0" ]; then past=1 real="" self=1
   elif [ -x "${folder:-.}/gh" ] && [ ! -d "${folder:-.}/gh" ]; then
     # Another copy of this one, such as the one-line ~/.local/bin/gh install.sh leaves. Its second line names gh_cache.py.
-    second=""; { read -r _; read -r second; } 2>/dev/null <"${folder:-.}/gh"
+    top="" second=""; { read -r top; read -r second; } 2>/dev/null <"${folder:-.}/gh"
     case $second in *gh_cache.py*) past=1; continue ;; esac
-    [ -n "$first" ] || first=${folder:-.}/gh
+    [ -n "$first" ] || { first=${folder:-.}/gh; script=$top; }
+    case $passed in *":${folder:-.}/gh:"*) past=1; continue ;; esac
     # Only what comes after this one, so that two programs in front of gh can't send each other round in circles.
-    [ -z "$past" ] || [ -n "$real" ] || real=${folder:-.}/gh
+    [ -z "$past" ] || [ -n "$real" ] || { real=${folder:-.}/gh; kind=$top; }
     [ -z "$self" ] || break
   fi
 done
 unset IFS; set +f
-real=${real:-$first}
+[ -n "$real" ] || { real=$first; kind=$script; }
+unset GH_CACHE_PASSED
+case $kind in "#!"*) export GH_CACHE_PASSED="$real$passed" ;; esac
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 helper=$(dirname "$0")/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}

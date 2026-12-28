@@ -20,17 +20,20 @@ path_files() {
   [ -n "$found" ] || printf '%s\n' "$HOME/.profile"
 }
 
-without_block() { awk -v start="$start" -v end="$end" '$0 == start { skip=1; next } $0 == end { skip=0; next } !skip' "$1"; }
+# Fails when a block has no end, because then nothing says which of the lines after it are ours.
+without_block() { awk -v start="$start" -v end="$end" '$0 == start { bad = bad || skip; skip=1; next } $0 == end { skip=0; next } !skip; END { exit (bad || skip) }' "$1"; }
 
 # Whether a gh is a copy of ours: the second line of every version names gh_cache.py.
 ours() { [ -f "$1" ] && awk 'NR == 2 { found = /gh_cache\.py/; exit } END { exit !found }' "$1"; }
+
+damaged() { echo "$1 was left as it is: its gh-cache block has lost its last line, \"$end\". Put that back or take the block out, then run this again." >&2; }
 
 write_path_block() {
   local file=$1 body block output
   body=$(mktemp)
   block=$(mktemp)
   output=$(mktemp)
-  without_block "$file" >"$body"
+  if ! without_block "$file" >"$body"; then damaged "$file"; rm -f "$body" "$block" "$output"; return; fi
   cat >"$block" <<'EOF'
 # >>> gh-cache PATH >>>
 _gh_cache_bin="$HOME/.local/share/gh-cache/bin"
@@ -53,7 +56,7 @@ unset _gh_cache_bin _gh_cache_rest _gh_cache_front _gh_cache_entry _gh_cache_mor
 EOF
   # Last, so that nothing in the file goes ahead of it. A .bashrc often stops early for a shell nobody types in, so there it's first too.
   { case $file in */.bashrc) cat "$block" ;; esac; cat "$body" "$block"; } >"$output"
-  cat "$output" >"$file"
+  cmp -s "$output" "$file" || cat "$output" >"$file"
   rm -f "$body" "$block" "$output"
 }
 
@@ -64,8 +67,8 @@ if [ "${1:-}" = --uninstall ]; then
   while IFS= read -r file; do
     [ -f "$file" ] || continue
     tmp=$(mktemp)
-    without_block "$file" >"$tmp"
-    if [ -s "$tmp" ] || [ -L "$file" ]; then cat "$tmp" >"$file"; else rm -f "$file"; fi
+    if ! without_block "$file" >"$tmp"; then damaged "$file"
+    elif [ -s "$tmp" ] || [ -L "$file" ]; then cat "$tmp" >"$file"; else rm -f "$file"; fi
     rm -f "$tmp"
   done < <(path_files)
   if ours "$local_gh"; then rm -f "$local_gh"; fi
@@ -75,21 +78,26 @@ if [ "${1:-}" = --uninstall ]; then
   exit 0
 fi
 
-mkdir -p "$share" "$bin"
-script=${BASH_SOURCE[0]:-}
-if [ -n "$script" ] && [ -f "$(dirname "$script")/update.sh" ]; then
-  updater=$(dirname "$script")/update.sh # run from a clone
-else
-  updater=$(mktemp)
-  trap 'rm -f "$updater"' EXIT
-  curl -fsSL "https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/update.sh" -o "$updater"
-fi
-/bin/bash "$updater"
-if [ ! -f "$share/current/gh" ] || [ ! -f "$share/current/gh_cache.py" ]; then
-  echo "gh-cache was not installed; the previous working copy, if any, was left in place." >&2
-  exit 1
+# The updater runs --set-up from each new version, so a change to anything below arrives by itself too.
+if [ "${1:-}" != --set-up ]; then
+  mkdir -p "$share"
+  script=${BASH_SOURCE[0]:-}
+  if [ -n "$script" ] && [ -f "$(dirname "$script")/update.sh" ]; then
+    updater=$(dirname "$script")/update.sh # run from a clone
+  else
+    updater=$(mktemp)
+    trap 'rm -f "$updater"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/update.sh" -o "$updater"
+  fi
+  if ! /bin/bash "$updater"; then
+    echo "gh-cache was not installed; the previous working copy, if any, was left in place." >&2
+    exit 1
+  fi
+  /bin/bash "$share/current/install.sh" --set-up --load
+  exit
 fi
 
+mkdir -p "$bin"
 ln -sfn ../current/gh "$bin/gh"
 ln -sfn ../current/gh-cache "$bin/gh-cache"
 cat >"$bin/update" <<'EOF'
@@ -132,7 +140,7 @@ cat >"$plist" <<EOF
 </dict>
 </plist>
 EOF
-if command -v launchctl >/dev/null 2>&1; then
+if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
   launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
   # bootout can still be finishing when it returns, and bootstrap fails until it has.
   for try in 1 2 3 4 5; do
@@ -141,4 +149,4 @@ if command -v launchctl >/dev/null 2>&1; then
   done
   [ -z "$try" ] || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
 fi
-echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."
+[ "${2:-}" != --load ] || echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."

@@ -33,7 +33,8 @@ git=${GH_CACHE_GIT:-git}
 repo=$tmp/repo
 latest=$("$git" ls-remote "$remote" refs/heads/main 2>"$tmp/error") || fail "$(head -n 1 "$tmp/error")"
 target=${latest%%[[:space:]]*}
-if [ -n "$target" ] && [ -f "$root/current/gh" ] && [ "$(readlink "$root/current")" = "releases/$target" ]; then
+if [ -n "$target" ] && [ -f "$root/current/gh" ] && [ "$(readlink "$root/current")" = "releases/$target" ] &&
+  [ "$(cat "$state/set-up" 2>/dev/null)" = "$target" ]; then
   printf '%s\n' "$target" >"$state/installed.new.$$"
   mv -f "$state/installed.new.$$" "$state/installed"
   result=current
@@ -50,7 +51,7 @@ target=$(cat "$tmp/commit")
 [[ "$target" =~ ^[0-9a-f]{40,64}$ ]] || fail "the fetched main reference was not a commit"
 "$git" -C "$repo" cat-file -e "$target^{commit}" 2>"$tmp/error" || fail "the fetched commit is incomplete"
 "$git" -C "$repo" ls-tree -r --name-only "$target" -- tools/gh-cache >"$tmp/expected" 2>"$tmp/error" || fail "could not inspect the fetched file set"
-for required in tools/gh-cache/gh tools/gh-cache/gh_cache.py tools/gh-cache/closest.py tools/gh-cache/update.sh tools/gh-cache/status.sh; do
+for required in tools/gh-cache/gh tools/gh-cache/gh_cache.py tools/gh-cache/closest.py tools/gh-cache/install.sh tools/gh-cache/update.sh tools/gh-cache/status.sh; do
   grep -Fqx "$required" "$tmp/expected" || fail "the fetched commit is missing $required"
 done
 if ! "$git" -C "$repo" checkout --force "$target" -- tools/gh-cache 2>"$tmp/error"; then
@@ -97,6 +98,9 @@ else
 fi
 printf '%s\n' "$target" >"$state/installed.new.$$"
 mv -f "$state/installed.new.$$" "$state/installed"
+/bin/bash "$root/current/install.sh" --set-up 2>"$tmp/error" || fail "the new version is in use, but setting it up failed: $(head -n 1 "$tmp/error")"
+cat "$tmp/error" >&2
+printf '%s\n' "$target" >"$state/set-up"
 # Old versions go after a day, by when nothing can still be starting from one.
 find "$root/releases" -mindepth 1 -maxdepth 1 ! -name "$target" -mtime +0 -exec rm -rf {} + 2>/dev/null
 result=current
