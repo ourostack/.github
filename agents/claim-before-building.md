@@ -18,6 +18,8 @@ An open issue may already cover your problem. Where [`gh-cache`](../tools/gh-cac
 
 When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, tells the second session to take another issue, and deletes its claim, so the issue shows one owner. If GitHub refuses, or the comment was edited since and may hold notes, it says the claim is still there and gives its link.
 
+When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which posts a takeover for the named session without first releasing the claim. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. The equivalent takeover command is `gh ouro-pr claim <issue> --as <name> --take-over "<why>"`.
+
 ## What `gh ouro-pr` refuses
 
 Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. For each one that is open and carries another session's live claim, it stops and publishes nothing:

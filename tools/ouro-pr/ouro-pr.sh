@@ -33,6 +33,7 @@
 # In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
 #   gh ouro-pr release <issue> "nothing was started"      # (also: unclaim) says you have stopped and what you left, such as
 #                                                         # a branch or commit, and unassigns you
+#   gh ouro-pr release <issue> --to <name> "<why>"       # hands the claim to that session without releasing it
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
 # comments never count. Opening a PR for an open issue with a live claim by another
@@ -914,14 +915,27 @@ release_words() {
 # ask (#860). The session's own words win over what the folder shows, because one folder can hold work for several issues.
 # Only the session that holds the claim can release it, lapsed or not.
 do_release() {
-  local name=$1 n=$2 session=$3 left=$4 now events status who here says
+  local name=$1 n=$2 session=$3 left=$4 to=$5 now events status who here says issue_state assigned
   [ -n "$session" ] || { say "release needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was released."; exit 1; }
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
   who=""
   [ -z "$status" ] || IFS='|' read -r _ who _ _ _ <<<"$status"
-  if [ "$who" != "$session" ]; then say "#$n is not claimed by $session: nothing to release."; return 0; fi
+  if [ "$who" != "$session" ]; then
+    say "#$n is not claimed by $session: nothing to release or hand over."
+    [ -z "$to" ]; return
+  fi
+  if [ -n "$to" ]; then
+    issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was handed over."; exit 1; }
+    assigned=${issue_state#*|}; issue_state=${issue_state%%|*}
+    [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to hand over."; exit 1; }
+    says=$(printf '%s' "$left" | tr '\r\n' '  ')
+    take_over_issue "$name" "$n" "$to" "$session" "$says" "$assigned"
+    [ "$dry" = 1 ] || say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
+    return 0
+  fi
+  say "Release makes #$n free. To hand it to a named session instead, use: gh ouro-pr release $n --to <name> \"<why>\"."
   if [ -z "$left" ] && git remote get-url origin >/dev/null 2>&1; then
     here=$(origin_repo 2>/dev/null) || here=""
     if [ "$(tr '[:upper:]' '[:lower:]' <<<"$here")" = "$(tr '[:upper:]' '[:lower:]' <<<"$name")" ]; then find_left_work "$here"; fi
@@ -1009,7 +1023,7 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0 selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" take_over="" take_over_set=0 selected_repo="" command=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1037,14 +1051,18 @@ HELP
 gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>"]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  To hand a claim to a named session without releasing it: gh ouro-pr release <issue> --to <name> "<why>".
+  Alternatively: gh ouro-pr claim <issue> --as <name> --take-over "<why>".
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
 HELP
       ;;
     release|unclaim) cat <<'HELP'
-gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>]
+gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--to <name>]
   Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
+  Release makes the issue free. To hand it to a named session instead, without a gap: gh ouro-pr release <issue> --to <name> "<why>".
+  This transfers your claim; if it fails, do not release it. --as names the current holder, not the recipient.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
   If it waits for something, put "Look again by: 2026-12-26T22:00Z" beside what it waits for, and somebody looks then.
@@ -1098,7 +1116,7 @@ fi
 while [ $# -gt 0 ]; do
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|release:--as) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|release:--as|release:--to) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
@@ -1115,6 +1133,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --dry-run) dry=1; shift ;;
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
+    --to) [ -z "$to" ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9._-]+$ ]] || { say "--to needs one session name (letters, digits, dots, underscores or dashes)."; exit 2; }; to=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --hold) hold=${2:-}; hold=${hold##*-}
@@ -1125,7 +1144,7 @@ while [ $# -gt 0 ]; do
       echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [\"<what is left>\"] [--as name]"
+      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>]"
       echo "       gh ouro-pr status <pr-or-url>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
@@ -1163,6 +1182,11 @@ fi
 if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
+fi
+if [ -n "$to" ]; then
+  [ -n "$session" ] || { say "--to needs your session name: set OURO_SESSION or pass --as <name>."; exit 2; }
+  [ "$to" != "$session" ] || { say "--to needs a different session name."; exit 2; }
+  [ -n "${left//[[:space:]]/}" ] || { say "--to needs a reason in quotes."; exit 2; }
 fi
 
 little_allowance
@@ -1494,7 +1518,7 @@ if [ -n "$claim_cmd" ]; then
       say "a small copy of $name takes seconds (a whole clone is 3.3 GB, nearly all art):"
       say "  git clone --filter=blob:none --sparse https://github.com/ourostack/.github.git && git -C .github sparse-checkout add agents tools .github"
     fi
-  else do_release "$name" "$claim_issue" "$session" "$left"; fi
+  else do_release "$name" "$claim_issue" "$session" "$left" "$to"; fi
   exit 0
 fi
 
