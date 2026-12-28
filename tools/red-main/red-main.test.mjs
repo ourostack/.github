@@ -198,6 +198,10 @@ test("a failed job that never started, or whose log or annotation shows a lost r
     await markInfra("o/r", runs, job({ job: { conclusion, runner_id: 5, steps: [{ name: "t", conclusion }] } }));
     assert.equal(runs[0].infra, undefined, conclusion);
   }
+  // A failure past the first 100 jobs can't be ruled out.
+  const long = [run("b", "ci", "failure", 10, 15, { id: 7 })];
+  await markInfra("o/r", long, async () => ({ total_count: 219, jobs: [{ id: 1, conclusion: "cancelled", steps: [] }] }));
+  assert.equal(long[0].infra, undefined);
 });
 
 test("a fix commit that waits an hour for runners ends the red at its push; the queue is wait, not red", () => {
@@ -337,7 +341,7 @@ test("markInfra follows the same rule: a red outlasts a commit its workflow didn
   ];
   const read = [];
   await markInfra("o/r", runs, async (p) => {
-    const id = /runs\/(\d+)\/jobs/.exec(p)?.[1];
+    const id = /runs\/(\d+)\/attempts\/1\/jobs/.exec(p)?.[1];
     if (id) return read.push(id), failedJob(Number(id));
     if (p.includes("/annotations")) return p.includes("/5/") ? [{ title: "infra", message: "no runner" }] : [];
     return "exit 1";
@@ -497,17 +501,23 @@ test("main is red now for each workflow that failed on a push and hasn't passed 
   // Anyhoo, 2026-12-28: App (w1) failed at b, and 38 newer commits had only a merge queue's or a pull request's runs on them.
   const failures = [push("e", 4, "failure", 60), push("c", 1, "failure", 40), push("b", 1, "failure", 20), push("b", 2, "failure", 20), push("a", 1, "failure", 0), push("a", 3, "failure", 0)];
   const passes = { 1: push("a2", 1, "success", 10), 2: push("d", 2, "success", 50) };
+  // housesitter, 2026-12-28: a failed run (w5) that somebody ran again is still red until it passes.
+  const again = { ...push("a", 5, null, 0), status: "queued", run_attempt: 3 };
   const asked = [];
   const get = async (path) => {
     asked.push(path);
     if (path.includes("/jobs?")) return { jobs: path.includes("/e4/") ? [{ id: 9, conclusion: "failure", runner_id: 0 }] : [{ id: 1, conclusion: "failure", runner_id: 5 }] };
     if (path.includes("/annotations")) return [];
     if (path.endsWith("/logs")) return "1 test failed";
-    if (path.includes("/contents/")) return [1, 2, 4].map((id) => ({ path: `.github/workflows/w${id}.yml` })); // w3's file is gone
-    if (path.includes("/actions/runs?")) return { workflow_runs: failures };
+    if (path.includes("/contents/")) return [1, 2, 4, 5].map((id) => ({ path: `.github/workflows/w${id}.yml` })); // w3's file is gone
+    if (path.includes("status=failure")) return { workflow_runs: failures };
+    if (path.includes("/actions/runs?")) return { workflow_runs: [again, passes[2]] };
+    if (path.endsWith("/runs/a5/attempts/2")) return { ...again, run_attempt: 2, conclusion: "cancelled" };
+    if (path.endsWith("/runs/a5/attempts/1")) return { ...push("a", 5, "failure", 0), run_attempt: 1 };
     const id = /workflows\/(\d)\/runs/.exec(path)?.[1];
     return id ? { workflow_runs: passes[id] ? [passes[id]] : [] } : { state: "active" };
   };
-  assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.name, f.sha, f.at]), [["w1", "b", at(25)]]);
+  assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.name, f.sha, f.at]), [["w5", "a", at(5)], ["w1", "b", at(25)]]);
+  assert.ok(!asked.some((p) => p.includes("workflows/2/runs")), "a pass among main's newest runs isn't asked for again");
   assert.ok(asked.filter((p) => p.includes("/runs?")).every((p) => p.includes("branch=main&event=push")));
 });
