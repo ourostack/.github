@@ -454,6 +454,34 @@ say_holds() {
   done <<<"$2"
 }
 
+# Match an explicit hold on this PR, not ordinary uses of "wait" or quoted examples.
+description_waits() {
+  awk '
+    /^[[:space:]]*(```|~~~)/ { fence = !fence; next }
+    /^[[:space:]]*>/ { next }
+    /<details([ >]|$)/ { details = 1 }
+    details { if (/<\/details>/) details = 0; next }
+    fence { next }
+    {
+      line = tolower($0)
+      gsub(/\*/, "", line)
+      if (line ~ /auto[- ]merge[^.]*((stays?|is|remain(s)?) (off|disabled)|not (enabled|on))[^.]*until/ ||
+          line ~ /(this (pr|pull request) |this |the (pr|pull request) )(can.t|cannot|won.t) merge (yet|until)/ ||
+          line ~ /don.t merge (this|the (pr|pull request))?[^.]*until/ ||
+          line ~ /(^|[^[:alnum:]_])(this (pr|pull request) |this |the (pr|pull request) )(waits|is waiting)([, ]|$)/ ||
+          line ~ /(pr|pull request)[^.]*wait(ing|s)? for[^.]*before (it |we |the )?merge/) found = 1
+    }
+    END { exit !found }
+  '
+}
+
+say_description_wait() {
+  local url=$1
+  say "This description says the pull request waits, but no Waiting on comment stands. Record it so someone can end it: gh ouro-pr wait $url \"<what>, because <why>\""
+  say "If it needs a release after the merge, merge and keep the issue open instead."
+  say "If the merge queue runs the awaited test and a required check enforces it, queue the pull request instead of waiting for a separate run."
+}
+
 # gh ouro-pr wait <pr> "<what>, because <why>".
 do_wait() {
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
@@ -462,12 +490,35 @@ do_wait() {
   post_wait "$(gh pr view "$1" --json url --jq .url)" "$2"
 }
 post_wait() {
-  local url=$1 body
-  body=$(printf 'Waiting on %s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (it was $session)}" "$url")
+  local url=$1 text=$2 body deadline checked first rest=""
+  deadline=$(printf '%s\n' "$text" | sed -nE 's/^[[:space:]]*Look again by:[[:space:]]*([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)[[:space:]]*$/\1/p' | head -n 1)
+  checked=""
+  if [ -n "$deadline" ]; then
+    checked=$(date -u -d "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%MZ' "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || true)
+  fi
+  if [ -z "$deadline" ] || [ "$checked" != "$deadline" ]; then
+    deadline=$(date -u -r "$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ)
+    say "No valid review time was given; set Look again by: $deadline. Change it if another time is needed."
+  fi
+  first=${text%%$'\n'*}
+  if [[ "$text" == *$'\n'* ]]; then rest=${text#*$'\n'}; fi
+  rest=$(printf '%s\n' "$rest" | awk -v deadline="$deadline" '$0 !~ /^[[:space:]]*Look again by:/ || index($0, deadline) == 0')
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  body=$(printf 'Waiting on %s\n\nLook again by: %s\nWhat ends the wait: %s\nWho looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed.\n%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$first" "$deadline" "$first" "$rest" "${session:+ (it was $session)}" "$url")
   run gh pr comment "$url" --body "$body"
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
   say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  if ! printf '%s\n' "$text" | grep -qiE '(who (starts|runs)|start(ed)? by|run(s)? by|runner:)[[:space:]]*[^[:space:]]'; then
+    say "Say who starts the run, so a later reader knows who will do it."
+  fi
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  if ! printf '%s\n' "$text" | grep -qE '(`[^`]+[[:space:]][^`]+`|[Cc]ommand:[[:space:]]*[^[:space:]])'; then
+    say "Add the command to run, if there is one."
+  fi
+  if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
+    say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
+  fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
 }
 
@@ -1181,8 +1232,9 @@ fi
 
 probe_labels=()
 if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
-held=""
+held="" new_pr=0
 if [ -z "$url" ]; then
+  new_pr=1
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
   if [ "$dry" = 1 ]; then
     run gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
@@ -1195,6 +1247,21 @@ else
   say "PR already open: $url"
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
+fi
+
+if [ -z "$(standing "$held")" ]; then
+  description=""
+  if [ "$new_pr" = 1 ]; then description=$(cat "$body_file")
+  else description=$(gh pr view "$url" --json body --jq '.body // ""' 2>/dev/null || true); fi
+  if printf '%s\n' "$description" | description_waits; then
+    description_holds=$held
+    if [ "$new_pr" = 1 ] && [ "$dry" != 1 ]; then
+      description_holds=$(holds "$url") || description_holds="unknown"
+    fi
+    if [ -z "$description_holds" ] || { [ "$description_holds" != unknown ] && [ -z "$(standing "$description_holds")" ]; }; then
+      say_description_wait "$url"
+    fi
+  fi
 fi
 
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.

@@ -975,6 +975,22 @@ expect 0 "a probe is opened" published r5 "Only to read CI." --probe
 same "and needs no reader" 0 "$(said_who)"
 check "nor is told to get one" silent "get a reader now"
 
+# A description can hold a merge without leaving a comment for anyone to end.
+not_description_waits() { ! lib description_waits; }
+for text in "auto-merge stays off until the outside evaluation passes" \
+  "This can't merge yet. The evaluation is still running." \
+  "Read by: an independent agent is reading it now; this waits, unmerged, for what it finds."; do
+  check "a description names a wait: $text" lib description_waits <<<"$text"
+done
+for text in "The issue stays open until the release is checked." \
+  "The daemon waits for the server to start." \
+  '> Fix the PR that says auto-merge stays off until evaluation passes.' \
+  $'```\nThis PR waits for a test.\n```'; do
+  check "not a pull request hold: $text" not_description_waits <<<"$text"
+done
+expect 0 "a PR with an unrecorded wait is still published" published wait-description "Auto-merge stays off until the outside evaluation passes."
+check "its writer is told how to record the wait" outputs 'This description says the pull request waits'
+
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
 clone="$work/wait/clone"
@@ -984,17 +1000,42 @@ stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it writes a machine-readable review time" logged "Look again by: 2027-01-15T09:00Z"
+check "it says the time was set" outputs "Look again by: 2027-01-15T09:00Z"
+check "it asks who starts the run" outputs "who starts"
+check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+expect 0 "a supplied review time is kept" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-01-16T08:00Z'
+check "the supplied time is recorded" logged "Look again by: 2027-01-16T08:00Z"
+check "the default is not said for a supplied time" silent "set Look again by:"
+expect 0 "the run's owner and command are accepted" ouro "$clone" s wait 5 $'a run, because it failed\nWho starts: a reader\nCommand: make test\nLook again by: 2027-01-16T08:00Z'
+check "the owner is not asked for again" silent "Say who starts"
+check "the command is not asked for again" silent "Add the command"
+expect 0 "an invalid review time does not refuse a wait" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-99-99T08:00Z'
+check "an invalid time is replaced by a usable default" outputs "set Look again by: 2027-01-15T09:00Z"
+expect 0 "a queue test can still be held" ouro "$clone" s wait 5 "macOS Rust tests, because they run in the merge queue"
+check "the queue advice is conditional" outputs "If the merge queue runs"
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
 check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+expect 0 "an existing PR with an unrecorded wait is still published" ouro "$clone" s
+check "its actual description is checked" outputs "This description says the pull request waits"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+refuse 'pr view .*--json body '
+expect 0 "a description that cannot be read does not stop publishing" ouro "$clone" s
+check "no unconfirmed wait is reported" silent "This description says the pull request waits"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|Pushed a fix"
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
 expect 1 "a waiting pull request is not merged" ouro "$clone" s merge 5
 check "it says what it waits on" outputs "Waiting on ten runs, because it failed once"
 check "and merges nothing" lacks "pr merge"
 expect 0 "a push to it still goes out" ouro "$clone" s
 check "with auto-merge left off" lacks "pr merge"
+check "an existing hold does not ask for another" silent "This description says the pull request waits"
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
 check "and it merges" logged "pr merge --squash"

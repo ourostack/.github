@@ -57,6 +57,8 @@ case "$*" in
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
+  "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
+    echo "" ;;
   "pr view "*)
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
