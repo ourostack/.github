@@ -360,6 +360,25 @@ same "a time on its own takes the paragraph before it" ": Nothing was started.
 
 $again
 What is left: Waiting for #9." "$(words $'Nothing was started.\n\nWaiting for #9.\n\n'"$again")"
+same "two times in a paragraph each keep their own words" ".
+
+$again
+What is left: - Waiting for #9.
+
+Look again by: 2026-12-30T02:00Z
+What is left: - Waiting for #10." "$(words $'- Waiting for #9. '"$again"$'\n- Waiting for #10. Look again by: 2026-12-30T02:00Z')"
+same "the last time on a line is the one meant" ".
+
+$again for #9
+What is left: Look again by: 2026-12-01T02:00Z passed." "$(words "Look again by: 2026-12-01T02:00Z passed. $again for #9")"
+same "a time that says what it waits for takes no other paragraph" ": Fixed in #5.
+
+$again, when #9 merges." "$(words $'Fixed in #5.\n\n'"$again, when #9 merges.")"
+same "a number before the time is kept" ".
+
+$again
+What is left: #9:" "$(words "#9: $again")"
+same "a quoted time is no wait" ": > $again" "$(words "> $again")"
 same "words about the line, with no time, are no wait" ": The \`Look again by:\` line is lost." "$(words 'The `Look again by:` line is lost.')"
 stub "$(claim7 session-b)"
 expect 2 "words without quotes are refused" ouro "$left" session-b release 7 nothing was started
