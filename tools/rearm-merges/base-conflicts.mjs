@@ -6,6 +6,12 @@ import { join } from "node:path";
 const REPO_BUDGET_MS = 60_000;
 const RUN_BUDGET_MS = 90_000;
 const COMMAND_BUDGET_MS = 15_000;
+const WARM_JOBS = 8;
+const WARM_RESERVE_MS = 10_000;
+// GitHub has built these on top of the entries ahead, so they apply cleanly there, and removing one restarts every
+// build behind it. An entry with no build of its own (QUEUED or UNMERGEABLE) restarts nothing: ouroboros#4329 to #4331
+// left on 28 December and the builds behind them carried on.
+export const BUILDING = new Set(["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]);
 const OID = /^[0-9a-f]{40,64}$/;
 
 function git(dir, args, timeout, env) {
@@ -16,17 +22,21 @@ function git(dir, args, timeout, env) {
   return result.status;
 }
 
-// Exit 1 is Git's conflict result; errors, missing objects and timeouts are not conflicts.
-export function checkBaseConflict(dir, base, head, { deadline = Date.now() + COMMAND_BUDGET_MS, env = process.env, now = Date.now, runGit = git } = {}) {
+// Exit 1 is Git's conflict result; errors, missing objects and timeouts are not conflicts. Most PRs merge cleanly, so
+// that one command comes first and only a conflict is confirmed with git replay, which moves the commits as a REBASE
+// queue does. Replay can't move a merge commit (exit 128). That leaves a REBASE queue's PR alone, but a MERGE or SQUASH
+// queue merges such a branch as it is, so there only a clean replay contradicts the conflict.
+export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Date.now() + COMMAND_BUDGET_MS, env = process.env, now = Date.now, runGit = git } = {}) {
   if (!OID.test(base ?? "") || !OID.test(head ?? "")) return "missing commit IDs";
   if (now() >= deadline) return "repository time budget exhausted";
   const run = (args) => runGit(dir, args, Math.min(COMMAND_BUDGET_MS, deadline - now()), env);
-  if (![0, 129].includes(run(["replay", "-h"]))) return "git replay unavailable";
-  if (run(["merge-base", base, head]) !== 0) return "merge base unavailable";
   const merge = run(["merge-tree", "--write-tree", base, head]);
+  if (merge === 0) return "clean";
+  if (merge !== 1) return `merge-tree=${merge} (check failed)`;
+  if (run(["merge-base", base, head]) !== 0) return "merge base unavailable";
+  if (![0, 129].includes(run(["replay", "-h"]))) return "git replay unavailable";
   const replay = run(["replay", `--onto=${base}`, `${base}..${head}`]);
-  if (merge === 1 && replay === 1) return "conflict";
-  if (merge === 0 && replay === 0) return "clean";
+  if (replay === 1 || (replay === 128 && ["MERGE", "SQUASH"].includes(queueMethod))) return "conflict";
   return `merge-tree=${merge}, replay=${replay} (disagreement or check failed)`;
 }
 
@@ -34,13 +44,16 @@ export function checkBaseConflict(dir, base, head, { deadline = Date.now() + COM
 export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git } = {}) {
   const started = now();
   const repos = new Map();
-  const repoCount = new Set(entries.filter((e) => ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)).map((e) => e.repo)).size || 1;
+  const candidates = entries.filter((e) => ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable) && !BUILDING.has(e.state));
+  const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
   const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
   const dirs = [];
   const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_COMMITTER_NAME: "Merge keeper",
-    GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "1",
+    GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "2",
     GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "" };
+    GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "",
+    // Maintenance runs detached and could still be writing when close() deletes the clone.
+    GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" };
   return {
     check(entry) {
       const { repo, base, baseOid, pullRequest: pr } = entry;
@@ -58,19 +71,30 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         const run = (args) => runGit(dir, args, Math.min(deadline - now(), COMMAND_BUDGET_MS), env);
         if (run(["init", "-q"]) !== 0 ||
             run(["remote", "add", "origin", `https://github.com/${repo}.git`]) !== 0) return state.error;
-        const heads = entries.filter((e) => e.repo === repo && e.base === base && Number.isSafeInteger(e.pullRequest?.number) && e.pullRequest.number > 0);
+        const heads = candidates.filter((e) => e.repo === repo && e.base === base && Number.isSafeInteger(e.pullRequest?.number) && e.pullRequest.number > 0);
         const refs = heads.map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
         const status = runGit(dir, ["fetch", "--filter=blob:none", "--no-tags", "origin",
           `+refs/heads/${base}:refs/keeper/base`, ...refs], deadline - now(), env);
         if (status !== 0) return state.error;
+        // Each merge downloads the few files it needs, about a second a PR one at a time, so a long queue's back was
+        // never reached. Try them all side by side first, front first; the checks below then find the files here.
+        const oids = heads.map((e) => e.pullRequest.headRefOid).filter((oid) => OID.test(oid ?? ""));
+        runGit(dir, ["-c", `alias.warm=!printf '%s\\n' ${oids.join(" ")} | xargs -P ${WARM_JOBS} -n 1 git merge-tree --write-tree ${baseOid} >/dev/null 2>&1`, "warm"],
+          deadline - now() - WARM_RESERVE_MS, env);
         state = { dir, deadline };
         repos.set(repo, state);
       }
       if (state.error) return state.error;
-      return checkBaseConflict(state.dir, baseOid, pr.headRefOid, { deadline: state.deadline, env, now, runGit });
+      return checkBaseConflict(state.dir, baseOid, pr.headRefOid, { queueMethod: entry.queueMethod, deadline: state.deadline, env, now, runGit });
     },
     close() {
-      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+      for (const dir of dirs) {
+        try {
+          rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+        } catch {
+          // A leftover clone goes with the runner; it must not stop the rest of the keeper's run.
+        }
+      }
     },
   };
 }
