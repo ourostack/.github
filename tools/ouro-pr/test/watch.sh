@@ -380,7 +380,7 @@ is "the shared answer says when it merges" 0 "pull/1 merged"
 looked "with one look of its own, however long it took" 1
 if [ ! -f "$STUB_DIR/graphql.looks" ] && [ ! -f "$STUB_DIR/subscribed" ]; then echo "ok   nothing judged and no subscription"; else echo "FAIL it judged or subscribed"; fails=1; fi
 
-start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; STATE=CLOSED judged 1 UNKNOWN "" false "$passing" "$running"; unset STATE; run o/r#1
 is "and when it's closed" 1 "closed without merging"
 
 start; shared 3 "$(is_told OPEN DIRTY auto aaa IN_PROGRESS:1)"; judged 1 DIRTY auto false "$going"; run o/r#1
@@ -502,7 +502,8 @@ for repo in o_/r o/_r; do
   is "a wait for $repo ends" 0 "merged"
   rm -f "$prefix"_pulls_1.looks
 done
-if [ "$(find "$HOME/.cache/ouro-pr-watch" -type f | wc -l | tr -d ' ')" = 2 ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
+cache="$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)"
+if [ -f "$cache/o_!r" ] && [ -f "$cache/o!_r" ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
 # Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
