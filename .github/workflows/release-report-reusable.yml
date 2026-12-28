@@ -1,7 +1,7 @@
 name: Report a failed release (reusable)
 
-# Opens one issue in the calling repository when its release workflow fails in a step of its own, and closes it when a later
-# release gets past that step. The caller file is in tools/red-main/README.md; what counts is in tools/red-main/release-runs.mjs.
+# Keeps one issue in the calling repository on the steps its release workflow fails at, and closes it once later releases
+# get past them. The caller file is in tools/red-main/README.md; what counts is in tools/red-main/release-runs.mjs.
 # It is its own file because GitHub makes a caller grant what every job in the called file asks for, skipped ones too, and
 # auto-revert-reusable.yml's job asks for contents: write.
 on:
@@ -19,6 +19,10 @@ on:
         description: "What the release's run-name has before the 40-character commit it built, its space included."
         type: string
         required: true
+      publish-step:
+        description: "The step that hands the build to people. A release that passed and did this step clears every earlier failure."
+        type: string
+        required: true
       apply:
         description: "Open, update and close the issue. False only prints what it would do."
         type: boolean
@@ -30,6 +34,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read
+      checks: read
       contents: read
       issues: write
     steps:
@@ -47,7 +52,8 @@ jobs:
           RUN_ID: ${{ inputs.run-id }}
           WORKFLOW: ${{ inputs.workflow }}
           PREFIX: ${{ inputs.run-name-prefix }}
+          PUBLISH_STEP: ${{ inputs.publish-step }}
           APPLY: ${{ inputs.apply && '--apply' || '' }}
         shell: bash
         run: |
-          node .ouro-tools/tools/red-main/release-runs.mjs --repo "$REPO" --workflow "$WORKFLOW" --run-id "$RUN_ID" --name-prefix "$PREFIX" $APPLY 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          node .ouro-tools/tools/red-main/release-runs.mjs --repo "$REPO" --workflow "$WORKFLOW" --run-id "$RUN_ID" --name-prefix "$PREFIX" --publish-step "$PUBLISH_STEP" $APPLY 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

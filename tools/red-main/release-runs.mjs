@@ -1,16 +1,21 @@
 #!/usr/bin/env node
-// Opens one issue in an app's repository when its release workflow fails in a step of its own, and closes it when a later
-// release gets that step right. red-main.mjs and auto-revert.mjs read main's push runs only, so a release that starts when
-// main's checks finish (a workflow_run run) reached nobody (#908). release-report-reusable.yml runs this for each finished
-// release; README.md has the caller. By hand, a dry run on any past run:
-//   node tools/red-main/release-runs.mjs --repo owner/repo --workflow testflight.yml --run-id 123 --name-prefix "TestFlight "
+// Keeps one issue in an app's repository on the steps its releases fail at, and closes it once each has passed again.
+// red-main.mjs and auto-revert.mjs read main's push runs only, so a release that starts when main's checks finish (a
+// workflow_run run) reached nobody (#908). release-report-reusable.yml runs this for each finished release; README.md has
+// the caller. By hand, a dry run on any past run:
+//   node tools/red-main/release-runs.mjs --repo owner/repo --workflow testflight.yml --run-id 123 --name-prefix "TestFlight " --publish-step "Publish"
 //
 // - The commit is read from the run's name. A workflow_run run's own head_sha is main's head when the run was made, which can
 //   be newer than what it built.
-// - Only a failed step counts. A run replaced by a newer commit is cancelled, and a job that never got a Mac has no failed step.
-// - A pass counts only if the step that failed ran and passed. A release that finds main has moved on passes with every build
-//   job skipped, so its run's conclusion proves nothing. A release whose steps all passed but where another job never got a Mac
-//   is red, and still proves the step works.
+// - A failure is a step that failed, or that ran until its job's time limit, in a run that failed. A run replaced by a newer
+//   commit is cancelled, and a job that never got a Mac, or lost it, has neither. A job marked continue-on-error counts only
+//   when its run failed for another reason, such as a job that never got a Mac.
+// - Only runs that follow main's checks open or add to the issue. A release started by hand has someone watching it, and can
+//   name a commit that main never had. One that passes can still close the issue.
+// - Each failed step stays on the issue until a later release passes that step. A run's conclusion alone proves nothing: a
+//   release that finds main has moved on passes with every build job skipped, and one whose steps all passed is red when
+//   another job never got a Mac. A release that passed and did its publish step clears everything, because the step that
+//   failed can be in a job that runs only as a second try.
 import { pathToFileURL } from "node:url";
 import { api, isIssue, openIssue, runJobs, runList, wholeList } from "./auto-revert.mjs";
 
@@ -29,22 +34,22 @@ export function releaseSha(name, prefix) {
 // A job's name can carry the commit it built ("Spoonjoy on iPhone Duo at <sha>"), so the same job is named differently in each run.
 const sameJob = (name) => String(name).replace(/[0-9a-f]{40}/g, "<commit>");
 
-export const failedSteps = (jobs) => jobs.filter((job) => job.conclusion === "failure")
-  .flatMap((job) => (job.steps ?? []).filter((step) => step.conclusion === "failure").map((step) => ({ job: sameJob(job.name), step: step.name })));
+const steps = (jobs, wanted) => jobs.flatMap((job) => (job.steps ?? []).filter((step) => wanted(job, step)).map((step) => ({ job: sameJob(job.name), step: step.name })));
+const sameStep = (f, g) => f.job === g.job && f.step === g.step;
 
-// Whether each step that failed passed in these jobs. A step its job no longer has counts as passed when that job did.
-export const fixedIn = (jobs, failures) => failures.every(({ job, step }) => jobs.some((j) => {
+export const passedStep = (jobs, { job, step }) => jobs.some((j) => {
   if (sameJob(j.name) !== job || j.conclusion !== "success") return false;
-  const same = (j.steps ?? []).filter((s) => s.name === step);
-  return same.every((s) => s.conclusion === "success");
-}));
+  // A step its job no longer has counts as passed when the job did.
+  return (j.steps ?? []).filter((s) => s.name === step).every((s) => s.conclusion === "success");
+});
 
-// What the issue records about its failure, for the runs that come later. "<" is escaped so no name can end the comment.
-const record = (failure) => `<!-- release-failure ${JSON.stringify(failure).replace(/[<>]/g, (c) => (c === "<" ? "\\u003c" : "\\u003e"))} -->`;
+// What the issue records for the runs that come later. "<" and ">" are escaped, so no name can end the comment.
+const record = (failures) => `<!-- release-failures ${JSON.stringify(failures).replace(/</g, "\\u003c").replace(/>/g, "\\u003e")} -->`;
 export function recorded(body) {
   try {
-    const failure = JSON.parse(/<!-- release-failure (\{.*\}) -->/.exec(String(body ?? ""))[1]);
-    return /^[0-9a-f]{40}$/.test(failure.sha) && Number.isFinite(Date.parse(failure.started)) && failure.steps.length ? failure : null;
+    const failures = JSON.parse(/<!-- release-failures (\[.*\]) -->/.exec(String(body ?? ""))[1]);
+    const valid = (f) => typeof f.job === "string" && typeof f.step === "string" && /^[0-9a-f]{40}$/.test(f.sha) && Number.isInteger(f.run) && Number.isFinite(Date.parse(f.started));
+    return failures.length && failures.every(valid) ? failures : null;
   } catch {
     return null;
   }
@@ -52,24 +57,22 @@ export function recorded(body) {
 
 const code = (value) => `\`${String(value).replace(/`/g, "'").replace(/\s+/g, " ")}\``;
 
-export function issueBody(repo, workflow, runId, failure) {
+export function issueBody(repo, workflow, failures) {
   return [
-    `The release of ${failure.sha} failed in a step of its own, so that build may not have reached anyone.`,
+    "A release failed in a step of its own, so that build may not have reached anyone.",
     "",
-    ...failure.steps.map(({ job, step }) => `- ${code(step)} failed in ${code(job)}`),
+    ...failures.map((f) => `- ${code(f.step)} failed in ${code(f.job)}, building ${f.sha}: https://github.com/${repo}/actions/runs/${f.run}`),
     "",
-    `The run: https://github.com/${repo}/actions/runs/${runId}`,
-    "",
-    "This issue closes by itself when a later release gets past what failed. A newer failure replaces what it says.",
+    "Each line goes when a later release gets past that step, and the issue closes with the last one.",
     "",
     markerOf(repo, workflow),
-    record(failure),
+    record(failures),
   ].join("\n");
 }
 
-export async function reportReleaseRun(repo, workflow, runId, prefix, { a = api, apply = false, log = console.log } = {}) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !/^[\w.-]+\.ya?ml$/.test(workflow ?? "") || !/^[1-9]\d*$/.test(String(runId ?? "")) || !prefix) {
-    throw new Error("needs a repository, the release workflow's file name, a run id and the run name's prefix");
+export async function reportReleaseRun(repo, workflow, runId, prefix, publishStep, { a = api, apply = false, log = console.log } = {}) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo ?? "") || !/^[\w.-]+\.ya?ml$/.test(workflow ?? "") || !/^[1-9]\d*$/.test(String(runId ?? "")) || !prefix || !publishStep) {
+    throw new Error("needs a repository, the release workflow's file name, a run id, the run name's prefix and the publish step's name");
   }
   const say = (did, would) => log(`${repo}: ${apply ? did : would}`);
   const isRelease = (r) => EVENTS.includes(r.event) && r.head_branch === "main" && r.path?.split("@")[0] === `.github/workflows/${workflow}` && releaseSha(r.name, prefix) !== null;
@@ -83,13 +86,27 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, { a = api,
       if (jobs.length < 100) return all;
     }
   };
-  // Whether what failed at `failure` was built again later: a newer commit, or the same one started again.
+  // Whether run `r` built what failed again later: a newer commit, or the same one started again.
+  const compared = new Map();
   const isLater = async (failure, r) => {
     const sha = releaseSha(r.name, prefix);
     if (sha === failure.sha) return Date.parse(started(r)) > Date.parse(failure.started);
-    const { status } = await a.get(`/repos/${repo}/compare/${failure.sha}...${sha}`);
-    if (!["ahead", "behind", "diverged"].includes(status)) throw new Error(`can't tell which of ${failure.sha.slice(0, 12)} and ${sha.slice(0, 12)} is newer`);
-    return status === "ahead";
+    const range = `${failure.sha}...${sha}`;
+    if (!compared.has(range)) compared.set(range, (await a.get(`/repos/${repo}/compare/${range}`)).status);
+    if (!["ahead", "behind", "diverged"].includes(compared.get(range))) throw new Error(`can't tell which commit of ${range} is newer`);
+    return compared.get(range) === "ahead";
+  };
+  // Whether run `r` shows a failure is over, given its jobs.
+  const published = (r, jobs) => r.conclusion === "success" && steps(jobs, (j, s) => s.name === publishStep && s.conclusion === "success").length > 0;
+  const clears = async (failure, r, jobs) => (passedStep(jobs, failure) || published(r, jobs)) && isLater(failure, r);
+  // GitHub ends a job at its time limit as cancelled, as it does one whose Mac died; only the job's annotation tells them apart.
+  const timedOut = async (jobs) => {
+    const out = [];
+    for (const job of jobs.filter((j) => j.conclusion === "cancelled" && j.runner_name)) {
+      const notes = await a.get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
+      if (notes.some((n) => /exceeded the maximum execution time/.test(n.message))) out.push(...steps([job], (_, s) => s.status === "in_progress" || s.conclusion === "cancelled").slice(0, 1));
+    }
+    return out;
   };
 
   const run = await a.get(`/repos/${repo}/actions/runs/${runId}`);
@@ -103,56 +120,62 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, { a = api,
   }
   const sha = releaseSha(run.name, prefix);
   const jobs = await jobsOf(run);
-  const steps = failedSteps(jobs);
+  const failing = run.conclusion === "failure" && run.event === "workflow_run"
+    ? [...steps(jobs, (j, step) => j.conclusion === "failure" && step.conclusion === "failure"), ...(await timedOut(jobs))]
+      .filter((f, i, all) => all.findIndex((g) => sameStep(f, g)) === i).map((f) => ({ ...f, sha, run: run.id, started: started(run) }))
+    : [];
   const marker = markerOf(repo, workflow);
   const issues = await wholeList((path) => a.get(path), `/repos/${repo}/issues?state=open&creator=${encodeURIComponent(REPORTER)}&per_page=100`, isIssue);
   if (!issues) throw new Error(`can't read ${repo}'s open issues`);
-  const open = issues.filter((i) => !i.pull_request && String(i.body).includes(marker));
+  const issue = issues.find((i) => !i.pull_request && String(i.body).includes(marker));
+  const known = recorded(issue?.body) ?? [];
 
-  if (!steps.length) {
-    let closed = 0;
-    for (const issue of open) {
-      const failure = recorded(issue.body);
-      if (!failure || !fixedIn(jobs, failure.steps) || !(await isLater(failure, run))) continue;
-      closed++;
-      say(`closing #${issue.number}: run ${runId} got past what failed`, `would close #${issue.number}: run ${runId} got past what failed`);
-      if (apply) await a.patch(`/repos/${repo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
-    }
-    if (!closed) log(`${repo}: run ${runId} has no failed step, and closes nothing`);
-    return;
+  const left = [];
+  for (const failure of known) {
+    const again = failing.findIndex((f) => sameStep(f, failure));
+    if (again >= 0 && (await isLater(failure, run))) continue;
+    if (again >= 0) failing.splice(again, 1);
+    if (again >= 0 || !(await clears(failure, run, jobs))) left.push(failure);
   }
-
-  const failure = { sha, started: started(run), steps };
-  const title = `Release failed: ${workflow}`;
-  const body = issueBody(repo, workflow, runId, failure);
-  const [issue] = open;
-  const known = issue && recorded(issue.body);
-  if (known && known.sha !== sha && !(await isLater(known, run))) {
-    log(`${repo}: #${issue.number} already has a failure of a commit that isn't older than ${sha.slice(0, 12)}; left as it is`);
-    return;
-  }
-  // An old release run again can fail after a newer one has passed.
-  const path = `/repos/${repo}/actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=100`;
-  const later = runList(await a.get(path), path, { perPage: 100 })
-    .filter((r) => r.id !== run.id && isRelease(r) && judged(r) && Date.parse(r.created_at) > Date.parse(run.created_at));
-  for (const r of later) {
-    if ((await isLater(failure, r)) && fixedIn(await jobsOf(r), steps)) {
-      log(`${repo}: ${sha.slice(0, 12)} failed, but the later release in run ${r.id} got past that; nothing to report`);
-      return;
+  // An old release run again can fail at what a newer one has already got past.
+  if (failing.length) {
+    const path = `/repos/${repo}/actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=100`;
+    const later = runList(await a.get(path), path, { perPage: 100 })
+      .filter((r) => r.id !== run.id && isRelease(r) && judged(r) && Date.parse(r.created_at) > Date.parse(run.created_at));
+    for (const r of later) {
+      if (!failing.length) break;
+      if (!(await isLater(failing[0], r))) continue;
+      const theirs = await jobsOf(r);
+      for (const failure of [...failing]) {
+        if (!(await clears(failure, r, theirs))) continue;
+        log(`${repo}: "${failure.step}" failed at ${sha.slice(0, 12)}, but the later release in run ${r.id} got past it`);
+        failing.splice(failing.indexOf(failure), 1);
+      }
     }
   }
-  const what = `${sha.slice(0, 12)} failed at ${steps.map((s) => s.step).join(", ")}`;
-  if (issue) {
-    say(`updating #${issue.number}: ${what}`, `would update #${issue.number}: ${what}`);
-    if (apply) await a.patch(`/repos/${repo}/issues/${issue.number}`, { title, body });
-    return;
+
+  const now = [...left, ...failing];
+  const what = now.map((f) => `"${f.step}" at ${f.sha.slice(0, 12)}`).join(", ");
+  if (!now.length && issue && (known.length || published(run, jobs))) {
+    say(`closing #${issue.number}: run ${runId} got past what failed`, `would close #${issue.number}: run ${runId} got past what failed`);
+    if (apply) await a.patch(`/repos/${repo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
+  } else if (!now.length || JSON.stringify(now) === JSON.stringify(known)) {
+    log(`${repo}: run ${runId} changes nothing; ${now.length ? `#${issue.number} still has ${what}` : "no failed step to report"}`);
+  } else {
+    const title = `Release failed: ${workflow}`;
+    const body = issueBody(repo, workflow, now);
+    if (issue) {
+      say(`updating #${issue.number}: ${what}`, `would update #${issue.number}: ${what}`);
+      if (apply) await a.patch(`/repos/${repo}/issues/${issue.number}`, { title, body });
+    } else {
+      say(`opening "${title}": ${what}`, `would open "${title}": ${what}`);
+      if (apply) await a.post(`/repos/${repo}/issues`, { title, body }, { made: openIssue(a, repo, title, marker) });
+    }
   }
-  say(`opening "${title}": ${what}`, `would open "${title}": ${what}`);
-  if (apply) await a.post(`/repos/${repo}/issues`, { title, body }, { made: openIssue(a, repo, title, marker) });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const args = process.argv.slice(2);
   const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
-  await reportReleaseRun(option("--repo"), option("--workflow"), option("--run-id"), option("--name-prefix"), { apply: args.includes("--apply") });
+  await reportReleaseRun(option("--repo"), option("--workflow"), option("--run-id"), option("--name-prefix"), option("--publish-step"), { apply: args.includes("--apply") });
 }
