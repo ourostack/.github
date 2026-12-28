@@ -39,9 +39,13 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log, runsAgain = fal
     } catch (err) {
       if (runsAgain && spent(err)) throw err;
       const reason = refusal(err);
-      // It finished after it was listed, so there is nothing left to cancel.
+      // It finished after it was listed, or another cleanup is already cancelling it, so there is nothing left to cancel.
       if (/run that is completed/.test(reason)) {
         log(`${what} had already finished`);
+        continue;
+      }
+      if (/run that is not in progress/.test(reason)) {
+        log(`${what} is already stopping`);
         continue;
       }
       failed++;
