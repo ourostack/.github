@@ -42,6 +42,9 @@
 # One writer per issue: when another open PR already closes an issue this one closes (Fixes #n), it still opens this PR,
 # turns the keyword into "Relates to #n" in its body, and prints the other PR's link to coordinate or close one.
 #
+# A closing word before an open pull request, here or in another repository, a colon included, would close that one when
+# this merges. This PR still opens, with "Relates to" there in its body.
+#
 # One writer per advisory: a new PR that names a GHSA or RUSTSEC advisory another open PR names is refused before anything
 # is pushed, unless --take-over "<reason>" says it is different work.
 #
@@ -221,6 +224,30 @@ check_caught_by() {
   say "  Caught by: <the test or check, and where it runs>   or   Caught by: none, <why no check can notice it>"
   say "nothing was pushed or opened."
   exit 1
+}
+
+# GitHub closes whatever stands after a closing word, a colon included, so "the failures it fixes: owner/name#n" closes
+# pull request n when that text merges (ouroboros#4229). It leaves code alone, so code is matched first, to step over it.
+closing_word='(?<code>(?:\A|(?<=\n))[ \t>*+-]*(?:[0-9]+[.)][ \t]+)?(?<fence>`{3,}(?=[^`\n]*(?:\n|\z))|~{3,})(?:.|\n)*?(?:\n[ \t>]*\k<fence>|\z)|``[^`\n]+``|`[^`\n]*`)|\b(?<word>close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?<gap>:[ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)(?<ref>(?:[[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+|\[[^]\n]*\]\(https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+\))'
+
+# The open pull requests the text on stdin would close, one a line, as written there. $1 is owner/name.
+pulls_it_closes() {
+  local ref at pull
+  jq -Rrs --arg re "$closing_word" '[match($re; "gi").captures[] | select(.name == "ref").string // empty] | unique[]' | while IFS= read -r ref; do
+    at=$(sed -E 's,^\[.*\]\((.*)\)$,\1,; s,^https://github\.com/([^/]+/[^/]+)/[a-z]+/,\1#,' <<<"$ref")
+    case $at in '#'*) at="$1$at" ;; esac
+    if pull=$(gh api "repos/${at%%#*}/issues/${at##*#}" --jq '.pull_request != null and .state == "open"' 2>/dev/null </dev/null); then
+      [ "$pull" != true ] || printf '%s\n' "$ref"
+    else say "GitHub didn't say whether $ref is a pull request. If it is, this text closes it on merging."; fi
+  done
+}
+
+# The text on stdin with "Relates to" for the closing word before each reference in $1, one a line.
+relate_to() {
+  jq -Rjs --arg re "$closing_word" --arg refs "$1" '($refs | split("\n")) as $refs
+    | gsub($re; if .code then .code
+        elif .ref | IN($refs[]) then "Relates to" + (.gap | ltrimstr(":") | if . == "" then " " else . end) + .ref
+        else .word + .gap + .ref end; "i")'
 }
 
 # The clock the claim rules read: OURO_PR_NOW (epoch seconds, set by the tests) or the time now.
@@ -1228,6 +1255,23 @@ if [ -z "$url" ]; then
         body_file=$relaxed
       fi
     done
+  fi
+fi
+
+# The same for an open pull request, here or in another repository, that this text would close when it merges.
+if [ -z "$url" ]; then
+  commits=$(git log --format=%B "$range")
+  relaxed=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+  if ! pulls=$({ pulls_it_closes "$name" <<<"$title" && pulls_it_closes "$name" <"$body_file" && pulls_it_closes "$name" <<<"$commits"; } | sort -u) \
+    || { [ -n "$pulls" ] && ! relate_to "$pulls" <"$body_file" >"$relaxed"; }; then
+    say "couldn't check whether this text would close another pull request on merging, so read it once more yourself."
+  elif [ -n "$pulls" ]; then
+    said="" still=""
+    cmp -s "$body_file" "$relaxed" || said=' This PR opens with "Relates to" there instead.'
+    body_file=$relaxed
+    [ "$(printf '%s' "$title" | relate_to "$pulls")" = "$title" ] || still="the title"
+    [ "$(printf '%s' "$commits" | relate_to "$pulls")" = "$commits" ] || still="${still:+$still and }a commit message"
+    say "a closing word stands before an open pull request (${pulls//$'\n'/, }), so merging this would close that one.$said${still:+ Reword $still, which this leaves as it is.}"
   fi
 fi
 

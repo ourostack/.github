@@ -818,6 +818,37 @@ git -C "$work/k9/clone" commit -q --amend --allow-empty -m "Fix the crash" -m "C
 stub ""
 expect 0 "a fix whose commit carries the line opens the PR" ouro "$work/k9/clone" ""
 
+# A closing word before an open pull request becomes "Relates to" in the body, and the PR still opens (ouroboros#4229).
+closes_pull() { # <what> <body> <the body it opens with> [fail]
+  rm -rf "$work/c1"; new_repo "$work/c1"
+  stub "" open "${4:-}"
+  printf '%s\n\nCaught by: a test\nRead by: Sam\n' "$2" >"$work/closes-pull.md"
+  expect 0 "$1: the PR opens" ouro "$work/c1/clone" "" --dry-run --body-file "$work/closes-pull.md"
+  printf '%s\n\nCaught by: a test\nRead by: Sam\n' "$3" >"$work/opens-with.md"
+  same "$1: the body" "$(cat "$work/opens-with.md")" "$(sed -n '/^ouro-pr: body would be:$/,/^Read by: Sam$/p' "$work/out" | sed 1d)"
+}
+closes_pull "a colon and another repository" 'It waits behind the failures it fixes: ourostack/other#21 is one.' 'It waits behind the failures it Relates to ourostack/other#21 is one.'
+check "it says so" outputs 'an open pull request (ourostack/other#21), so merging this would close that one. This PR opens with "Relates to" there instead.'
+closes_pull "links" $'resolved https://github.com/ourostack/example/pull/21\ncloses [the "old" one](https://github.com/ourostack/example/pull/21)' $'Relates to https://github.com/ourostack/example/pull/21\nRelates to [the "old" one](https://github.com/ourostack/example/pull/21)'
+closes_pull "a line break stays" $'It fixes\n#21 too.' $'It Relates to\n#21 too.'
+unchanged=$'Fixes #7, closes #22, fixes: #211, see #21.\n\n## Fixes\n\n#21 came first. Never write `fixes: #21` or:\n\n```\nfixes #21\n```\n\n~~~\nfixes #21\n~~~'
+closes_pull "issues, closed pull requests, other paragraphs and code keep their words" "$unchanged" "$unchanged"
+check "nothing is said" silent "closing word"
+closes_pull "backticks in a sentence hide nothing" $'Wrap it in ``` marks.\n\nFixes #21' $'Wrap it in ``` marks.\n\nRelates to #21'
+closes_pull "code that ends hides nothing after it" $'```make``` is the command.\n\n1. ```\n   fixes #21\n   ```\n\nFixes #21' $'```make``` is the command.\n\n1. ```\n   fixes #21\n   ```\n\nRelates to #21'
+closes_pull "GitHub doesn't answer" 'Fixes #21.' 'Fixes #21.' fail
+check "it says GitHub didn't" outputs "GitHub didn't say whether #21 is a pull request"
+printf '#!/usr/bin/env bash\ncase "$*" in *"--arg re "*) exit 3 ;; esac\nexec %q "$@"\n' "$(command -v jq)" >"$work/bin/jq"; chmod +x "$work/bin/jq"
+closes_pull "a check that breaks" 'Fixes #21.' 'Fixes #21.'
+check "it says it couldn't check" outputs "couldn't check whether this text would close another pull request"
+rm "$work/bin/jq"
+new_repo "$work/c2"
+git -C "$work/c2/clone" commit -q --amend --allow-empty -m "Add one" -m "Fixes #21"
+stub ""
+printf 'An open fence.\n\n```\nand its code\n' >"$work/open-fence.md"
+expect 0 "a commit message that closes one: the PR opens" ouro "$work/c2/clone" "" --dry-run --body-file "$work/open-fence.md"
+check "it asks for the commit message to be reworded" outputs 'would close that one. Reword a commit message, which this leaves as it is.'
+
 # What GitHub now has is shown after publishing, so its writer can spot another session's text (desk#3927).
 new_repo "$work/p1"
 stub ""

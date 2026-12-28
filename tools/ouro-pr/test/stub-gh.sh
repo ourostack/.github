@@ -47,6 +47,11 @@ case "$*" in
   "api --paginate repos/ourostack/example/pulls?"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     cat "$STUB_DIR/pushes" ;;
+  # 21 is an open pull request in every repository, and 22 a closed one.
+  "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    state=open; case "$*" in *"/issues/22 "*) state=closed ;; esac
+    jq -n --arg state "$state" '{pull_request: {}, state: $state}' | jq -r "${@: -1}" ;;
   "api "*"repos/ourostack/example/issues/"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
