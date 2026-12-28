@@ -1368,7 +1368,7 @@ check "its writer is told how to record the wait" outputs 'This description seem
 new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
-waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefName: "feature", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
 stub ""; waiting_pr; : >"$work/stub/target-repo"
 for flag in -R --repo; do
   expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
@@ -1702,7 +1702,7 @@ expect 0 "a proven absent .github directory permits a checkless merge" ouro "$cl
 refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
-echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
@@ -1766,13 +1766,26 @@ jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
 expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
 rm -f "$work/stub/pr-after-checks"; waiting_pr
 : >"$work/stub/moved-base"; : >"$work/stub/log"
-expect 1 "a base update during workflow inspection stops the merge" ouro "$clone" s merge 5
-check "it won't use stale workflow definitions" lacks "pr merge --squash"
+expect 0 "an unchanged workflow is rechecked after the base moves during inspection" ouro "$clone" s merge 5
+check "the new base is inspected" logged "contents/.github/workflows?ref=base2"
 rm -f "$work/stub/moved-base"; waiting_pr
+jq '.baseRefOid = "base2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
+expect 0 "a base move while waiting permits an unchanged workflow" ouro "$clone" s merge 5
+check "it compares the watched base" logged "contents/.github/workflows?ref=base1"
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]' >"$work/stub/workflows-base2"
+waiting_pr; : >"$work/stub/log"
+expect 1 "a changed workflow on the new base prevents a checkless merge" ouro "$clone" s merge 5
+check "the workflow change is explained" outputs "base workflows changed"
+check "changed base workflows never merge" lacks "pr merge --squash"
+echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows-base2"
+waiting_pr
+expect 1 "a base workflow without an identity cannot prove it unchanged" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-base2" "$work/stub/pr-after-checks"; waiting_pr
 printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
 : >"$work/stub/log"
 expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
 check "it explains the uncertainty" outputs "could not tell whether checks are still to come"
+check "it names the workflow and pull request trigger" outputs "workflow .github/workflows/ci.yml, trigger pull_request:"
 check "it names the command without waiting" outputs "to merge without waiting: gh pr merge"
 check "it does not merge" lacks "pr merge --squash"
 printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.md"\n' >"$work/stub/workflow"
@@ -1793,6 +1806,22 @@ expect 1 "a PR with more than 1000 commits conservatively declines the path-filt
 rm -f "$work/stub/files" "$work/stub/changed-files" "$work/stub/commit-count"
 printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
+check "an unfiltered push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 0 "a push limited to another branch does not hold a checkless merge" ouro "$clone" s merge 5
+printf 'on:\n  push:\n    branches: ["fea*"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "a push pattern matching the head branch can still report a check" ouro "$clone" s merge 5
+check "a matching push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches-ignore: ["feat*"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 0 "a push ignoring the head branch does not hold a checkless merge" ouro "$clone" s merge 5
+printf 'on:\n  push:\n    branches: [main, "!feature"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "unsupported branch patterns remain uncertain" ouro "$clone" s merge 5
+check "an unsupported branch pattern names the trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches: [main]\n    tags: ["**"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "a tag push could still report a check on the head commit" ouro "$clone" s merge 5
+printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n    types: [completed]\n' >"$work/stub/workflow"
+expect 1 "other automatic triggers remain uncertain" ouro "$clone" s merge 5
+check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger workflow_run:"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
 expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
