@@ -2,7 +2,9 @@
 # gh ouro-pr watch: waits for pull requests and runs. help(), below, says how to use it.
 #
 # GitHub tells it when a pull request changes (listen), so it hardly has to look at one. It looks at runs, and at pull requests
-# it can't listen to, every 30 seconds. Each look sends the last answer's ETag, and GitHub doesn't count an answer of
+# it can't listen to, every 30 seconds. Those waits share a short-lived list of open pull requests per repository and sign-in,
+# and still look at each pull request periodically: the list cannot say whether it conflicts or left the merge queue.
+# Each look sends the last answer's ETag, and GitHub doesn't count an answer of
 # "unchanged" (#729). For a run nearly all are. For a pull request whose checks are running, about half its checks' answers
 # and a fifth of its own are charged. All this only notices that something moved. What it means for a pull request is GitHub's
 # own answer, from one GraphQL question (judge), because only GraphQL knows which checks are required and what's in a queue.
@@ -51,7 +53,7 @@ here=""
 # kinds: pull or run. looks: how often each was looked at. turns: that, and the looks that were refused (refused). seen: what
 # the last judgement was made on. idle: what nothing running left it at, said only when the next judgement agrees, because
 # checks take a moment to start after a push.
-kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=()
+kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=() pull_known=() list_seen=()
 for item in "${items[@]}"; do
   if [[ $item =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/pull/|/actions/runs/|#)([0-9]+)([/?#].*)?$ ]]; then
     repo=${BASH_REMATCH[2]} number=${BASH_REMATCH[4]} kind=pull
@@ -67,7 +69,7 @@ for item in "${items[@]}"; do
     # A run's number has eleven digits or so. No repository of ours has a million pull requests.
     [ "$number" -lt 1000000 ] || kind=run
   else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
-  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=("")
+  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=(""); pull_known+=(""); list_seen+=("")
 done
 
 # listen <i>: has GitHub say when pull request i changes, one line for each change in $heard/<i>. It costs two calls, however long
@@ -206,6 +208,47 @@ look_with_gh() {
   paths[i]=$path; tags[i]=$tag; kept[i]=$answer
 }
 
+# An account's open-PR list is shared only with waits using the same sign-in. Missing, stale, incomplete or refused lists
+# never stand in for an individual look. Writers publish the complete answer atomically; none waits for another writer.
+list_sign_in="" list_key=""
+shared_pull() {
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} dir file now stamp data page count part line found="" tmp
+  [ -n "$direct" ] && signed_in && command -v shasum >/dev/null || return 1
+  if [ "$list_sign_in" != "$sign_in" ]; then
+    list_key=$(printf %s "$sign_in" | shasum -a 256) || return 1
+    list_key=${list_key%% *} list_sign_in=$sign_in
+  fi
+  dir=${XDG_CACHE_HOME:-$HOME/.cache}/ouro-pr-watch/$list_key
+  (umask 077; mkdir -p "$dir") && chmod 700 "${dir%/*}" "$dir" 2>/dev/null || return 1
+  file=$dir/${repo//\//!}
+  now=$(date +%s) || return 1
+  data=""
+  if [ -f "$file" ]; then
+    { IFS= read -r stamp; data=$(cat); } <"$file"
+    case $stamp in ''|*[!0-9]*) data="" ;; *) [ "$now" -ge "$stamp" ] && [ $((now - stamp)) -lt "${OURO_WATCH_LIST_SECONDS:-30}" ] || data="" ;; esac
+  fi
+  if [ -z "$data" ]; then
+    data="" page=1
+    while [ "$page" -le 10 ]; do
+      look "repos/$repo/pulls?state=open&per_page=100&page=$page" 'if type != "array" then error("not a list") else length, (.[] | if ((.number | type) == "number" and (.updated_at | type) == "string" and (.head.sha | type) == "string") then [.number, .updated_at, .head.sha] | join("|") else error("incomplete pull request") end) end' || return 1
+      count=${answer%%$'\n'*}
+      case $count in ''|*[!0-9]*) return 1 ;; esac
+      part=${answer#*$'\n'}; [ "$count" -gt 0 ] || part=""
+      data+=$part$'\n'
+      [ "$count" -eq 100 ] || break
+      page=$((page + 1))
+    done
+    [ "$page" -le 10 ] || return 1
+    tmp=$(mktemp "$dir/.list.XXXXXXXX") || return 1
+    if ! { printf '%s\n%s' "$now" "$data" >"$tmp" && mv -f "$tmp" "$file"; }; then rm -f "$tmp"; return 1; fi
+  fi
+  while IFS= read -r line; do
+    if [ "${line%%|*}" = "$number" ]; then found=$line; break; fi
+  done <<<"$data"
+  [ -n "$found" ] || return 1
+  if [ "${list_seen[$i]}" != "$found" ]; then list_seen[i]=$found; return 1; fi
+}
+
 # What's known for free about the checks of commit $2 in repository $1: "<stopped> <running>", as counts. A check that waits for
 # somebody's approval has stopped too.
 checks() {
@@ -338,8 +381,13 @@ pull() {
   if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then again[i]=""; listen "$i"; now=0 told=1; fi
   # The first looks happen as usual, while the listener starts, and so does the one that confirms what an idle one is left at.
   if [ -z "$told" ] && [ "${looks[$i]}" -gt "$checks_every" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % quiet_every)) -ne 0 ] && listening "$i"; then return 0; fi
-  look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
-  known=$answer
+  if [ -n "$told" ] || listening "$i" || [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
+     [ $((looks[i] % quiet_every)) -eq 0 ] || ! shared_pull "$i"; then
+    look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
+    pull_known[i]=$answer
+  fi
+  known=${pull_known[$i]}
+  answer=$known
   IFS='|' read -r state merged mergeable head _ <<<"$answer"
   if [ "$merged" = true ]; then news="good merged"; return 0; fi
   if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
