@@ -343,7 +343,7 @@ question() {
   gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
   state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
-  baseRef{rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
+  baseRef{refUpdateRule{requiredStatusCheckContexts} rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
     ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{status workflowRun{databaseId event workflow{name databaseId}}}}
@@ -352,26 +352,30 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
-      (.baseRef.rules.nodes[]? | .parameters.requiredStatusChecks[]? | ["must", .context, (.context | @uri)] | @tsv),
+      # The checks rulesets require, and those of a branch protected the older way.
+      (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
 }
 # after_all <repository>: a job has failed that no listed check depends on, but GitHub lists a job only once those it needs have
 # ended, so the required check that will fail with it may still be missing (#934). $answer is judge's "wait" and, under it, a
-# "run" line for each unfinished run with a failed job and a "not" line for each required check that isn't listed. When the
+# "run" line for each unfinished run with a failed job and a "not" line for each required check that isn't listed for it. When the
 # workflow's last run that passed had such a check, this one will too, and $answer says so. Otherwise it's the "wait" alone.
-apart=$'\n' # workflows that have none of them
+apart=$'\n' # workflows with a required check each doesn't have
 after_all() {
-  local said=${answer%%$'\n'*} lines=${answer#*$'\n'} kind id workflow event failed check path suite sure
+  local said=${answer%%$'\n'*} lines=${answer#*$'\n'} kind id workflow event failed run check path suite
   while IFS=$'\t' read -r kind id workflow event failed; do
-    [ "$kind" = run ] && [[ $apart != *$'\n'"$1 $workflow"$'\n'* ]] || continue
-    look "repos/$1/actions/workflows/$workflow/runs?status=success&event=$event&per_page=1" '.workflow_runs[0].check_suite_id // empty' && [ -n "$answer" ] || continue
-    suite=$answer sure=1
-    while IFS=$'\t' read -r kind check path; do
-      [ "$kind" = not ] || continue
-      look "repos/$1/check-suites/$suite/check-runs?check_name=$path&per_page=1" '.total_count' || { sure=""; continue; }
-      [ "$answer" = 0 ] || { answer="you failed: $failed. Required, in the same run and not reported yet: $check. To wait for that run anyway: gh ouro-pr watch https://github.com/$1/actions/runs/$id"; return; }
+    [ "$kind" = run ] || continue
+    suite=""
+    while IFS=$'\t' read -r kind run check path; do
+      [ "$kind $run" = "not $id" ] && [[ $apart != *$'\n'"$1 $workflow $check"$'\n'* ]] || continue
+      if [ -z "$suite" ]; then
+        look "repos/$1/actions/workflows/$workflow/runs?status=success&event=$event&per_page=1" '.workflow_runs[0].check_suite_id // empty' && [ -n "$answer" ] || break
+        suite=$answer
+      fi
+      look "repos/$1/check-suites/$suite/check-runs?check_name=$path&per_page=1" '.total_count' || continue
+      [ "$answer" != 0 ] || { apart+="$1 $workflow $check"$'\n'; continue; }
+      answer="you failed: $failed. Required, in the same run and not reported yet: $check, which may depend on it. To wait for that run anyway: gh ouro-pr watch https://github.com/$1/actions/runs/$id"; return
     done <<<"$lines"
-    [ -z "$sure" ] || apart+="$1 $workflow"$'\n'
   done <<<"$lines"
   answer=$said
 }
@@ -400,7 +404,7 @@ judge() {
     # Nothing but this stands between --checks and a merge, so a run for a push never stands in for one for the pull request.
     only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
     $1 == "must" { must[$2] = $3 }
-    $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6; run[$3] = $7; event[$3] = $8; suite[$3] = $9; workflow[$3] = $10; listed[$6] = 1 }
+    $1 == "check" { how[$3] = $4; required[$3] = $5; name[$3] = $6; run[$3] = $7; event[$3] = $8; suite[$3] = $9; workflow[$3] = $10; }
     END {
       if (only_checks && itself == "auto") itself = "" # whoever asked will merge it
       if (began > left) out = "" # every check began after it left the queue, so an older commit was pushed since
@@ -420,11 +424,15 @@ judge() {
       else if (merge == "DIRTY") print "you conflicts with its base branch"
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
-      else if (early != "") print "you failed: " early ". Required, in the same run and not reported yet: " later ". To wait for that run anyway: gh ouro-pr watch" runs
+      else if (early != "") print "you failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs
       else if (running || itself == "queued") {
         print (merge == "UNKNOWN" ? "wait, unsure" : "wait")
-        for (r in lost) { k = of[r]; if (suite[k] != "" && suite[k] != "COMPLETED") print "run\t" r "\t" workflow[k] "\t" event[k] "\t" lost[r] }
-        for (m in must) if (!(m in listed)) print "not\t" m "\t" must[m]
+        for (r in lost) {
+          k = of[r]; if (suite[k] == "" || suite[k] == "COMPLETED") continue
+          print "run\t" r "\t" workflow[k] "\t" event[k] "\t" lost[r]
+          # One listed only for an earlier run of the same workflow is still to come in this one.
+          for (m in must) { there = 0; for (j in name) if (name[j] == m && (run[j] == r || workflow[j] != workflow[k])) there = 1; if (!there) print "not\t" r "\t" m "\t" must[m] }
+        }
       }
       else if (off != "") print "idle cancelled, and nothing is running again: " off
       else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
