@@ -360,13 +360,13 @@ same "a time on its own takes the paragraph before it" ": Nothing was started.
 
 $again
 What is left: Waiting for #9." "$(words $'Nothing was started.\n\nWaiting for #9.\n\n'"$again")"
-same "two times in a paragraph each keep their own words" ".
+same "each of two times in a paragraph gets its words" ".
 
 $again
-What is left: - Waiting for #9.
+What is left: Two waits: for #9 for #10
 
 Look again by: 2026-12-30T02:00Z
-What is left: - Waiting for #10." "$(words $'- Waiting for #9. '"$again"$'\n- Waiting for #10. Look again by: 2026-12-30T02:00Z')"
+What is left: Two waits: for #9 for #10" "$(words $'Two waits:\n'"$again"$'\nfor #9\nLook again by: 2026-12-30T02:00Z\nfor #10')"
 same "the last time on a line is the one meant" ".
 
 $again for #9
@@ -379,6 +379,11 @@ same "a number before the time is kept" ".
 $again
 What is left: #9:" "$(words "#9: $again")"
 same "a quoted time is no wait" ": > $again" "$(words "> $again")"
+same "nor one in quotation marks or a code fence" ": It said \"$again\" once. \`\`\` $again \`\`\`" "$(words "It said \"$again\" once."$'\n\n```\n'"$again"$'\n```')"
+same "brackets around a time are no words" ".
+
+$again (UTC)
+What is left: Waiting for #9." "$(words $'Waiting for #9.\n\n('"$again (UTC)")"
 same "words about the line, with no time, are no wait" ": The \`Look again by:\` line is lost." "$(words 'The `Look again by:` line is lost.')"
 stub "$(claim7 session-b)"
 expect 2 "words without quotes are refused" ouro "$left" session-b release 7 nothing was started

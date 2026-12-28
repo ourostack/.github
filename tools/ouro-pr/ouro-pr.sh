@@ -873,36 +873,33 @@ find_left_work() {
 # A release's words on standard input, as its comment gives them: on one line, so nothing in them reads as a marker or a "Ready for
 # review:" line. A time to look again comes after it, with its "Look again by:" at the start of a line, because programs read the
 # time only there, and what the wait is for only from the words after it (#903). Those words are the rest of the time's paragraph,
-# behind a label for the same reason as the one line. A time with no words takes the paragraph before it, or else the one after it.
-# Of two times on one line the last counts, as for a wait, and a paragraph with times on several lines shares its words out.
+# behind a label for the same reason as the one line; each of several times gets them all. A time with no words takes the paragraph
+# before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
 release_words() {
   tr '\r' ' ' | sed 's/[[:space:]]*$//' | awk '
-    function add(to, more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[to] = said[to] (said[to] == "" ? "" : " ") more }
+    function add(more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : " ") more }
     BEGIN { RS = ""; again = "look again by[*_`]*[ \t]*:[*_` \t]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
-    { n = split($0, line, "\n"); part = ++parts; before = 0
+    { n = split($0, line, "\n")
       for (i = 1; i <= n; i++) {
         low = tolower(line[i]); at = 0
-        if (low !~ /^[ \t]*([-+*][ \t]+)?>/) while (match(substr(low, at + 1), again)) { at += RSTART; size = RLENGTH }
-        if (!at) { add(part, line[i]); continue }
-        head = substr(line[i], 1, at - 1); rest = substr(line[i], at + size - 10)
-        sub(/[ \t]*[*_`]*$/, "", head)
-        if (head ~ /^[ \t]*([-+*]|[0-9]+[.)]|#+)?[ \t]*(\[ \])?$/) head = ""
-        if (part in time) { if (!before) part = ++parts }
-        else before = (said[part] != "" || head != "")
-        add(part, head); time[part] = rest; last = part
-        if (before) part = ++parts
-      }
-      if (before && said[part] != "") { add(last, said[part]); said[part] = "" } }
+        if (low ~ /^[ \t]*(```|~~~)/) fenced = !fenced
+        else if (!fenced && low !~ /^[ \t]*([-+*][ \t]+)?>/) while (match(substr(low, at + 1), again)) { at += RSTART; size = RLENGTH }
+        head = substr(line[i], 1, at - 1)
+        if (!at || head ~ /("|“)$/) { add(line[i]); continue }
+        sub(/[ \t]*[*_`(]*$/, "", head)
+        if (head !~ /^[ \t]*([-+*]|[0-9]+[.)]|#+)?[ \t]*(\[ \])?$/) add(head)
+        times[NR]++; time[NR, times[NR]] = substr(line[i], at + size - 10)
+      } }
     END {
-      for (i = 1; i <= parts; i++) if (i in time && said[i] == "") {
-        rest = time[i]; sub(/^[-0-9]+[Tt ]*[0-9:.]*[ ]?([Zz]|[Uu][Tt][Cc]|[-+][0-9:]+)?/, "", rest)
-        if (rest ~ /[^ \t.,;*_`]/) continue
-        from = (i > 1 && !((i - 1) in time) && said[i - 1] != "") ? i - 1 : i + 1
-        if (!(from in time)) { said[i] = said[from]; said[from] = "" }
+      for (i = 1; i <= NR; i++) if (times[i] == 1 && said[i] == "") {
+        rest = time[i, 1]; sub(/^[-0-9]+[Tt ]*[0-9:.]*[ ]?([Zz]|[Uu][Tt][Cc]|[-+][0-9:]+)?/, "", rest); sub(/\([Uu][Tt][Cc]\)/, "", rest)
+        if (rest ~ /[^ \t.,;*_`()]/) continue
+        from = (i > 1 && !times[i - 1] && said[i - 1] != "") ? i - 1 : i + 1
+        if (!times[from]) { said[i] = said[from]; said[from] = "" }
       }
-      for (i = 1; i <= parts; i++) if (!(i in time) && said[i] != "") first = first (first == "" ? "" : " ") said[i]
+      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : " ") said[i]
       printf "%s", (first == "" ? "." : ": " first)
-      for (i = 1; i <= parts; i++) if (i in time) printf "\n\nLook again by: %s%s", time[i], (said[i] == "" ? "" : "\nWhat is left: " said[i])
+      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) printf "\n\nLook again by: %s%s", time[i, k], (said[i] == "" ? "" : "\nWhat is left: " said[i])
     }'
 }
 
