@@ -91,7 +91,7 @@ judged() {
   local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
   case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
   shift 4; local IFS=,
-  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
+  echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"baseRef\":{\"rules\":{\"nodes\":[{\"parameters\":{}},{\"parameters\":{\"requiredStatusChecks\":[${MUST:-}]}}]},\"refUpdateRule\":${OLD_MUST:-null}},\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
 }
 # context <name> <conclusion> <required> [<started> [<workflow>]]
 context() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"%s","checkSuite":{"workflowRun":{"workflow":{"name":"%s"}}}}' "$1" "$2" "$3" "${4:-2026-01-01T02:00:00Z}" "${5:-ci}"; }
@@ -116,6 +116,45 @@ is "a failed required check needs you, by name, while others still run" 1 "faile
 fresh; pull 1 1 open false unstable; pull 1 30 closed true unknown; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"
 run o/r#1
 is "a failed check that isn't required is waited past while the rest run" 0 "merged"
+
+# A job's failure is told at once when a required check of the same run has yet to report it (#934).
+# job <name> <conclusion> <required> <run> [<the run's status> [<workflow>]]
+job() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"2026-01-01T02:00:00Z","checkSuite":{"status":"%s","workflowRun":{"databaseId":%s,"event":"pull_request","workflow":{"name":"w%s","databaseId":9%s}}}}' "$1" "$2" "$3" "${5:-IN_PROGRESS}" "$4" "${6:-$4}" "${6:-$4}"; }
+waiting() { fresh; pull 1 1 open false blocked; pull 1 30 closed true unknown; checks aaa 1 "$red" "$running"; }
+waiting; judged 1 BLOCKED auto false "$(job 'shard (1/2)' '"FAILURE"' false 5)" "$(job 'Windows suite' null true 5)"
+run o/r#1
+is "a failed job needs you while its run's required check still waits" 1 "failed: shard (1/2). Required, in the same run and not reported yet: Windows suite, which may depend on it. To wait for that run anyway: gh ouro-pr watch https://github.com/o/r/actions/runs/5"
+
+waiting; judged 1 BLOCKED auto false "$(job corners '"FAILURE"' false 6)" "$(job 'Windows suite' null true 5)"
+run o/r#1
+is "one in another run than the required check is waited past" 0 "merged"
+
+waiting; judged 1 BLOCKED auto false "$(job 'shard (1/2)' '"CANCELLED"' false 5)" "$(job 'Windows suite' null true 5)"
+run o/r#1
+is "and so is a cancelled one" 0 "merged"
+
+# GitHub lists the closing job only once the jobs it needs have ended. The workflow's last run that passed had it.
+missing() { waiting; MUST='{"context":"CI gate"},{"context":"build"}' judged 1 BLOCKED auto false "$1" "$(job other null false 5)" "$good"; answer actions/workflows/95/runs 1 '{"workflow_runs":[{"check_suite_id":77}]}'; answer check-suites/77/check-runs 1 "{\"total_count\":$2}"; }
+missing "$(job 'shard (1/2)' '"FAILURE"' false 5)" 1
+run o/r#1
+is "a failed job needs you when the required check isn't listed yet" 1 "failed: shard (1/2). Required, in the same run and not reported yet: CI gate, which may depend on it."
+missing "$(job corners '"FAILURE"' false 5)" 0
+run o/r#1
+is "not when that check comes from another workflow" 0 "merged"
+missing "$(job 'shard (1/2)' '"FAILURE"' false 5 COMPLETED)" 1
+run o/r#1
+is "nor when the job's run has ended" 0 "merged"
+missing "$(job 'shard (1/2)' '"FAILURE"' false 5)" 1; echo refused >"$STUB_DIR/repos_o_r_check-suites_77_check-runs.1"
+run o/r#1
+is "and when GitHub won't say, it waits on" 0 "merged"
+OLD_MUST='{"requiredStatusCheckContexts":["build","CI gate"]}'; missing "$(job 'shard (1/2)' '"FAILURE"' false 5)" 1
+MUST="" judged 1 BLOCKED auto false "$(job 'shard (1/2)' '"FAILURE"' false 5)" "$(job other null false 5)" "$good"; OLD_MUST=""
+run o/r#1
+is "a branch protected the older way is read too" 1 "not reported yet: CI gate, which may depend on it."
+missing "$(job 'shard (1/2)' '"FAILURE"' false 5)" 1
+MUST='{"context":"CI gate"}' judged 1 BLOCKED auto false "$(job 'CI gate' '"SUCCESS"' true 4 COMPLETED 5)" "$(job 'shard (1/2)' '"FAILURE"' false 5)" "$(job other null false 5)"
+run o/r#1
+is "one that an earlier run of the workflow reported is still to come" 1 "not reported yet: CI gate, which may depend on it."
 
 fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$passing"; judged 1 UNSTABLE "" false "$spare" "$good"
 run o/r#1
@@ -380,8 +419,9 @@ is "the shared answer says when it merges" 0 "pull/1 merged"
 looked "with one look of its own, however long it took" 1
 if [ ! -f "$STUB_DIR/graphql.looks" ] && [ ! -f "$STUB_DIR/subscribed" ]; then echo "ok   nothing judged and no subscription"; else echo "FAIL it judged or subscribed"; fails=1; fi
 
-start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; STATE=CLOSED judged 1 UNKNOWN "" false "$good"; run o/r#1
 is "and when it's closed" 1 "closed without merging"
+asks "and confirms it at once" 3
 
 start; shared 3 "$(is_told OPEN DIRTY auto aaa IN_PROGRESS:1)"; judged 1 DIRTY auto false "$going"; run o/r#1
 is "and when it conflicts" 1 "conflicts with its base branch"
@@ -491,18 +531,19 @@ list_answer 1 "[$(IFS=,; echo "${many_listed[*]}")]"; echo refused >"$STUB_DIR/r
 run o/r#1
 is "a refused later page falls back to the individual pull request" 0 "merged"
 
-fresh; list_answer 1 "[$(listed 1 first aaa)]"
+fresh
 for repo in o_/r o/_r; do
   prefix=$STUB_DIR/repos_${repo//\//_}
   echo '{"state":"open","merged":false,"mergeable_state":"blocked","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.1
   echo '{"state":"closed","merged":true,"mergeable_state":"unknown","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.7
   echo "{\"total_count\":1,\"check_runs\":[$running]}" >"$prefix"_commits_aaa_check-runs.1
-  cp "$STUB_DIR/repos_o_r_pulls.1" "$prefix"_pulls.1
+  echo "[$(listed 1 "$repo" aaa)]" >"$prefix"_pulls.1
   run "$repo#1"
   is "a wait for $repo ends" 0 "merged"
   rm -f "$prefix"_pulls_1.looks
 done
-if [ "$(find "$HOME/.cache/ouro-pr-watch" -type f | wc -l | tr -d ' ')" = 2 ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
+mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)
+if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
 # Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }

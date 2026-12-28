@@ -184,7 +184,7 @@ test("an app's own files say which version of a shared package it has", () => {
 
 test("a released fix that no issue asked for is listed once, when its description says nobody tried it for real", () => {
   const untried = pr(11, { body: "Sheets stay clear of the clock.\n\nNobody has tried it on a real phone." });
-  const more = { merged: [untried, pr(12, { body: "Update a dependency to v2.\n\nCaught by: CI" }), pr(13, { body: "Not tried by hand on a real phone." })], ships: "v src/", files: { 11: ["src/a.ts"], 12: ["src/b.ts"], 13: ["docs/a.md"] }, inside: { v2: ["c11", "c12", "c13"] } };
+  const more = { merged: [untried, pr(12, { body: "Update a dependency to v2.\n\nCaught by: CI" }), pr(13, { body: "Not tried by hand on a real phone." }), pr(14, { body: "CI can't receive a push, so the check is run by hand." })], ships: "v src/", files: { 11: ["src/a.ts"], 12: ["src/b.ts"], 13: ["docs/a.md"], 14: ["src/d.ts"] }, inside: { v2: ["c11", "c12", "c13", "c14"] } };
   const r = repo(more);
   assert.deepEqual(r.wrote, [{ what: "create", on: "-R", explained: false, fixes: ["- pull request #11 in v2"] }]);
   assert.ok(r.asked.some((a) => a.includes(ALONE)));
