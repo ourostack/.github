@@ -512,52 +512,52 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   const skipped = [];
   let selected = 0;
   try {
-  for (const entry of queueOrder(entries, now)) {
-    const pr = entry.pullRequest;
-    if (!pr) continue;
-    const name = `${entry.repo}#${pr.number}`;
-    const blocker = queueUpdateBlocker(entry.queueMethod);
-    if (!["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
-      const why = stuckReason(entry, now);
-      if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
-      continue;
-    }
-    if (selected >= MAX_QUEUE_REMOVALS) {
-      log(`left ${name} in the queue: removal limit reached`);
-      continue;
-    }
-    try {
-      const verdict = checker.check(entry);
-      if (verdict !== "conflict") {
-        if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
+    for (const entry of queueOrder(entries, now)) {
+      const pr = entry.pullRequest;
+      if (!pr) continue;
+      const name = `${entry.repo}#${pr.number}`;
+      const blocker = queueUpdateBlocker(entry.queueMethod);
+      if (!["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
+        const why = stuckReason(entry, now);
+        if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
         continue;
       }
-      const current = gql(QUEUED_HEAD, { id: pr.id }).node;
-      if (current?.state !== "OPEN" || !current.isInMergeQueue || current.headRefOid !== pr.headRefOid ||
-          current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid) {
-        log(`left ${name} in the queue: head, base or queue membership changed`);
+      if (selected >= MAX_QUEUE_REMOVALS) {
+        log(`left ${name} in the queue: removal limit reached`);
         continue;
       }
-      selected++;
-      if (dryRun) {
-        log(`would dequeue ${name} (conflict)`);
-        continue;
-      }
-      gql(DEQUEUE, { id: pr.id });
-      dequeued++;
-      log(`dequeued ${name} (conflict) so the entries behind it can merge`);
-      const action = blocker ? "Rebase onto" : "Rebase or merge";
-      comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
-    } catch (err) {
-      const msg = String(err.stderr ?? err.message).trim().split("\n")[0];
-      if (TRANSIENT.test(msg)) {
-        log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
-      } else {
-        log(`failed on ${name}: ${msg}`);
-        failed++;
+      try {
+        const verdict = checker.check(entry);
+        if (verdict !== "conflict") {
+          if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
+          continue;
+        }
+        const current = gql(QUEUED_HEAD, { id: pr.id }).node;
+        if (current?.state !== "OPEN" || !current.isInMergeQueue || current.headRefOid !== pr.headRefOid ||
+            current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid) {
+          log(`left ${name} in the queue: head, base or queue membership changed`);
+          continue;
+        }
+        selected++;
+        if (dryRun) {
+          log(`would dequeue ${name} (conflict)`);
+          continue;
+        }
+        gql(DEQUEUE, { id: pr.id });
+        dequeued++;
+        log(`dequeued ${name} (conflict) so the entries behind it can merge`);
+        const action = blocker ? "Rebase onto" : "Rebase or merge";
+        comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
+      } catch (err) {
+        const msg = String(err.stderr ?? err.message).trim().split("\n")[0];
+        if (TRANSIENT.test(msg)) {
+          log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
+        } else {
+          log(`failed on ${name}: ${msg}`);
+          failed++;
+        }
       }
     }
-  }
   } finally {
     checker.close();
   }
