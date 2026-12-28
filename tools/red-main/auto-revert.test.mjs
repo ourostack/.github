@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -3058,16 +3058,16 @@ function pickCase(cause = []) {
   const verify = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n") });
   const fail = TAP("x works", "test/x.test.ts");
   const logs = { [red.id]: fail, [verify.id]: fail };
-  const causeRuns = cause.map(([c, failed]) => {
-    const r = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-11-1-ci`, head_sha: sha(c), conclusion: failed ? "failure" : "success" });
+  const causeRuns = cause.map(([c, failed, pr = 11]) => {
+    const r = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${c.repeat(12)}-cause-${pr}-1-ci`, head_sha: sha(c), conclusion: failed ? "failure" : "success" });
     if (failed) logs[r.id] = fail;
     return r;
   });
   return fakeGitHub([red, g], logs, { dispatched: [verify, ...causeRuns] });
 }
-const pickTick = async (gh) => {
+const pickTick = async (gh, over = {}) => {
   const lines = [];
-  await check("o/r", PICK_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  await check("o/r", PICK_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src(over) });
   return lines;
 };
 
@@ -3090,6 +3090,37 @@ test("picked: passing at its parent and failing at it reports the pick; failing 
     assert.ok(lines.some((l) => /culprit #11 .*: a suspect issue: #11 was picked from 3 pull requests in the range .*at #11's parent/.test(l)), lines.join("\n"));
     assert.ok(!writes(gh).some((c) => isReport(c)) && writes(gh).some((c) => c[1] === "/repos/o/r/issues"), "a suspect issue, no report");
   }
+});
+
+// A consuming app, 2026-12-28: a pick was cleared, and nothing named the others that were as close to the failure.
+test("picked: a suspect issue names the others tied with it, and the older ones first when the failure was already there", async () => {
+  // #12 changes src/y.ts too, so it ties with #11 and is picked, as the newer.
+  const tied = COMMITS.map((c) => (c.pr === 12 ? { ...c, files: ["src/y.ts"] } : c));
+  const commits = async (base, head) => {
+    const order = tied.map((c) => c.sha);
+    return tied.slice(order.indexOf(head), base === sha("g") ? order.length : order.indexOf(base));
+  };
+  for (const [failed, says] of [[true, /Look at these first: #11\. /], [false, /As close to a failure above as #12, and not checked on their own for it: #11\./]]) {
+    const gh = pickCase([["b", failed, 12], ["u", failed, 12]]);
+    await pickTick(gh, { commits });
+    const made = writes(gh).filter((c) => c[1] === "/repos/o/r/issues");
+    assert.equal(made.length, 1);
+    assert.match(made[0][2].title, /#12 is one suspect/);
+    assert.match(made[0][2].body, says);
+    assert.ok(!writes(gh).some((c) => isReport(c)), "nobody is reported");
+  }
+  // A failure left out before the check, as main already had it, names nobody.
+  const posts = [];
+  const f = (key, prs) => ({ failure: { key, test: key, file: "test/x.test.ts" }, first: { html_url: "u", head_sha: sha("n") }, base: { html_url: "u", head_sha: sha("g") }, prs: 3, blame: { pr: 12, ties: prs.map((pr) => ({ pr })) } });
+  const whole = { pr: 12, failures: [f("had", [13, 12]), f("new", [12, 11])] };
+  await suspectIssue("o/r", whole, "why", { run: { name: "ci", html_url: "u" }, before: ["new"], judged: { ...whole, failures: [whole.failures[1]] }, apply: true, log() {}, lists: null, a: { get: async () => [], post: async (p, b) => (posts.push(b), {}) } });
+  assert.match(posts[0].body, /Look at these first: #11\. /);
+  assert.doesNotMatch(posts[0].body, /#13/);
+  const ties = [30, 29, 28].map((pr) => ({ pr }));
+  const c = (over = {}) => ({ pr: 29, failures: [{ failure: { key: "a" }, blame: { pr: 29, ties, ...over } }] });
+  assert.deepEqual(otherSuspects(c(), ["a"]).map((l) => l.match(/#\d+/g)), [["#28", "#29"]], "a newer one can't have broken what was already there");
+  assert.equal(otherSuspects(c({ ties: [{ pr: 29 }] })).length, 0);
+  assert.equal(otherSuspects(c({ ties: undefined })).length, 0);
 });
 
 // The message GitHub's primary rate limit refused a consuming app's write token with, 08:04 to 08:13Z on 2026-11-29.
