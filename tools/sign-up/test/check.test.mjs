@@ -27,7 +27,7 @@ const open = async () => "open";
 const withFile = (t, said) => repo(t, { ...TABLE, ...TESTS, [FILE]: said });
 
 test("an app without accounts needs nothing", async (t) => {
-  assert.deepEqual(await check(repo(t, { "src/index.ts": "export const users = 3;", "docs/a.sql": TABLE["api/migrations/0001.sql"] }), open), []);
+  assert.deepEqual(await check(repo(t, { "src/index.ts": "export const users = 3;", "docs/a.sql": TABLE["api/migrations/0001.sql"], "store/people_test.go": TABLE["api/migrations/0001.sql"] }), open), []);
 });
 
 test("an app that makes accounts and says nothing fails", async (t) => {
@@ -66,6 +66,11 @@ test("an app can't do without proof, limits or letting people in", async (t) => 
   }
 });
 
+test("nobody can be locked out by an App Attest that isn't there", async (t) => {
+  const none = { "not-needed": "There's no Apple app." };
+  assert.deepEqual(await check(withFile(t, { ...full, "real-app": none, "nobody-locked-out": none }), open), []);
+});
+
 test("a repository whose code only looks like it says so alone", async (t) => {
   assert.deepEqual(await check(withFile(t, { "no-accounts": "These are Apple's accounts, read from a file." }), open), []);
   assert.equal((await check(withFile(t, { "no-accounts": "None.", proof: proven }), open)).length, 1);
@@ -73,11 +78,22 @@ test("a repository whose code only looks like it says so alone", async (t) => {
 });
 
 test("it knows accounts made with SQL, Prisma and Drizzle", () => {
-  for (const text of ['CREATE TABLE IF NOT EXISTS "users" (id)', "INSERT INTO accounts (id) VALUES (?1)", "INSERT OR IGNORE INTO users VALUES (1)", "model User {\n id String\n}", "await db.user.create({ data })", 'sqliteTable("users", {})']) assert.ok(makesAccounts(text), text);
+  for (const text of ['CREATE TABLE IF NOT EXISTS "users" (id)', "INSERT INTO accounts (id) VALUES (?1)", "INSERT OR IGNORE INTO users VALUES (1)", "CREATE TABLE public.users (id int)", 'INSERT INTO "public"."accounts" (id)', "model User {\n id String\n}", "await db.user.create({ data })", 'sqliteTable("users", {})']) assert.ok(makesAccounts(text), text);
   for (const text of ["CREATE TABLE user_settings (id)", "INSERT INTO accounts_seen (id)", "const users = []", "class User {}"]) assert.ok(!makesAccounts(text), text);
 });
 
-test("it finds tests written in Swift and Python too", () => {
+test("a test switched off where it's written proves nothing", () => {
+  for (const [source, name] of [
+    ['test("a b", { skip: true }, () => {})', "a b"], ['/* old\ntest("a b", () => {})\n*/', "a b"], ['@Test("a b", .disabled("x")) func c() {}', "a b"],
+    ['@Test(.disabled("x")) func aB() {}', "aB"], ["@pytest.mark.skip\ndef test_a():", "test_a"],
+  ]) assert.ok(!hasTest(source, name), source);
+  assert.ok(hasTest('test("a b", () => { skip(); })', "a b"));
+});
+
+test("it finds tests written in Swift, Go and Python too, and names with quotes in them", () => {
+  assert.ok(hasTest('@Test("a b") func c() {}', "a b"));
+  assert.ok(hasTest('t.Run("a b", func(t *testing.T) {', "a b"));
+  assert.ok(hasTest("it('it\\'s limited', () => {})", "it's limited"));
   assert.ok(hasTest("@Test func nobodyWithoutAProof() async {}", "nobodyWithoutAProof"));
   assert.ok(hasTest("def test_limits(client):", "test_limits"));
   assert.ok(!hasTest("// func gone() {}", "gone"));

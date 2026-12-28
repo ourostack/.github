@@ -13,7 +13,7 @@ An app with accounts gets these from its first version, without being asked, and
 | `daily-limit` | Whatever costs money, such as texts, stops at a daily limit. |
 | `old-builds` | A build that can't prove who it is gets told in plain words to update, and can. If it can't show the message, take it off TestFlight or make the server's answer something it does show. |
 | `real-app` | On Apple platforms, App Attest shows the server that a request comes from our app. |
-| `nobody-locked-out` | When a check can't run (a device without it, Apple being down), the person still gets in under the limits, and it's counted. |
+| `nobody-locked-out` | When App Attest can't run (a device without it, Apple being down), the person still gets in under the limits, and it's counted. |
 
 **No captchas, puzzles or extra screens.** Count what App Attest says before you refuse anyone for it, and refuse only when the counts show real people pass.
 
@@ -32,17 +32,17 @@ An app with accounts gets these from its first version, without being asked, and
 }
 ```
 
-Only `daily-limit`, `old-builds` and `real-app` can be `not-needed`. When code only looks like it makes accounts, the file is `{ "no-accounts": "<why>" }`.
+Only `daily-limit`, `old-builds` and `real-app` can be `not-needed`, and `nobody-locked-out` when `real-app` is. When code only looks like it makes accounts, the file is `{ "no-accounts": "<why>" }`.
 
 **Add the check to the app's CI in the change that adds accounts**, with the lines at the top of [`sign-up-reusable.yml`](../.github/workflows/sign-up-reusable.yml). It fails when:
 
 - the code makes accounts and there's no file
 - a protection is missing from the file
-- the test it names is gone, skipped or commented out
+- the test it names is gone, commented out, or skipped on its own line
 - the issue it links is closed
 
-**A reviewer reads what the check can't:** whether each named test really proves its protection, and whether each `not-needed` is true.
+**A reviewer reads what the check can't:** whether each named test really proves its protection and runs in CI (its whole suite may be skipped), and whether each `not-needed` is true.
 
 ## Where to get the code
 
-Don't write it again. Poopalz has all of it working, in [its API](https://github.com/ourostack/poopalz/tree/main/api) and in [`Packages/AppServices`](https://github.com/ourostack/poopalz/tree/main/Packages/AppServices) for the iPhone. The parts that apps share are moving to a repository of their own ([#886](https://github.com/ourostack/.github/issues/886)), and this section will say how to add it.
+Don't write it again. Poopalz has it, in [its API](https://github.com/ourostack/poopalz/tree/main/api) and in [`Packages/AppServices`](https://github.com/ourostack/poopalz/tree/main/Packages/AppServices) for the iPhone: proving an Apple account, email or phone, the limits per address and network, and the daily limits. Refusing an account with no proof ([ourostack/poopalz#345](https://github.com/ourostack/poopalz/pull/345)) and App Attest ([ourostack/poopalz#347](https://github.com/ourostack/poopalz/pull/347)) are on their way in. The parts that apps share are moving to a repository of their own ([#886](https://github.com/ourostack/.github/issues/886)), and this section will say how to add it.

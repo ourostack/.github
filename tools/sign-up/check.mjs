@@ -19,15 +19,17 @@ export const PROTECTIONS = {
   "daily-limit": { what: "Whatever costs money, such as texts, stops at a daily limit.", optional: true },
   "old-builds": { what: "A build that can't prove who it is gets told in plain words to update.", optional: true },
   "real-app": { what: "On Apple platforms, App Attest shows the server that a request comes from our app.", optional: true },
-  "nobody-locked-out": { what: "When a check can't run, the person still gets in, and it's counted." },
+  "nobody-locked-out": { what: "When App Attest can't run, the person still gets in, and it's counted.", with: "real-app" },
 };
 
 const CODE = /\.(?:[cm]?[jt]sx?|sql|prisma|py|rb|go|cs|kt|swift|php|ex|rs)$/i;
-const NOT_THE_APP = /(?:^|\/)(?:node_modules|vendor|dist|build|docs?|examples?|fixtures?|evals|__tests__|tests?|spec|e2e|[^/]*Tests)\/|\.(?:test|spec|stories|d)\.[^/]+$/i;
+const NOT_THE_APP = /(?:^|\/)(?:node_modules|vendor|dist|build|docs?|examples?|samples?|sample-[^/]*|testdata|fixtures?|evals|__tests__|tests?|spec|e2e|[^/]*Tests)\/|_test\.[^/]+$|(?:^|\/)test_[^/]+$|\.(?:test|spec|stories|d)\.[^/]+$/i;
 const TABLE = "(?:users?|accounts?|members?|customers?|profiles?|people|persons?)";
+// Postgres can name the schema first: public.users, "public"."users".
+const SCHEMA = "(?:[\"'`]?\\w+[\"'`]?\\.)?";
 const MAKES_ACCOUNTS = [
-  new RegExp(`\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?["'\`]?${TABLE}["'\`]?\\s*\\(`, "i"),
-  new RegExp(`\\binsert\\s+(?:or\\s+\\w+\\s+)?into\\s+["'\`]?${TABLE}["'\`]?[\\s(]`, "i"),
+  new RegExp(`\\bcreate\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?${SCHEMA}["'\`]?${TABLE}["'\`]?\\s*\\(`, "i"),
+  new RegExp(`\\binsert\\s+(?:or\\s+\\w+\\s+)?into\\s+${SCHEMA}["'\`]?${TABLE}["'\`]?[\\s(]`, "i"),
   /^\s*model\s+(?:User|Account|Member|Customer|Profile|Person)\s*\{/m,
   /\.(?:user|account|member|customer)\.(?:create|upsert)\s*\(/,
   /\b(?:pgTable|sqliteTable|mysqlTable)\(\s*["'](?:users?|accounts?|members?|customers?)["']/,
@@ -44,11 +46,22 @@ export function accountFiles(root) {
 const words = (value) => typeof value === "string" && value.trim().length > 0;
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether `source` has a test of that name that runs: it("name"), test("name"), @Test func name(), def name, func name. */
+const CALLED = /(?:\b(?:it|test)(?:\.each\([^]*?\))?|@Test|\bt\.Run)\(\s*(["'`])((?:\\.|(?!\1)[^\\])*)\1([^\n]*)/g;
+const OFF = /\b(?:skip|todo|skipif)\b|\.disabled\b|@(?:Disabled|Ignore)\b/i;
+
+/**
+ * Whether `source` has a test of that name that isn't switched off where it's written: it("name"), test("name"),
+ * t.Run("name"), @Test("name"), or a function called that. A whole suite switched off around it isn't noticed.
+ */
 export function hasTest(source, name) {
-  const live = source.replace(/^\s*(?:\/\/|#(?!\[)).*$/gm, "");
-  return new RegExp(`\\b(?:it|test)(?:\\.each\\([^]*?\\))?\\(\\s*(["'\`])${escaped(name)}\\1`).test(live)
-    || new RegExp(`\\b(?:func|def|fun|function)\\s+${escaped(name)}\\s*\\(`).test(live);
+  const live = source.replace(/^\s*\/\*[^]*?\*\//gm, "").replace(/^\s*(?:\/\/|#(?!\[)).*$/gm, "");
+  for (const [, , said, rest] of live.matchAll(CALLED)) {
+    // What follows the name, up to the test's own body.
+    if (said.replace(/\\(.)/g, "$1") === name && !OFF.test(rest.split(/=>|\bfunction\b|\bfunc\b/)[0])) return true;
+  }
+  // The attributes above it, and before it on its line.
+  const written = new RegExp(`((?:^[ \\t]*@.*\\n)*)^(.*)\\b(?:func|def|fun|function)\\s+${escaped(name)}\\s*\\(`, "gm");
+  return [...live.matchAll(written)].some(([, above, before]) => !OFF.test(above + before));
 }
 
 /** "open", "closed", or "missing" when GitHub has no such issue. Throws when it can't tell. */
@@ -78,7 +91,8 @@ export async function check(root, state = issueState) {
     return words(said["no-accounts"]) && Object.keys(said).length === 1 ? [] : [`${FILE}: "no-accounts" says why the code only looks like it makes accounts, and stands alone.`];
   }
   const wrong = Object.keys(said).filter((key) => !(key in PROTECTIONS)).map((key) => `${FILE}: there's no protection called "${key}".`);
-  for (const [name, { what, optional }] of Object.entries(PROTECTIONS)) {
+  for (const [name, { what, optional: can, with: needs }] of Object.entries(PROTECTIONS)) {
+    const optional = can || (needs !== undefined && words(said[needs]?.["not-needed"]));
     const entry = said[name];
     const say = (text) => wrong.push(`${name}: ${text} (${what})`);
     if (entry === undefined) { say("missing."); continue; }
@@ -91,7 +105,7 @@ export async function check(root, state = issueState) {
       if (is === "missing") say(`there's no issue at ${entry.issue}.`);
       else if (is !== "open") say(`${entry.issue} is closed. Name the test that proves it now.`);
     } else if (!existsSync(join(root, entry.test))) say(`there's no ${entry.test}.`);
-    else if (!words(entry.named) || !hasTest(readFileSync(join(root, entry.test), "utf8"), entry.named)) say(`${entry.test} has no running test named "${entry.named ?? ""}".`);
+    else if (!words(entry.named) || !hasTest(readFileSync(join(root, entry.test), "utf8"), entry.named)) say(`${entry.test} has no test that runs named "${entry.named ?? ""}".`);
   }
   return wrong;
 }
