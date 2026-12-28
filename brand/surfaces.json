@@ -191,6 +191,12 @@
       "held": "New repository (2026-12-20): its owner sets the ourostack topic and the homepage (gh api -X PATCH repos/ourostack/poopalz -f homepage=https://poopalz.com/; gh api -X PUT repos/ourostack/poopalz/topics -f 'names[]=ourostack') and family=apps, then drops this hold."
     },
     {
+      "id": "about:app-services",
+      "kind": "github-about",
+      "repo": "ourostack/app-services",
+      "family": "tools"
+    },
+    {
       "id": "about:get-the-app",
       "kind": "github-about",
       "repo": "ourostack/get-the-app",
@@ -459,6 +465,13 @@
       "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/poopalz adds the header block, then this hold goes."
     },
     {
+      "id": "readme:app-services",
+      "kind": "github-readme",
+      "repo": "ourostack/app-services",
+      "header": "headers/ourostack.webp",
+      "held": "New repository (2026-12-28) with no scene of its own yet, so this entry carries the profile's header as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/app-services adds the header block, then this hold goes."
+    },
+    {
       "id": "readme:get-the-app",
       "kind": "github-readme",
       "repo": "ourostack/get-the-app",
@@ -674,6 +687,13 @@
       "repo": "ourostack/poopalz",
       "image": "social/ourostack.jpg",
       "held": "New repository (2026-12-20) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/poopalz.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:app-services",
+      "kind": "github-social-preview",
+      "repo": "ourostack/app-services",
+      "image": "social/ourostack.jpg",
+      "held": "New repository (2026-12-28) with no scene of its own yet, so this entry carries the profile's card as a placeholder. Its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/app-services.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "social:get-the-app",

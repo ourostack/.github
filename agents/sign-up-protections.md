@@ -45,4 +45,12 @@ Only `daily-limit`, `old-builds` and `real-app` can be `not-needed`, and `nobody
 
 ## Where to get the code
 
-Don't write it again. Poopalz has it, in [its API](https://github.com/ourostack/poopalz/tree/main/api) and in [`Packages/AppServices`](https://github.com/ourostack/poopalz/tree/main/Packages/AppServices) for the iPhone: proving an Apple account, email or phone, the limits per address and network, and the daily limits. Refusing an account with no proof ([ourostack/poopalz#345](https://github.com/ourostack/poopalz/pull/345)) and App Attest ([ourostack/poopalz#347](https://github.com/ourostack/poopalz/pull/347)) are on their way in. The parts that apps share are moving to a repository of their own ([#886](https://github.com/ourostack/.github/issues/886)), and this section will say how to add it.
+Don't write it again. [app-services](https://github.com/ourostack/app-services) has it all, for a Cloudflare Worker and for iPhone and Mac.
+
+- **A new app** starts from [its template](https://github.com/ourostack/app-services/tree/main/template), which has every protection and the check before you change a line: `npx giget gh:ourostack/app-services/template my-app`.
+- **An app you have** [installs it](https://github.com/ourostack/app-services#add-it-to-a-worker-you-have) and calls it where it makes accounts.
+- **An app on something else** (another server, Android) meets the same list its own way. Its `.github/sign-up.json` says how.
+
+## Finding the ones that don't
+
+Once a day, [a scan](../.github/workflows/sign-up-scan.yml) of every public repository of ours keeps one issue here, naming those that make accounts and don't pass the check or don't run it. It can't read private repositories, so a private app relies on its own CI.

@@ -50,20 +50,23 @@ export const body = (found) => [
   MARKER,
 ].join("\n");
 
-export async function updateIssue(found, repo, { get, send }) {
-  const had = (await get(`/repos/${repo}/issues?state=open&creator=${encodeURIComponent("github-actions[bot]")}&per_page=100`)).find((i) => !i.pull_request && String(i.body ?? "").includes(MARKER));
+const ISSUE = { title: TITLE, marker: MARKER, none: "every main is watched", body };
+
+/** Keeps one open issue current with what was found, and closes it when that's nothing. */
+export async function updateIssue(found, repo, { get, send }, { title, marker, none, body } = ISSUE) {
+  const had = (await get(`/repos/${repo}/issues?state=open&creator=${encodeURIComponent("github-actions[bot]")}&per_page=100`)).find((i) => !i.pull_request && String(i.body ?? "").includes(marker));
   if (!found.length) {
-    if (!had) return "every main is watched";
+    if (!had) return none;
     await send("PATCH", `/repos/${repo}/issues/${had.number}`, { state: "closed", state_reason: "completed" });
     return `closed ${had.html_url}`;
   }
   const text = body(found);
-  if (!had) return `opened ${(await send("POST", `/repos/${repo}/issues`, { title: TITLE, body: text })).html_url}`;
+  if (!had) return `opened ${(await send("POST", `/repos/${repo}/issues`, { title, body: text })).html_url}`;
   if (had.body !== text) await send("PATCH", `/repos/${repo}/issues/${had.number}`, { body: text });
   return `kept ${had.html_url}`;
 }
 
-async function call(method, path, data) {
+export async function call(method, path, data) {
   const res = await fetch(`https://api.github.com${path}`, { method, headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }, body: data && JSON.stringify(data) });
   if (!res.ok) throw new Error(`${method} ${path}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   return res.json();
