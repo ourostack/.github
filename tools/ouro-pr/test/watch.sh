@@ -411,8 +411,9 @@ is "the shared answer says when it merges" 0 "pull/1 merged"
 looked "with one look of its own, however long it took" 1
 if [ ! -f "$STUB_DIR/graphql.looks" ] && [ ! -f "$STUB_DIR/subscribed" ]; then echo "ok   nothing judged and no subscription"; else echo "FAIL it judged or subscribed"; fails=1; fi
 
-start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; STATE=CLOSED judged 1 UNKNOWN "" false "$good"; run o/r#1
 is "and when it's closed" 1 "closed without merging"
+asks "and confirms it at once" 3
 
 start; shared 3 "$(is_told OPEN DIRTY auto aaa IN_PROGRESS:1)"; judged 1 DIRTY auto false "$going"; run o/r#1
 is "and when it conflicts" 1 "conflicts with its base branch"
@@ -522,18 +523,19 @@ list_answer 1 "[$(IFS=,; echo "${many_listed[*]}")]"; echo refused >"$STUB_DIR/r
 run o/r#1
 is "a refused later page falls back to the individual pull request" 0 "merged"
 
-fresh; list_answer 1 "[$(listed 1 first aaa)]"
+fresh
 for repo in o_/r o/_r; do
   prefix=$STUB_DIR/repos_${repo//\//_}
   echo '{"state":"open","merged":false,"mergeable_state":"blocked","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.1
   echo '{"state":"closed","merged":true,"mergeable_state":"unknown","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.7
   echo "{\"total_count\":1,\"check_runs\":[$running]}" >"$prefix"_commits_aaa_check-runs.1
-  cp "$STUB_DIR/repos_o_r_pulls.1" "$prefix"_pulls.1
+  echo "[$(listed 1 "$repo" aaa)]" >"$prefix"_pulls.1
   run "$repo#1"
   is "a wait for $repo ends" 0 "merged"
   rm -f "$prefix"_pulls_1.looks
 done
-if [ "$(find "$HOME/.cache/ouro-pr-watch" -type f | wc -l | tr -d ' ')" = 2 ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
+mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)
+if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
 # Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
