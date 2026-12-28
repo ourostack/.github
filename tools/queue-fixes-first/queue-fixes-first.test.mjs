@@ -26,9 +26,14 @@ const build = (position, startedAgo) => ({ position, headCommit: { checkSuites: 
 const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { nodes: [] }, repository: { nameWithOwner: "ourostack/app" },
   closedByPullRequestsReferences: { nodes: numbers.map((n) => ({ id: `pr${n}`, repository: { nameWithOwner: "ourostack/app" } })) }, ...extra });
 
-// A GitHub that keeps the state of these pull requests, all labelled unless `labelled` or `issues` say otherwise.
+// A queued pull request that closes an issue with this text.
+const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
+  closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
+const RUN = "https://github.com/ourostack/app/actions/runs/";
+
+// A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect.
-function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [] }) {
+function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], queued = [], ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -52,7 +57,7 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
       sleep: async (ms) => { clock += ms; },
       log: (line) => logs.push(line),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -61,8 +66,9 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
         if (no) throw new Error(no.worked);
         if (kind === "search") {
           seen.looks++;
-          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues } };
+          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, queued: { nodes: queued } };
         }
+        if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
         if (kind === "builds") return { repository: { mergeQueue: { entries: { nodes: typeof builds === "function" ? builds(seen.looks) : builds } } } };
         return {};
@@ -76,6 +82,25 @@ test("just after a restart, each fix goes to the front once, in the order they h
   const g = github({ fixes: [fix(8, 61), fix(7, 56)], builds: [build(1, 60_000), build(2, null), { position: 3, headCommit: null }] });
   await main(nine, g.deps);
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+});
+
+test("a fix whose issue links a run that failed in the queue goes first without a label", async () => {
+  const run = (event, conclusion) => ({ event, checkSuite: { conclusion } });
+  const ran = { [`${RUN}1`]: run("merge_group", "FAILURE"), [`${RUN}2`]: run("merge_group", "SUCCESS"), [`${RUN}3`]: run("pull_request", "FAILURE") };
+  const cases = {
+    "a failed queue run": [closes(7, `It failed ([job](${RUN}1/job/5)).`), ["out pr7", "front pr7"]],
+    "one among others": [closes(7, `${RUN}3 and ${RUN}1`), ["out pr7", "front pr7"]],
+    "a queue run that passed": [closes(7, `${RUN}2`), []],
+    "a pull request's own failed run": [closes(7, `${RUN}3`), []],
+    "a run that is gone": [closes(7, `${RUN}9`), []],
+    "another repository's issue": [closes(7, `${RUN}1`, "ourostack/other"), []],
+    "no run": [closes(7, "It is slow."), []],
+  };
+  for (const [name, [pr, moved]] of Object.entries(cases)) {
+    const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], queued: [pr], ran });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, moved, name);
+  }
 });
 
 test("while any build is older than a restart's, nothing moves", async () => {
@@ -238,7 +263,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh\ncat "${dir}/answer.json"\n`, { mode: 0o755 });
   process.env.PATH = `${dir}${delimiter}${path}`;
   const logs = [];
