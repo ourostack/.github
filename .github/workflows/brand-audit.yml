@@ -29,9 +29,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # A scheduled run's audit is the converge job's, which files the issue.
+  # On main the converge job runs this audit and files what it finds, so main is never red over a surface its commit didn't change.
   audit:
-    if: github.event_name != 'schedule'
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,9 +39,8 @@ jobs:
       - name: Audit every brand surface
         env:
           GH_TOKEN: ${{ github.token }}
-          BRAND_COMMIT: ${{ github.event_name != 'pull_request' && github.sha || '' }}
-          BRAND_REF: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || '' }}
-          BRAND_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          BRAND_REF: ${{ github.event.pull_request.head.sha }}
+          BRAND_BASE: ${{ github.event.pull_request.base.sha }}
         run: node brand/tools/audit.mjs --format text
 
   # The only job that writes: it files, updates and closes the convergence issue. Never on a pull request.
