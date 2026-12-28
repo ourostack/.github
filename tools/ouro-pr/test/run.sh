@@ -1131,6 +1131,25 @@ check "new required checks leave a manual merge command" outputs "to merge witho
 check "new required checks are not merged" lacks "pr merge --squash"
 rm -f "$work/stub/required-after-first" "$work/stub/rules"; waiting_pr
 : >"$work/stub/branch-looks"
+: >"$work/stub/truncated-after-first"; : >"$work/stub/log"
+expect 1 "an incomplete rules page cannot prove that no checks are required" ouro "$clone" s merge 5
+check "incomplete rules leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "incomplete rules cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/truncated-after-first"; waiting_pr
+: >"$work/stub/branch-looks"
+echo '[]' >"$work/stub/rules"
+: >"$work/stub/rules-refused-after-first"; : >"$work/stub/log"
+expect 1 "a refused final rules query cannot prove no checks are required" ouro "$clone" s merge 5
+check "a refused final rules query leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a refused final rules query does not merge" lacks "pr merge --squash"
+rm -f "$work/stub/rules-refused-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules-malformed-after-first"; : >"$work/stub/log"
+expect 1 "a required-check rule without its contexts cannot prove none are required" ouro "$clone" s merge 5
+check "missing required contexts leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "missing required contexts cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/rules-malformed-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
 : >"$work/stub/late-check-after-rules"; : >"$work/stub/log"
 expect 1 "a check appearing during the final branch-rule check stops the merge" ouro "$clone" s merge 5
 check "late checks at the final recheck leave a manual merge command" outputs "to merge without waiting: gh pr merge"

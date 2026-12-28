@@ -100,17 +100,21 @@ case "$*" in
     nodes="[{\"name\":\"ci\",\"conclusion\":\"$how\",\"isRequired\":false,\"startedAt\":\"2026-01-01T00:00:00Z\"}]"; [ ! -f "$STUB_DIR/no-checks" ] || nodes="[]"
     jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${*: -1}" ;;
   "api graphql "*refUpdateRule*) # how the branch takes a merge: $STUB_DIR/queue's repository, with $STUB_DIR/rules as GraphQL has them
-    if [ -f "$STUB_DIR/required-after-first" ] || [ -f "$STUB_DIR/late-check-after-rules" ]; then
+    if [ -f "$STUB_DIR/required-after-first" ] || [ -f "$STUB_DIR/late-check-after-rules" ] || [ -f "$STUB_DIR/truncated-after-first" ] || [ -f "$STUB_DIR/rules-refused-after-first" ] || [ -f "$STUB_DIR/rules-malformed-after-first" ]; then
       n=$(($(cat "$STUB_DIR/branch-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/branch-looks"
       if [ "$n" -ge 2 ]; then
+        [ ! -f "$STUB_DIR/rules-refused-after-first" ] || exit 1
         [ ! -f "$STUB_DIR/required-after-first" ] || cp "$STUB_DIR/required-after-first" "$STUB_DIR/rules"
+        [ ! -f "$STUB_DIR/rules-malformed-after-first" ] || echo '[{"type":"required_status_checks","parameters":{}}]' >"$STUB_DIR/rules"
         if [ -f "$STUB_DIR/late-check-after-rules" ]; then
           jq '.statusCheckRollup = [{"name":"late"}]' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
         fi
       fi
     fi
-    jq -n --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
-      {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {nodes:
+    truncated=false
+    if [ -f "$STUB_DIR/truncated-after-first" ] && [ "${n:-0}" -ge 2 ]; then truncated=true; fi
+    jq -n --argjson truncated "$truncated" --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
+      {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {pageInfo:{hasNextPage:$truncated}, nodes:
         [$rules[0] // [] | .[] | {type: (.type | ascii_upcase), parameters: {requiredStatusChecks: .parameters.required_status_checks}}]}}})}}' | jq -r "${@: -1}" ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0

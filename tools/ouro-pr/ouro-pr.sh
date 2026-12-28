@@ -899,11 +899,17 @@ how_it_merges() {
 query($owner:String!,$repo:String!,$base:String!,$ref:String!){repository(owner:$owner,name:$repo){
   autoMergeAllowed squashMergeAllowed mergeCommitAllowed mergeQueue(branch:$base){id}
   ref(qualifiedName:$ref){refUpdateRule{requiredStatusCheckContexts}
-    rules(first:100){nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}' \
-    --jq '.data.repository | select(.ref.rules.nodes) | [(.autoMergeAllowed | tostring), (.mergeQueue != null | tostring),
+    rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}' \
+    --jq '.data.repository | select(.ref.rules.nodes) | if .ref.rules.pageInfo.hasNextPage != false or
+      ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS" and (.parameters.requiredStatusChecks | type != "array"))] | length > 0) then "incomplete" else [(.autoMergeAllowed | tostring), (.mergeQueue != null | tostring),
       (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end),
-      ((.ref.refUpdateRule.requiredStatusCheckContexts // [] | length) + ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS") | .parameters.requiredStatusChecks | length] | add // 0) | tostring)] | join(" ")' 2>/dev/null) || answer=""
+      ((.ref.refUpdateRule.requiredStatusCheckContexts // [] | length) + ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS") | .parameters.requiredStatusChecks | length] | add // 0) | tostring)] | join(" ") end' 2>/dev/null) || answer=""
   if [[ $answer =~ $shape ]]; then echo "$answer"; return; fi
+  # A checkless merge needs a complete rules answer; the REST fallback below does not paginate.
+  if [ "${3:-}" = complete ]; then
+    say "couldn't read all the checks $2 requires in $1."
+    return 1
+  fi
   # REST shows a queue only when a ruleset made it, which is enough: gh finds any other kind itself when it merges.
   if answer=$(gh api "repos/$1" --jq '[(.allow_auto_merge // false | tostring), (if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end)] | join(" ")' 2>&1); then
     if rules=$(gh api "repos/$1/rules/branches/$2" --jq '"\(any(.[]; .type == "merge_queue")) \([.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0)"' 2>&1); then :
@@ -1035,7 +1041,7 @@ merge_after_checks() {
           [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
         unheld "$pr" || return 1
         if merge_message "$pr" && { [[ " $* " != *" --squash "* ]] || add_cloud_line "$pr"; }; then
-          if info=$(how_it_merges "$repo" "$base_ref"); then
+          if info=$(how_it_merges "$repo" "$base_ref" complete); then
             read -r _ queue _ required <<<"$info"
             if [ "$queue" = false ] && [ "$required" = 0 ]; then
               # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
