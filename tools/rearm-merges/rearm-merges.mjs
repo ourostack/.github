@@ -218,6 +218,7 @@ export function openPrs() {
 const UPDATE = `mutation($id:ID!){updatePullRequestBranch(input:{pullRequestId:$id}){clientMutationId}}`;
 const CLOSE = `mutation($id:ID!){closePullRequest(input:{pullRequestId:$id}){clientMutationId}}`;
 const REOPEN = `mutation($id:ID!){reopenPullRequest(input:{pullRequestId:$id}){clientMutationId}}`;
+const HEAD_CHECKS = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}`;
 const DISABLE = `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`;
 const ENABLE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 // $o is the commit whose checks were read: GitHub refuses the merge if anything was pushed since.
@@ -346,7 +347,6 @@ export function processPrs(prs, args, opts = {}) {
   const unmergeable = [];
   const skipped = [];
   for (const pr of prs) {
-    if (pr.isInMergeQueue) continue;
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
@@ -355,6 +355,9 @@ export function processPrs(prs, args, opts = {}) {
         unmergeable.push(label(pr));
       } else if (blocker && needsUpdate(pr)) {
         log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} alone: ${blocker}`);
+      } else if (blocker && pr.isInMergeQueue) {
+        // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
+        continue;
       } else if (needsUpdate(pr)) {
         acted++;
         if (opts.dryRun) log(`would update the branch of ${label(pr)}`);
@@ -506,51 +509,99 @@ function queueOrder(entries, now) {
   return [...groups.slice(start), ...groups.slice(0, start)].flat();
 }
 
-export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, checker = baseConflictChecker(entries) } = {}) {
+function ensureQueueChecks(pr, log, name, { checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
+  let commit;
+  for (let i = 0; i < checkAttempts; i++) {
+    commit = gql(HEAD_CHECKS, { id: pr.id }).node?.commits?.nodes?.[0]?.commit;
+    if (!commit) return "unchecked";
+    const rollup = commit.statusCheckRollup;
+    if (rollup && (rollup.contexts?.totalCount ?? 1) > 0) return "started";
+    if (i + 1 < checkAttempts && checkWaitMs > 0) sleep(checkWaitMs);
+  }
+  gql(CLOSE, { id: pr.id });
+  gql(REOPEN, { id: pr.id });
+  log(`reopened ${name} after branch update so PR checks start on ${commit.oid.slice(0, 7)}`);
+  return "restarted";
+}
+
+export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, checker = baseConflictChecker(entries), checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
-  let selected = 0;
+  let conflictsSelected = 0;
   try {
     for (const entry of queueOrder(entries, now)) {
       const pr = entry.pullRequest;
       if (!pr) continue;
       const name = `${entry.repo}#${pr.number}`;
       const blocker = queueUpdateBlocker(entry.queueMethod);
-      if (!["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
-        const why = stuckReason(entry, now);
-        if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
+      let why = stuckReason(entry, now);
+      if (why === "failed-checks") {
+        // Required check failures have their existing independent removal path.
+      } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
+        let verdict;
+        try {
+          verdict = checker.check(entry);
+        } catch (err) {
+          verdict = `check failed: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`;
+        }
+        if (verdict === "conflict") {
+          why = "conflict";
+        } else if (why !== "unmergeable" || blocker) {
+          if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
+          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
+          continue;
+        } else {
+          log(`could not confirm a conflict for ${name} (${verdict}); keeping the stale-base repair`);
+        }
+      } else if (why !== "unmergeable") {
         continue;
       }
-      if (selected >= MAX_QUEUE_REMOVALS) {
+      if (why === "unmergeable" && blocker) {
+        log(`left ${name} in the queue (unmergeable): ${blocker}`);
+        continue;
+      }
+      if (why === "conflict" && conflictsSelected >= MAX_QUEUE_REMOVALS) {
         log(`left ${name} in the queue: removal limit reached`);
         continue;
       }
       try {
-        const verdict = checker.check(entry);
-        if (verdict !== "conflict") {
-          if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
-          continue;
+        if (why === "conflict") {
+          const current = gql(QUEUED_HEAD, { id: pr.id }).node;
+          if (current?.state !== "OPEN" || !current.isInMergeQueue || current.headRefOid !== pr.headRefOid ||
+              current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid) {
+            log(`left ${name} in the queue: head, base or queue membership changed`);
+            continue;
+          }
         }
-        const current = gql(QUEUED_HEAD, { id: pr.id }).node;
-        if (current?.state !== "OPEN" || !current.isInMergeQueue || current.headRefOid !== pr.headRefOid ||
-            current.baseRefName !== entry.base || current.baseRef?.target?.oid !== entry.baseOid) {
-          log(`left ${name} in the queue: head, base or queue membership changed`);
-          continue;
-        }
-        selected++;
+        if (why === "conflict") conflictsSelected++;
         if (dryRun) {
-          log(`would dequeue ${name} (conflict)`);
+          log(`would dequeue ${name} (${why})`);
           continue;
         }
         gql(DEQUEUE, { id: pr.id });
         dequeued++;
-        log(`dequeued ${name} (conflict) so the entries behind it can merge`);
-        const action = blocker ? "Rebase onto" : "Rebase or merge";
-        comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
+        log(`dequeued ${name} (${why}) so the entries behind it can merge`);
+        if (why === "failed-checks") {
+          comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; auto-merge re-queues it once green.`, log);
+        } else if (why === "conflict") {
+          const action = blocker ? "Rebase onto" : "Rebase or merge";
+          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
+        } else {
+          if (updateBranch(pr, log, name)) ensureQueueChecks(pr, log, name, { checkAttempts, checkWaitMs, sleep });
+          const { headline, body } = messageFor({ ...pr, body: "" });
+          gql(ENABLE, { id: pr.id, m: pr.autoMergeRequest?.mergeMethod ?? "SQUASH", h: headline, b: body });
+          log(`updated ${name} from ${entry.base} and re-armed auto-merge`);
+        }
       } catch (err) {
         const msg = String(err.stderr ?? err.message).trim().split("\n")[0];
-        if (TRANSIENT.test(msg)) {
+        if (/conflict|not mergeable/i.test(msg) && why === "unmergeable") {
+          comment(pr, `Taken out of the merge queue: it cannot be updated from \`${entry.base}\` (${msg}). Resolve the conflict and push.`, log);
+        } else if (NO_WORKFLOW_SCOPE.test(msg) && why === "unmergeable") {
+          skipped.push(`${name} (behind ${entry.base} and changes a workflow file; the token lacks the workflow scope)`);
+          const action = blocker ? `Rebase onto \`${entry.base}\`` : `Merge \`${entry.base}\` into the branch`;
+          comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge re-queues it once green.`, log);
+        } else if (TRANSIENT.test(msg)) {
           log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
         } else {
           log(`failed on ${name}: ${msg}`);
