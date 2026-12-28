@@ -1081,6 +1081,44 @@ expect 0 "a probe is opened" published r5 "Only to read CI." --probe
 same "and needs no reader" 0 "$(said_who)"
 check "nor is told to get one" silent "get a reader now"
 
+# A description can hold a merge without leaving a comment for anyone to end.
+not_description_waits() { ! lib description_waits; }
+for text in "auto-merge stays off until the outside evaluation passes" \
+  "Pending: the Rust tests on macOS and the PR checks. Keep auto-merge off until they pass." \
+  "This can't merge yet. The evaluation is still running." \
+  "Do not merge until the evaluation passes." \
+  "Waiting on the outside evaluation, because it failed once." \
+  "On hold until the evaluation passes." \
+  "Auto-merge is off. It goes on once the evaluation passes." \
+  "Read by: an independent agent is reading it now; this waits, unmerged, for what it finds." \
+  "**Qualification pending. Keep auto-merge off.**" \
+  "**Do not merge or release yet.**" \
+  "**It must not merge or deploy yet.** It waits for a trial." \
+  "This pull request stays on hold so the trial can end." \
+  "- Waiting on the evaluation, because it failed" \
+  "Do not merge this PR until it passes." \
+  "Don’t merge until it passes." \
+  "This PR is blocked on the evaluation." \
+  $'Auto-merge will stay off\nuntil it passes.' \
+  $'This PR waits\r'; do
+  check "a description names a wait: $text" lib description_waits <<<"$text"
+done
+for text in "The issue stays open until the release is checked." \
+  "The daemon waits for the server to start." \
+  "If the lock is held, this waits for it to be released." \
+  "Auto-merge was turned off by the old code until the checks passed; now it stays on." \
+  "It turns auto-merge off. It stands through later pushes until somebody ends it." \
+  "When a check is red, the pull request waits and its owner is told." \
+  "Fixes a bug where auto-merge stays off until someone pushes again." \
+  "This waits for the lock, then runs git merge." \
+  "<!-- Do not merge until reviewed -->" \
+  '> Fix the PR that says auto-merge stays off until evaluation passes.' \
+  $'```\nThis PR waits for a test.\n```'; do
+  check "not a pull request hold: $text" not_description_waits <<<"$text"
+done
+expect 0 "a PR with an unrecorded wait is still published" published wait-description "Auto-merge stays off until the outside evaluation passes."
+check "its writer is told how to record the wait" outputs 'This description seems to say the pull request waits'
+
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
 clone="$work/wait/clone"
@@ -1121,17 +1159,97 @@ stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it writes a machine-readable review time" logged "Look again by: 2027-01-15T09:00Z"
+check "it says the time was set" outputs "Look again by: 2027-01-15T09:00Z"
+check "it asks who starts the run" outputs "who starts"
+check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+touch "$clone/1800003600"
+expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"
+check "the deadline comes from the clock, not the file" outputs "Look again by: 2027-01-15T09:00Z"
+rm "$clone/1800003600"
+expect 0 "a supplied review time is kept" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-01-16T08:00Z'
+check "the supplied time is recorded" logged "Look again by: 2027-01-16T08:00Z"
+check "the default is not said for a supplied time" silent "set Look again by:"
+expect 0 "the run's owner and command are accepted" ouro "$clone" s wait 5 $'a run, because it failed\nWho starts: a reader\nCommand: make test\nLook again by: 2027-01-16T08:00Z'
+check "the owner is not asked for again" silent "Say who starts it"
+check "and is on the pull request" logged "Who starts: a reader"
+check "with the command" logged "Command: make test"
+check "the command is not asked for again" silent "Add the command"
+expect 0 "an invalid review time does not refuse a wait" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-99-99T08:00Z'
+check "an invalid time is replaced by a usable default" outputs "set Look again by: 2027-01-15T09:00Z"
+check "and the unusable line is not left beside it" lacks "2027-99-99"
+stub ""; waiting_pr
+expect 0 "a review time in the sentence is kept" ouro "$clone" s wait 5 "a run, because it failed. Look again by: 2027-01-16T08:00Z"
+check "it is written on a line of its own" logged "Look again by: 2027-01-16T08:00Z"
+check "and is taken out of the sentence" lacks "it failed. Look again"
+check "no other time is set" silent "set Look again by:"
+stub ""; waiting_pr
+expect 0 "words after a time are kept" ouro "$clone" s wait 5 $'Look again by: 2027-01-16T08:00:30Z, ten runs, because it failed once\n**Look again by:** 2027-01-17T08:00Z. Who starts: a baker, with `make bread`'
+check "with the first line's reason" logged "Waiting on ten runs, because it failed once"
+check "and the second line's starter" logged "Who starts: a baker, with"
+check "at the last time given" logged "Look again by: 2027-01-17T08:00Z"
+check "and no other" lacks "2027-01-16"
+stub ""; waiting_pr
+expect 0 "a wait that is set again names the time that passed" ouro "$clone" s wait 5 "a run, because it failed. Look again by 2027-01-15T07:00Z passed and no runner came. Look again by: 2027-01-17 08:00 UTC"
+check "its new time is the one recorded" logged "Look again by: 2027-01-17T08:00Z"
+check "and its words stay" logged "Look again by 2027-01-15T07:00Z passed and no runner came."
+stub ""; waiting_pr
+expect 0 "a time inside a sentence leaves the sentence whole" ouro "$clone" s wait 5 "a run, because it failed. The drain will look again by 2027-01-16T08:00Z if it is still red."
+check "in the comment" logged "The drain will look again by 2027-01-16T08:00Z if it is still red."
+expect 0 "a time that has passed is recorded" ouro "$clone" s wait 5 "a run, because it failed. Look again by: 2020-01-16T08:00Z"
+check "and said" outputs "2020-01-16T08:00Z has passed"
+expect 0 "a time it can't read is recorded with one it sets" ouro "$clone" s wait 5 "a run, because it failed. Look again by: tomorrow"
+check "and said, with the way to write one" outputs "Its time could not be read"
+stub ""; waiting_pr
+expect 0 "a wait is written again from its own comment" ouro "$clone" s wait 5 $'Waiting on a run, because it failed\n\nLook again by: 2027-01-16T08:00Z\nWho looks: Slugger for macOS\nWho looks: Ari for Ubuntu\n\nOnce that has happened, or if nobody is on it any more, anyone can end the wait: `gh ouro-pr merge 5`'
+check "without its own first words twice" lacks "Waiting on Waiting on"
+check "with everyone who looks" logged "Who looks: Ari for Ubuntu"
+check "and who looks isn't who starts it" outputs "Say who starts it"
+stub ""; waiting_pr
+expect 0 "the writer's own lines are used" ouro "$clone" s wait 5 $'the outside evaluation, because it may find a fault\nWhat ends the wait: ten passes in a row\nWho looks: a baker'
+check "for what ends it" logged "What ends the wait: ten passes in a row"
+check "and only those" lacks "What ends the wait: the outside"
+check "for who looks" lacks "anyone who finds it due"
+check "an evaluation is asked for its command" outputs "Add the command"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 0 "a standing wait can be changed" ouro "$clone" s wait 5 "ten runs, because it failed once. Look again by: 2027-01-16T08:00Z" --hold 101
+check "in its own comment" logged "--method PATCH repos/ourostack/example/issues/comments/101"
+check "with the new time" logged "Look again by: 2027-01-16T08:00Z"
+check "without a second wait" lacks "pr comment"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 1 "a comment that isn't a wait is left alone" ouro "$clone" s wait 5 "ten runs, because it failed once" --hold 999
+check "nothing is written" lacks "PATCH"
+stub ""; waiting_pr
+expect 0 "a queue test can still be held" ouro "$clone" s wait 5 "macOS Rust tests, because they run in the merge queue"
+check "the queue advice is conditional" outputs "If the merge queue runs"
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
 check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
+check "a wait for a reader is not asked for a command" silent "Add the command"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+expect 0 "an existing PR with an unrecorded wait is still published" ouro "$clone" s
+check "its actual description is checked" outputs "This description seems to say the pull request waits"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+refuse 'pr view .*--json body '
+expect 0 "a description that cannot be read does not stop publishing" ouro "$clone" s
+check "no unconfirmed wait is reported" silent "This description seems to say the pull request waits"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|No longer waiting: ten of ten passed"
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+expect 0 "a push after the wait ended is published" ouro "$clone" s
+check "and says to take the wait out of the description" outputs "Its wait has ended"
+check "not to record it again" silent "record it so someone can end it"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|Pushed a fix"
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
 expect 1 "a waiting pull request is not merged" ouro "$clone" s merge 5
 check "it says what it waits on" outputs "Waiting on ten runs, because it failed once"
 check "and merges nothing" lacks "pr merge"
 expect 0 "a push to it still goes out" ouro "$clone" s
 check "with auto-merge left off" lacks "pr merge"
+check "an existing hold does not ask for another" silent "This description seems to say the pull request waits"
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
 check "and it merges" logged "pr merge --squash"

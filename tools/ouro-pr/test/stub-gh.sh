@@ -62,6 +62,8 @@ case "$*" in
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
+  "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
+    echo "" ;;
   "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
     [ -f "$STUB_DIR/published" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/published" ;;
