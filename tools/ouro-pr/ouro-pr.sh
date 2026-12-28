@@ -497,7 +497,7 @@ post_wait() {
     checked=$(date -u -d "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%MZ' "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || true)
   fi
   if [ -z "$deadline" ] || [ "$checked" != "$deadline" ]; then
-    deadline=$(date -u -r "$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -d "@$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ)
+    deadline=$(date -u -d "@$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ)
     say "No valid review time was given; set Look again by: $deadline. Change it if another time is needed."
   fi
   first=${text%%$'\n'*}
