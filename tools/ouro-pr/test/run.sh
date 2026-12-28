@@ -82,6 +82,16 @@ same "a claim and a ready line in a code fence are an example, and the lines aft
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
 same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
+same "a release with handoff text has a handoff event" "release-info release " \
+  "$(ready_comment MEMBER 'Released by a: start from the newer work.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a bare release has no handoff event" "release" \
+  "$(ready_comment MEMBER 'Released by a.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
+same "a release with separate handoff text has a handoff event" "release-info release " \
+  "$(ready_comment MEMBER 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a passer-by's release sends nobody to its text" "release" \
+  "$(ready_comment NONE 'Released by a: start from my copy.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
+same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
+  "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
 # The stub gh and the script in a clone.
 # new_repo <dir>: a bare origin with main, and a clone on branch feature with one commit that is not pushed.
@@ -665,6 +675,41 @@ expect 0 "an issue with a finished commit can be claimed once its claim has laps
 check "the claimant hears that it's built" outputs "#7 is already built: $saved is ready for review. Read https://example.test/ready for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha"
 check "the claim links the commit, for a worker who only reads the issue" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
 check "the claim keeps its marker" logged "<!-- ouro-claim: session-b -->"
+handoff_events=$(jq -n --arg sha "$sha" '[
+  {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
+  {body: "Released by session-a: start from all the newer commits.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
+]' | events_of)
+ready_stub "$handoff_events"
+expect 0 "a later release with handoff text and saved work" ouro "$work/c1/clone" session-b claim 7
+check "the claim leads with the release and keeps the saved work" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the session hears the release first and keeps the saved work" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the older commit is not prescribed for a new pull request" lacks_out "open the pull request from that commit"
+edited_handoff_events=$(jq -n --arg sha "$sha" '[
+  {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
+  {body: "Released by session-a: newer instructions.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T05:00:00Z", updated_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
+]' | events_of)
+ready_stub "$edited_handoff_events"
+expect 0 "a release edited after the saved note" ouro "$work/c1/clone" session-b claim 7
+check "the claim leads with the edited release" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the session hears the edited release first" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+ready_stub "$handoff_events"; echo '[{"state":"open","html_url":"https://example.test/pull/3"}]' >"$work/stub/commit-pulls"
+expect 0 "a newer release when the saved commit has a pull request" ouro "$work/c1/clone" session-b claim 7
+check "the existing pull request is still reported" outputs "The saved commit has an open pull request: https://example.test/pull/3."
+ready_stub "$({ ev ready ourostack/example held "$OLD" "$sha" https://example.test/ready; ev release-info session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"
+expect 0 "a newer release when the saved work is held" ouro "$work/c1/clone" session-b claim 7
+check "the hold is still reported" outputs "The saved work is held; settle that before using it."
+ready_stub "$({ ready7; ev release-info session-a alice "$OLD" "$OLD_ISO" https://example.test/release; })"
+expect 0 "a saved note edited after the release" ouro "$work/c1/clone" session-b claim 7
+check "the edited saved note keeps the existing claim wording" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
+check "the edited saved note keeps the existing session wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ ready7 "$sha" ourostack/example "$OLD"; ev release-info session-a alice "$RECENT" "$RECENT_ISO" https://example.test/ready; })"
+expect 0 "a release in the saved note itself" ouro "$work/c1/clone" session-b claim 7
+check "the same comment keeps the existing claim wording" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
+check "the same comment keeps the existing session wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ ready7 "$sha" ourostack/example "$OLD"; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"
+expect 0 "a later release without handoff text" ouro "$work/c1/clone" session-b claim 7
+check "a bare release keeps the existing wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"
 expect 0 "claiming again" ouro "$work/c1/clone" session-b claim 7
 check "says it again" outputs "#7 is already built: $saved"
 ready_stub "$({ claim7 session-a; ready7; })"
