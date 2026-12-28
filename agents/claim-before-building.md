@@ -12,7 +12,7 @@ Two sessions that build the same fix at once waste both of them, and the pull re
 4. **Release when you stop.** If you stop without finishing, push what you built and say on the issue what is left, with its commit link. Write `Ready for review: <commit link>` on its own line if it's ready. Then run `gh ouro-pr release <issue>`. It comments `Released by <session>.` with its own marker and takes your gh user off the issue, so a search for unassigned issues finds it. Only the session that holds a claim can release it. A claim stands until that session releases it, or until it lapses after two hours with no activity.
 5. **Say who has the work a claim doesn't show.** A claim names one session for the whole issue. If you later take on more under it, hand part of it to another session, or file a follow-up, then comment on the issue who has that part, or that it's free to take. If you only agree it in a private message, everyone else reading the issue has to ask, or builds it twice.
 
-When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, and tells the second session to take another issue.
+When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, tells the second session to take another issue, and deletes its claim, so the issue shows one owner. If GitHub refuses, or the comment was edited since and may hold notes, it says the claim is still there and gives its link.
 
 ## What `gh ouro-pr` refuses
 

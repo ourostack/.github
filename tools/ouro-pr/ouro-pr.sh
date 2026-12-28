@@ -279,20 +279,25 @@ issue_events() {
 # decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
 # the latest of: the claim and a push after it. Comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
-# or "unknown" when it looks lapsed but the pushes could not be read.
+# or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
+# session's claims that came second and that it hasn't released, one a line.
 claim_status() {
-  local now=$1 lapse=$2 kind sess from epoch iso url events
-  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state
+  local now=$1 lapse=$2 second=${3:-} kind sess from epoch iso url events
+  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state lost=""
   events=$(cat)
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url
+        elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
-      release) if [ "$sess" = "$hs" ]; then hs=""; fi ;;
+      release)
+        if [ "$sess" = "$hs" ]; then hs=""; fi
+        if [ "$sess" = "$second" ]; then lost=""; fi ;;
     esac
   done <<<"$events"
+  if [ -n "$second" ]; then printf '%s' "$lost"; return 0; fi
   [ -n "$hs" ] || return 0
   last_ep=$hep; last_iso=$hiso
   while IFS='|' read -r kind _ _ epoch iso _; do
@@ -304,8 +309,31 @@ claim_status() {
   printf '%s|%s|%s|%s|%s\n' "$claim_state" "$hs" "$hiso" "$hurl" "$last_iso"
 }
 
+# Deletes session $3's claims on issue $2 that came second, given the issue's comments as claim_events lines ($4), so the
+# page shows one owner. One somebody has edited may hold notes, so it stays, and this says so.
+drop_second_claims() {
+  local name=$1 n=$2 session=$3 url id plain
+  while IFS= read -r url; do
+    [ -n "$url" ] || continue
+    id=${url##*#issuecomment-}
+    plain=$(gh api "repos/$name/issues/comments/$id" --jq '.created_at == .updated_at and (.body | startswith("Claimed by '"$session"': ") or startswith("Taken over by '"$session"' from "))' 2>&1) || case "$plain" in
+      *"HTTP 404"*) continue ;; # Already gone: the list was behind.
+      *) printf '%s\n' "$plain" >&2; plain="" ;;
+    esac
+    if [ "$plain" = false ]; then
+      say "your claim on #$n came second and is still there, because it was edited since ($url). Save what you need from it, then delete it, so the issue shows one owner."
+    elif [ "$plain" = true ] && run gh api --method DELETE "repos/$name/issues/comments/$id" --silent; then
+      [ "$dry" = 1 ] || say "deleted your claim on #$n, which came second, so the issue shows one owner."
+    else
+      say "your claim on #$n came second, but it could not be deleted ($url), so the issue still shows two owners. Delete that comment."
+    fi
+  done <<<"$(printf '%s\n' "$4" | claim_status 0 "$claim_lapse_seconds" "$session")"
+}
+
 # Reads issue $2 again after session $3 claimed it or took it over, since another session may have done the same between
-# the read and the comment. Stops this run (exit 1) unless $3 has it. GitHub can be a moment behind, so it looks three times.
+# the read and the comment. Stops this run (exit 1) unless $3 has it, and then deletes its claim. GitHub can be a moment
+# behind, so it looks three times, and another session has the issue only once this run's own comment ($posted) shows too:
+# until then, the claim it just took over looks as if it still stands.
 confirm_claim() {
   local name=$1 n=$2 session=$3 try events claim_state="" who="" since="" url=""
   for try in 1 2 3; do
@@ -314,13 +342,13 @@ confirm_claim() {
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     # Its own lapsed claim is an old read: the comment that renews it isn't there yet.
     [ "$claim_state|$who" != "live|$session" ] || return 0
-    [ "$claim_state" != live ] || break
+    if [ "$claim_state" = live ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
+      drop_second_claims "$name" "$n" "$session" "$events"
+      say "$who claimed #$n first ($since, $url). Leave it to them and take another issue; there is nothing to release."
+      exit 1
+    fi
   done
-  if [ "$claim_state" = live ]; then
-    say "$who claimed #$n first ($since, $url). Leave it to them and take another issue; there is nothing to release."
-  else
-    say "claimed #$n as $session, but could not read it back. Claim it again before you build."
-  fi
+  say "claimed #$n as $session, but could not read it back. Claim it again before you build."
   exit 1
 }
 
@@ -361,9 +389,9 @@ find_saved_work() {
   fi
 }
 
-# Posts comment $3 on issue $2. $4 says what isn't done if GitHub refuses it.
+# Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it.
 issue_comment() {
-  if ! run gh api --method POST "repos/$1/issues/$2/comments" --silent -f body="$3"; then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
+  if ! posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3"); then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
 }
 
 # Assigns this session's gh user to issue $2, unless $3, its assignees, already has them. The claim is already posted, so if
@@ -485,7 +513,8 @@ check_claims() {
 }
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
-# refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins.
+# refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins
+# and the second's claim is deleted.
 # This session's own live claim is left alone, and its lapsed one, or one that may have, is renewed.
 do_claim() {
   local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends
@@ -520,6 +549,8 @@ do_claim() {
       assign_issue "$name" "$n" ""
       return 0
     else
+      # An earlier run may have left one it couldn't read back or delete.
+      drop_second_claims "$name" "$n" "$session" "$events"
       say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or take the issue over with --take-over \"<reason>\"."
       exit 1
     fi
@@ -662,6 +693,7 @@ HELP
 gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
   Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
 HELP

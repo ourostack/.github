@@ -105,7 +105,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -119,6 +119,7 @@ ouro() {
 }
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
+lacks_event() { ! grep -qF -- "$1" "$work/stub/events"; }
 outputs() { grep -qF -- "$1" "$work/out"; }
 lacks_out() { ! grep -qF -- "$1" "$work/out"; }
 silent() { ! grep -qF -- "$1" "$work/out"; }
@@ -126,6 +127,8 @@ pushed() { git --git-dir="$1/origin.git" rev-parse -q --verify refs/heads/"$2" >
 not_pushed() { ! pushed "$1" "$2"; }
 # claim7 <session> [epoch created_at]: a claim on issue 7 by session's account alice, made ten minutes ago unless told otherwise.
 claim7() { ev claim "$1" alice "${2:-$RECENT}" "${3:-$RECENT_ISO}" https://example.test/c1; }
+# second7 <session> [comment id]: the same for a claim that came second. The stub gives the comment it is asked to post id 2.
+second7() { ev claim "$1" alice "$RECENT" "$RECENT_ISO" "https://example.test/7#issuecomment-${2:-2}"; }
 body="$work/body.md"
 printf 'Fixes #7\n\nCaught by: the unit test this PR adds\n' >"$body"
 
@@ -157,10 +160,30 @@ expect 0 "claiming a free issue assigns the claimant and comments the marker" ou
 check "the claimant is assigned to the issue" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the comment says so, with the hidden marker" logged "<!-- ouro-claim: session-b -->"
 stub ""
-{ claim7 session-a; claim7 session-b; } >"$work/stub/after-comment"
+{ claim7 session-a; second7 session-b; } >"$work/stub/after-comment"
 expect 1 "of two sessions claiming together, the second stops" ouro "$work/c1/clone" session-b claim 7
 check "it names the first" outputs "session-a claimed #7 first"
 check "it releases nothing" lacks "ouro-claim-release"
+# The second claim stayed on the page, so the issue looked like two sessions had it (#855).
+same "the issue is left with the first claim alone" "$(claim7 session-a)" "$(cat "$work/stub/events")"
+check "it says its claim is gone" outputs "deleted your claim on #7, which came second, so the issue shows one owner."
+stub ""
+{ claim7 session-a; second7 session-b 1; second7 session-b; } >"$work/stub/after-comment"
+expect 1 "a session that claimed twice and came second stops" ouro "$work/c1/clone" session-b claim 7
+same "both its claims go" "$(claim7 session-a)" "$(cat "$work/stub/events")"
+stub ""; refuse 'DELETE'
+{ claim7 session-a; second7 session-b; } >"$work/stub/after-comment"
+expect 1 "a second claim that can't be deleted still stops" ouro "$work/c1/clone" session-b claim 7
+check "it says the claim is still there, and where" outputs "it could not be deleted (https://example.test/7#issuecomment-2), so the issue still shows two owners."
+check "it still names the first" outputs "session-a claimed #7 first"
+rm "$work/stub/refuse"
+expect 1 "claiming again is refused" ouro "$work/c1/clone" session-b claim 7
+same "and deletes the claim that was left" "$(claim7 session-a)" "$(cat "$work/stub/events")"
+stub ""; : >"$work/stub/edited"
+{ claim7 session-a; second7 session-b; } >"$work/stub/after-comment"
+expect 1 "a second claim that was edited still stops" ouro "$work/c1/clone" session-b claim 7
+check "it isn't deleted, since it may hold notes" lacks "DELETE"
+check "it says so" outputs "it was edited since (https://example.test/7#issuecomment-2)"
 stub ""
 { claim7 session-b; claim7 session-a; } >"$work/stub/after-comment"
 expect 0 "and the first goes on" ouro "$work/c1/clone" session-b claim 7
@@ -537,7 +560,7 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 0 "a claim of its own that may have lapsed is renewed" ouro "$work/c1/clone" session-a claim 7
 check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
-{ claim7 session-a "$OLD" "$OLD_ISO"; claim7 session-b; claim7 session-a; } >"$work/stub/after-comment"
+{ claim7 session-a "$OLD" "$OLD_ISO"; claim7 session-b; second7 session-a; } >"$work/stub/after-comment"
 expect 1 "a session that took the lapsed claim first keeps the issue" ouro "$work/c1/clone" session-a claim 7
 check "it names that session" outputs "session-b claimed #7 first"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
@@ -619,9 +642,15 @@ check "the taker is assigned" logged "--method POST repos/ourostack/example/issu
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 check "no separate claim is posted" lacks "Claimed by session-b"
 stub "$(claim7 session-a)"
-{ claim7 session-a; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now u3; } >"$work/stub/after-comment"
+{ claim7 session-a; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
 expect 1 "of two sessions taking an issue over together, the second stops" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "it names the first" outputs "session-c claimed #7 first"
+check "its takeover is deleted" lacks_event "session-b"
+stub "$(claim7 session-a)"
+claim7 session-a >"$work/stub/after-comment"
+expect 1 "a takeover GitHub doesn't show yet is not taken for a lost one" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+check "it says to claim again" outputs "could not read it back. Claim it again before you build."
+check "it deletes nothing" lacks "DELETE"
 
 # A PR that fixes something names the check that now notices the break first: a "Caught by:" line, refused without one
 # before anything is pushed.
