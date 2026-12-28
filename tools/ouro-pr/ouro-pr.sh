@@ -29,7 +29,7 @@
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
-#   gh ouro-pr claim <issue> --take-over "<reason>"       # takes a live claim over, with the reason on the issue
+#   gh ouro-pr claim <issue> --take-over "<reason>" --from <holder> # takes over the named holder's claim
 # In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
 #   gh ouro-pr release <issue> "nothing was started"      # (also: unclaim) says you have stopped and what you left, such as
 #                                                         # a branch or commit, and unassigns you
@@ -803,6 +803,16 @@ do_claim() {
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was claimed."; exit 1; }
   find_saved_work "$name" "$n" "$events"
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
+  if [ -n "$take_over_from" ]; then
+    IFS='|' read -r claim_state who since url last <<<"$status"
+    if [ -z "$status" ]; then
+      say "#$n has no claim; expected $take_over_from, so nothing was claimed."
+      exit 1
+    elif [ "$who" != "$take_over_from" ]; then
+      say "#$n is claimed by $who since $since ($url), not $take_over_from; nothing was claimed."
+      exit 1
+    fi
+  fi
   if [ -n "$status" ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ "$who|$claim_state" = "$session|live" ]; then
@@ -1009,7 +1019,7 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0 selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_from="" take_over_set=0 selected_repo="" command=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1034,9 +1044,10 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>"]
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>" [--from <holder>]]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  With --from, take over only if that session still holds the claim; otherwise say who holds it and stop.
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
@@ -1098,7 +1109,7 @@ fi
 while [ $# -gt 0 ]; do
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|release:--as) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|claim:--from|release:--as) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
@@ -1116,6 +1127,10 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; shift ;;
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
+    --from)
+      if [ "$command" != claim ] || [ $# -lt 2 ] || [[ $2 == -* ]] || ! [[ $2 =~ ^[A-Za-z0-9._-]+$ ]]; then say "--from needs a holder's session name on claim"; exit 2; fi
+      [ -z "$take_over_from" ] || { say "--from can be given only once"; exit 2; }
+      take_over_from=$2; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --hold) hold=${2:-}; hold=${hold##*-}
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
@@ -1125,7 +1140,7 @@ while [ $# -gt 0 ]; do
       echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [\"<what is left>\"] [--as name]"
+      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" [--from holder]] | release|unclaim <issue> [\"<what is left>\"] [--as name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>]"
       echo "       gh ouro-pr status <pr-or-url>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
@@ -1164,6 +1179,7 @@ if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
 fi
+[ -z "$take_over_from" ] || [ "$take_over_set" = 1 ] || { say "--from needs --take-over and a reason."; exit 2; }
 
 little_allowance
 
