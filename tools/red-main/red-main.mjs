@@ -439,7 +439,9 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
     renameSync(`${file}.tmp`, file);
   };
   // A run that is stopped keeps what it read: the cache is saved as each repo finishes, and the run says so.
-  const repos = Object.keys(OWNERS.repos);
+  // Every main watched.mjs knows, whether or not owners.json names who to wake. Imported here because auto-revert.mjs imports this file.
+  const { watched, LEFT_OUT } = await import("./watched.mjs");
+  const repos = [...new Set([...Object.keys(OWNERS.repos), ...watched, ...Object.keys(LEFT_OUT)])];
   let finished = 0;
   const rows = await Promise.all(
     repos.map(async (repo) => {
@@ -475,4 +477,4 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await main();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main(); // not awaited: main imports watched.mjs, which waits for this file

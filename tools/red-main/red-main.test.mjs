@@ -477,7 +477,10 @@ test("the default run says what it has read and keeps its cache as each repo fin
   try {
     await main(["--days", "1", "--cache", file], Date.UTC(2026, 10, 17, 12));
     assert.equal(cacheAtFirstProgress, true);
-    assert.equal(said.filter((l) => /^red-main: \d+\/\d+ /.test(l)).length, Object.keys(OWNERS.repos).length);
+    const read = said.map((l) => /^red-main: \d+\/(\d+) (\S+) read/.exec(l)).filter(Boolean);
+    assert.equal(read.length, Number(read[0][1]));
+    // A repository only auto-revert.json, a caller or LEFT_OUT names is counted too.
+    for (const repo of [...Object.keys(OWNERS.repos), "ourostack/poopalz", "ourostack/friends-relay"]) assert.ok(read.some((m) => m[2] === repo), repo);
   } finally {
     if (saved.token === undefined) delete process.env.GH_TOKEN; else process.env.GH_TOKEN = saved.token;
     globalThis.fetch = saved.fetch;
