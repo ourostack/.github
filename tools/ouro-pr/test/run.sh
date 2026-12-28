@@ -1506,6 +1506,12 @@ check "and says so" outputs "It is out of the merge queue."
 refuse 'dequeuePullRequest'
 expect 1 "a wait that GitHub won't take out of the queue is an error" ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder"
 check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
+rm -f "$work/stub/refuse"
+stub ""; waiting_pr
+echo '{"data":{"resource":{"state":"MERGED","isInMergeQueue":false,"id":"PR_5"}}}' >"$work/stub/merge-status"
+expect 1 "a wait on a pull request that has merged is an error" ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder"
+check "and says it merged" outputs "HAS ALREADY MERGED"
+check "and promises no wait" lacks "pr comment"
 rm -f "$work/stub/refuse" "$work/stub/merge-status"
 touch "$clone/1800003600"
 expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"

@@ -77,7 +77,11 @@ GitHub refuses a push to a queued branch. Which way to go depends on the change 
 - **It's wrong, or would hurt someone:** take it out with `gh ouro-pr wait <pr> "<the fix>, because <why>"`, push the fix, then end the wait.
 - **It's right, and this is extra** (docs, a test, a next step): leave it queued and open a second pull request. Taken out, a finished change goes to the back and people wait hours longer for it. `gh ouro-pr status <pr>` says how long it has waited and how many are behind it.
 
-If the second one doesn't touch the lines the first one changes, start it from the target as usual. If it does, start it from the first one's last commit, commit only the extra, and publish it with `gh ouro-pr` and its own title and description.
+Start the second one from the target as usual, and publish it straight away. If it needs the first one's change or touches the same lines, a merge queue throws it out with `merge_conflict` or lands the first change along with it, so publish it after the first:
+
+1. Make a branch from the first one's last commit, and commit only the extra.
+2. Run `gh ouro-pr watch <first pr>` in the background until it has merged.
+3. Run `git fetch origin`, then `git rebase --onto origin/<target> <the first one's last commit>`, then `gh ouro-pr` with its own title and description.
 
 ## Question every check that isn't in CI
 

@@ -26,8 +26,11 @@
 #
 # Something to add to a pull request that is already in a merge queue, where GitHub refuses a push:
 #   The queued change is wrong or would hurt someone: take it out with gh ouro-pr wait, fix it, then end the wait.
-#   It is right, and this is extra (docs, a test, a next step): leave it queued and open a second pull request. If that
-#   touches the same files, start its branch from the queued one's last commit. Taking the first one out sends it to the back.
+#   It is right, and this is extra (docs, a test, a next step): leave it queued and open a second pull request. Taking
+#   the first one out sends it to the back. If the extra needs the queued change or touches the same lines, commit it on a
+#   branch from the queued one's last commit, and publish it once that has merged:
+#     gh ouro-pr watch <the queued one>, then git fetch origin, then
+#     git rebase --onto origin/<target> <the queued one's last commit>, then gh ouro-pr
 #   gh ouro-pr status <number-or-url> says how long it has waited and how many are behind it.
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
@@ -684,12 +687,12 @@ merge_status() {
     position=$(jq -r '.mergeQueueEntry.position // "unknown"' <<<"$info")
     enqueued=$(jq -r '.mergeQueueEntry.enqueuedAt // "unknown"' <<<"$info")
     say "$url is in the merge queue: position $position, since $enqueued."
-    elapsed=$(jq -r --argjson now "$(now_epoch)" '(try (.mergeQueueEntry.enqueuedAt | fromdateiso8601) catch $now + 1) as $start |
+    elapsed=$(jq -r --argjson now "$(now_epoch)" '(try (.mergeQueueEntry.enqueuedAt | fromdateiso8601) catch ($now + 1)) as $start |
       if $start <= $now then (($now - $start) / 60 | floor) else "an unknown number of" end' <<<"$info")
     behind=$(jq -r '((.mergeQueueEntry.mergeQueue.entries.totalCount // 0) - (.mergeQueueEntry.position // 1)) as $behind |
       if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
     say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
-    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request, from its last commit if it touches the same files."
+    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, publish it once this has merged (gh ouro-pr --help says how)."
     say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."
@@ -722,8 +725,12 @@ utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" 
 leave_queue() {
   local info id
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  if info=$(gh api graphql -f url="$1" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id isInMergeQueue}}}' \
-    --jq '.data.resource | "\(.isInMergeQueue) \(.id)"' 2>/dev/null); then
+  if info=$(gh api graphql -f url="$1" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id state isInMergeQueue}}}' \
+    --jq '.data.resource | if .state == "MERGED" then "MERGED" else "\(.isInMergeQueue) \(.id)" end' 2>/dev/null); then
+    if [ "$info" = MERGED ]; then
+      say "$1 HAS ALREADY MERGED, so it can't wait. If it's wrong, fix or revert it in a new pull request now."
+      return 2
+    fi
     [ "${info%% *}" = true ] || return 0
     id=${info#* }
     # shellcheck disable=SC2016
@@ -769,7 +776,8 @@ post_wait() {
   body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
     "$first" "$deadline" "$lines" "$rest" "${session:+ (it was $session)}" "$url" "$url")
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
-  leave_queue "$url" || queued=1
+  leave_queue "$url" || queued=$?
+  [ "$queued" != 2 ] || return 1
   if [ -n "$hold" ]; then
     repo=${url#https://github.com/}
     run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
