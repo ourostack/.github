@@ -860,8 +860,33 @@ check "the takeover is posted, with the marker" logged "Taken over by session-b 
 same "a takeover assigns in the very next call too" "api --method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice --jq [.assignees[].login] | join(\",\")" "$(after_claim session-b)"
 check "no separate claim is posted" lacks "Claimed by session-b"
 stub "$(claim7 session-a)"
+expect 0 "the named holder can be taken over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
+check "the takeover names the expected holder" logged "Taken over by session-b from session-a: stopped"
+: >"$work/stub/log"
+expect 1 "a stale expected holder cannot be taken over" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
+check "it names the new holder and when" outputs "#7 is claimed by session-b since now"
+check "the stale takeover posts nothing" lacks "--method POST"
+check "the stale takeover deletes nothing" lacks "--method DELETE"
+same "the new holder keeps the claim" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-b "$OLD" "$OLD_ISO")"
+expect 1 "a different lapsed holder is not replaced" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
+check "the lapsed holder is named" outputs "#7 is claimed by session-b since $OLD_ISO"
+check "a lapsed mismatch writes nothing" lacks "--method POST"
+stub "$(claim7 session-c)"
+expect 1 "the current session cannot bypass a stale expected holder" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
+check "an own-claim mismatch writes nothing" lacks "--method POST"
+stub ""
+expect 1 "a missing expected claim is not replaced" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
+check "the missing claim is explained" outputs "#7 has no claim; expected session-a"
+check "a missing claim writes nothing" lacks "--method POST"
+expect 2 "--from needs a takeover" ouro "$work/c1/clone" session-c claim 7 --from session-a
+expect 2 "--from needs a holder" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from --dry-run
+expect 2 "--from rejects invalid names" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from "session a"
+expect 2 "--from cannot be repeated" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a --from session-b
+expect 2 "--from is not a publish option" ouro "$work/c1/clone" session-c --take-over "stopped" --from session-a --body-file "$body"
+stub "$(claim7 session-a)"
 { claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
-expect 1 "of two sessions taking an issue over together, the second stops" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+expect 1 "of two sessions taking an issue over together, the second stops" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
 check "it names the first" outputs "session-c claimed #7 first"
 check "its takeover is deleted" lacks_event "session-b"
 check "its account comes off, since the first is another's" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
