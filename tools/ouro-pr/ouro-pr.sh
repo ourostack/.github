@@ -1128,7 +1128,7 @@ while [ $# -gt 0 ]; do
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
     --from)
-      if [ "$command" != claim ] || [ $# -lt 2 ] || ! [[ $2 =~ ^[A-Za-z0-9._-]+$ ]]; then say "--from needs a holder's session name on claim"; exit 2; fi
+      if [ "$command" != claim ] || [ $# -lt 2 ] || [[ $2 == -* ]] || ! [[ $2 =~ ^[A-Za-z0-9._-]+$ ]]; then say "--from needs a holder's session name on claim"; exit 2; fi
       [ -z "$take_over_from" ] || { say "--from can be given only once"; exit 2; }
       take_over_from=$2; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
