@@ -56,7 +56,7 @@ Somebody asks for one more test, or you see something CI doesn't cover. Say so o
 gh ouro-pr wait <pr> "<what>, because <why>"
 ```
 
-It comments "Waiting on ..." and turns auto-merge off. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
+It comments "Waiting on ..." and turns auto-merge off. Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--hold <the comment's link>`, which rewrites the wait instead of adding one. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
 
 ```bash
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"

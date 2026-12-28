@@ -532,10 +532,13 @@ description_waits() {
     {
       line = tolower($0)
       gsub(/\*/, "", line)
-      if (line ~ /auto[- ]merge[^.]*((stays?|is|remain(s)?) (off|disabled)|not (enabled|on)|off|disabled)[^.]*until/ ||
+      if (line ~ /auto[- ]merge:? (((stays?|is|remains?|left|kept) )?(off|disabled)|(is )?not (enabled|on)).*(until|goes (back )?on (once|when|after))/ ||
+          line ~ /(keep|leave) auto[- ]merge (off|disabled)[^.]*until/ ||
           line ~ /(this (pr|pull request) |this |the (pr|pull request) )(can.t|cannot|won.t) merge (yet|until)/ ||
-          line ~ /don.t merge (this|the (pr|pull request))?[^.]*until/ ||
-          line ~ /(^|[^[:alnum:]_])(this (pr|pull request) |this |the (pr|pull request) )(waits|is waiting)([, ]|$)/ ||
+          line ~ /(don.t|do not|not to|never) merge (this |the (pr|pull request) |it )?(yet|until|before)/ ||
+          line ~ /(^|[^[:alnum:]_])((this|the) (pr|pull request)) (waits|is waiting|is on hold)([, .]|$)/ ||
+          line ~ /(^|[^[:alnum:]_])this (waits|is waiting)([, ]|$).*merge/ ||
+          line ~ /^[[:space:]]*(waiting (on|for) .*(because|until|merge)|on hold (until|for|because) )/ ||
           line ~ /(pr|pull request)[^.]*wait(ing|s)? for[^.]*before (it |we |the )?merge/) found = 1
     }
     END { exit !found }
@@ -590,40 +593,61 @@ merge_status() {
   fi
 }
 
-# gh ouro-pr wait <pr> "<what>, because <why>".
+# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one.
 do_wait() {
+  local url held
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
-  post_wait "$(gh pr view "$1" --json url --jq .url)" "$2"
+  url=$(gh pr view "$1" --json url --jq .url)
+  if [ -n "$hold" ]; then
+    held=$(holds "$url") || exit 1
+    grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
+  fi
+  post_wait "$url" "$2"
 }
 post_wait() {
-  local url=$1 text=$2 body deadline checked first rest=""
-  deadline=$(printf '%s\n' "$text" | sed -nE 's/^[[:space:]]*Look again by:[[:space:]]*([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)[[:space:]]*$/\1/p' | head -n 1)
-  checked=""
-  if [ -n "$deadline" ]; then
-    checked=$(date -u -d "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%MZ' "$deadline" +%Y-%m-%dT%H:%MZ 2>/dev/null || true)
+  local url=$1 text=$2 body deadline="" given first rest="" ends looks repo posted id=$hold
+  local label='[*_`]*[Ll]ook again by[*_`]*:?[*_`[:space:]]*' time='([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})(:[0-9]{2}([.][0-9]+)?)?Z[*_`]*'
+  # A time counts on its own line or in the sentence. It is written once, on its own line, where programs read it, and the words around it stay.
+  given=$(printf '%s\n' "$text" | grep -oE "$label$time" | head -n 1 | sed -E "s/.*([0-9]{4}-[0-9-]+T[0-9]{2}:[0-9]{2}).*/\1Z/" || true)
+  text=$(printf '%s\n' "$text" | sed -E -e "/$label$time/{" -e "s/([.,;]?)[[:space:]]*[(]?$label$time[)]?[.,;]?/\1/g" -e 's/^[.,;[:space:]]+//' -e 's/[,;[:space:]]+$//' -e '}' | sed '/[^[:space:]]/,$!d')
+  if [ -n "$given" ]; then
+    deadline=$(date -u -d "$given" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%MZ' "$given" +%Y-%m-%dT%H:%MZ 2>/dev/null || true)
   fi
-  if [ -z "$deadline" ] || [ "$checked" != "$deadline" ]; then
+  if [ -z "$given" ] || [ "$deadline" != "$given" ]; then
     deadline=$(date -u -d "@$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$(($(now_epoch) + 3600))" +%Y-%m-%dT%H:%MZ)
-    say "No valid review time was given; set Look again by: $deadline. Change it if another time is needed."
+    say "No valid review time was given; set Look again by: $deadline."
   fi
+  ends=$(grep -iE '^[[:space:]]*What ends the wait:' <<<"$text" | head -n 1 || true)
+  looks=$(grep -iE '^[[:space:]]*Who looks:' <<<"$text" | head -n 1 || true)
+  text=$(grep -viE '^[[:space:]]*(What ends the wait|Who looks):' <<<"$text" || true)
   first=${text%%$'\n'*}
   if [[ "$text" == *$'\n'* ]]; then rest=${text#*$'\n'}; fi
-  rest=$(printf '%s\n' "$rest" | awk -v deadline="$deadline" '$0 !~ /^[[:space:]]*Look again by:/ || index($0, deadline) == 0')
   # shellcheck disable=SC2016 # the backticks are Markdown
-  body=$(printf 'Waiting on %s\n\nLook again by: %s\nWhat ends the wait: %s\nWho looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed.\n%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$first" "$deadline" "$first" "$rest" "${session:+ (it was $session)}" "$url")
-  run gh pr comment "$url" --body "$body"
+  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s\n%s\n%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
+    "$first" "$deadline" "${ends:-What ends the wait: $first}" "${looks:-Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed.}" "$rest" "${session:+ (it was $session)}" "$url" "$url")
+  if [ -n "$hold" ]; then
+    repo=${url#https://github.com/}
+    run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
+  else
+    posted=$(run gh pr comment "$url" --body "$body")
+    printf '%s\n' "$posted"
+    id=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
+  fi
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
-  say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
-  if ! printf '%s\n' "$text" | grep -qiE '(who (starts|runs)|start(ed)? by|run(s)? by|runner:)[[:space:]]*[^[:space:]]'; then
-    say "Say who starts the run, so a later reader knows who will do it."
+  say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  if ! printf '%s\n%s\n' "$text" "$looks" | grep -qiE '(who (starts|runs|looks)|start(ed|s)? (it|by)|run(s)? (it|by)|runner:)[[:space:]]*[^[:space:]]'; then
+    say "Say who starts it, so a later reader knows who will."
   fi
+  # A wait for a person has no command.
   # shellcheck disable=SC2016 # the backticks are Markdown
-  if ! printf '%s\n' "$text" | grep -qE '(`[^`]+[[:space:]][^`]+`|[Cc]ommand:[[:space:]]*[^[:space:]])'; then
+  if ! printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)' &&
+    ! printf '%s\n' "$text" | grep -qE '(`[^`]+[[:space:]][^`]+`|[Cc]ommand:[[:space:]]*[^[:space:]])'; then
     say "Add the command to run, if there is one."
   fi
+  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --hold ${id:-<the link of the comment>}"
   if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
@@ -877,10 +901,12 @@ gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment
 HELP
       ;;
     wait) cat <<'HELP'
-gh ouro-pr wait <pr-or-url> "<what>, because <why>"
+gh ouro-pr wait <pr-or-url> "<what>, because <why>" [--hold <comment>]
   Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
+  Put "Look again by: 2026-12-26T22:00Z" in the text to say when somebody should look; without one it's an hour from now.
+  --hold rewrites that wait, with a new time or more to say, instead of adding another.
 HELP
       ;;
     claim) cat <<'HELP'
@@ -963,7 +989,7 @@ while [ $# -gt 0 ]; do
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [\"<what is left>\"] [--as name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--for <minutes>]"
       echo "       gh ouro-pr status <pr-or-url>"
-      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
+      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
     *)
       if [ "$claim_cmd" = release ]; then
@@ -975,7 +1001,7 @@ while [ $# -gt 0 ]; do
 done
 
 text_given=$title$body_file text_unused=""
-[ -z "$hold" ] || [ -n "$done_waiting" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
+[ -z "$hold" ] || [ -n "$done_waiting$wait_pr" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
 # Your session's name: --as, else OURO_SESSION. It goes into comments and markers, so it is kept plain.
 session=${as:-${OURO_SESSION:-}}
