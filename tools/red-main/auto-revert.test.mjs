@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -2405,6 +2405,13 @@ test("check: Tandem, #5252: a failure main had on a run in the 24 hours before t
   const again = fakeGitHub([n, b, g, e, old], logs, { comments: [{ body: `${KNOWN_MARKER} ...` }] });
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.ok(!again.calls.some((c) => c[0] === "post"), "the evidence is posted once per pull request");
+  // #11 also broke another test, which an open fix names: a comment that none of its failures is #11's would be untrue.
+  const two = () => [TAP("x works", "test/x.test.ts"), TAP("y works", "test/y.test.ts")].flat();
+  const fixing = fakeGitHub([n, b, g, e, old], { ...logs, [b.id]: two(), [n.id]: two() }, { open: [{ number: 71, title: "y opens again", body: "test/y.test.ts", head: { ref: "lane/y" }, labels: [{ name: "fixes-main" }] }] });
+  lines.length = 0;
+  await check("o/r", cfg, { a: fixing, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src({ files: async () => new Set([...FILES, "test/y.test.ts"]), read: async (_, f) => (f === "test/y.test.ts" ? SRC["test/x.test.ts"] : SRC[f] ?? null) }) });
+  assert.ok(lines.some((l) => /not judging #11 for .*y works.*\(#71\)/.test(l)), lines.join("\n"));
+  assert.ok(!fixing.calls.some((c) => c[0] === "post" && /issues\/11\/comments/.test(c[1])), "no comment that clears #11");
   // #11 changed the failing test itself: main having failed it before doesn't clear it.
   const touching = COMMITS.map((c) => (c.pr === 11 ? { ...c, files: ["src/y.ts", "test/x.test.ts"] } : c));
   const commits = async (base, head) => {
@@ -3318,6 +3325,46 @@ test("scan and verify: verify and bisect runs take the failing tests' files thro
   const red = run({ head_sha: sha("n") });
   await dispatchVerify("o/r", red, { apply: true, a: { post: async (p, b) => posts.push([p, b]) }, log() {}, input: "jobs", jobs: ["npm test (ubuntu-latest)"], files: { input: "tests", files: ["test/chats.test.ts"] } });
   assert.deepEqual(posts.filter(([p]) => p.endsWith("/dispatches")).map(([, b]) => b.inputs), [{ jobs: "npm test (ubuntu-latest)", tests: "test/chats.test.ts" }]);
+});
+
+// A consuming app, 2026-12-28: one merge broke many tests, and an open fix for one of them held the report on all of them. A
+// pull request about something else, whose title had the word "fix" in it, held another report.
+test("guards: an open fix holds only the failures it names, and a pull request that only mentions the culprit is no fix", () => {
+  const failing = (file, over = {}) => ({ prs: 1, confirmed: true, failure: { file, job: "npm test", key: file }, ...over });
+  const c = { pr: 11, sha: sha("b"), confirmed: true, failures: [failing("test/a.test.ts"), failing("test/b.test.ts", { confirmed: false })] };
+  const one = [{ number: 71, title: "Chats open again", body: "test/a.test.ts", labels: [{ name: "fixes-main" }] }];
+  const left = unfixed(c, one);
+  assert.deepEqual(left.c.failures.map((x) => x.failure.file), ["test/b.test.ts"]);
+  assert.deepEqual(left.held.map((y) => y.fix.number), [71]);
+  assert.equal(left.c.confirmed, false, "only the failure that is being fixed had reproduced");
+  assert.equal(decide(left.c, { minutes: 0, minRedMinutes: 0, openPrs: left.openPrs }).action, "wait");
+  // Naming the culprit or the job they share as well doesn't make it a fix for the other file.
+  for (const more of ["broken by #11", "in npm test"]) {
+    const u = unfixed(c, [{ ...one[0], title: "Fix chats", body: `test/a.test.ts, ${more}` }]);
+    assert.deepEqual(u.c.failures.map((x) => x.failure.file), ["test/b.test.ts"], more);
+    assert.equal(decide({ ...u.c, confirmed: true }, { minutes: 0, minRedMinutes: 0, openPrs: u.openPrs }).action, "report", more);
+  }
+  // One that names only the job is for all of it, and so is a revert of the culprit that names one test.
+  for (const all of [{ body: "npm test" }, { title: "Revert the change", body: "#11 broke test/a.test.ts" }, { title: "app: revert the change (#11)" , body: "test/a.test.ts" }]) {
+    const prs = [{ ...one[0], ...all }], u = unfixed(c, prs);
+    assert.equal(u.c, c);
+    assert.match(decide(u.c, { minutes: 0, minRedMinutes: 0, openPrs: u.openPrs }).reason, /#71/);
+  }
+  const both = [{ ...one[0], body: "test/a.test.ts test/b.test.ts" }];
+  assert.equal(decide(unfixed(c, both).c, { minutes: 0, minRedMinutes: 0, openPrs: both }).reason, "a fix PR is already open (#71)");
+  assert.equal(unfixed(c, []).c, c);
+  // A revert of something else is for the file it names, and a fix for a file and a job with no file holds both.
+  assert.deepEqual(unfixed(c, [{ ...one[0], title: "Revert #9" }]).c.failures.map((x) => x.failure.file), ["test/b.test.ts"]);
+  const named = { prs: 1, confirmed: true, failure: { job: "test", key: "test" } };
+  assert.deepEqual(unfixed({ ...c, failures: [c.failures[0], named] }, one).c.failures, [named], "a path under test/ doesn't name the job called test");
+  assert.deepEqual(unfixed({ ...c, failures: [...c.failures, named] }, [{ ...one[0], body: "test/a.test.ts and the test job" }]).c.failures.map((x) => x.failure.file), ["test/b.test.ts"]);
+  const lint = { prs: 1, confirmed: true, failure: { job: "lint", key: "lint" } };
+  assert.deepEqual(unfixed({ ...c, failures: [...c.failures, lint] }, [{ ...one[0], body: "Fixes test/a.test.ts and the lint job" }]).c.failures.map((x) => x.failure.file), ["test/b.test.ts"]);
+
+  const about = (title, over = {}) => fixPrOpen([{ number: 8, title, body: "#11 merged at noon", head: { ref: "lane/x" }, ...over }], { number: 11 }, sha("b"))?.number;
+  assert.equal(about("Show who can fix a build"), undefined);
+  for (const title of ["Fix the chats journey", "Fixes main: chats open again", "app(ui): repair the header", "Chats: a fix for #11", "Revert the header change"]) assert.equal(about(title), 8, title);
+  assert.equal(about("Chats open again", { labels: [{ name: "fixes-main" }] }), 8);
 });
 
 test("scan: an open fixes-main pull request that names the failing test or job holds the scan, so a fix in flight isn't raced", async () => {
