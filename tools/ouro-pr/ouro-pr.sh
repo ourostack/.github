@@ -5,8 +5,11 @@
 #   gh alias set --clobber ouro-pr '!f=$(mktemp) && gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$f" && bash "$f" "$@"'
 # Then, from a finished, reviewed, locally validated branch:
 #   gh ouro-pr                       # title and body from the commits
-#   gh ouro-pr --title "..." --body-file notes.md --base main
+#   gh ouro-pr --title "..." --body-file - <<'EOF'   # your own text on the lines after it, then EOF
 #   gh ouro-pr --dry-run             # print what it would do
+# Text piped in like that never sits at a path another session might choose, as /tmp/body.md does; gh pr edit and
+# gh issue comment take --body-file - too. If you need a file, make its folder with mktemp -d. It ends with the title and
+# first line GitHub now has, so you can spot another session's text.
 #
 # Run from a clone (bash <clone>/tools/ouro-pr/ouro-pr.sh [flags]), it runs main's copy all the same: it fetches it
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
@@ -107,8 +110,22 @@ run_main_copy() {
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 say_watch() { say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1"; }
-# One line, just above the address that ends the output: writers often keep only the last few lines (#754).
+# The title and first line of prose as GitHub now has them, once: two sessions that share a body file can publish each
+# other's text (ourostack/desk#3927). This only shows, and never refuses.
+say_published() {
+  [ -z "${published_said:-}" ] && [ "$dry" != 1 ] || return 0
+  published_said=1
+  local now kept=""
+  now=$(gh pr view "$url" --json title,body --jq '((.body // "") | gsub("\r"; "") | gsub("(?s)<!--.*?-->"; "") | [split("\n")[] | select(test("\\S"))]) as $lines
+    | ($lines | map(select(test("^\\s*#+\\s") | not))[0] // $lines[0] // "" | sub("^\\s+"; "")) as $first
+    | "titled \"\(.title)\", and its description " + (if $first == "" then "is empty" else "starts \"\(if ($first | length) > 140 then $first[0:140] + "..." else $first end)\"" end)' 2>/dev/null) && [ -n "$now" ] ||
+    { say "couldn't read the title and description back, so check that they're yours: gh pr view $url"; return 0; }
+  [ -z "${text_unused:-}" ] || kept=" It was already open, so the title or description you gave wasn't used."
+  say "on GitHub it's $now.$kept If that isn't what you meant to publish, replace it: gh pr edit $url --title \"...\" --body-file - <<'EOF'"
+}
+# The last lines, just above the address that ends the output: writers often keep only the last few (#754).
 say_unread() {
+  say_published
   if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
     say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
     unread=""
@@ -859,6 +876,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+text_given=$title$body_file text_unused=""
 [ -z "$hold" ] || [ -n "$done_waiting" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
 # Your session's name: --as, else OURO_SESSION. It goes into comments and markers, so it is kept plain.
@@ -1241,6 +1259,7 @@ if [ -z "$url" ]; then
   fi
 else
   say "PR already open: $url"
+  text_unused=$text_given
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
@@ -1248,6 +1267,7 @@ fi
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.
 if [ "$probe" = 1 ]; then
   say "probe: auto-merge stays off, because a probe is never merged. Read its CI result, then close it."
+  say_published
   echo "$url"
   exit 0
 fi
