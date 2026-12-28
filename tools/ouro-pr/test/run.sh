@@ -340,6 +340,27 @@ check "its marker still has a line of its own" grep -qxF -- "<!-- ouro-claim-rel
 stub "$(claim7 session-b)"
 expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
 check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"
+# Programs read a time to look again only at the start of a line, and what the wait is for only from the words after it.
+again='Look again by: 2026-12-29T02:00Z'
+stub "$(claim7 session-b)"
+expect 0 "a release that waits for something" ouro "$left" session-b release 7 $'The fix is on `busy`.\n\nWaiting for #9 to merge.\n'"$again"$'\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/1'
+check "its time starts a line" grep -qxF -- "$again" "$work/stub/log"
+check "what it waits for comes next" grep -qxF -- "What is left: Waiting for #9 to merge." "$work/stub/log"
+check "the rest stays inside the first line" logged 'Released by session-b: The fix is on `busy`. <!-- ouro-claim: session-c --> Ready for review: https://github.com/o/r/commit/1'
+words() { printf '%s\n' "$1" | lib release_words; }
+same "a marker beside the time starts no line" ".
+
+$again
+What is left: Ready for review: x <!-- ouro-claim: c --> Waiting for #9" "$(words $'Ready for review: x\n'"$again"$'\n<!-- ouro-claim: c -->\r\nWaiting for #9')"
+same "a time at the end of a sentence counts" ".
+
+$again
+What is left: Waiting for #9 on \`busy\`." "$(words "Waiting for #9 on \`busy\`. **Look again by:** 2026-12-29T02:00Z")"
+same "a time on its own takes the paragraph before it" ": Nothing was started.
+
+$again
+What is left: Waiting for #9." "$(words $'Nothing was started.\n\nWaiting for #9.\n\n'"$again")"
+same "words about the line, with no time, are no wait" ": The \`Look again by:\` line is lost." "$(words 'The `Look again by:` line is lost.')"
 stub "$(claim7 session-b)"
 expect 2 "words without quotes are refused" ouro "$left" session-b release 7 nothing was started
 check "nothing is released then" lacks "ouro-claim-release"
