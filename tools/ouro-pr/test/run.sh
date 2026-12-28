@@ -767,6 +767,30 @@ git -C "$work/k9/clone" commit -q --amend --allow-empty -m "Fix the crash" -m "C
 stub ""
 expect 0 "a fix whose commit carries the line opens the PR" ouro "$work/k9/clone" ""
 
+# What GitHub now has is shown after publishing, so its writer can spot another session's text (desk#3927).
+new_repo "$work/p1"
+stub ""
+printf '%s' '{"title":"Water the beds","body":"## Why\r\n\r\n<!-- a\r\nnote -->\r\n<!-- status --> #7 lost the times.\r\nMore."}' >"$work/stub/published"
+expect 0 "another session's text is published all the same" ouro "$work/p1/clone" "" --title "Add one" --body-file "$work/plain.md"
+check "the title and first line of prose are read back" outputs "on GitHub it's titled \"Water the beds\", and its description starts \"#7 lost the times.\". If that"
+same "once, among the last lines" "1 1" "$(grep -c "on GitHub it's" "$work/out") $(tail -n 4 "$work/out" | grep -c "on GitHub it's")"
+printf '{"title":"Add one","body":"## Why"}' >"$work/stub/published"
+expect 0 "a probe is read back too" ouro "$work/p1/clone" "" --probe --body-file "$work/plain.md"
+check "a description that is only a heading shows it" outputs "its description starts \"## Why\"."
+printf '{"title":"Add one","body":null}' >"$work/stub/published"
+expect 0 "an empty description is shown too" ouro "$work/p1/clone" "" --body-file "$work/plain.md"
+check "it says it's empty" outputs "its description is empty."
+rm "$work/stub/published"
+expect 0 "text that can't be read back doesn't fail the publish" ouro "$work/p1/clone" "" --body-file "$work/plain.md"
+check "it says to look" outputs "couldn't read the title and description back, so check that they're yours: gh pr view"
+printf '{"title":"Add one","body":"The times."}' >"$work/stub/published"
+printf '%s' '{"number":9,"state":"OPEN","url":"https://github.com/ourostack/example/pull/9","baseRefName":"main","comments":[]}' >"$work/stub/pr"
+expect 0 "a run on a PR that's already open passes" ouro "$work/p1/clone" "" --body-file "$work/plain.md"
+check "it says the text given wasn't used" outputs "starts \"The times.\". It was already open, so the title or description you gave wasn't used."
+expect 0 "so does one given no text" ouro "$work/p1/clone" ""
+check "which says only what's there" outputs "starts \"The times.\". If that isn't what you meant"
+rm "$work/stub/published" "$work/stub/pr"
+
 # A session name is plain: it goes into comments and markers.
 stub ""
 expect 2 "a session name with a space is refused" ouro "$work/c1/clone" "bad name" claim 7
