@@ -645,8 +645,8 @@ run() {
 # the next one. What's still unread when the wait ends is said, because the next one starts from now ($next_from).
 # One that's still open stays heard, whatever else has ended on it.
 # An edit isn't new words. A line comment drafted before then is new when its review was sent since, so the reviews are read first: every
-# line comment belongs to one. A review without words is an approval or the envelope of line comments. The drain's status notes and the merge keeper's restarts, each marked on a line of its
-# own, ask nothing of anyone; a quoted marker is somebody's answer.
+# line comment belongs to one. A review without words is an approval or the envelope of line comments. The drain's status notes and the
+# merge keeper's restarts, each marked on a line of its own, ask nothing of anyone; a quoted marker is somebody's answer.
 told_of="" deaf="" next_from=$heard_until unread=() apps="" ahead=""
 hear() {
   local i now="" kind page count at who what whole new approval bot review sent

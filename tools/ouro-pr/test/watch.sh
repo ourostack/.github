@@ -672,7 +672,8 @@ run o/r#1 o/r#2 --checks --since "$since"
 is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
 is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --checks --since 20"
 # Runs have no comments.
-long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure"}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+is "a run that failed ends it" 1 "actions/runs/5 failure"
 is "a run that failed isn't in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 run https://github.com/o/r/actions/runs/5 --comments
 is "a run by itself has nothing to hear" 2 "only a pull request has comments to hear"
@@ -722,15 +723,17 @@ is "and the next command leaves out the same" 1 "Z --skip queue-status --skip ht
 run o/r#1 --skip "some body"
 is "--skip takes an app or a link" 2 "--skip needs the name of an app"
 # A job and the pull request it's for: the wait is for the job.
-long; pull 1 9 open false blocked; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null}'; answer actions/runs/5 3 '{"status":"completed","conclusion":"success"}'
+long; pull 1 9 open false blocked; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
+answer actions/runs/5 2 '{"status":"completed","conclusion":"success","run_attempt":1}'
+answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 3 '{"status":"completed","conclusion":"success","run_attempt":1}'
 run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since"
 is "a wait is over when what it's for is done, whatever it also listens to" 0 "actions/runs/5"
 is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
 not "not something it asks for" "to go on waiting"
 long; pull 1 9 open false blocked; pull 2 1 closed true unknown; run o/r#2 --hear o/r#1 --since "$since"
 is "the same for a pull request that merged" 0 "nothing is left to wait for"
-long; pull 1 9 open false blocked; run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
-answer actions/runs/5 1 '{"status":"in_progress","conclusion":null}'; run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
+long; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
 is "each command with --hear says what it leaves out" 4 "--hear only listens, and says nothing of the checks there"
 # One named twice.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
@@ -742,7 +745,7 @@ for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
   if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL more than once: $out"; fails=1; fi
 done
 # A run that waits for a person's yes.
-long; answer actions/runs/5 1 '{"status":"waiting","conclusion":null}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+long; answer actions/runs/5 1 "$waits"; answer actions/runs/5/pending_deployments 1 "$person"; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that waits for approval isn't dropped silently" 1 "https://github.com/o/r/actions/runs/5 would end the next wait at once, so it's left out. Once somebody has approved it: gh ouro-pr watch https://github.com/o/r/actions/runs/5"
 is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # When it began to listen.
