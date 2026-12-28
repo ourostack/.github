@@ -1,9 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { orphanRuns, run, runOrSkip } from "./cancel.mjs";
 
 const q = (...oids) => JSON.stringify({ data: { repository: { mergeQueue: { entries: { nodes: oids.map((oid) => ({ headCommit: { oid } })) } } } } });
 const mk = (id, sha, branch = "gh-readonly-queue/main/pr-1-x") => ({ id, name: "App", head_sha: sha, head_branch: branch });
+
+test("the reusable cleanup does not replace pending jobs in a concurrency group", () => {
+  const workflow = readFileSync(new URL("../../.github/workflows/orphan-runs-reusable.yml", import.meta.url), "utf8");
+  assert.doesNotMatch(workflow, /^\s*concurrency:/m);
+});
 
 test("orphanRuns keeps live groups and non-queue runs, and leaves all alone when the queue is empty", () => {
   const runs = [mk(1, "live"), mk(2, "gone"), mk(3, "gone", "main")];
@@ -58,6 +64,26 @@ test("a run that finished first is no failure, and any other refusal is", () => 
   };
   assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow run that is completed. (HTTP 409)"), log() {} }).failed, 0);
   assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow re-run that has not yet queued. (HTTP 409)"), log() {} }).failed, 1);
+});
+
+test("overlapping cleanups can cancel the same orphan without failing or touching a live run", () => {
+  const posts = [];
+  let other;
+  const call = (args) => {
+    if (args[1] === "graphql") return q("live");
+    if (!args.includes("POST")) {
+      return JSON.stringify({ workflow_runs: args[1].includes("status=queued") ? [mk(1, "live"), mk(2, "gone")] : [] });
+    }
+    posts.push(args.at(-1));
+    if (posts.length === 1) {
+      other = run({ repo: "o/r", call, log() {} });
+      throw Object.assign(new Error("x"), { stderr: "gh: Cannot cancel a workflow run that is completed. (HTTP 409)" });
+    }
+    return "{}";
+  };
+  assert.deepEqual(run({ repo: "o/r", call, log() {} }), { cancelled: 0, failed: 0 });
+  assert.deepEqual(other, { cancelled: 1, failed: 0 });
+  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/cancel", "repos/o/r/actions/runs/2/cancel"]);
 });
 
 test("a spent API allowance skips the run with a warning, whichever call it refuses, and any other refusal to list still fails it", () => {
