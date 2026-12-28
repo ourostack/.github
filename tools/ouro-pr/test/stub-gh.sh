@@ -85,7 +85,12 @@ case "$*" in
     if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
     cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md","status":"modified"}]]' ;;
   "api repos/ourostack/example/contents/.github/workflows?ref=base1")
+    if [ -f "$STUB_DIR/workflows-missing" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
     cat "$STUB_DIR/workflows" 2>/dev/null || echo '[]' ;;
+  "api repos/ourostack/example/contents?ref=base1")
+    cat "$STUB_DIR/root-contents" ;;
+  "api repos/ourostack/example/contents/.github?ref=base1")
+    cat "$STUB_DIR/github-contents" ;;
   "api -H Accept: application/vnd.github.raw repos/ourostack/example/contents/.github/workflows/"*)
     cat "$STUB_DIR/workflow" ;;
   "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
@@ -101,7 +106,7 @@ case "$*" in
     nodes="[{\"name\":\"ci\",\"conclusion\":\"$how\",\"isRequired\":false,\"startedAt\":\"2026-01-01T00:00:00Z\"}]"; [ ! -f "$STUB_DIR/no-checks" ] || nodes="[]"
     jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${*: -1}" ;;
   "api graphql "*refUpdateRule*) # how the branch takes a merge: $STUB_DIR/queue's repository, with $STUB_DIR/rules as GraphQL has them
-    if [ -f "$STUB_DIR/required-after-first" ] || [ -f "$STUB_DIR/late-check-after-rules" ] || [ -f "$STUB_DIR/truncated-after-first" ] || [ -f "$STUB_DIR/rules-refused-after-first" ] || [ -f "$STUB_DIR/rules-malformed-after-first" ]; then
+    if [ -f "$STUB_DIR/required-after-first" ] || [ -f "$STUB_DIR/late-check-after-rules" ] || [ -f "$STUB_DIR/retarget-after-rules" ] || [ -f "$STUB_DIR/truncated-after-first" ] || [ -f "$STUB_DIR/rules-refused-after-first" ] || [ -f "$STUB_DIR/rules-malformed-after-first" ]; then
       n=$(($(cat "$STUB_DIR/branch-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/branch-looks"
       if [ "$n" -ge 2 ]; then
         [ ! -f "$STUB_DIR/rules-refused-after-first" ] || exit 1
@@ -109,6 +114,9 @@ case "$*" in
         [ ! -f "$STUB_DIR/rules-malformed-after-first" ] || echo '[{"type":"required_status_checks","parameters":{}}]' >"$STUB_DIR/rules"
         if [ -f "$STUB_DIR/late-check-after-rules" ]; then
           jq '.statusCheckRollup = [{"name":"late"}]' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
+        fi
+        if [ -f "$STUB_DIR/retarget-after-rules" ]; then
+          jq '.baseRefName = "other"' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
         fi
       fi
     fi

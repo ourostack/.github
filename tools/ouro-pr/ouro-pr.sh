@@ -942,7 +942,7 @@ unheld() {
 }
 # Succeeds only when every workflow at the base is provably excluded by its path filters.
 no_workflows_for_pr() (
-  local pr=$1 repo number info base head count commits files listing path encoded dir n=0
+  local pr=$1 repo number info base head count commits files listing parent error path encoded dir n=0
   repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   command -v ruby >/dev/null || return 1
   info=$(gh pr view "$pr" --json baseRefOid,headRefOid,changedFiles,statusCheckRollup) || return 1
@@ -962,7 +962,19 @@ no_workflows_for_pr() (
         (if .status == "renamed" then .previous_filename | type == "string" else true end)))
     | map([.filename, .previous_filename // empty]) | flatten
     | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
-  listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base") || return 1
+  if listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base" 2>&1); then :
+  else
+    error=$listing
+    [[ $error == *"(HTTP 404)"* ]] || return 1
+    parent=$(gh api "repos/$repo/contents?ref=$base") || return 1
+    jq -e 'type == "array" and length < 1000 and all(.[]; (.name | type == "string" and length > 0 and . != "." and . != ".." and (contains("/") | not)) and .path == .name and (.type | IN("file", "dir", "symlink", "submodule")))' <<<"$parent" >/dev/null || return 1
+    if jq -e 'any(.[]; .path == ".github")' <<<"$parent" >/dev/null; then
+      jq -e '[.[] | select(.path == ".github")] | length == 1 and .[0].type == "dir"' <<<"$parent" >/dev/null || return 1
+      parent=$(gh api "repos/$repo/contents/.github?ref=$base") || return 1
+      jq -e 'type == "array" and length < 1000 and all(.[]; (.name | type == "string" and length > 0 and . != "." and . != ".." and (contains("/") | not)) and .path == (".github/" + .name) and (.type | IN("file", "dir", "symlink", "submodule"))) and (any(.[]; .path == ".github/workflows") | not)' <<<"$parent" >/dev/null || return 1
+    fi
+    listing='[]'
+  fi
   jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and startswith(".github/workflows/") and (split("/") | all(.[]; . != "." and . != "..")) and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
   dir=$(mktemp -d) || return 1
   trap 'rm -rf "$dir"' EXIT
@@ -1049,9 +1061,9 @@ merge_after_checks() {
             read -r _ queue _ required <<<"$info"
             if [ "$queue" = false ] && [ "$required" = 0 ]; then
               # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
-              info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup 2>/dev/null) || info=""
-              if jq -e --arg base "$base_oid" --arg head "$head" \
-                  '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
+              info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefOid,statusCheckRollup 2>/dev/null) || info=""
+              if jq -e --arg ref "$base_ref" --arg base "$base_oid" --arg head "$head" \
+                  '.baseRefName == $ref and .baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
                   <<<"$info" >/dev/null; then
                 say "no checks run on this pull request: its changed files are excluded from the base workflows."
                 # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
@@ -1072,8 +1084,8 @@ merge_after_checks() {
         printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
         say "to merge without waiting: ${command% }"
       fi
-      say "continuing to watch; nothing will merge it automatically."
-      watch_them "$pr" >&2 ;;
+      say "to keep watching without merging: gh ouro-pr watch $pr"
+      return 1 ;;
     1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
     *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
   esac

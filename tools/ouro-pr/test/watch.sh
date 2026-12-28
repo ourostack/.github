@@ -41,7 +41,7 @@ if [ "$2" = graphql ]; then
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
   if [ -f "$STUB_DIR/late-check-after-poll" ] && [ "$n" -eq 2 ] && [ -f "$STUB_DIR/late-check-registered" ]; then
-    jq -r "${!#}" "$STUB_DIR/graphql.late"; exit
+    jq -r "${!#}" "$STUB_DIR/graphql.late" && : >"$STUB_DIR/late-answer-succeeded"; exit
   fi
   while [ ! -f "$STUB_DIR/graphql.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
@@ -320,10 +320,12 @@ is "--merge-checks waits when a check registers after an empty rollup" 0 "its ch
 
 # A check registered after the first empty observation must be seen at the normal recheck interval.
 fresh; pull 1 1 open false clean; checks aaa 1; checks aaa 2 "$running"; checks aaa 3 "$passing"
-judged 1 CLEAN "" false; judged 2 CLEAN "" false; judged 3 CLEAN "" false "$good"; judged 99 CLEAN "" false "$good"
+judged 1 CLEAN "" false; judged 2 CLEAN "" false "$going"; cp "$STUB_DIR/graphql.2" "$STUB_DIR/graphql.late"
+judged 2 CLEAN "" false; judged 3 CLEAN "" false "$good"; judged 99 CLEAN "" false "$good"
 : >"$STUB_DIR/late-check-after-poll"
 run --merge-checks o/r#1
 is "--merge-checks waits for a check registered a few polls after an empty rollup" 0 "its checks passed"
+if [ -f "$STUB_DIR/late-answer-succeeded" ]; then echo "ok   the late check was returned successfully"; else echo "FAIL the late check answer failed"; fails=1; fi
 
 by() { sed "s/\"workflowRun\":{/&\"event\":\"$1\",/"; }
 for first in '"FAILURE"|failed: test' '"STALE"|failed: test'; do

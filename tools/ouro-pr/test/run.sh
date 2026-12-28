@@ -1114,15 +1114,28 @@ stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
 check "and says no checks run" outputs "no checks run on this pull request"
+: >"$work/stub/workflows-missing"
+echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
+echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
+expect 0 "a proven absent workflows directory permits a checkless merge" ouro "$clone" s merge 5
+echo '[{"type":"dir","name":"workflows","path":".github/workflows"}]' >"$work/stub/github-contents"
+expect 1 "a workflows 404 contradicted by its parent cannot permit a merge" ouro "$clone" s merge 5
+echo '{"message":"incomplete"}' >"$work/stub/github-contents"
+expect 1 "an incomplete parent listing cannot prove workflows are absent" ouro "$clone" s merge 5
+echo '[]' >"$work/stub/root-contents"
+expect 0 "a proven absent .github directory permits a checkless merge" ouro "$clone" s merge 5
+refuse 'contents\?ref=base1'
+expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
 echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
 : >"$work/stub/diff-timeout"; : >"$work/stub/log"
-expect 1 "a timed-out diff keeps watching rather than taking the shortcut" ouro "$clone" s merge 5
+expect 1 "a timed-out diff stops rather than taking the shortcut" ouro "$clone" s merge 5
 check "a timed-out diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
 check "a timed-out diff does not merge automatically" lacks "pr merge --squash"
-check "a timed-out diff resumes watching" bash -c '[ "$(grep -c "^api graphql --paginate " "$1")" -ge 3 ]' _ "$work/stub/log"
+same "a timed-out diff does not resume watching" 2 "$(grep -c "^api graphql --paginate " "$work/stub/log")"
 rm -f "$work/stub/diff-timeout"
 echo '[[{"filename":"README.md"}]]' >"$work/stub/files"; : >"$work/stub/log"
 expect 1 "a changed file without its status is an incomplete diff" ouro "$clone" s merge 5
@@ -1168,6 +1181,12 @@ expect 1 "a check appearing during the final branch-rule check stops the merge" 
 check "late checks at the final recheck leave a manual merge command" outputs "to merge without waiting: gh pr merge"
 check "late checks at the final recheck are not merged" lacks "pr merge --squash"
 rm -f "$work/stub/late-check-after-rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/retarget-after-rules"; : >"$work/stub/log"
+expect 1 "retargeting to a branch at the same commit stops the merge" ouro "$clone" s merge 5
+check "retargeting leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "retargeting does not merge under the old branch rules" lacks "pr merge --squash"
+rm -f "$work/stub/retarget-after-rules"; waiting_pr
 jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
 expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
 rm -f "$work/stub/pr-after-checks"; waiting_pr
