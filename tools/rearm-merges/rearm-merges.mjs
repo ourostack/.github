@@ -494,13 +494,25 @@ const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,bo
 const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue headRefOid baseRefName baseRef{target{oid}}}}}`;
 export const MAX_QUEUE_REMOVALS = 3;
 
+function queueOrder(entries, now) {
+  const queues = new Map();
+  for (const entry of entries) {
+    if (!queues.has(entry.repo)) queues.set(entry.repo, []);
+    queues.get(entry.repo).push(entry);
+  }
+  const groups = [...queues.values()];
+  if (!groups.length) return [];
+  const start = Math.floor(now / (10 * 60 * 1000)) % groups.length;
+  return [...groups.slice(start), ...groups.slice(0, start)].flat();
+}
+
 export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, checker = baseConflictChecker(entries) } = {}) {
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
   let selected = 0;
   try {
-  for (const entry of entries) {
+  for (const entry of queueOrder(entries, now)) {
     const pr = entry.pullRequest;
     if (!pr) continue;
     const name = `${entry.repo}#${pr.number}`;

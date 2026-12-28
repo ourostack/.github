@@ -1,6 +1,6 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -532,10 +532,45 @@ test("base conflict checks agree, disagree, or fail closed using real local comm
   git("checkout", "-q", "--detach", initial);
   const base = commit("base\n", "base");
   assert.equal(checkBaseConflict(dir, base, conflicting), "conflict");
+  assert.equal(checkBaseConflict(dir, initial, conflicting), "clean");
   assert.equal(checkBaseConflict(dir, base, initial), "clean");
   assert.match(checkBaseConflict(dir, base, reverted), /disagreement/);
   assert.match(checkBaseConflict(dir, base, "f".repeat(40)), /unavailable/);
   assert.match(checkBaseConflict(dir, base, conflicting, { deadline: Date.now() - 1 }), /unavailable/);
+  assert.match(checkBaseConflict(dir, base, conflicting, { runGit: () => 1 }), /replay unavailable/);
+});
+
+test("the checker fetches a blobless local remote and detects a real conflict", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-origin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "uploadpack.allowFilter", "true");
+  const commit = (text) => {
+    writeFileSync(join(dir, "file"), text);
+    git("add", "file");
+    git("commit", "-qm", text);
+    return git("rev-parse", "HEAD");
+  };
+  commit("initial");
+  git("branch", "topic");
+  const base = commit("base");
+  git("update-ref", "refs/heads/main", base);
+  git("checkout", "-q", "topic");
+  const head = commit("topic");
+  git("update-ref", "refs/pull/1/head", head);
+  const e = entry({ baseOid: base }, { number: 1, mergeable: "UNKNOWN", headRefOid: head });
+  const checker = baseConflictChecker([e], { token: "", runGit: (cwd, args, timeout, env) => {
+    const actual = args[0] === "remote" && args[1] === "add" ? [...args.slice(0, -1), `file://${dir}`] : args;
+    return spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...actual], { env, stdio: "ignore" }).status;
+  } });
+  try {
+    assert.equal(checker.check(e), "conflict");
+  } finally {
+    checker.close();
+  }
 });
 
 test("unknown queue entries require agreement and unchanged base, head and membership", (t) => {
@@ -570,14 +605,14 @@ test("a slow repository cannot consume another repository's conflict-check budge
       time += timeout;
       return 124;
     }
-    return 0;
+    return args[0] === "replay" && args[1] === "-h" ? 129 : 0;
   } });
   try {
     assert.match(checker.check(entries[0]), /timed out/);
     assert.equal(checker.check(entries[1]), "clean");
     const fetches = calls.filter((c) => c.args[0] === "fetch");
     assert.equal(fetches.length, 2);
-    assert.ok(fetches.every((c) => c.timeout <= 25_000 && c.args.includes("--filter=blob:none")));
+    assert.ok(fetches.every((c) => c.timeout <= 45_000 && c.args.includes("--filter=blob:none")));
   } finally {
     checker.close();
   }
@@ -594,6 +629,37 @@ test("confirmed conflicts are removed front first with a per-run cap", (t) => {
   assert.equal(result.dequeued, 3);
   assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["P0", "P1", "P2"]);
   assert.ok(logs.some((m) => /removal limit/.test(m)));
+});
+
+test("a changed base or queue membership prevents removal", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const current = { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } };
+  const writes = recordMutations(t, (_q, v) => ({ node: v.id === "base" ? { ...current, baseRef: { target: { oid: "c".repeat(40) } } } : { ...current, isInMergeQueue: false } }));
+  const entries = ["base", "queue"].map((id, i) => entry({ baseOid: base }, { id, number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
+  const logs = [];
+  processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: (m) => logs.push(m) });
+  assert.deepEqual(writes, []);
+  assert.equal(logs.filter((m) => /changed/.test(m)).length, 2);
+});
+
+test("the first repository rotates between runs while each queue remains front first", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const entries = ["o/a", "o/b"].flatMap((repo) => [1, 2, 3].map((n) => entry({ repo, baseOid: base }, { id: `${repo}-${n}`, number: n, mergeable: "UNKNOWN", headRefOid: head })));
+  const writes = recordMutations(t, (q) => q.includes("isInMergeQueue")
+    ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } } }
+    : { node: { comments: { nodes: [] } } });
+  const checker = () => ({ check: () => "conflict", close: () => {} });
+  processQueue(entries, { now: 0, checker: checker(), log: () => {} });
+  processQueue(entries, { now: 600_000, checker: checker(), log: () => {} });
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id),
+    ["o/a-1", "o/a-2", "o/a-3", "o/b-1", "o/b-2", "o/b-3"]);
+});
+
+test("the PR pass never updates or restarts a queued branch", (t) => {
+  const writes = recordMutations(t, () => assert.fail("unexpected read"));
+  const queued = { ...behindWithoutQueue, isInMergeQueue: true, mergeQueue: { configuration: { mergeMethod: "MERGE" } } };
+  processPrs([queued], new Set(), { log: () => {} });
+  assert.deepEqual(writes, []);
 });
 
 test("ghArgs sends a number as a typed -F value and a string as -f (an Int! PR number failed as a string and crashed every pass)", () => {

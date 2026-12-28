@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const REPO_BUDGET_MS = 25_000;
+const REPO_BUDGET_MS = 60_000;
 const RUN_BUDGET_MS = 90_000;
-const COMMAND_BUDGET_MS = 5_000;
+const COMMAND_BUDGET_MS = 15_000;
 const OID = /^[0-9a-f]{40,64}$/;
 
 function git(dir, args, timeout, env) {
@@ -20,6 +20,7 @@ function git(dir, args, timeout, env) {
 export function checkBaseConflict(dir, base, head, { deadline = Date.now() + COMMAND_BUDGET_MS, env = process.env, now = Date.now, runGit = git } = {}) {
   if (!OID.test(base ?? "") || !OID.test(head ?? "")) return "missing commit IDs";
   const run = (args) => runGit(dir, args, Math.min(COMMAND_BUDGET_MS, deadline - now()), env);
+  if (![0, 129].includes(run(["replay", "-h"]))) return "git replay unavailable";
   if (run(["merge-base", base, head]) !== 0) return "merge base unavailable";
   const merge = run(["merge-tree", "--write-tree", base, head]);
   const replay = run(["replay", `--onto=${base}`, `${base}..${head}`]);
@@ -54,7 +55,7 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         const dir = mkdtempSync(join(tmpdir(), "merge-keeper-"));
         dirs.push(dir);
         const run = (args) => runGit(dir, args, Math.min(deadline - now(), COMMAND_BUDGET_MS), env);
-        if (run(["init", "--bare", "-q"]) !== 0 ||
+        if (run(["init", "-q"]) !== 0 ||
             run(["remote", "add", "origin", `https://github.com/${repo}.git`]) !== 0) return state.error;
         const heads = entries.filter((e) => e.repo === repo && e.base === base && Number.isSafeInteger(e.pullRequest?.number) && e.pullRequest.number > 0);
         const refs = heads.map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
