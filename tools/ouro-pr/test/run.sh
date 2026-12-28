@@ -697,6 +697,8 @@ expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/
 check "it says the claim had lapsed" outputs "your claim on #7 lapsed (no activity since $OLD_ISO), so claiming it again renews it."
 check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
 check "it says it has the issue" outputs "claimed #7 as session-a."
+check "the comment reads as a renewal (#933)" logged "Claim renewed by session-a: still working on this."
+check "and not as somebody starting" lacks "building this now"
 check "it says to name who has any added or passed-on part" outputs "comment on the issue who has that part, or that it is free."
 expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
 check "it says so" outputs "#7 is already claimed by session-a, until"
@@ -721,7 +723,7 @@ check "it says to claim again" outputs "could not read it back. Claim it again b
 # An issue whose fix is saved as a commit says so to whoever claims it (ourostack/desk#3843).
 saved="https://github.com/ourostack/example/commit/$sha"
 ready7() { ev ready "${2:-ourostack/example}" "" "${3:-$RECENT}" "${1:-$sha}" https://example.test/ready; }
-ready_stub() { stub "$1"; rm -f "$work/stub/commit-pulls" "$work/stub/commit-pulls-refused"; }
+ready_stub() { stub "$1"; rm -f "$work/stub/commit-pulls" "$work/stub/commit-pulls-refused" "$work/stub/open-pulls"; }
 ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"
 expect 0 "an issue with a finished commit can be claimed once its claim has lapsed" ouro "$work/c1/clone" session-b claim 7
 check "the claimant hears that it's built" outputs "#7 is already built: $saved is ready for review. Read https://example.test/ready for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha"
@@ -801,6 +803,7 @@ check "says it isn't on main" outputs "An earlier fix for #7 merged in https://e
 ready_stub "$(ready7)"; pull_of 2 merged "$sha" | jq -s . >"$work/stub/commit-pulls"
 pushes "https://github.com/ourostack/example/pull/4	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "a ready commit that merged, with an open pull request that mentions the issue" ouro "$work/c1/clone" session-b claim 7
+check "the comment names both" logged "An earlier fix merged in https://example.test/pull/2. Look at https://github.com/ourostack/example/pull/4 first: it's open and mentions this issue."
 check "names both" outputs "An earlier fix for #7 merged in https://example.test/pull/2, and the issue is still open. Check what's still wrong before you build. Look at https://github.com/ourostack/example/pull/4 first"
 ready_stub "$(ev ready ourostack/example held "$RECENT" "$sha" https://example.test/ready)"
 expect 0 "saved work that's held" ouro "$work/c1/clone" session-b claim 7
@@ -817,6 +820,17 @@ ready_stub "$(ready7)"; pushes "https://github.com/ourostack/example/pull/4	ouro
 expect 0 "a ready commit on an issue an open pull request mentions" ouro "$work/c1/clone" session-b claim 7
 check "says to look there first" outputs "Look at https://github.com/ourostack/example/pull/4 first"
 check "and still gives the commit" outputs "#7 is already built: $saved"
+check "and the comment says to look there first" logged "building this now. Look at https://github.com/ourostack/example/pull/4 first: it's open and mentions this issue. If it doesn't have this work: it's already built, so read https://example.test/ready for what's left, then open the pull request with $saved."
+# The saved commit is one build, and the open pull request that fixes the issue is another (#933).
+open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
+ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"; pushed_at "$((OLD-60))|2027-01-15T04:59:00Z"
+{ open_pull 4 "Relates to #7."; open_pull 5 "Fixes #77."; open_pull 6 "Fixes #7, and more."; } | jq -s . >"$work/stub/open-pulls"
+expect 0 "renewing a claim on an issue that another open pull request fixes" ouro "$work/c1/clone" session-a claim 7
+check "the comment names the one that fixes it" logged "Claim renewed by session-a: still working on this. https://github.com/ourostack/example/pull/6 is open and says it fixes this. Another build is saved: https://example.test/ready ($saved)."
+check "and tells nobody to open one" lacks "open the pull request"
+check "the session hears the same" outputs "#7 already has an open pull request that says it fixes it: https://github.com/ourostack/example/pull/6."
+check "and isn't told to open one" lacks_out "open the pull request"
+rm -f "$work/stub/open-pulls"
 ready_stub ""
 expect 0 "an issue with no ready commit" ouro "$work/c1/clone" session-b claim 7
 check "is claimed as before" logged "Claimed by session-b: building this now."

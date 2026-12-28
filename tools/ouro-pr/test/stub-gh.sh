@@ -46,7 +46,8 @@ case "$*" in
     if [ -f "$STUB_DIR/ignore-assignee" ]; then echo "bob,alice"; else echo bob; fi ;;
   "api --paginate repos/ourostack/example/pulls?"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
-    cat "$STUB_DIR/pushes" ;;
+    # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
+    if [ -f "$STUB_DIR/open-pulls" ]; then jq -r "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
   "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
