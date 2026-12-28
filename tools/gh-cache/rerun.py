@@ -126,29 +126,29 @@ def notes(github, repo, job):
     return [clean(n.get("message") or "") for n in github.ask("/repos/%s/check-runs/%s/annotations" % (repo, job["id"]))]
 
 
-def usual(github, repo, workflow, name):
-    """How long each step of this job took in the latest run that passed."""
-    for run in github.ask("/repos/%s/actions/workflows/%s/runs" % (repo, workflow), status="success", per_page=PASSED)["workflow_runs"]:
+def usual(github, repo, run, name):
+    """How long each step of this job took in the last run that passed before this one."""
+    for run in github.ask("/repos/%s/actions/workflows/%s/runs" % (repo, run["workflow_id"]), status="success", created="<" + run["created_at"], per_page=PASSED)["workflow_runs"]:
         for job in github.jobs("/repos/%s/actions/runs/%s/jobs" % (repo, run["id"])):
             if job["name"] == name and job["conclusion"] == "success":
                 return {s["name"]: took(s) for s in job["steps"]}
     return None
 
 
-def slowest(github, repo, workflow, job):
+def slowest(github, repo, run, job):
     """The step that used up the time. GitHub marks the one that was running when it ran out, which is often a later one."""
-    before = usual(github, repo, workflow, job["name"])
+    before = usual(github, repo, run, job["name"])
     extra = lambda s: took(s) - (before or {}).get(s["name"], 0)
     done = max((s for s in job["steps"] if s["conclusion"] == "success"), key=extra, default=None)
     most = max(job["steps"], key=extra)
     step = done if done and before is not None and extra(done) >= max(OVER, extra(most) / 2) else most
     said = 'ran out of time. "%s" took %s' % (clean(step["name"]), spell(took(step)))
     if step["name"] in (before or {}):
-        said += ", and %s in the last run that passed" % spell(before[step["name"]])
+        said += ", and %s in the last run that passed before it" % spell(before[step["name"]])
     return clean(step["name"]), said
 
 
-def failures(github, repo, workflow, jobs, only=None):
+def failures(github, repo, run, jobs, only=None):
     """What failed in an attempt, first failure first: a line for each job, and the words to search for."""
     bad, ended, asked = [], [], 0
     for job in sorted(jobs, key=took, reverse=True):
@@ -168,7 +168,7 @@ def failures(github, repo, workflow, jobs, only=None):
     for job, steps, said in bad[:SHOWN]:
         name = clean(job["name"])
         if job.get("steps") and any(TIME in n for n in said):
-            step, said = slowest(github, repo, workflow, job)
+            step, said = slowest(github, repo, run, job)
             yield "%s %s." % (name, said), step + " hung"
             continue
         if not steps:
@@ -193,7 +193,7 @@ def notice(github, args):
     run = github.ask(base)
     # Just after a rerun GitHub can still describe the attempt before it, and that one has ended.
     attempt = run["run_attempt"] if run["status"] == "completed" else max(1, run["run_attempt"] - 1)
-    failed = list(failures(github, repo, run["workflow_id"], github.jobs(base + "/attempts/%d/jobs" % attempt), job))
+    failed = list(failures(github, repo, run, github.jobs(base + "/attempts/%d/jobs" % attempt), job))
     if not failed:
         return None
     issues = closest.nearest(github.ask("/search/issues", search_type="hybrid", per_page=30, q=closest.query(failed[0][1], repo))["items"], repo)

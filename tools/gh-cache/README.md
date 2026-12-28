@@ -50,7 +50,7 @@ Agents file issues that an open one already covers, because nothing shows them t
 
 Agents rerun a run that failed through no fault of their change, and nobody else hears, so the next agent meets the same fault. `gh run rerun <run>` and `gh api` calls to `rerun` and `rerun-failed-jobs` start the rerun, then print what failed last time, the open issues closest to it, and the commands to add the run to one or file a new one. It goes to the error stream, so the rerun's own output and exit code stay as they were.
 
-- **For a job that ran out of time, it names the step that used the time up**, by comparing each step with the last run that passed. GitHub marks only the step that was running at the end, and then fails the job that waits for the others.
+- **For a job that ran out of time, it names the step that used the time up**, by comparing each step with the last run that passed before it. GitHub marks only the step that was running at the end, and then fails the job that waits for the others.
 - **It says nothing** when nothing had failed, when GitHub refuses one of its questions or takes over 20 seconds, or when `gh run rerun` is given no run and asks you to pick one. For no notice on one command: `GH_CACHE_OFF=1 gh run rerun ...`.
 
 ## What it saved

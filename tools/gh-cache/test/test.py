@@ -177,7 +177,7 @@ class Cache(unittest.TestCase):
             for step, how, took in steps: said.append({"name": step, "conclusion": how, "started_at": when(at), "completed_at": when(at + took)}); at += took
             return {"id": number, "name": name, "conclusion": conclusion, "started_at": when(start), "completed_at": when(at), "steps": said}
         self.job = job; a = "/repos/o/r/actions/"
-        answers.update({a + "runs/5": {"run_attempt": attempt, "status": status, "workflow_id": 7, "html_url": "https://github.com/o/r/actions/runs/5"},
+        answers.update({a + "runs/5": {"run_attempt": attempt, "status": status, "workflow_id": 7, "created_at": "2023-11-14T00:00:00Z", "html_url": "https://github.com/o/r/actions/runs/5"},
             a + "runs/5/attempts/1/jobs": {"jobs": [job(n, *j) for n, j in enumerate(jobs, 1)]}, a + "workflows/7/runs": {"workflow_runs": [{"id": 4}]},
             a + "jobs/1/logs": "http://127.0.0.1:%d/storage" % server.server_port, "/storage": b"2026-01-01T00:00:00Z \x1b[31m##[error]mirror \x1b[1munavailable\x1b[0m\n2026-01-01T00:00:00Z ##[error]Process completed with exit code 1.\n",
             "/search/issues": {"items": [{"title": "Mirror trouble", "html_url": "https://github.com/o/r/issues/3", "repository_url": "https://api.github.com/repos/o/r"}]}})
@@ -201,16 +201,17 @@ class Cache(unittest.TestCase):
 
     def test_a_job_out_of_time_blames_the_step_that_used_it_up(self):
         late = [{"message": "The job has exceeded the maximum execution time of 15m0s"}]; gate = ("gate", "failure", 900, [("Stop when a shard failed", "failure", 1)])
-        for took, tests, passed, blamed in ((810, 90, 200, '"Checkout" took 13 min 30 s, and 6 s in the last run that passed'),
-                                            (500, 1200, 700, '"Checkout" took 8 min 20 s, and 6 s in the last run that passed'), # the tests lost more time, and were still only what got cut off
-                                            (85, 815, 60, '"Test" took 13 min 35 s, and 1 min in the last run that passed'),
-                                            (7, 893, 200, '"Test" took 14 min 53 s, and 3 min 20 s in the last run that passed')):
+        for took, tests, passed, blamed in ((810, 90, 200, '"Checkout" took 13 min 30 s, and 6 s in the last run that passed before it'),
+                                            (500, 1200, 700, '"Checkout" took 8 min 20 s, and 6 s in the last run that passed before it'), # the tests lost more time, and were still only what got cut off
+                                            (85, 815, 60, '"Test" took 13 min 35 s, and 1 min in the last run that passed before it'),
+                                            (7, 893, 200, '"Test" took 14 min 53 s, and 3 min 20 s in the last run that passed before it')):
             with self.subTest(took=took):
                 a = self.run5(("shard", "cancelled", 0, [("Checkout", "success", took), ("Test", "cancelled", tests)]), ("other", "cancelled", 0, [("Test", "cancelled", 9)]), (gate[0], gate[1], took + tests, gate[3]))
                 answers.update({a + "runs/4/jobs": {"jobs": [self.job(1, "shard", "success", 0, [("Checkout", "success", 6), ("Test", "success", passed)])]}, "/repos/o/r/check-runs/1/annotations": late, "/repos/o/r/check-runs/2/annotations": []})
                 self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("shard ran out of time. " + blamed, self.err)
                 for other in ("gate", "other"): self.assertNotIn("  %s " % other, self.err)
                 self.assertIn("q=" + blamed.split('"')[1] + "+hung+", asked[-1][1])
+                self.assertTrue(any("created=%3C2023-11-14T00%3A00%3A00Z" in x[1] for x in asked)) # later runs can skip the job, or run other steps
 
     def test_a_refused_rerun_and_a_failed_lookup_say_nothing(self):
         for broken, env in ((None, {"FAKE_RERUN_EXIT": "7"}), (None, {"GH_CACHE_OFF": "1"}), (None, {"GH_HOST": "github.example.com"}), ("/search/issues", {}), ("/repos/o/r/actions/runs/5", {})):
