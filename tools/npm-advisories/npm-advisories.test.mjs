@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { advisoriesIn, movedPackages, patchedVersion, pullRequestText, requireVersion, unaccepted, willMerge } from "./npm-advisories.mjs";
+
+const forge = { name: "node-forge", url: "https://github.com/advisories/GHSA-aaaa", title: "Forge", severity: "moderate" };
+const report = (...via) => JSON.stringify({ vulnerabilities: { "node-forge": { via } } });
+
+test("an audit lists each moderate or higher advisory once, and an outage is not a clean audit", () => {
+  assert.deepEqual(advisoriesIn(report(forge, { ...forge, range: "<1" }, "other", { ...forge, url: "low", severity: "low" })), [forge]);
+  assert.deepEqual(advisoriesIn('{"vulnerabilities":{}}'), []);
+  assert.equal(advisoriesIn('{"error":{"summary":"timeout"}}'), null);
+  assert.equal(advisoriesIn(""), null);
+});
+
+test("an exception accepts its own advisory until its due date", () => {
+  const exceptions = [{ package: forge.name, advisory: forge.url, due: "2027-01-10" }];
+  assert.deepEqual(unaccepted([forge], exceptions, "2027-01-09"), []);
+  assert.deepEqual(unaccepted([forge], exceptions, "2027-01-10"), [forge]);
+});
+
+test("the patched version is the lowest one above everything installed", () => {
+  const entry = (version, name = "a") => ({ package: { ecosystem: "npm", name }, first_patched_version: version });
+  const record = { vulnerabilities: [entry("10.0.1"), entry("9.0.7"), entry("3.1.3"), entry("9.0.6", "b"), entry(null)] };
+  assert.equal(patchedVersion(record, "a", ["3.1.2", "9.0.5"]), "9.0.7");
+  assert.equal(patchedVersion(record, "a", ["10.0.1"]), undefined);
+});
+
+test("a patched version goes where package.json already asks for the package, or into an override", () => {
+  assert.deepEqual(requireVersion({ overrides: { a: "1.4.5", b: "1.0.0" } }, "a", "1.5.0"), { overrides: { a: "1.5.0", b: "1.0.0" } });
+  assert.deepEqual(requireVersion({ overrides: { a: "^1.4.5" } }, "a", "1.5.0"), { overrides: { a: "^1.5.0" } });
+  assert.deepEqual(requireVersion({}, "a", "1.5.0"), { overrides: { a: "^1.5.0" } });
+  assert.deepEqual(requireVersion({ devDependencies: { a: "^1.4.5" } }, "a", "1.5.0"), { devDependencies: { a: "^1.5.0" } });
+  assert.deepEqual(requireVersion({ dependencies: { a: "1.4.5" }, overrides: { a: "1.4.5" } }, "a", "1.5.0"), { dependencies: { a: "1.5.0" }, overrides: { a: "$a" } });
+  assert.deepEqual(requireVersion({ overrides: { a: { ".": "1.4.5", c: "2" } } }, "a", "1.5.0"), { overrides: { a: { ".": "1.5.0", c: "2" } } });
+});
+
+test("a pull request names what it installs, and what stays open", () => {
+  const moved = movedPackages([forge, { ...forge, name: "gone" }], { packages: { "": {}, "node_modules/x/node_modules/node-forge": { version: "1.5.0" } } });
+  assert.deepEqual(moved, ["no gone", "node-forge 1.5.0"]);
+  const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], ["node-forge 1.5.0"]);
+  assert.match(body, /No update fixes these yet:\n\n- `stuck`/);
+});
+
+test("another pull request's fix counts only while it is on its way to merging", () => {
+  const pr = { mergeable: "MERGEABLE", isInMergeQueue: false, autoMergeRequest: null, author: { login: "ari" } };
+  assert.equal(willMerge(pr), false);
+  assert.equal(willMerge({ ...pr, autoMergeRequest: {} }), true);
+  assert.equal(willMerge({ ...pr, isInMergeQueue: true }), true);
+  assert.equal(willMerge({ ...pr, isInMergeQueue: true, mergeable: "CONFLICTING" }), false);
+});
