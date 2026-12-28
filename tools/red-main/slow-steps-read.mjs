@@ -18,14 +18,19 @@ export async function runsInRange(repo, from, to, get) {
     let page = 1;
     let data = first;
     let count = 0;
+    const seen = new Set();
     while (true) {
-      for (const run of data.workflow_runs) found.set(run.id, run);
+      for (const run of data.workflow_runs) {
+        if (!Number.isSafeInteger(run.id) || seen.has(run.id)) throw new Error("Run list changed during the scan; retry");
+        seen.add(run.id);
+        found.set(run.id, run);
+      }
       count += data.workflow_runs.length;
       if (data.workflow_runs.length < 100) break;
       data = await get(`${query}&page=${++page}`);
-      if (!Array.isArray(data?.workflow_runs)) throw new Error("Run list is malformed");
+      if (!Array.isArray(data?.workflow_runs) || data.total_count !== first.total_count) throw new Error("Run list changed during the scan; retry");
     }
-    if (count < first.total_count) throw new Error("Run list changed during the scan; retry");
+    if (count !== first.total_count) throw new Error("Run list changed during the scan; retry");
   }
   await read(from, to);
   return [...found.values()];
@@ -62,13 +67,21 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
       const attempts = [];
       for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
         const jobs = [];
+        const seen = new Set();
+        let total;
         for (let page = 1; ; page++) {
           const result = await get(`/repos/${repo}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
           if (!Number.isInteger(result?.total_count) || !Array.isArray(result.jobs)) throw new Error("Job list is malformed");
+          if (total !== undefined && result.total_count !== total) throw new Error("Job list changed during the scan; retry");
+          total = result.total_count;
           if (result.jobs.some((job) => job.status !== "completed")) throw new Error("An attempt has unfinished jobs; retry");
+          for (const job of result.jobs) {
+            if (!Number.isSafeInteger(job.id) || seen.has(job.id)) throw new Error("Job list changed during the scan; retry");
+            seen.add(job.id);
+          }
           jobs.push(...result.jobs.map((job) => ({ run, job, attempt })));
           if (result.jobs.length < 100) {
-            if (jobs.length < result.total_count) throw new Error("Job list is incomplete; retry");
+            if (jobs.length !== result.total_count) throw new Error("Job list is incomplete; retry");
             break;
           }
         }

@@ -11,7 +11,7 @@ test("reads earlier attempts across events and returns the recovered step", asyn
     path: "ci.yml", created_at: "2026-12-28T11:00:00Z", html_url: "https://github.com/example/project/actions/runs/21" };
   const get = async (path) => path.includes("?created=")
     ? { total_count: 1, workflow_runs: [run] }
-    : { total_count: 1, jobs: [{ name: "test", status: "completed", conclusion: path.includes("/attempts/1/") ? "failure" : "success",
+    : { total_count: 1, jobs: [{ id: 1, name: "test", status: "completed", conclusion: path.includes("/attempts/1/") ? "failure" : "success",
       completed_at: "2026-12-28T11:05:00Z", steps: [{ name: "Install", conclusion: path.includes("/attempts/1/") ? "failure" : "success",
         started_at: "2026-12-28T11:01:00Z", completed_at: "2026-12-28T11:02:00Z" }] }] };
   const found = await scan("example/project", now, get);

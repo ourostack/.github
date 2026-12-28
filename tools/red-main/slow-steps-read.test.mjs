@@ -24,7 +24,7 @@ test("reads earlier attempts and caches completed jobs", async () => {
   const get = async (path) => {
     calls.push(path);
     if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { run_attempt: 2 })] };
-    return { total_count: 1, jobs: [{ name: "test", status: "completed", conclusion: path.includes("/attempts/1/") ? "failure" : "success" }] };
+    return { total_count: 1, jobs: [{ id: 1, name: "test", status: "completed", conclusion: path.includes("/attempts/1/") ? "failure" : "success" }] };
   };
   const cache = {};
   const records = await readRecords("example/project", now, get, cache);
@@ -38,6 +38,16 @@ test("refuses an incomplete run listing", async () => {
   await assert.rejects(runsInRange("example/project", now - 10000, now, async () => ({
     total_count: 2, workflow_runs: [run(1)],
   })), /incomplete|changed/);
+});
+
+test("refuses shifted pages and changes in the reported count", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => run(i));
+  await assert.rejects(runsInRange("example/project", now - 10000, now, async (path) =>
+    path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
+      : { total_count: 101, workflow_runs: [first[99]] }), /changed/);
+  await assert.rejects(runsInRange("example/project", now - 10000, now, async (path) =>
+    path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
+      : { total_count: 102, workflow_runs: [run(101)] }), /changed/);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {
@@ -55,7 +65,7 @@ test("overlaps split ranges so boundary runs cannot fall through", async () => {
 test("does not cache incomplete jobs", async () => {
   const cache = {};
   await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
-    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 2, jobs: [{ name: "test", status: "completed" }] }, cache), /incomplete/);
+    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 2, jobs: [{ id: 1, name: "test", status: "completed" }] }, cache), /incomplete/);
   assert.deepEqual(cache, {});
 });
 
@@ -63,5 +73,15 @@ test("never caches unfinished jobs", async () => {
   const cache = {};
   await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
     ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 1, jobs: [{ status: "in_progress" }] }, cache), /unfinished/);
+  assert.deepEqual(cache, {});
+});
+
+test("never caches a duplicated job page", async () => {
+  const cache = {};
+  const jobs = Array.from({ length: 100 }, (_, id) => ({ id, status: "completed" }));
+  await assert.rejects(readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1)] };
+    return { total_count: 101, jobs: path.endsWith("page=1") ? jobs : [jobs[99]] };
+  }, cache), /changed/);
   assert.deepEqual(cache, {});
 });
