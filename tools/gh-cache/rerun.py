@@ -9,16 +9,21 @@ def api(real, endpoint, *options):
 
 def target(real, args):
     if args[:2] == ["run", "rerun"]:
-        given = closest.flags(args[2:])
-        repo = closest.repository(given)
-        # Skip values of flags, so a job ID is not mistaken for a run ID.
-        positional, rest = [], iter(args[2:])
+        given, positional, rest = {}, [], iter(args[2:])
         for arg in rest:
+            if arg in ("--help", "-h"):
+                return None
             if arg in ("-R", "--repo", "-j", "--job"):
-                next(rest, None)
+                given[{"-R": "--repo", "-j": "--job"}.get(arg, arg)] = next(rest, None)
+            elif arg.startswith(("--repo=", "--job=")):
+                name, value = arg.split("=", 1)
+                given[name] = value
+            elif arg.startswith(("-R", "-j")) and len(arg) > 2:
+                given[{"-R": "--repo", "-j": "--job"}[arg[:2]]] = arg[2:].lstrip("=")
             elif not arg.startswith("-"):
                 positional.append(arg)
-        job = given.get("--job") or given.get("-j")
+        repo = closest.repository(given)
+        job = given.get("--job")
         run = positional[0] if positional else None
         if job:
             run = json.loads(api(real, "repos/%s/actions/jobs/%s" % (repo, job)))["run_id"]
@@ -94,9 +99,21 @@ def notice(real, args):
 
 real, args = sys.argv[1], sys.argv[2:]
 child = subprocess.Popen([real] + args)
+
+
+def forward(number, _frame):
+    try:
+        child.send_signal(number)
+    except ProcessLookupError:
+        pass
+
+
+previous = {}
 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
-    signal.signal(sig, lambda number, frame: child.send_signal(number) if child.poll() is None else None)
+    previous[sig] = signal.signal(sig, forward)
 status = child.wait()
+for sig, handler in previous.items():
+    signal.signal(sig, handler)
 if status < 0:
     signal.signal(-status, signal.SIG_DFL)
     os.kill(os.getpid(), -status)

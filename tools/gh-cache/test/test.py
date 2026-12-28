@@ -167,7 +167,8 @@ class Cache(unittest.TestCase):
 
     def test_rerun_starts_first_then_shows_failure_and_closest_issues(self):
         issues = {"items": [{"title": "Mirror trouble", "html_url": "https://github.com/o/r/issues/3", "repository_url": "https://api.github.com/repos/o/r"}]}
-        commands = (("run", "rerun", "5", "-R", "o/r"), ("run", "rerun", "--job", "8", "--repo=o/r"),
+        commands = (("run", "rerun", "5", "-R", "o/r"), ("run", "rerun", "--failed", "--repo", "o/r", "5"),
+                    ("run", "rerun", "--job", "8", "--repo=o/r"),
                     ("api", "-X", "POST", "repos/o/r/actions/runs/5/rerun"),
                     ("api", "repos/{owner}/{repo}/actions/runs/5/rerun-failed-jobs", "-X", "POST", "-R", "o/r"))
         for command in commands:
@@ -195,6 +196,16 @@ class Cache(unittest.TestCase):
                 self.assertEqual(self.code, 7 if "FAKE_RERUN_EXIT" in env else 0)
         self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1")
         self.assertIn("None found.", self.err)
+
+    def test_rerun_forwards_signals_and_keeps_signal_exit_status(self):
+        p = subprocess.Popen(["gh", "run", "rerun", "5", "-R", "o/r"], executable=self.cache_gh,
+                             env={**self.env, "FAKE_RERUN": "1", "FAKE_RERUN_SLEEP": "30"},
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline(), "rerun started\n")
+        p.send_signal(signal.SIGTERM)
+        self.assertEqual(p.wait(5), -signal.SIGTERM)
+        self.assertEqual(p.stderr.read(), "")
+        p.stdout.close(); p.stderr.close()
 
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))

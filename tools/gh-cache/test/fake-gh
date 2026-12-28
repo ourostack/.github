@@ -5,7 +5,9 @@ if os.environ.get("FAKE_RERUN"):
     args = sys.argv[1:]
     with open(os.environ["HOME"] + "/rerun-calls", "a") as calls: calls.write(json.dumps(args) + "\n")
     if args[:2] == ["run", "rerun"] or (args[:1] == ["api"] and any(re.search(r"/rerun(?:-failed-jobs)?(?:\?.*)?$", a) for a in args)):
-        print("rerun started", flush=True); sys.exit(int(os.environ.get("FAKE_RERUN_EXIT", "0")))
+        print("rerun started", flush=True)
+        if os.environ.get("FAKE_RERUN_SLEEP"): time.sleep(float(os.environ["FAKE_RERUN_SLEEP"]))
+        sys.exit(int(os.environ.get("FAKE_RERUN_EXIT", "0")))
     if args[:1] == ["api"]:
         if os.environ.get("FAKE_API_FAIL") and os.environ["FAKE_API_FAIL"] in " ".join(args): sys.exit(1)
         if "search/issues" in args:
