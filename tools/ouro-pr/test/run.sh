@@ -1158,7 +1158,7 @@ stub ""; waiting_pr
 jq '.url = "https://github.com/other/repo/pull/12" | .number = 12' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
 echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
 GH_REPO=wrong/repo expect 0 "merge acts on the selected repository, not the checkout or GH_REPO" ouro "$clone" s merge 12 -R other/repo
-check "the merge is sent to the resolved URL" logged "https://github.com/other/repo/pull/12"
+check "the merge is sent to the resolved URL" logged "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/other/repo/pull/12"
 check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
@@ -1190,6 +1190,11 @@ check "the extra argument is named" outputs "extra argument: claim"
 check "the extra argument starts no issue operation" lacks "/issues/"
 expect 2 "merge refuses an empty target" ouro "$clone" s merge "" --dry-run
 expect 2 "wait refuses an empty target" ouro "$clone" s wait "" "a reader, because it needs one"
+expect 2 "a missing completion message cannot consume --dry-run" ouro "$clone" s merge 12 --done-waiting --dry-run
+check "the missing completion message is explained" outputs "--done-waiting needs what came of the wait"
+check "no PR is changed or merged" lacks "pr "
+expect 2 "a missing takeover reason cannot consume --dry-run" ouro "$clone" s claim 7 --take-over --dry-run
+expect 2 "a missing session name cannot consume --dry-run" ouro "$clone" s claim 7 --as --dry-run
 stub ""
 expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
 check "the rejected status option is named" outputs "-R"
