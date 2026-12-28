@@ -182,6 +182,8 @@ test("a red main stays listed while its newer commits have no result", async () 
   assert.deepEqual(await read(started(theirs), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
   assert.deepEqual(await read(started(theirs, ["push", null]), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
   assert.deepEqual(await read(started(theirs, ["push", "SUCCESS"]), fails), []);
+  assert.deepEqual(await read(started(["merge_group", "CANCELLED"], ["merge_group", "SUCCESS"])), [], "a job that failed because the queue cancelled what it needed isn't main's");
+  assert.deepEqual(await read(started(["push", "CANCELLED"])), ["fffffff1 red: `App`"]);
   for (const own of ["push", "merge_group", null]) assert.deepEqual(await read(started(theirs, [own, "FAILURE"])), ["fffffff1 red: `App`"]);
 });
 

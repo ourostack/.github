@@ -166,12 +166,14 @@ function verdict(commit) {
   if (rollup?.state === "SUCCESS") return "green";
   if (!RED.has(rollup?.state) || !failed(rollup)) return undefined;
   // A merge queue can land the very commit a pull request's runs are on, and their failures aren't main's (ouro-ui's 1efa32c, red
-  // only for its pull request's description). Then main's own runs decide, and with none there is no verdict.
+  // only for its pull request's description). Nor is a queue run that was cancelled, where a job that needed the cancelled one
+  // fails (Anyhoo's 2b57c03). Then main's own runs decide, and with none there is no verdict.
   const suites = commit.checkSuites?.nodes ?? [];
-  const theirs = suites.filter((s) => s.workflowRun?.event?.startsWith("pull_request"));
+  const event = (s) => s.workflowRun?.event ?? "";
+  const theirs = suites.filter((s) => event(s).startsWith("pull_request") || (event(s) === "merge_group" && s.conclusion === "CANCELLED"));
   const broke = (s) => RED.has(s.conclusion) && s.conclusion !== "CANCELLED";
   const statusFailed = rollup.contexts?.statusContextCountsByState?.some((c) => RED.has(c.state) && c.count > 0);
-  if (statusFailed || !theirs.some(broke) || suites.some((s) => broke(s) && !theirs.includes(s))) return "red";
+  if (statusFailed || !theirs.length || suites.some((s) => broke(s) && !theirs.includes(s))) return "red";
   const own = suites.filter((s) => s.workflowRun && !theirs.includes(s));
   return own.length && own.every((s) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s.conclusion)) ? "green" : undefined;
 }
