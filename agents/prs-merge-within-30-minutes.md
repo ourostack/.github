@@ -93,6 +93,10 @@ The [PR clock](#the-pr-clock) names every late PR and what is holding it. Whoeve
 
 Draining someone else's late PR is fine when its owner is gone; read the PR and its linked task first, and don't push into a branch another agent is still working on: comment instead.
 
+### A fix for the queue itself goes first
+
+A pull request that stops the merge queue failing or stalling (a known flaky test, a lost machine, a failed run that waits for its other jobs) shouldn't wait behind the failures it fixes. Once it is in the queue, label it `fixes-the-queue`. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost, and takes the label off. If the repository doesn't have the label, make it: `gh label create fixes-the-queue -R <repo> -d "Goes to the front of the merge queue at its next restart"`. Never move a pull request to the front by hand: a jump restarts every build in progress.
+
 ## The PR clock
 
 A scheduled workflow here ([`.github/workflows/pr-clock.yml`](../.github/workflows/pr-clock.yml), every 10 minutes) keeps one pinned issue current: **PRs past 30 minutes**. One line per late PR: how long it has been open, what is holding it (worked out from its checks and merge state), its likely owner, and ⏸️ if it was published without auto-merge. When nothing is late, it says **All clear**. The issue title carries the count, so the pinned card reads at a glance. Age counts from when the PR was opened, so a draft marked ready after a day is already late: don't park work in drafts.
