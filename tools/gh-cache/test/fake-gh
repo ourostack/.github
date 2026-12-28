@@ -12,11 +12,12 @@ if os.environ.get("FAKE_RERUN"):
 if "search/issues" in sys.argv: # what closest.py asks: the question is written down, and FAKE_FOUND is the answer
     open(os.environ["HOME"] + "/searched", "a").write(sys.argv[-1] + "\n"); print(os.environ.get("FAKE_FOUND", "")); sys.exit(int(os.environ.get("FAKE_REFUSED", "0")))
 print("args", *sys.argv[1:], "pid", os.getpid(), flush=True)
+if sys.argv[1:3] == ["issue", "create"] and not os.environ.get("FAKE_NO_LINK"): print("https://github.com/o/r/issues/99")
 sock = None
 try: sock = re.search(r"^http_unix_socket: (\S+)", open(os.path.join(os.environ["GH_CONFIG_DIR"], "config.yml")).read(), re.M)
 except (KeyError, OSError): pass
 print("through", "cache" if sock else "nothing", flush=True)
-if not sock: sys.exit(0)
+if not sock: sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 print("signed in as", open(os.path.join(os.environ["GH_CONFIG_DIR"], "hosts.yml")).read().strip())
 if os.environ.get("FAKE_SLEEP"): time.sleep(float(os.environ["FAKE_SLEEP"]))
 class Line(http.client.HTTPConnection):

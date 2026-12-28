@@ -264,7 +264,7 @@ class Cache(unittest.TestCase):
         items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
         self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
         r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=60, executable=self.cache_gh)
-        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
+        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr; self.code = r.returncode
         return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
 
     def searched(self):
@@ -275,6 +275,12 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.file("-R", "o/r", "--title", "a thing"), ["o/x/issues/1", "o/r/issues/2", "o/x/issues/3", "o/r/issues/4", "o/x/issues/5", "o/r/issues/6"])
         self.assertIn("  about  o/r/2\n", self.err); self.assertEqual(self.file("-R", "o/r", "-t", "a thing", found=()), []); self.assertEqual(self.err, "")
         self.assertEqual(len(self.file("-R", "o/r", "-t", "the graphql allowance", "-b", "a graphql call", HTTPS_PROXY="http://127.0.0.1:1")), 6)
+
+    def test_an_issue_github_gave_no_link_for_is_not_filed(self):
+        for body in (("-b", "words"), ("--body-file=-",)):
+            self.file("-R", "o/r", "-t", "x", *body, found=()); self.assertEqual((self.err, self.code), ("", 0))
+            self.file("-R", "o/r", "-t", "x", *body, found=(), FAKE_NO_LINK="1"); self.assertIn("NOT FILED", self.err); self.assertEqual(self.code, 1)
+        self.file("-R", "o/r", "-t", "x", "-b", "words", found=(), FAKE_EXIT="4", FAKE_NO_LINK="1"); self.assertEqual((self.err, self.code), ("", 4))
 
     def test_the_title_is_searched_as_words(self):
         for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)

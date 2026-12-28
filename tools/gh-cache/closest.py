@@ -1,9 +1,10 @@
-"""closest.py <real gh> issue create ...: shows the open issues closest to the one being filed, then becomes the real gh.
+"""closest.py <real gh> issue create ...: shows the open issues closest to the one being filed, then runs the real gh.
 
 The list goes to the error stream, before gh runs, so the new issue's link is still the last line and all of the output.
 It never stops a filing: without a title, or when the search is slow, refused or empty, gh files with nothing said.
+Afterwards it says so when no link came back: while GitHub blocks our account from posting, gh can print none and exit 0.
 """
-import json, os, re, subprocess, sys
+import json, os, re, signal, subprocess, sys
 
 OURS = "ourostack"  # searched whole; anywhere else, only the repository being filed in
 SHOWN, OWN = 5, 3
@@ -12,7 +13,8 @@ SECONDS = 15
 
 def flags(args):
     """The flags given, by the names used here, in any of the ways gh takes them. A flag's value is never read as a flag."""
-    names, given, rest = {"-t": "--title", "-R": "--repo", "-w": "--web", "-e": "--editor", "-h": "--help"}, {}, iter(args)
+    names = {"-t": "--title", "-b": "--body", "-F": "--body-file", "-R": "--repo", "-w": "--web", "-e": "--editor", "-h": "--help"}
+    given, rest = {}, iter(args)
     for a in rest:
         if a == "--":
             break
@@ -81,7 +83,29 @@ def note(issues):
     return "\n".join(lines)
 
 
+def file(real, args):
+    """Runs gh, passes its output on, and gives its exit code, or 1 when it says it worked and gives no link."""
+    gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE)
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, lambda number, _: gh.send_signal(number))
+    out = gh.stdout.read()
+    code = gh.wait()
+    try:
+        sys.stdout.buffer.write(out)
+        sys.stdout.flush()
+    except (AttributeError, OSError):
+        pass
+    if code == 0 and not re.search(rb"https?://\S+/issues/\d+", out):
+        code = 1
+        if sys.stderr:
+            print("NOT FILED: GitHub gave no link for this issue, so it most likely doesn't exist. If GitHub has blocked our account from\n"
+                  "posting, that ends by itself, often within the hour, and editing an old comment still works meanwhile. Look for the issue\n"
+                  "by its title before you file it again.", file=sys.stderr)
+    return code if code >= 0 else 128 - code
+
+
 def main(real, args):
+    given = {}
     try:
         given = flags(args[2:])
         if given.get("--title") and sys.stderr and not {"--web", "--help"} & set(given):
@@ -90,6 +114,9 @@ def main(real, args):
                 print(note(issues), file=sys.stderr, flush=True)
     except Exception:
         pass
+    # With a title and a body gh asks nothing, so it needs no terminal of its own.
+    if given.get("--title") and {"--body", "--body-file"} & set(given) and not {"--web", "--editor", "--help"} & set(given):
+        sys.exit(file(real, args))
     os.execv(real, [real] + args)
 
 
