@@ -359,6 +359,13 @@
       "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
     },
     {
+      "id": "about:queue-probe",
+      "kind": "github-about",
+      "repo": "ourostack/queue-probe",
+      "family": "apps",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
       "id": "profile",
       "kind": "github-readme",
       "repo": "ourostack/.github",
@@ -600,6 +607,13 @@
       "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/drift-remote adds the header block, then this hold goes."
     },
     {
+      "id": "readme:queue-probe",
+      "kind": "github-readme",
+      "repo": "ourostack/queue-probe",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/queue-probe adds the header block, then this hold goes."
+    },
+    {
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
@@ -809,6 +823,13 @@
       "repo": "ourostack/drift-remote",
       "image": "social/ourostack.jpg",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-08-12) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/drift-remote.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:queue-probe",
+      "kind": "github-social-preview",
+      "repo": "ourostack/queue-probe",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-11-18) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/queue-probe.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "npm:@ouro.bot/cli",
