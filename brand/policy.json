@@ -1,5 +1,5 @@
 {
-  "$comment": "Policy text that can drift from what we actually do. node brand/tools/stale.mjs reads this next to tells.json. An item with find is one step of a file: reviewed is the date someone last read that step against reality (editing the file does not move it, because one edit says nothing about the other steps); set it to today when you re-read the step. An item is stale when reviewed is more than everyDays ago, or when a material change landed in its truth sources (the repos and paths that decide whether the step is still right, same shape as sources in tells.json) after reviewed. Files in agents/ not named here fall under default and are dated by their last edit.",
+  "$comment": "Policy text that can drift from what we actually do. node brand/tools/stale.mjs reads this next to tells.json. An item with find is one step of a file: reviewed is the date someone last read that step against reality (editing the file does not move it, because one edit says nothing about the other steps); set it to today when you re-read the step. An item is stale when reviewed is more than everyDays ago, or when a material change landed in its truth sources (the repos and paths that decide whether the step is still right, same shape as sources in tells.json) after reviewed. Those changes list it only once a week has passed since reviewed. Files in agents/ not named here fall under default and are dated by their last edit.",
   "version": 1,
   "items": [
     {
@@ -34,7 +34,7 @@
       "id": "agents/eng-system.md#5",
       "file": "agents/eng-system.md",
       "find": "5. **Never test the same tree twice.",
-      "reviewed": "2026-12-03",
+      "reviewed": "2026-12-28",
       "everyDays": 45,
       "truth": [
         {
@@ -50,7 +50,7 @@
       "id": "agents/eng-system.md#6",
       "file": "agents/eng-system.md",
       "find": "6. **Expensive runners wait.",
-      "reviewed": "2026-12-03",
+      "reviewed": "2026-12-28",
       "everyDays": 45,
       "truth": [
         {
@@ -80,7 +80,7 @@
       "id": "agents/eng-system.md#9",
       "file": "agents/eng-system.md",
       "find": "9. **The release path runs where runners are free.",
-      "reviewed": "2026-12-03",
+      "reviewed": "2026-12-28",
       "everyDays": 45,
       "truth": [
         {
@@ -96,7 +96,7 @@
       "id": "agents/eng-system.md#10",
       "file": "agents/eng-system.md",
       "find": "10. **The release users get is never stuck.",
-      "reviewed": "2026-12-11",
+      "reviewed": "2026-12-28",
       "everyDays": 45,
       "truth": [
         {
@@ -112,7 +112,7 @@
       "id": "agents/eng-system.md#11",
       "file": "agents/eng-system.md",
       "find": "11. **Compare against Latest, never an unmeasured ideal.",
-      "reviewed": "2026-12-11",
+      "reviewed": "2026-12-28",
       "everyDays": 45,
       "truth": [
         {

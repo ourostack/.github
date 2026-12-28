@@ -1,5 +1,5 @@
 {
-  "$comment": "What each public surface tells, and where that comes from. node brand/tools/stale.mjs reads this: a surface is stale when its sources changed materially after its own text was last touched. text is where the surface's words live (repo, paths). A source is a repo with paths whose commits count, or releases:true for its published releases; a path with a trailing slash is a folder. threshold is how many material changes make the surface stale (a commit that says feat: always does). Commits whose first line matches skipSubject never count, on either side.",
+  "$comment": "What each public surface tells, and where that comes from. node brand/tools/stale.mjs reads this: a surface is stale when its sources changed materially after its own text was last touched. text is where the surface's words live (repo, paths). A source is a repo with paths whose commits count, or releases:true for its published releases; a path with a trailing slash is a folder. threshold is how many material changes make the surface stale (a commit that says feat: always does). reviewed (YYYY-MM-DD, optional) is the date someone last re-read the text against the product: set it to today when you do, whether or not the text changed. Changes are then counted from the start of that day (or from the last text edit, if that is later), and none of them lists the surface until a week has passed. Commits whose first line matches skipSubject never count, on either side.",
   "version": 1,
   "org": "ourostack",
   "skipSubject": [
@@ -37,6 +37,7 @@
     {
       "id": "readme:ouroboros",
       "url": "https://github.com/ourostack/ouroboros#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/ouroboros",
         "paths": [
@@ -56,6 +57,7 @@
     {
       "id": "readme:desk",
       "url": "https://github.com/ourostack/desk#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/desk",
         "paths": [
@@ -128,6 +130,7 @@
     {
       "id": "readme:butler",
       "url": "https://github.com/ourostack/butler#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/butler",
         "paths": [
@@ -145,6 +148,7 @@
     {
       "id": "readme:flow-review",
       "url": "https://github.com/ourostack/flow-review#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/flow-review",
         "paths": [
@@ -198,6 +202,7 @@
     {
       "id": "readme:anyhoo",
       "url": "https://github.com/ourostack/anyhoo#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/anyhoo",
         "paths": [
@@ -217,6 +222,7 @@
     {
       "id": "readme:m365crawl",
       "url": "https://github.com/ourostack/m365crawl#readme",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/m365crawl",
         "paths": [
@@ -234,6 +240,7 @@
     {
       "id": "profile",
       "url": "https://github.com/ourostack",
+      "reviewed": "2026-12-28",
       "text": {
         "repo": "ourostack/.github",
         "paths": [
@@ -295,6 +302,7 @@
     {
       "id": "page:ouroboros.bot/",
       "url": "https://ouroboros.bot/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",
@@ -322,6 +330,7 @@
     {
       "id": "page:ouroboros.bot/desk/",
       "url": "https://ouroboros.bot/desk/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",
@@ -349,6 +358,7 @@
     {
       "id": "page:ouroboros.bot/shepherd/",
       "url": "https://ouroboros.bot/shepherd/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",
@@ -374,6 +384,7 @@
     {
       "id": "page:ouroboros.bot/housesitter/",
       "url": "https://ouroboros.bot/housesitter/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",
@@ -399,6 +410,7 @@
     {
       "id": "page:ouroboros.bot/ouro-md/",
       "url": "https://ouroboros.bot/ouro-md/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",
@@ -418,6 +430,7 @@
     {
       "id": "page:ouroboros.bot/apps/",
       "url": "https://ouroboros.bot/apps/",
+      "reviewed": "2026-12-28",
       "registry": "site:ouroboros.bot",
       "text": {
         "repo": "ourostack/ouroboros-website",

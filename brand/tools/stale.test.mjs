@@ -48,6 +48,33 @@ test("one feat: commit makes a surface stale below its threshold", async () => {
   assert.equal((await evaluate(tell(50), { api, skip })).status, "stale");
 });
 
+test("a surface re-read since its text changed is measured from the re-read, and a change waits a week", async () => {
+  const read = { ...tell(2), reviewed: "2026-11-30" };
+  const day = (d) => new Date(d).getTime();
+  const api = fakeApi({ "/o/site/commits": textCommits, "/o/prod/commits": [...prodCommits, commit("p0", "2026-11-28T00:00:00Z", "feat: before the re-read"), commit("p3", "2026-11-30T18:00:00Z", "feat: later on the day of the re-read")] });
+  assert.equal((await evaluate(read, { api, skip, now: day("2026-12-03") })).status, "current");
+  const later = await evaluate(read, { api, skip, now: day("2026-12-07") });
+  assert.equal(later.status, "stale");
+  assert.equal(later.sources[0].count, 3);
+  assert.match(lineOf(later), /last touched 2026-11-24 .*, last read 2026-11-30; since then 3 changes/);
+});
+
+test("a text edit after the re-read is what changes are counted from", async () => {
+  const api = fakeApi({ "/o/site/commits": textCommits, "/o/prod/commits": prodCommits });
+  const r = await evaluate({ ...tell(2), reviewed: "2026-11-20" }, { api, skip, now: new Date("2026-12-03").getTime() });
+  assert.equal(r.status, "stale");
+  assert.equal(r.reviewed, undefined);
+});
+
+test("a reviewed date that is impossible or in the future is refused, since it would hide its text", () => {
+  const at = new Date("2026-12-03T12:00:00Z").getTime();
+  const surface = (reviewed) => problems({ tells: [{ ...tell(1), reviewed }] }, [{ id: "t" }], at);
+  assert.deepEqual(surface("2026-02-30"), ["t: reviewed is not a date"]);
+  assert.deepEqual(surface("2027-12-03"), ["t: reviewed is in the future"]);
+  assert.deepEqual(surface("2026-12-04"), []);
+  assert.deepEqual(policyProblems({ items: [{ ...step, reviewed: "2027-12-03" }] }, () => step.find, at), [`${step.id}: reviewed is in the future`]);
+});
+
 test("a surface whose text has no commit cannot be checked", async () => {
   const api = fakeApi({ "/o/site/commits": [], "/o/prod/commits": [] });
   assert.equal((await evaluate(tell(1), { api, skip })).status, "unchecked");
@@ -143,7 +170,8 @@ test("policyProblems names a step whose text moved, a missing file and a missing
 
 test("a step is stale when its source of truth changed after it was last read, even if its file was edited since", async () => {
   const api = fakeApi({ "/o/prod/commits": [commit("w1", "2026-12-02T00:00:00Z", "Drop the merge queue (#9)"), commit("w2", "2026-12-01T00:00:00Z", "Run checks after merge (#8)")], "/.github/commits": [commit("e", "2026-12-02T12:00:00Z", "Fix a typo")] });
-  const r = await evaluatePolicy(step, { api, skip, now });
+  assert.equal((await evaluatePolicy(step, { api, skip, now })).status, "current", "changes wait a week after a re-read");
+  const r = await evaluatePolicy(step, { api, skip, now: now + 2 * 86400000 });
   assert.equal(r.status, "stale");
   assert.equal(r.sources[0].count, 2);
   assert.match(lineOf(r), /2 changes in o\/prod .*since it was read.*last read 2026-11-27/);
@@ -171,7 +199,8 @@ test("the issue body lists surfaces and policy text apart", () => {
 
 test("a truth change on the review day itself came before the review, and a body does not change as days pass", async () => {
   const api = fakeApi({ "/o/prod/commits": [commit("w", "2026-11-27T09:00:00Z", "Early change (#1)")] });
-  assert.equal((await evaluatePolicy(step, { api, skip, now })).status, "current");
+  const once = { ...step, truth: [{ ...step.truth[0], threshold: 1 }] };
+  assert.equal((await evaluatePolicy(once, { api, skip, now: now + 2 * 86400000 })).status, "current");
   const old = { ...step, reviewed: "2026-10-01", truth: [] };
   const a = await evaluatePolicy(old, { api, skip, now });
   const b = await evaluatePolicy(old, { api, skip, now: now + 5 * 86400000 });
