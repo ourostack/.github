@@ -380,7 +380,8 @@ superseded() {
     done
     [ "$latest" -gt "$id" ] || continue
     case $state in
-      completed$'\t'success) got=$(awk -F'\t' -v id="$id" '$1 != "check" || $7 != id' <<<"$got") ;;
+      completed$'\t'success|completed$'\t'skipped|completed$'\t'neutral)
+        got=$(awk -F'\t' -v id="$id" '$1 != "check" || $7 != id' <<<"$got") ;;
       queued|pending|requested|waiting|in_progress)
         got=$(awk -F'\t' -v id="$id" '$1 != "check" || $7 != id' <<<"$got")
         got+=$'\n'"check"$'\t'"9"$'\t'"replacement/$latest"$'\t'"PENDING"$'\t'"false"$'\t'"replacement"$'\t'"$latest"

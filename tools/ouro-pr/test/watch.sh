@@ -173,10 +173,12 @@ for state in queued in_progress waiting; do
   run o/r#1 --checks
   is "--checks waits for a $state replacement too" 0 "merged"
 done
-duplicate cancelled "$(replacement 6 completed '"success"')"
-judged 2 CLEAN auto false "$good"
-run o/r#1
-is "a passed replacement hides the cancelled run's failed gate" 0 "merged"
+for conclusion in success skipped neutral; do
+  duplicate cancelled "$(replacement 6 completed "\"$conclusion\"")"
+  judged 2 CLEAN auto false "$good"
+  run o/r#1
+  is "a $conclusion replacement hides the cancelled run's failed gate" 0 "merged"
+done
 
 duplicate cancelled "$(replacement 6 in_progress null)"
 judged 1 BLOCKED auto false "$(job gate '"FAILURE"' true 5 COMPLETED 5)" "$(job 'new failure' '"FAILURE"' true 6 IN_PROGRESS 5)"
