@@ -22,7 +22,7 @@ When handing the issue back to a named session, **do not release it**: that make
 
 ## Publishing alongside a claim
 
-Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. When another session has a live claim, it names the claimant and the last sign of work, but publishes anyway. It tells the claimant on the issue where to find the pull request. Publishing does not take or release the claim; `Relates to` does not close the issue.
+Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its text closes, fixes or resolves, and those it refs or relates to, all in the same repository. When another session has a live claim, it names the claimant and the last sign of work, but publishes anyway. It tells the claimant on the issue where to find the verified pull request. If it cannot confirm the notice, it says so; rerun the command to retry. Publishing does not take or release the claim; `Relates to` does not close the issue.
 
 A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped: a failed read never blocks a publish. Claiming an issue for new work still refuses when another session holds it.
 
@@ -49,7 +49,9 @@ Use it deliberately: the comment is the record that the claimant was overridden,
 
 ## One writer per issue
 
-When another open PR already closes an issue this PR closes, `gh ouro-pr` still opens this PR. It turns the closing keyword into `Relates to #<issue>` in its body, so the issue closes once, by the other PR, and prints that PR's link so the two sessions can coordinate or close one.
+When another open PR already closes an issue this PR closes, `gh ouro-pr` still opens this PR. It turns the closing keyword into `Relates to` in its body and prints the other PR's link so the two sessions can coordinate or close one. If it cannot read the PR list, it conservatively changes the body references as well. A title or commit message can still close the issue on merge: when one needs review, the tool leaves auto-merge off and says what needs rewording.
+
+The check is a read before creation, not a lock. Simultaneous publishers, commit-only closers on other PRs, and pull requests in unrelated repositories can escape it; coordinate before merging if those are possible.
 
 A closing word before an open pull request, as in `fixes: owner/repo#n`, closes that pull request when this one merges. `gh ouro-pr` turns it into `Relates to` in the body in the same way, says so and opens the PR. It leaves the title and commit messages alone and says when they need rewording.
 
