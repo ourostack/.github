@@ -27,6 +27,8 @@ if [ "$2" = graphql ]; then
   jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
 fi
 path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
+# A later page of what people wrote is in <path>_<page>.<n>, and GitHub's clock says what $STUB_DIR/clock does.
+case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
 while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
 if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; */comments|*/reviews) body='[]' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
@@ -39,7 +41,8 @@ if [ "$path" = repos/o/r/commits/aaa/check-runs ] && [ -f "$STUB_DIR/late-check-
 tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
 if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"; printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo "gh: HTTP 304" >&2; exit 1; fi
 echo "200 $path" >>"$STUB_DIR/log"
-printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\nX-Other: 1\r\n\r\n' "$tag"; jq -r "$5" <<<"$body"
+[ ! -f "$STUB_DIR/clock" ] || clock="Date: $(cat "$STUB_DIR/clock")"$'\r\n'
+printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%sX-Other: 1\r\n\r\n' "$tag" "${clock:-}"; jq -r "$5" <<<"$body"
 GH
 # curl asks the same files through that gh. Its settings, with the sign-in, come on stdin. One that's in $STUB_DIR/revoked is
 # refused, a $STUB_DIR/no-curl file means it reaches nothing, and $STUB_DIR/after-curl runs after the first look.
@@ -551,6 +554,8 @@ long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; check
 old=2020-01-01T00:00:00Z new=2090-01-01T00:00:00Z
 # remark <who> <when> <words> [<review state>]
 remark() { printf '{"%s":"%s","body":"%s","html_url":"https://github.com/o/r/pull/1#%s","user":{"login":"%s"}%s}' "$([ -n "${4:-}" ] && echo submitted_at || echo created_at)" "$2" "$3" "$1" "$1" "${4:+,\"state\":\"$4\"}"; }
+# drafted <who> <written> <sent> <words>: a line comment, whose review was sent later.
+drafted() { printf '{"pull_request_review_id":5,"created_at":"%s","updated_at":"%s","body":"%s","html_url":"https://github.com/o/r/pull/1#%s","user":{"login":"%s"}}' "$2" "$3" "$4" "$1" "$1"; }
 for where in issues/1/comments pulls/1/comments pulls/1/reviews; do
   long; answer "$where" 1 '[]'; state=""; [ "$where" != pulls/1/reviews ] || state=COMMENTED
   answer "$where" 2 "[$(remark robin "$new" "There is a faster way" "$state")]"
@@ -562,7 +567,7 @@ long; answer issues/1/comments 1 "[$(remark robin "$new" "There is a faster way"
 run o/r#1
 is "without --comments nobody's words end it" 0 "merged"
 if grep -q comments "$STUB_DIR/log"; then echo "FAIL it read comments nobody asked for"; fails=1; else echo "ok   and none are read"; fi
-long; answer issues/1/comments 1 "[$(remark a "$old" Before),$(remark b "$new" "Status <!-- ouro-drain-status -->"),$(remark c "$new" "Mine <!-- ouro-claim: s -->"),$(remark d "$new" "Again <!-- ourostack:rearm-merges:restarted:1 -->")]"
+long; answer issues/1/comments 1 "[$(remark a "$old" Before),$(remark b "$new" 'Status\r\n\r\n<!-- ouro-drain-status -->'),$(remark d "$new" '<!-- ourostack:rearm-merges:restarted:1 -->\nAgain')]"
 answer pulls/1/reviews 1 "[$(remark e "$new" "" APPROVED),$(remark f "$old" Older COMMENTED)]"
 run o/r#1 --comments
 is "older words, status notes and an approval without words don't" 0 "merged"
@@ -582,10 +587,53 @@ run o/r#1 --comments
 is "words that came with the merge are told too" 1 "robin wrote"
 is "beside the merge" 1 "pull/1 merged"
 long; answer issues/1/comments 1 "[$(for n in $(seq 100); do remark a "$old" Before; [ "$n" = 100 ] || printf ,; done)]"
-answer issues/1/comments 2 "[$(remark robin "$new" "On the second page")]"
+answer issues/1/comments_2 1 "[$(remark robin "$new" "On the second page")]"
 run o/r#1 --comments
 is "a hundred comments have a second page" 1 "robin wrote"
-for wrong in "" yesterday '2026-01-01T00:00:00Z"'; do
+since=2026-01-01T00:00:00Z
+long; answer pulls/1/comments 1 "[$(drafted robin "$old" 2026-01-01T00:00:00Z "Written long before")]"; answer pulls/1/reviews 1 "[$(remark robin 2026-01-01T00:00:00Z "" COMMENTED)]"
+run o/r#1 --since "$since"
+is "a line comment counts from when its review was sent, that second included" 1 "robin wrote at $since"
+long; answer issues/1/comments 1 "[$(remark robin "$new" 'You wrote:\n> <!-- ouro-drain-status -->\nNo, look at `<!-- ouro-drain-status -->` again')]"
+run o/r#1 --since "$since"
+is "words that only quote a status note's mark are heard" 1 "robin wrote"
+long; answer issues/1/comments 1 "[$(remark keeper "$new" '<!-- ourostack:rearm-merges:dequeued:1 -->\nPush a fix')]"
+run o/r#1 --since "$since"
+is "the merge keeper's instructions are heard" 1 "keeper wrote"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; answer issues/1/comments 1 "[$(remark robin "$new" Hello)]"
+run o/r#1 --comments
+is "the next wait starts from GitHub's own time" 1 "--since 2026-12-28T08:09:10Z"
+# One that failed can be mended, and words can come meanwhile.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "" "$bad"
+run o/r#1 --since "$since"
+is "a failed one still gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+fresh; pull 1 1 closed false unknown; run o/r#1 --since "$since"
+is "a closed one ends it" 1 "closed"
+not "and gives no command to wait for it" "to go on waiting"
+# A refused last look.
+fresh; pull 1 1 closed true unknown; echo refused >"$STUB_DIR/repos_o_r_pulls_1_reviews.1"; run o/r#1 --since "$since"
+is "a merge whose last look was refused says what's unread" 0 "https://github.com/o/r/pull/1 couldn't be read for new comments"
+is "and from when" 0 "Read those since $since yourself"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; run o/r#1 --since "$since" --for 0
+is "so does one whose time is up" 4 "couldn't be read for new comments"
+is "and the next wait starts from the same time" 4 "--for 0 --since $since"
+# "looking again" is for a look that worked.
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; run o/r#1 --since "$since"
+not "a refusal isn't over until the comments have been read" "looking again"
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; answer issues/1/comments 2 '[]'; run o/r#1 --since "$since"
+is "and then it says so" 0 "looking again."
+# Several.
+long; pull 2 1 closed true unknown; answer issues/1/comments 1 '[]'; answer issues/1/comments 2 "[$(remark robin "$new" "Still here")]"
+answer issues/2/comments 1 '[]'; answer issues/2/comments 2 "[$(remark late "$new" "After the merge")]"
+run o/r#1 o/r#2 --since "$since"
+is "the others are still heard after one has merged" 1 "robin wrote"
+not "and one that's done, once read, isn't" "late wrote"
+is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since"
+long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --any --checks --for 9 --since "$since"
+is "--any gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --any --checks --for 9 --since 20"
+long; : >"$STUB_DIR/no-curl"; answer issues/1/comments 1 "[$(remark robin "$new" "Through gh")]"; run o/r#1 --since "$since"
+is "gh hears them where curl can't" 1 "robin wrote"
+for wrong in "" yesterday '2026-01-01T00:00:00Z"' 2026-13-01T00:00:00Z 2026-01-01T24:00:00Z "$new"; do
   run o/r#1 --since "$wrong"
   is "--since '$wrong' isn't a time" 2 "--since needs a time in UTC"
 done
