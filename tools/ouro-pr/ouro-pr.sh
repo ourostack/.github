@@ -13,7 +13,9 @@
 #
 # Run from a clone (bash <clone>/tools/ouro-pr/ouro-pr.sh [flags]), it runs main's copy all the same: it fetches it
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
-# Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url>
+# Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url> [-R owner/repo]
+# For merge, wait, claim and release, a number uses -R/--repo, then GH_REPO, then the checkout. Use a URL without -R.
+# On a checkless merge, a check nobody requires can still arrive after the merge.
 #
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
 #   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
@@ -267,8 +269,10 @@ claim_lapse_seconds=7200
 # "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
-# this repository's address, so nobody else's line counts. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into epoch
-# seconds, so the script needs nothing else installed.
+# this repository's address, so nobody else's line counts. A release from somebody with write access that says more than
+# "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
+# worker to it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
@@ -281,12 +285,15 @@ claim_events() {
     | (($c.body // "") | unfenced) as $lines
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
-    | (if (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "")) then
+    | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null) as $writer
+    | (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
+        (if $writer and .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
+          ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|")) end'
 }
 
@@ -432,14 +439,26 @@ confirm_claim() {
 # claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
 saved_note="" saved_say=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 hold sha at link found pr pr_state use unread=""
+  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state use unread=""
   saved_note="" saved_say=""
-  IFS='|' read -r _ _ hold _ sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
+  IFS='|' read -r _ _ hold dated sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
+  IFS='|' read -r _ _ _ release_at _ release_link <<<"$(awk -F'|' '$1 == "release-info"' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   link="https://github.com/$name/commit/$sha"
   use="git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
   found=$(gh api "repos/$name/commits/$sha/pulls" --jq '([.[] | select(.state == "open")][0] // [.[] | select(.merged_at)][0]) // empty | "\(.state)|\(.html_url)"' 2>/dev/null) || { found="" unread=1; }
   IFS='|' read -r pr_state pr <<<"$found"
+  if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
+    saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
+    if [ -n "$hold" ]; then saved_note="$saved_note The saved work is held; settle that before using it."; fi
+    if [ "$pr_state" = open ]; then saved_note="$saved_note The saved commit has an open pull request: $pr."
+    elif [ -n "$pr" ]; then saved_note="$saved_note An earlier fix merged in $pr."
+    elif [ -n "$unread" ]; then saved_note="$saved_note Its pull requests couldn't be read."; fi
+    saved_say=$saved_note
+    pr=$(awk -F'|' '$1 == "push" { print $6; exit }' <<<"$events")
+    [ -z "$pr" ] || saved_say="$saved_say Look at $pr too: it's open and mentions #$n."
+    return 0
+  fi
   if [ "$pr_state" = open ] && [ -n "$hold" ]; then
     saved_note="The work is already in $pr, but it's held: read $at first."
     saved_say="#$n already has a pull request, $pr, but it's blocked or waiting: read $at. Settle that first, then carry on there, and don't build it again."
@@ -548,6 +567,60 @@ say_holds() {
   done <<<"$2"
 }
 
+# Match an explicit hold on this PR, not ordinary uses of "wait" or quoted examples. It reads a sentence at a time, because a
+# description wraps its lines and explains other holds beside its own.
+description_waits() {
+  awk '
+    function read_block(  n, i, s, part) {
+      gsub(/<!--[^>]*-->/, " ", block)
+      if (block ~ /auto[- ]merge (is|stays) (off|disabled)[.,;] .*goes (back )?on (once|when|after)/) found = 1
+      n = split(block, part, /[.!?]["_)]*[ \t]+/)
+      for (i = 1; i <= n; i++) {
+        s = part[i]; sub(/^[ \t_"(]+/, "", s)
+        if (s ~ /^(fix|fixes|fixed|when|if) /) continue
+        if (s ~ /auto[- ]merge:? ((stays?|will stay|is|remains?|left|kept|is left|is kept) )?(off|disabled|not (enabled|on)).*(until|pending|goes (back )?on (once|when|after))/ ||
+            s ~ /^(please |so )?(keep|leave) auto[- ]merge (off|disabled)/ ||
+            s ~ /(^|[^a-z])(this|it|this (pr|pull request|change)|the (pr|pull request)) (can.t|cannot|won.t|must not|mustn.t|should not|shouldn.t) (merge|be merged)( or [a-z]+)? (yet|until|before)/ ||
+            s ~ /(^|[:;-] )(please )?(don.t|do not|never|not to) merge( or [a-z]+)?( it| this| this (pr|pull request)| the (pr|pull request))? (yet|until|before)/ ||
+            s ~ /(^|[^a-z])this (pr|pull request) (waits|is waiting|is on hold|stays on hold|is blocked on|is held)([, .]|$)/ ||
+            s ~ /(^|[^a-z])the (pr|pull request) (is|stays) on hold([, .]|$)/ ||
+            s ~ /(^|[^a-z])this (waits|is waiting)([, ]).*(unmerged|before (it |we |the )?merg|to merge)/ ||
+            s ~ /^(waiting (on|for) .*(because|until|merge)|on hold (until|for|because) )/ ||
+            s ~ /(pr|pull request).*wait(ing|s)? for.*before (it |we |the )?merge/) found = 1
+      }
+      block = ""
+    }
+    { gsub(/\r/, ""); gsub(/’/, "\047") }
+    /^[ \t]*(```|~~~)/ { read_block(); fence = !fence; next }
+    fence { next }
+    /^[ \t]*>/ { read_block(); next }
+    /<details([ >]|$)/ { read_block(); details = 1 }
+    details { if (/<\/details>/) details = 0; next }
+    /<!--/ && !/-->/ { comment = 1; next }
+    comment { if (/-->/) comment = 0; next }
+    {
+      line = tolower($0)
+      if (line ~ /^[ \t]*$/ || line ~ /^[ \t]*([-+*#]+|[0-9]+[.])[ \t]/) read_block()
+      sub(/^[ \t]*([-+*#]+|[0-9]+[.])[ \t]+(\[[ x]\][ \t]*)?/, "", line)
+      gsub(/[*]/, "", line)
+      block = block (block == "" ? "" : " ") line
+    }
+    END { read_block(); exit !found }
+  '
+}
+
+# Says what to do about a description that waits, on pull request $1 with holds $2 (from holds), none of them standing.
+say_description_wait() {
+  local url=$1
+  if grep -q '^off ' <<<"$2"; then
+    say "Its wait has ended, and its description still seems to say that it waits. If nothing holds it now, take that out."
+    return 0
+  fi
+  say "This description seems to say the pull request waits, and no Waiting on comment stands. If it does wait, record it so someone can end it: gh ouro-pr wait $url \"<what>, because <why>\""
+  say "If it needs a release after the merge, merge and keep the issue open instead."
+  say "If the merge queue runs the awaited test and a required check enforces it, queue the pull request instead of waiting for a separate run."
+}
+
 merge_status() {
   local url repo number info state queue position enqueued auto held waits id text
   url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
@@ -589,20 +662,78 @@ merge_status() {
   fi
 }
 
-# gh ouro-pr wait <pr> "<what>, because <why>".
+# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one.
 do_wait() {
+  local url held
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
-  post_wait "$(gh pr view "$1" --json url --jq .url)" "$2"
+  url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
+  GH_REPO=${url#https://github.com/}; GH_REPO=${GH_REPO%/pull/*}; export GH_REPO
+  if [ -n "$hold" ]; then
+    held=$(holds "$url") || exit 1
+    grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
+  fi
+  post_wait "$url" "$2"
 }
+# $1 (epoch seconds) as the minute a "Look again by:" line gives.
+utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
 post_wait() {
-  local url=$1 body
-  body=$(printf 'Waiting on %s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`' "$2" "${session:+ (it was $session)}" "$url")
-  run gh pr comment "$url" --body "$body"
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold
+  local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
+  local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
+  # A wait written again from its own comment brings that comment's first words and last lines with it.
+  text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d')
+  # Programs read the time from a line of its own. One written that way is the one meant; in a sentence, it's the last, since a
+  # wait that is set again often names the time that passed first.
+  given=$(printf '%s\n' "$text" | grep -iE "$marker$again$time" | tail -n 1 | grep -oiE "$again$time" | head -n 1 || true)
+  [ -n "$given" ] || given=$(printf '%s\n' "$text" | grep -oiE "$again$time" | tail -n 1 || true)
+  if [ -n "$given" ]; then
+    given=$(sed -E 's/.*([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}).*/\1T\2Z/' <<<"$given")
+    deadline=$(date -u -d "$given" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -j -f '%Y-%m-%dT%H:%MZ' "$given" +%Y-%m-%dT%H:%MZ 2>/dev/null || true)
+  fi
+  if [ -z "$given" ] || [ "$deadline" != "$given" ]; then
+    deadline=$(utc_minute "$(($(now_epoch) + 3600))")
+    say "No valid review time was given; set Look again by: $deadline."
+    ! grep -qi 'look again by' <<<"$text" || say "Its time could not be read. Write it like this: Look again by: $deadline"
+  elif [[ "$deadline" < "$(utc_minute "$(now_epoch)")" ]]; then
+    say "$deadline has passed, so set a later time."
+  fi
+  # The time leaves the text where it starts a line or is a sentence of its own at the end of one. Inside a sentence it stays, with the words around it.
+  text=$(printf '%s\n' "$text" | sed -E -e "s/$marker$again$time[.,;]*[[:space:]]*//I" -e "s/([.;])[[:space:]]+$again$time[.]?[[:space:]]*$/\1/I" |
+    sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting on[*_]*[[:space:]]+//I' -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I')
+  first=${text%%$'\n'*}
+  if [[ "$text" == *$'\n'* ]]; then rest=$(sed '/[^[:space:]]/,$!d' <<<"${text#*$'\n'}"); fi
+  # The writer's own lines for these stay where they are, however many there are.
+  grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $first"$'\n'
+  grep -qiE 'who looks[*_`]*:' <<<"$text" || lines+="Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed."$'\n'
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
+    "$first" "$deadline" "$lines" "$rest" "${session:+ (it was $session)}" "$url" "$url")
+  if [ -n "$hold" ]; then
+    repo=${url#https://github.com/}
+    run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
+  else
+    posted=$(run gh pr comment "$url" --body "$body")
+    printf '%s\n' "$posted"
+    id=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
+  fi
   # Fails when auto-merge was off already, which is what is wanted.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
-  say "$url now waits on $2. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  if ! grep -qiE 'who (starts|runs)|(starts|runs) (it|the|this|that) |(starts|runs) (it|this|that)([.,;]|$)|will (start|run) |(started|run) by [^[:space:]]|runner:' <<<"$text"; then
+    say "Say who starts it, so a later reader knows who will."
+  fi
+  # A wait for a person has no command, and the reason after "because" may name one without waiting for them.
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  if ! sed -E 's/because.*//I' <<<"$first" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)' &&
+    ! { grep -qiE 'command:[[:space:]]*[^[:space:]]' <<<"$text" || grep -oE '`[^`]+`' <<<"$text" | grep -E '[[:space:]]|^`[.]?/' >/dev/null; }; then
+    say "Add the command to run, if there is one."
+  fi
+  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --hold ${id:-<the link of the comment>}"
+  if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
+    say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
+  fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
 }
 
@@ -840,28 +971,33 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0 selected_repo="" command=""
 extra=()
+repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
 command_help() {
   case "$1" in
     merge) cat <<'HELP'
-gh ouro-pr merge <pr-or-url> [--dry-run]
-  Merges it when its checks pass, with a clean message. A link works from anywhere; a number means this folder's repository.
+gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
+  Merges it when its checks pass, with a clean message. A number uses -R, GH_REPO, or this folder's repository.
+  On a checkless merge, a check nobody requires can still arrive after the merge.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
   Ends the wait on it first. --hold says which comment, when more than one holds it.
 HELP
       ;;
     wait) cat <<'HELP'
-gh ouro-pr wait <pr-or-url> "<what>, because <why>"
+gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
   Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
+  Put "Look again by: 2026-12-26T22:00Z" in the text to say when somebody should look; without one it's an hour from now.
+  --hold rewrites that wait, with a new time or more to say, instead of adding another.
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
-  Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>"]
+  Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
@@ -869,8 +1005,9 @@ gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
 HELP
       ;;
     release|unclaim) cat <<'HELP'
-gh ouro-pr release <issue> ["<what is left>"] [--as <name>]
+gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>]
   Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
+  A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
   Without it, a run in a clone of the issue's repository says what that folder has: commits, pushed or not, and changed files.
 HELP
@@ -897,20 +1034,21 @@ case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = status ]; then
-  [ $# -eq 2 ] || { echo "ouro-pr: status needs one pull request number or URL" >&2; exit 2; }
+  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   merge_status "$2"; exit $?
 fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
-  merge_pr=$2; shift 2
+  command=merge; merge_pr=$2; shift 2
 fi
-if [ "${1:-}" = wait ]; then
+if [ -z "$command" ] && [ "${1:-}" = wait ]; then
   [ $# -ge 3 ] || { echo "ouro-pr: wait needs a pull request and what it waits on: gh ouro-pr wait 12 \"<what>, because <why>\"" >&2; exit 2; }
-  wait_pr=$2 wait_for=$3; shift 3
+  command='wait'; wait_pr=$2; shift 2
 fi
-if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; then
+if [ -z "$command" ] && { [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; }; then
   claim_cmd=$1
   [ "$claim_cmd" != unclaim ] || claim_cmd=release
+  command=$claim_cmd
   [ $# -ge 2 ] || { echo "ouro-pr: $claim_cmd needs an issue number" >&2; exit 2; }
   claim_issue=${2#\#}; shift 2
   if [[ "$claim_issue" =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
@@ -919,15 +1057,27 @@ if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; the
   case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue: its number, such as 12, or its link" >&2; exit 2 ;; esac
 fi
 while [ $# -gt 0 ]; do
+  if [ -n "$command" ] && [[ $1 == -* ]]; then
+    case "$command:$1" in
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|release:--as) ;;
+      *) say "$command does not take $1"; exit 2 ;;
+    esac
+  fi
   case "$1" in
+    -R|--repo|--repo=*)
+      [ -n "$command" ] || { say "-R/--repo is not supported when publishing; set GH_REPO instead"; exit 2; }
+      [ -z "$selected_repo" ] || { say "-R/--repo can be given only once"; exit 2; }
+      if [[ $1 == --repo=* ]]; then selected_repo=${1#*=}; shift
+      else [ $# -ge 2 ] || { say "$1 needs owner/repo"; exit 2; }; selected_repo=$2; shift 2; fi
+      [[ $selected_repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { say "-R/--repo needs owner/repo"; exit 2; } ;;
     --title|-t|--body-file|-F|--base|-B)
       [ $# -ge 2 ] || { echo "ouro-pr: $1 needs a value" >&2; exit 2; }
       case "$1" in --title|-t) title="$2" ;; --body-file|-F) body_file="$2" ;; *) base="$2" ;; esac
       shift 2 ;;
     --dry-run) dry=1; shift ;;
-    --as) [ $# -ge 2 ] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
-    --take-over) [ $# -ge 2 ] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
-    --done-waiting) [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
+    --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
+    --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
+    --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --hold) hold=${2:-}; hold=${hold##*-}
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
       shift 2 ;;
@@ -939,19 +1089,32 @@ while [ $# -gt 0 ]; do
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\"] | release|unclaim <issue> [\"<what is left>\"] [--as name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>]"
       echo "       gh ouro-pr status <pr-or-url>"
-      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\""; exit 0 ;;
+      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
     *)
       if [ "$claim_cmd" = release ]; then
         [ -n "${1//[[:space:]]/}" ] && [ -z "$left" ] || { echo "ouro-pr: release takes one issue, then what is left in quotes: gh ouro-pr release $claim_issue \"nothing was started\"" >&2; exit 2; }
         left=$1
+      elif [ "$command" = wait ] && [ -z "$wait_for" ]; then
+        wait_for=$1
+      elif [ -n "$command" ]; then
+        say "$command does not take the extra argument: $1"; exit 2
       else extra+=("$1"); fi
       shift ;;
   esac
 done
 
+[ "$command" != merge ] || { [ -n "$merge_pr" ] && [[ $merge_pr != -* ]]; } || { say "merge needs a pull request before its options"; exit 2; }
+[ "$command" != wait ] || { [ -n "$wait_pr" ] && [[ $wait_pr != -* ]]; } || { say "wait needs a pull request before its options"; exit 2; }
+[ -z "$wait_pr" ] || [ -n "$wait_for" ] || { say "wait needs what it waits on and why"; exit 2; }
+if [ -n "$selected_repo" ]; then
+  if [ -n "$claim_repo" ] || [[ ${merge_pr:-$wait_pr} == https://* ]]; then
+    say "-R/--repo cannot be combined with a repository-qualified target; use its link or number"; exit 2
+  fi
+  repo_args=(-R "$selected_repo")
+fi
 text_given=$title$body_file text_unused=""
-[ -z "$hold" ] || [ -n "$done_waiting" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
+[ -z "$hold" ] || [ -n "$done_waiting$wait_pr" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
 # Your session's name: --as, else OURO_SESSION. It goes into comments and markers, so it is kept plain.
 session=${as:-${OURO_SESSION:-}}
@@ -1022,6 +1185,11 @@ merge_with_message() {
   run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
   run "${ask[@]}" || run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
+# gh pr merge with a message already prepared by merge_with_message's caller.
+merge_with_prepared_message() {
+  local pr=${*: -1} flags=("${@:1:$#-1}")
+  run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
+}
 
 # How branch <base> of <owner/repo> takes a merge: "<auto-merge allowed> <has a queue> <method flag> <required checks>". With no
 # required check, GitHub's auto-merge merges at once, before any check has run, so merge_after_checks waits instead.
@@ -1034,11 +1202,17 @@ how_it_merges() {
 query($owner:String!,$repo:String!,$base:String!,$ref:String!){repository(owner:$owner,name:$repo){
   autoMergeAllowed squashMergeAllowed mergeCommitAllowed mergeQueue(branch:$base){id}
   ref(qualifiedName:$ref){refUpdateRule{requiredStatusCheckContexts}
-    rules(first:100){nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}' \
-    --jq '.data.repository | select(.ref.rules.nodes) | [(.autoMergeAllowed | tostring), (.mergeQueue != null | tostring),
+    rules(first:100){pageInfo{hasNextPage} nodes{type parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}}}' \
+    --jq '.data.repository | select(.ref.rules.nodes) | if .ref.rules.pageInfo.hasNextPage != false or
+      ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS" and (.parameters.requiredStatusChecks | type != "array"))] | length > 0) then "incomplete" else [(.autoMergeAllowed | tostring), (.mergeQueue != null | tostring),
       (if .squashMergeAllowed then "--squash" elif .mergeCommitAllowed then "--merge" else "--rebase" end),
-      ((.ref.refUpdateRule.requiredStatusCheckContexts // [] | length) + ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS") | .parameters.requiredStatusChecks | length] | add // 0) | tostring)] | join(" ")' 2>/dev/null) || answer=""
+      ((.ref.refUpdateRule.requiredStatusCheckContexts // [] | length) + ([.ref.rules.nodes[] | select(.type == "REQUIRED_STATUS_CHECKS") | .parameters.requiredStatusChecks | length] | add // 0) | tostring)] | join(" ") end' 2>/dev/null) || answer=""
   if [[ $answer =~ $shape ]]; then echo "$answer"; return; fi
+  # A checkless merge needs a complete rules answer; the REST fallback below does not paginate.
+  if [ "${3:-}" = complete ]; then
+    say "couldn't read all the checks $2 requires in $1."
+    return 1
+  fi
   # REST shows a queue only when a ruleset made it, which is enough: gh finds any other kind itself when it merges.
   if answer=$(gh api "repos/$1" --jq '[(.allow_auto_merge // false | tostring), (if .allow_squash_merge then "--squash" elif .allow_merge_commit then "--merge" else "--rebase" end)] | join(" ")' 2>&1); then
     if rules=$(gh api "repos/$1/rules/branches/$2" --jq '"\(any(.[]; .type == "merge_queue")) \([.[] | select(.type == "required_status_checks") | .parameters.required_status_checks | length] | add // 0)"' 2>&1); then :
@@ -1067,13 +1241,152 @@ unheld() {
   say_holds "$1" "$waits"
   return 1
 }
+# Succeeds only when every workflow at the base is provably excluded by its path filters.
+no_workflows_for_pr() (
+  local pr=$1 repo number info base head count commits files listing parent error path encoded dir n=0
+  repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
+  command -v ruby >/dev/null || return 1
+  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,changedFiles,statusCheckRollup) || return 1
+  base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  head=$(jq -er '.headRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . <= 3000)' <<<"$info") || return 1
+  commits=$(gh api "repos/$repo/pulls/$number" --jq '.commits | select(type == "number" and . >= 0 and . <= 1000)') || return 1
+  # GitHub's path filters stop being authoritative beyond these documented diff limits.
+  [ -n "$commits" ] || return 1
+  jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
+  files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
+  files=$(jq -ce --argjson count "$count" '
+    select(type == "array" and all(.[]; type == "array"))
+    | add | select(type == "array" and length == $count)
+    | select(all(.[]; (.filename | type == "string") and
+        (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")) and
+        (if .status == "renamed" then .previous_filename | type == "string" else true end)))
+    | map([.filename, .previous_filename // empty]) | flatten
+    | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
+  if listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base" 2>&1); then :
+  else
+    error=$listing
+    [[ $error == *"(HTTP 404)"* ]] || return 1
+    parent=$(gh api "repos/$repo/contents?ref=$base") || return 1
+    jq -e 'type == "array" and length < 1000 and all(.[]; (.name | type == "string" and length > 0 and . != "." and . != ".." and (contains("/") | not)) and .path == .name and (.type | IN("file", "dir", "symlink", "submodule")))' <<<"$parent" >/dev/null || return 1
+    if jq -e 'any(.[]; .path == ".github")' <<<"$parent" >/dev/null; then
+      jq -e '[.[] | select(.path == ".github")] | length == 1 and .[0].type == "dir"' <<<"$parent" >/dev/null || return 1
+      parent=$(gh api "repos/$repo/contents/.github?ref=$base") || return 1
+      jq -e 'type == "array" and length < 1000 and all(.[]; (.name | type == "string" and length > 0 and . != "." and . != ".." and (contains("/") | not)) and .path == (".github/" + .name) and (.type | IN("file", "dir", "symlink", "submodule"))) and (any(.[]; .path == ".github/workflows") | not)' <<<"$parent" >/dev/null || return 1
+    fi
+    listing='[]'
+  fi
+  jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and startswith(".github/workflows/") and (split("/") | all(.[]; . != "." and . != "..")) and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
+  dir=$(mktemp -d) || return 1
+  trap 'rm -rf "$dir"' EXIT
+  printf '%s' "$files" >"$dir/files"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    encoded=$(jq -rn --arg path "$path" '$path | split("/") | map(@uri) | join("/")') || return 1
+    n=$((n + 1))
+    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$base" >"$dir/$n" || return 1
+  done < <(jq -r '.[] | select(.path | test("\\.ya?ml$"; "i")) | .path' <<<"$listing")
+  if [ "$n" -gt 0 ]; then ruby -rjson -rpsych -e '
+    files = JSON.parse(File.read(ARGV.shift))
+    def match_path(pattern, path)
+      regex = +"\\A"
+      parts = pattern.chars
+      until parts.empty?
+        c = parts.shift
+        if c == "*" && parts.first == "*"
+          parts.shift
+          if parts.first == "/"
+            parts.shift
+            regex << "(?:.*/)?"
+          else
+            regex << ".*"
+          end
+        elsif c == "*"
+          regex << "[^/]*"
+        else
+          regex << Regexp.escape(c)
+        end
+      end
+      !!Regexp.new(regex + "\\z").match(path)
+    end
+    ARGV.each do |name|
+      doc = Psych.safe_load_file(name, aliases: false)
+      raise "invalid workflow" unless doc.is_a?(Hash)
+      events = doc.fetch("on") { doc.fetch(true) }
+      events = {events => nil} if events.is_a?(String)
+      events = events.to_h { |e| [e, nil] } if events.is_a?(Array) && events.all? { |e| e.is_a?(String) }
+      raise "invalid events" unless events.is_a?(Hash)
+      raise "other automatic checks possible" unless (events.keys - %w[pull_request pull_request_target schedule workflow_dispatch]).empty?
+      %w[pull_request pull_request_target].each do |event|
+        next unless events.key?(event)
+        options = events[event]
+        raise "unfiltered event" unless options.is_a?(Hash)
+        paths = options["paths"]
+        ignored = options["paths-ignore"]
+        raise "unfiltered event" if (!!paths == !!ignored)
+        patterns = paths || ignored
+        raise "invalid paths" unless patterns.is_a?(Array) && !patterns.empty?
+        raise "unsupported pattern" unless patterns.all? { |pattern|
+          pattern.is_a?(String) && pattern.match?(/\A[[:alnum:]_.\/\-\*]+\z/) &&
+            pattern.split("/").all? { |part| !part.include?("**") || part == "**" }
+        }
+        matches = files.map { |file| patterns.any? { |pattern| match_path(pattern, file) } }
+        raise "workflow may run" if paths ? matches.any? : !matches.all?
+      end
+    end
+  ' "$dir/files" "$dir"/[0-9]* 2>/dev/null || return 1; fi
+  # Recheck after reading workflow files so a check suite registered during that inspection isn't mistaken for none.
+  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup) || return 1
+  jq -e --arg base "$base" --arg head "$head" '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
+  printf '%s %s\n' "$base" "$head"
+)
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
 # the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 code=0; shift
-  watch_them --checks "$pr" >&2 || code=$?
+  local pr=$1 code=0 head watched_base watched_head state repo base_ref base_oid info queue=unknown required=unknown command; shift
+  state=$(gh pr view "$pr" --json baseRefOid,headRefOid --jq '"\(.baseRefOid) \(.headRefOid)"' 2>/dev/null) || state=""
+  read -r watched_base watched_head <<<"$state"
+  watch_them --merge-checks "$pr" >&2 || code=$?
   case $code in
     0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
+    3)
+      repo=${pr#https://github.com/}; repo=${repo%/pull/*}
+      state=$(gh pr view "$pr" --json baseRefName,baseRefOid --jq '"\(.baseRefName) \(.baseRefOid)"' 2>/dev/null) || state=""
+      read -r base_ref base_oid <<<"$state"
+      if [ -n "$base_ref" ] && state=$(no_workflows_for_pr "$pr") && read -r base_oid head <<<"$state" &&
+          [ -n "$watched_base" ] && [ "$base_oid" = "$watched_base" ] &&
+          [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
+        unheld "$pr" || return 1
+        if merge_message "$pr" && { [[ " $* " != *" --squash "* ]] || add_cloud_line "$pr"; }; then
+          if info=$(how_it_merges "$repo" "$base_ref" complete); then
+            read -r _ queue _ required <<<"$info"
+            if [ "$queue" = false ] && [ "$required" = 0 ]; then
+              # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
+              info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefOid,statusCheckRollup 2>/dev/null) || info=""
+              if jq -e --arg ref "$base_ref" --arg base "$base_oid" --arg head "$head" \
+                  '.baseRefName == $ref and .baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
+                  <<<"$info" >/dev/null; then
+                say "no checks run on this pull request: its changed files are excluded from the base workflows."
+                # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
+                merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
+                return $?
+              fi
+              say "the check rollup or base changed while confirming no workflows run; not merged."
+            fi
+          fi
+        fi
+      fi
+      if [ "$queue" = true ] || [[ $required =~ ^[1-9][0-9]*$ ]]; then
+        say "required checks or a merge queue are configured; not merged."
+      else
+        say "could not tell whether checks are still to come; not merging."
+      fi
+      if merge_message "$pr" && add_cloud_line "$pr"; then
+        printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
+        say "to merge without waiting: ${command% }"
+      fi
+      say "to keep watching without merging: gh ouro-pr watch $pr"
+      return 1 ;;
     1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
     *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
   esac
@@ -1083,8 +1396,9 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
+  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
+  GH_REPO=$pr_repo; export GH_REPO
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
@@ -1106,19 +1420,19 @@ if [ "${merge_pr:-}" ]; then
     exit 1
   fi
   warn_queue_replay "$pr_url"
-  pr_base=$(gh pr view "$merge_pr" --json baseRefName --jq .baseRefName)
+  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName)
   info=$(how_it_merges "$pr_repo" "$pr_base") || { nothing_merges_it "$pr_url"; exit 1; }
   read -r _ queue method required <<<"$info"
   if [ "$dry" = 1 ]; then
-    merge_with_message --auto "$method" "$merge_pr"
+    merge_with_message --auto "$method" "$pr_url"
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
-  elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
+  elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$pr_url"
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
-    merge_with_message "$method" --delete-branch "$merge_pr"
+    merge_with_message "$method" --delete-branch "$pr_url"
   else
     say "could not merge: $err"
     exit 1
@@ -1128,6 +1442,10 @@ fi
 
 if [ -n "$claim_cmd" ]; then
   if [ -n "$claim_repo" ]; then name=$claim_repo
+  elif [ -n "$selected_repo" ]; then name=$selected_repo
+  elif [ -n "${GH_REPO:-}" ]; then
+    [[ $GH_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { say "GH_REPO needs owner/repo for $claim_cmd"; exit 2; }
+    name=$GH_REPO
   elif git remote get-url origin >/dev/null 2>&1; then name=$(origin_repo)
   else say "this folder isn't a clone, so give the issue's link: gh ouro-pr $claim_cmd https://github.com/<owner>/<repo>/issues/$claim_issue"; exit 2; fi
   if [ "$claim_cmd" = claim ]; then
@@ -1338,8 +1656,9 @@ fi
 
 probe_labels=()
 if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
-held=""
+held="" new_pr=0
 if [ -z "$url" ]; then
+  new_pr=1
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
   if [ "$dry" = 1 ]; then
     run gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}"
@@ -1353,6 +1672,21 @@ else
   text_unused=$text_given
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
+fi
+
+if [ -z "$(standing "$held")" ]; then
+  description=""
+  if [ "$new_pr" = 1 ]; then description=$(cat "$body_file")
+  else description=$(gh pr view "$url" --json body --jq '.body // ""' 2>/dev/null || true); fi
+  if printf '%s\n' "$description" | description_waits; then
+    description_holds=$held
+    if [ "$new_pr" = 1 ] && [ "$dry" != 1 ]; then
+      description_holds=$(holds "$url") || description_holds="unknown"
+    fi
+    if [ -z "$description_holds" ] || { [ "$description_holds" != unknown ] && [ -z "$(standing "$description_holds")" ]; }; then
+      say_description_wait "$url" "$description_holds"
+    fi
+  fi
 fi
 
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.

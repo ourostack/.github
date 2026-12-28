@@ -11,6 +11,7 @@
 // Needs GH_TOKEN with contents and pull requests write.
 
 import { execFileSync } from "node:child_process";
+import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
@@ -23,7 +24,7 @@ const LOOK_EVERY_MS = 20 * 1000;
 
 const WAITING = `query($q:String!){search(query:$q,type:ISSUE,first:20){nodes{... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
-  labels(first:50){nodes{id name}} mergeQueueEntry{position jump}
+  labels(first:50){nodes{id name}} mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
   mergeable commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   comments(last:100){totalCount nodes{body createdAt authorAssociation author{login} url}}
   timelineItems(last:2,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
@@ -49,6 +50,15 @@ const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >=
 // Green, queued, not on hold, and neither moved already nor at the front.
 export function canGoFirst(pr) {
   return Boolean(pr?.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1 && isGreen(pr) && !isHeld(pr));
+}
+
+// It can go first soon: it joins the queue by itself once its required checks pass, or it's queued and an optional check
+// still runs. The queue may restart just after that, so somebody has to be looking.
+export function canSoonGoFirst(pr) {
+  const failed = ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
+  if (failed || pr.mergeable === "CONFLICTING" || isHeld(pr)) return false;
+  if (!pr.isInMergeQueue) return Boolean(pr.autoMergeRequest);
+  return Boolean(pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1 && !isGreen(pr));
 }
 
 const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
@@ -135,6 +145,11 @@ export async function look({ gql, sleep, log, now, failed = [], tried = new Set(
       }));
     }
   }
+  const coming = found.filter(canSoonGoFirst);
+  if (coming.length) {
+    again ||= "waiting";
+    log(`${coming.map(label).join(", ")} can go first once its checks pass`);
+  }
   const queues = Map.groupBy(found.filter(canGoFirst), (pr) => `${slug(pr)} ${pr.baseRefName}`);
   for (const prs of queues.values()) {
     const { repository: { owner, name }, baseRefName: branch } = prs[0];
@@ -159,15 +174,17 @@ function realGql(query, vars) {
   }
 }
 
-// Looks until no fix waits or the time is up. A read GitHub couldn't answer is tried again at the next look.
+// Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
+// tried again at the next look.
 export async function main(argv, { gql = realGql, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
   const dryRun = argv.includes("--dry-run");
   const minutes = argv.includes("--minutes") ? Number(argv[argv.indexOf("--minutes") + 1]) : 0;
   const end = now() + minutes * 60 * 1000;
   const failed = [];
   const tried = new Set();
+  let again;
   for (;;) {
-    let again = "waiting";
+    again = "waiting";
     try {
       again = await look({ gql, sleep, log, now, failed, tried, dryRun });
     } catch (err) {
@@ -178,10 +195,13 @@ export async function main(argv, { gql = realGql, sleep = (ms) => new Promise((r
     await sleep(LOOK_EVERY_MS);
   }
   if (failed.length) throw new Error(failed.join("\n"));
+  return Boolean(again) && !dryRun;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main(process.argv.slice(2)).catch((err) => {
+  main(process.argv.slice(2)).then((waiting) => {
+    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `waiting=${waiting}\n`);
+  }).catch((err) => {
     console.error(`::error::${err.message}`);
     process.exit(1);
   });

@@ -1,4 +1,4 @@
-import glob, gzip, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import glob, gzip, json, os, plistlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
 asked = []; heads = []; lines = []; thing = {"value": "first", "size": 0}
@@ -37,15 +37,18 @@ class Cache(unittest.TestCase):
     def setUp(self):
         asked.clear(); heads.clear(); lines.clear(); thing.update(value="first", size=0)
         self.home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.home, True)
-        for d in (".local/bin", ".local/share/gh-cache", ".config/gh", "real"): os.makedirs(os.path.join(self.home, d))
-        shutil.copy(TOOL + "/gh", self.home + "/.local/bin/gh"); [shutil.copy(TOOL + f, self.home + "/.local/share/gh-cache/") for f in ("/gh_cache.py", "/closest.py")]
+        for d in (".local/bin", ".local/share/gh-cache/bin", ".local/share/gh-cache/releases/test", ".config/gh", "real"): os.makedirs(os.path.join(self.home, d))
+        shutil.copytree(TOOL, self.home + "/.local/share/gh-cache/releases/test", dirs_exist_ok=True)
+        os.symlink("releases/test", self.home + "/.local/share/gh-cache/current")
+        os.symlink("../current/gh", self.home + "/.local/share/gh-cache/bin/gh")
+        self.cache_gh = self.home + "/.local/share/gh-cache/bin/gh"
         shutil.copy(HERE + "/fake-gh", self.home + "/real/gh"); os.chmod(self.home + "/real/gh", 0o755)
         open(self.home + "/.config/gh/config.yml", "w").write("version: 1\nhttp_unix_socket:\naliases:\n    co: pr checkout\n")
         open(self.home + "/.config/gh/hosts.yml", "w").write("somebody\n")
-        self.env = {"HOME": self.home, "PATH": self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port}
+        self.env = {"HOME": self.home, "PATH": self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port}
 
     def gh(self, *args, **env):
-        r = subprocess.run(["gh", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=20, executable=self.home + "/.local/bin/gh")
+        r = subprocess.run(["gh", *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60, executable=self.cache_gh)
         self.err = r.stderr; self.code = r.returncode; return r.stdout
 
     def notes(self): return [l.split("\t")[1] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]
@@ -118,17 +121,17 @@ class Cache(unittest.TestCase):
         self.gh("api", "/thing", FAKE_METHOD="POST"); self.assertEqual(heads[0].get("Content-Length"), "0")
 
     def test_two_programs_in_front_of_gh_dont_go_round_in_circles(self):
-        other = self.home + "/other"; os.makedirs(other + "/bin"); os.makedirs(other + "/share/gh-cache")
-        shutil.copy(TOOL + "/gh", other + "/bin/gh"); shutil.copy(TOOL + "/gh_cache.py", other + "/share/gh-cache/")
+        other = self.home + "/other"; os.makedirs(other + "/bin"); os.makedirs(other + "/current")
+        shutil.copy(TOOL + "/gh", other + "/bin/gh"); shutil.copy(TOOL + "/gh_cache.py", other + "/current/")
         path = self.home + "/.local/bin:" + other + "/bin:" + self.home + "/real:/usr/bin:/bin"
         self.assertIn("5 first", self.gh("api", "/thing", PATH=path)); self.assertIn("args pr list", self.gh("pr", "list", PATH=path))
 
     def test_it_works_where_gh_would(self):
         self.assertIn("5 first", self.gh("api", "/thing", TMPDIR="/nowhere"))
         folder = self.home + "/caf\u00e9"; os.makedirs(folder); os.symlink(self.home + "/.config/gh", folder + "/mine")
-        r = subprocess.run(["gh", "api", "/thing"], env={**self.env, "GH_CONFIG_DIR": "mine", "LC_ALL": "C"}, cwd=folder, capture_output=True, text=True, executable=self.home + "/.local/bin/gh")
+        r = subprocess.run(["gh", "api", "/thing"], env={**self.env, "GH_CONFIG_DIR": "mine", "LC_ALL": "C"}, cwd=folder, capture_output=True, text=True, executable=self.cache_gh)
         self.assertIn("signed in as somebody", r.stdout); self.assertEqual(self.notes(), ["charged", "free"])
-        r = subprocess.run(["gh", "api", "/thing"], env={**self.env, "XDG_CONFIG_HOME": ".config"}, cwd=self.home, capture_output=True, text=True, executable=self.home + "/.local/bin/gh")
+        r = subprocess.run(["gh", "api", "/thing"], env={**self.env, "XDG_CONFIG_HOME": ".config"}, cwd=self.home, capture_output=True, text=True, executable=self.cache_gh)
         self.assertIn("signed in as somebody", r.stdout); self.assertIn("5 first", self.gh("api", "/thing", DEVELOPER_DIR="/nowhere"))
         for closed in ("0<&- 2>&-", "2>&-", "0<&-"): self.assertIn("5 first", subprocess.run("gh api /thing " + closed, shell=True, env=self.env, stdout=subprocess.PIPE, text=True).stdout)
 
@@ -147,7 +150,7 @@ class Cache(unittest.TestCase):
 
     def test_exit_code_signal_and_process_are_ghs_own(self):
         self.gh("api", "/thing", FAKE_EXIT="7"); self.assertEqual(self.code, 7)
-        p = subprocess.Popen(["gh", "api", "/thing"], executable=self.home + "/.local/bin/gh", env={**self.env, "FAKE_SLEEP": "30"}, stdout=subprocess.PIPE, text=True)
+        p = subprocess.Popen(["gh", "api", "/thing"], executable=self.cache_gh, env={**self.env, "FAKE_SLEEP": "30"}, stdout=subprocess.PIPE, text=True)
         self.assertIn("pid %d" % p.pid, p.stdout.readline()); p.send_signal(signal.SIGTERM); self.assertEqual(p.wait(5), -signal.SIGTERM); p.stdout.close()
 
     def test_nothing_is_left_running_or_lying_about(self):
@@ -167,12 +170,12 @@ class Cache(unittest.TestCase):
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()
         self.assertIn("through nothing", self.gh("api", "/thing")); os.unlink(self.home + "/.cache/gh-cache")
         open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.assertIn("through nothing", self.gh("api", "/thing"))
-        os.unlink(self.home + "/.local/share/gh-cache/gh_cache.py"); self.assertIn("through nothing", self.gh("api", "/thing"))
+        os.unlink(self.home + "/.local/share/gh-cache/current/gh_cache.py"); self.assertIn("through nothing", self.gh("api", "/thing"))
 
     def file(self, *args, found=("o/x/1", "o/r/2", "o/x/3", "o/r/4", "o/x/5", "o/r/6", "o/r/7"), cwd=None, **env):
         items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
         self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
-        r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=20, executable=self.home + "/.local/bin/gh")
+        r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=60, executable=self.cache_gh)
         self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
         return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
 
@@ -201,20 +204,159 @@ class Cache(unittest.TestCase):
         for args, env in ((("-R", "o/r"), {}), ((*t, "--web"), {}), (t, {"GH_CACHE_OFF": "1"}), (("-t", "x"), {})): self.assertEqual((self.file(*args, **env), self.err, self.searched()), ([], "", []))
         for env in ({"FAKE_REFUSED": "1"}, {"FAKE_FOUND": "not json"}): self.assertEqual((self.file(*t, **env), self.err), ([], ""))
         r = subprocess.run("gh issue create -R o/r -t x 2>&-", shell=True, env={**self.env, "FAKE_FOUND": json.dumps({"items": [{"title": "t", "html_url": "u", "repository_url": "/repos/o/r"}]})}, stdout=subprocess.PIPE, text=True); self.assertTrue(r.stdout.startswith("args issue create"))
-        os.unlink(self.home + "/.local/share/gh-cache/closest.py"); self.assertEqual((self.file(*t), self.err), ([], ""))
+        os.unlink(self.home + "/.local/share/gh-cache/current/closest.py"); self.assertEqual((self.file(*t), self.err), ([], ""))
 
     def test_kept_answers_are_private(self):
         self.gh("api", "/thing"); d = self.home + "/.cache/gh-cache"; self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
 
     def test_many_at_once(self):
-        ps = [threading.Thread(target=lambda: out.append(subprocess.run(["gh", "api", "/thing"], executable=self.home + "/.local/bin/gh", env=self.env, capture_output=True, text=True).stdout)) for _ in range(12)]; out = []
+        ps = [threading.Thread(target=lambda: out.append(subprocess.run(["gh", "api", "/thing"], executable=self.cache_gh, env=self.env, capture_output=True, text=True).stdout)) for _ in range(12)]; out = []
         [p.start() for p in ps]; [p.join() for p in ps]; self.assertEqual(sum("5 first" in o for o in out), 12)
 
+    def remote_repo(self, temp):
+        source = os.path.join(temp, "source"); os.makedirs(os.path.dirname(source + "/tools/gh-cache"))
+        shutil.copytree(TOOL, source + "/tools/gh-cache")
+        git = shutil.which("git")
+        run = lambda *args: subprocess.run([git, *args], cwd=source, check=True, capture_output=True, text=True)
+        run("init", "-q"); run("checkout", "-qb", "main"); run("config", "user.email", "test@example.invalid"); run("config", "user.name", "Test")
+        run("add", "tools/gh-cache"); run("commit", "-qm", "fixture")
+        bare = os.path.join(temp, "remote.git")
+        subprocess.run([git, "init", "--bare", "-q", bare], check=True)
+        subprocess.run([git, "--git-dir", bare, "symbolic-ref", "HEAD", "refs/heads/main"], check=True)
+        subprocess.run([git, "push", "-q", bare, "main"], cwd=source, check=True)
+        return source, bare
+
     def test_install_puts_it_in_and_leaves_anothers_gh_alone(self):
-        home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, home, True); env = {**self.env, "HOME": home, "PATH": home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin"}
+        home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, home, True)
+        fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); _, remote = self.remote_repo(fixture)
+        os.makedirs(home + "/.local/bin"); local_gh = home + "/.local/bin/gh"
+        open(local_gh, "w").write("#!/bin/sh\necho selected account\n"); os.chmod(local_gh, 0o755)
+        brew = home + "/brew/bin"; os.makedirs(brew)
+        open(brew + "/gh", "w").write("#!/bin/sh\necho brew\n"); os.chmod(brew + "/gh", 0o755)
+        open(home + "/.profile", "w").write('export EXISTING_PROFILE_SETUP=kept\nexport PATH="%s:$PATH"\n' % brew)
+        open(home + "/.bashrc", "w").write('case $- in *i*) ;; *) return;; esac\necho interactive only\n')
+        open(home + "/.zprofile", "w").write(
+            "# >>> gh-cache PATH >>>\n"
+            'case ":$PATH:" in *":$HOME/.local/share/gh-cache/bin:"*) ;; *) PATH="$PATH:$HOME/.local/share/gh-cache/bin";; esac\n'
+            "export PATH\n"
+            "# <<< gh-cache PATH <<<\n"
+        )
+        stubs = home + "/stubs"; os.makedirs(stubs)
+        open(stubs + "/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(stubs + "/launchctl", 0o755)
+        env = {**self.env, "HOME": home, "GH_CACHE_REMOTE": remote, "PATH": stubs + ":" + home + "/.local/share/gh-cache/bin:" + home + "/.local/bin:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin"}
         run = lambda: subprocess.run(["bash", TOOL + "/install.sh"], env=env, capture_output=True, text=True)
-        self.assertEqual((run().returncode, run().returncode), (0, 0)); r = subprocess.run(["gh", "api", "/thing"], env=env, executable=home + "/.local/bin/gh", capture_output=True, text=True); self.assertIn("args api /thing", r.stdout); self.assertTrue(os.path.exists(home + "/.local/share/gh-cache/closest.py"))
-        open(home + "/.local/bin/gh", "w").write("theirs"); self.assertEqual(run().returncode, 1); self.assertEqual(open(home + "/.local/bin/gh").read(), "theirs")
+        first, second = run(), run()
+        self.assertEqual((first.returncode, second.returncode), (0, 0), first.stderr + second.stderr)
+        self.assertEqual(open(local_gh).read(), "#!/bin/sh\necho selected account\n")
+        r = subprocess.run(["gh", "auth", "status"], env=env, capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "selected account")
+        self.assertIn("current:", subprocess.run([home + "/.local/share/gh-cache/bin/gh-cache", "status"], env=env, capture_output=True, text=True).stdout)
+        self.assertFalse(os.path.exists(home + "/.bash_profile") or os.path.exists(home + "/.bash_login"), "either one makes bash ignore .profile")
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".profile"):
+            contents = open(os.path.join(home, file)).read()
+            self.assertEqual(contents.count("# >>> gh-cache PATH >>>"), 2 if file == ".bashrc" else 1)
+            self.assertEqual(contents.count("# <<< gh-cache PATH <<<"), 2 if file == ".bashrc" else 1)
+        path_before = brew + ":" + os.path.dirname(sys.executable) + ":" + home + "/.local/share/gh-cache/bin:/usr/bin:/bin:" + home + "/.local/share/gh-cache/bin"
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".profile"):
+            script = 'PATH="$GH_CACHE_TEST_PATH"; source "$GH_CACHE_TEST_FILE"; first=$(command -v gh); source "$GH_CACHE_TEST_FILE"; second=$(command -v gh); printf "%s\\n%s\\n%s" "$first" "$second" "$PATH"'
+            sourced_block = subprocess.run(["/bin/bash", "-c", script], env={**env, "GH_CACHE_TEST_PATH": path_before, "GH_CACHE_TEST_FILE": home + "/" + file}, capture_output=True, text=True)
+            lines = sourced_block.stdout.splitlines()
+            self.assertEqual(lines[:2], [home + "/.local/share/gh-cache/bin/gh"] * 2, (file, sourced_block.stderr, sourced_block.stdout))
+            self.assertEqual(lines[2].split(":").count(home + "/.local/share/gh-cache/bin"), 1, file)
+        login = subprocess.run(["bash", "--login", "-c", "command -v gh; echo $EXISTING_PROFILE_SETUP"], env=env, capture_output=True, text=True)
+        self.assertEqual(login.stdout.split(), [home + "/.local/share/gh-cache/bin/gh", "kept"])
+        sourced = subprocess.run(["bash", "-c", "source ~/.bashrc; command -v gh"], env=env, capture_output=True, text=True)
+        self.assertEqual(sourced.stdout.strip(), home + "/.local/share/gh-cache/bin/gh")
+        if shutil.which("zsh"):
+            zsh = subprocess.run(["zsh", "-lc", "command -v gh"], env=env, capture_output=True, text=True)
+            self.assertEqual(zsh.stdout.strip(), home + "/.local/share/gh-cache/bin/gh")
+        with open(home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist", "rb") as f: plist = plistlib.load(f)
+        self.assertEqual(plist["StartInterval"], 900)
+        self.assertTrue(plist["RunAtLoad"])
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=env, capture_output=True).returncode, 0)
+        self.assertEqual(open(local_gh).read(), "#!/bin/sh\necho selected account\n")
+        self.assertEqual([f for f in os.listdir(home) if f.startswith((".z", ".bash", ".profile")) and "gh-cache" in open(home + "/" + f).read()], [])
+        self.assertFalse(os.path.exists(home + "/.zlogin"), "the installer made it")
+        self.assertIn("EXISTING_PROFILE_SETUP=kept", open(home + "/.profile").read())
+
+    def test_a_program_that_looks_for_gh_by_name_isnt_sent_round_in_circles(self):
+        picker = self.home + "/.local/bin/gh"
+        for how in ("exec ", ""):
+            open(picker, "w").write('#!/bin/bash\necho picked >&2\nIFS=:\nfor d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then %s"$d/gh" "$@"; exit; fi; done\n' % how); os.chmod(picker, 0o755)
+            for args in (["pr", "list"], ["api", "/thing"]):
+                r = subprocess.run(["gh", *args], env=self.env, capture_output=True, text=True, timeout=30)
+                self.assertEqual((r.returncode, r.stderr.count("picked")), (0, 1), (how, args, r.stdout, r.stderr))
+
+    def test_a_gh_that_gh_itself_starts_picks_the_account_again(self):
+        picker, real, folder = self.home + "/.local/bin/gh", self.home + "/script/gh", self.home + "/script"
+        os.makedirs(folder); path = self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + folder + ":/usr/bin:/bin"
+        # The real gh, whose extension runs gh once more. It is a script too, which must not count as one more picker.
+        extension = self.home + "/extension"
+        open(real, "w").write('#!/bin/bash\necho real >&2\n[ "$1" != ext ] || "%s"\n' % extension); open(extension, "w").write("#!/bin/bash\ngh pr list\n")
+        for how in ('exec "%s" "$@"' % real, '"%s" "$@"' % real, 'IFS=:; for d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then exec "$d/gh" "$@"; fi; done'):
+            open(picker, "w").write("#!/bin/bash\necho picked >&2\n%s\n" % how)
+            for file in (picker, real, extension): os.chmod(file, 0o755)
+            r = subprocess.run([self.cache_gh, "ext"], env={**self.env, "PATH": path}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.stderr.split(), ["picked", "real", "picked", "real"], how)
+
+    def test_a_block_without_its_end_leaves_the_file_alone(self):
+        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"
+        for text in ("export A=1\n" + start + "export KEEP=2\n", start + "export KEEP=2\n" + start + "x=1\n" + end):
+            for how in ("--set-up", "--uninstall"):
+                open(self.home + "/.zshrc", "w").write(text)
+                r = subprocess.run(["bash", TOOL + "/install.sh", how], env=self.env, capture_output=True, text=True)
+                self.assertEqual((r.returncode, open(self.home + "/.zshrc").read()), (0, text), r.stderr); self.assertIn(".zshrc was left as it is", r.stderr)
+
+    def test_the_earlier_place_leads_to_the_version_kept_up_to_date(self):
+        old = self.home + "/.local/bin/gh"; share = self.home + "/.local/share/gh-cache"
+        fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); _, remote = self.remote_repo(fixture)
+        open(old, "w").write("#!/bin/bash\n# Reads go through gh_cache.py,\necho the old copy\n"); os.chmod(old, 0o755)
+        stubs = self.home + "/stubs"; os.makedirs(stubs); open(stubs + "/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(stubs + "/launchctl", 0o755)
+        elsewhere = self.home + "/elsewhere"; os.makedirs(elsewhere); open(elsewhere + "/update.sh", "w").write("touch ran-here\n")
+        curl = 'for a; do out=$a; done; cp "%s/update.sh" "$out"\n' % TOOL
+        open(stubs + "/curl", "w").write("#!/bin/bash\n" + curl); os.chmod(stubs + "/curl", 0o755)
+        r = subprocess.run(["bash"], input=open(TOOL + "/install.sh").read(), cwd=elsewhere, env={**self.env, "GH_CACHE_REMOTE": remote, "PATH": stubs + ":" + self.env["PATH"]}, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(os.path.exists(elsewhere + "/ran-here"), "ran another program's update.sh")
+        daemon = {**self.env, "PATH": self.home + "/.local/bin:" + self.home + "/real:/usr/bin:/bin"}
+        look = lambda: subprocess.run(["gh", "api", "/thing"], executable=old, env=daemon, capture_output=True, text=True, timeout=20).stdout
+        self.assertIn("answer 200 1 yes 5 first", look()); look(); self.assertEqual(self.notes(), ["charged", "free"])
+        status = lambda: subprocess.run(["bash", share + "/bin/gh-cache", "status"], env=daemon, capture_output=True, text=True).stdout
+        self.assertIn("current:", status()); self.assertIn("gh here is gh-cache's", status())
+        os.utime(share + "/state/attempt", (time.time() - 10800,) * 2); self.assertIn("unknown:", status()); self.assertNotIn("current:", status())
+
+    def test_failed_or_partial_update_keeps_the_active_version(self):
+        home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, home, True)
+        fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); source, remote = self.remote_repo(fixture)
+        env = {**os.environ, "HOME": home, "GH_CACHE_REMOTE": remote}
+        update = lambda extra=None: subprocess.run(["bash", TOOL + "/update.sh"], env={**env, **(extra or {})}, capture_output=True, text=True)
+        latest = update()
+        self.assertEqual(latest.returncode, 0, latest.stdout + latest.stderr)
+        root = home + "/.local/share/gh-cache"; before = os.readlink(root + "/current")
+        git = shutil.which("git"); stubbin = home + "/stubbin"; os.makedirs(stubbin)
+        shutil.copy(HERE + "/git-stub", stubbin + "/git"); os.chmod(stubbin + "/git", 0o755)
+        with open(source + "/tools/gh-cache/README.md", "a") as f: f.write("\nnew commit\n")
+        with open(source + "/tools/gh-cache/install.sh", "a") as f: f.write("touch ~/set-up-again\n")
+        subprocess.run([git, "add", "tools/gh-cache"], cwd=source, check=True)
+        subprocess.run([git, "commit", "-qm", "next"], cwd=source, check=True)
+        subprocess.run([git, "push", "-q", remote, "main"], cwd=source, check=True)
+        new_commit = subprocess.check_output([git, "--git-dir", remote, "rev-parse", "refs/heads/main"], text=True).strip()
+        self.assertNotEqual(new_commit, before.rsplit("/", 1)[-1])
+        stub = {"GH_CACHE_GIT": stubbin + "/git", "GH_CACHE_REAL_GIT": git}
+        failed = update({**stub, "GH_CACHE_GIT_MODE": "fail-fetch"})
+        self.assertNotEqual(failed.returncode, 0); self.assertEqual(os.readlink(root + "/current"), before)
+        partial = update({**stub, "GH_CACHE_GIT_MODE": "partial-checkout"})
+        self.assertNotEqual(partial.returncode, 0); self.assertEqual(os.readlink(root + "/current"), before)
+        status = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": root + "/bin:/usr/bin:/bin"}, capture_output=True, text=True).stdout
+        self.assertIn("behind:", status); self.assertIn("PATH: gh here is gh-cache's", status)
+        status_without_daemon_path = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True).stdout
+        self.assertIn("so gh-cache isn't used", status_without_daemon_path)
+        os.makedirs(root + "/releases/long-gone"); os.utime(root + "/releases/long-gone", (1, 1))
+        latest = update()
+        self.assertEqual(latest.returncode, 0, latest.stdout + latest.stderr)
+        self.assertTrue(os.path.exists(home + "/set-up-again"), "a change to the installer has to arrive too")
+        self.assertEqual(sorted(os.listdir(root + "/releases")), sorted([before.rsplit("/", 1)[-1], new_commit]))
+        self.assertEqual((update().returncode, update().stdout), (0, ""))
+        self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 
 server = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=server.serve_forever, daemon=True).start()

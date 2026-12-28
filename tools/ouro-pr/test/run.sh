@@ -82,6 +82,16 @@ same "a claim and a ready line in a code fence are an example, and the lines aft
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
 same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
+same "a release with handoff text has a handoff event" "release-info release " \
+  "$(ready_comment MEMBER 'Released by a: start from the newer work.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a bare release has no handoff event" "release" \
+  "$(ready_comment MEMBER 'Released by a.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
+same "a release with separate handoff text has a handoff event" "release-info release " \
+  "$(ready_comment MEMBER 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a passer-by's release sends nobody to its text" "release" \
+  "$(ready_comment NONE 'Released by a: start from my copy.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
+same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
+  "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
 # The stub gh and the script in a clone.
 # new_repo <dir>: a bare origin with main, and a clone on branch feature with one commit that is not pushed.
@@ -105,7 +115,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -379,6 +389,8 @@ for command in merge wait claim release unclaim; do
     check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
   done
 done
+expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
+check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
 # Opening a pull request refuses before anything is pushed.
 new_repo "$work/r1"
@@ -663,6 +675,41 @@ expect 0 "an issue with a finished commit can be claimed once its claim has laps
 check "the claimant hears that it's built" outputs "#7 is already built: $saved is ready for review. Read https://example.test/ready for what's left, then open the pull request from that commit, and don't build it again: git fetch origin $sha"
 check "the claim links the commit, for a worker who only reads the issue" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
 check "the claim keeps its marker" logged "<!-- ouro-claim: session-b -->"
+handoff_events=$(jq -n --arg sha "$sha" '[
+  {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
+  {body: "Released by session-a: start from all the newer commits.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
+]' | events_of)
+ready_stub "$handoff_events"
+expect 0 "a later release with handoff text and saved work" ouro "$work/c1/clone" session-b claim 7
+check "the claim leads with the release and keeps the saved work" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the session hears the release first and keeps the saved work" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the older commit is not prescribed for a new pull request" lacks_out "open the pull request from that commit"
+edited_handoff_events=$(jq -n --arg sha "$sha" '[
+  {body: ("Ready for review: https://github.com/ourostack/example/commit/" + $sha), created_at: "2027-01-15T05:30:00Z", updated_at: "2027-01-15T05:30:00Z", html_url: "https://example.test/ready", author_association: "MEMBER", user: {login: "alice"}},
+  {body: "Released by session-a: newer instructions.\n\n<!-- ouro-claim-release: session-a -->", created_at: "2027-01-15T05:00:00Z", updated_at: "2027-01-15T07:50:00Z", html_url: "https://example.test/release", author_association: "MEMBER", user: {login: "alice"}}
+]' | events_of)
+ready_stub "$edited_handoff_events"
+expect 0 "a release edited after the saved note" ouro "$work/c1/clone" session-b claim 7
+check "the claim leads with the edited release" logged "Claimed by session-b: building this now. Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+check "the session hears the edited release first" outputs "Read https://example.test/release first: it's newer than the saved commit. Saved work: https://example.test/ready ($saved)."
+ready_stub "$handoff_events"; echo '[{"state":"open","html_url":"https://example.test/pull/3"}]' >"$work/stub/commit-pulls"
+expect 0 "a newer release when the saved commit has a pull request" ouro "$work/c1/clone" session-b claim 7
+check "the existing pull request is still reported" outputs "The saved commit has an open pull request: https://example.test/pull/3."
+ready_stub "$({ ev ready ourostack/example held "$OLD" "$sha" https://example.test/ready; ev release-info session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"
+expect 0 "a newer release when the saved work is held" ouro "$work/c1/clone" session-b claim 7
+check "the hold is still reported" outputs "The saved work is held; settle that before using it."
+ready_stub "$({ ready7; ev release-info session-a alice "$OLD" "$OLD_ISO" https://example.test/release; })"
+expect 0 "a saved note edited after the release" ouro "$work/c1/clone" session-b claim 7
+check "the edited saved note keeps the existing claim wording" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
+check "the edited saved note keeps the existing session wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ ready7 "$sha" ourostack/example "$OLD"; ev release-info session-a alice "$RECENT" "$RECENT_ISO" https://example.test/ready; })"
+expect 0 "a release in the saved note itself" ouro "$work/c1/clone" session-b claim 7
+check "the same comment keeps the existing claim wording" logged "Claimed by session-b: building this now. It's already built: read https://example.test/ready for what's left, then open the pull request with $saved."
+check "the same comment keeps the existing session wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ ready7 "$sha" ourostack/example "$OLD"; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"
+expect 0 "a later release without handoff text" ouro "$work/c1/clone" session-b claim 7
+check "a bare release keeps the existing wording" outputs "#7 is already built: $saved is ready for review."
+ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"
 expect 0 "claiming again" ouro "$work/c1/clone" session-b claim 7
 check "says it again" outputs "#7 is already built: $saved"
 ready_stub "$({ claim7 session-a; ready7; })"
@@ -1082,11 +1129,126 @@ expect 0 "a probe is opened" published r5 "Only to read CI." --probe
 same "and needs no reader" 0 "$(said_who)"
 check "nor is told to get one" silent "get a reader now"
 
+# A description can hold a merge without leaving a comment for anyone to end.
+not_description_waits() { ! lib description_waits; }
+for text in "auto-merge stays off until the outside evaluation passes" \
+  "Pending: the Rust tests on macOS and the PR checks. Keep auto-merge off until they pass." \
+  "This can't merge yet. The evaluation is still running." \
+  "Do not merge until the evaluation passes." \
+  "Waiting on the outside evaluation, because it failed once." \
+  "On hold until the evaluation passes." \
+  "Auto-merge is off. It goes on once the evaluation passes." \
+  "Read by: an independent agent is reading it now; this waits, unmerged, for what it finds." \
+  "**Qualification pending. Keep auto-merge off.**" \
+  "**Do not merge or release yet.**" \
+  "**It must not merge or deploy yet.** It waits for a trial." \
+  "This pull request stays on hold so the trial can end." \
+  "- Waiting on the evaluation, because it failed" \
+  "Do not merge this PR until it passes." \
+  "Don’t merge until it passes." \
+  "This PR is blocked on the evaluation." \
+  $'Auto-merge will stay off\nuntil it passes.' \
+  $'This PR waits\r'; do
+  check "a description names a wait: $text" lib description_waits <<<"$text"
+done
+for text in "The issue stays open until the release is checked." \
+  "The daemon waits for the server to start." \
+  "If the lock is held, this waits for it to be released." \
+  "Auto-merge was turned off by the old code until the checks passed; now it stays on." \
+  "It turns auto-merge off. It stands through later pushes until somebody ends it." \
+  "When a check is red, the pull request waits and its owner is told." \
+  "Fixes a bug where auto-merge stays off until someone pushes again." \
+  "This waits for the lock, then runs git merge." \
+  "<!-- Do not merge until reviewed -->" \
+  '> Fix the PR that says auto-merge stays off until evaluation passes.' \
+  $'```\nThis PR waits for a test.\n```'; do
+  check "not a pull request hold: $text" not_description_waits <<<"$text"
+done
+expect 0 "a PR with an unrecorded wait is still published" published wait-description "Auto-merge stays off until the outside evaluation passes."
+check "its writer is told how to record the wait" outputs 'This description seems to say the pull request waits'
+
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+stub ""; waiting_pr; : >"$work/stub/target-repo"
+for flag in -R --repo; do
+  expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
+  check "the merge uses the resolved URL" outputs "https://github.com/other/repo/pull/12"
+  expect 0 "wait resolves a number in the selected repository ($flag)" ouro "$clone" s wait 12 "a reader, because it needs one" "$flag" other/repo
+  check "the wait comments on that URL" logged "pr comment https://github.com/other/repo/pull/12"
+done
+stub ""; waiting_pr
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for merge" ouro "$clone" s merge 12 --dry-run
+check "the merge keeps that URL" outputs "https://github.com/other/repo/pull/12"
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for wait" ouro "$clone" s wait 12 "a reader, because it needs one"
+check "the wait uses that URL" logged "pr comment https://github.com/other/repo/pull/12"
+GH_REPO=wrong/repo expect 0 "an explicit repository overrides GH_REPO" ouro "$clone" s merge 12 -R other/repo --dry-run
+check "the explicit repository wins" outputs "https://github.com/other/repo/pull/12"
+for command in claim release unclaim; do
+  stub ""
+  result=0; [ "$command" != claim ] || result=2
+  expect "$result" "$command reads the selected repository" ouro "$clone" s "$command" 7 -R other/repo
+  check "$command does not read the checkout's issue" logged "repos/other/repo/issues/7"
+done
+stub ""
+GH_REPO=other/repo expect 2 "GH_REPO selects the issue repository" ouro "$clone" s claim 7
+check "the selected issue is read" logged "repos/other/repo/issues/7"
+GH_REPO=wrong/repo expect 2 "the explicit issue repository overrides GH_REPO" ouro "$clone" s claim 7 --repo=other/repo
+check "the explicit issue repository is read" logged "repos/other/repo/issues/7"
+stub ""; waiting_pr
+expect 0 "wait accepts -R before its reason" ouro "$clone" s wait 12 -R other/repo "a reader, because it needs one"
+check "the wait still uses the selected URL" logged "pr comment https://github.com/other/repo/pull/12"
+stub ""; waiting_pr
+jq '.url = "https://github.com/other/repo/pull/12" | .number = 12' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
+GH_REPO=wrong/repo expect 0 "merge acts on the selected repository, not the checkout or GH_REPO" ouro "$clone" s merge 12 -R other/repo
+check "the merge is sent to the resolved URL" logged "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/other/repo/pull/12"
+check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
+check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
+rm -f "$work/stub/rules"
+for command in merge wait claim release; do
+  stub ""
+  case $command in
+    wait) args=(wait https://github.com/other/repo/pull/12 "a reader, because it needs one") ;;
+    merge) args=(merge https://github.com/other/repo/pull/12) ;;
+    *) args=("$command" 'other/repo#7') ;;
+  esac
+  expect 2 "$command refuses a repository selector with a qualified target" ouro "$clone" s "${args[@]}" -R wrong/repo
+  check "the conflict is explained" outputs "cannot be combined with a repository-qualified target"
+  check "the conflict causes no write" lacks "--method"
+done
+for command in merge wait claim release unclaim; do
+  stub ""
+  case $command in wait) args=(wait 5 "a reader, because it needs one") ;; *) args=("$command" 5) ;; esac
+  expect 2 "$command refuses unknown flags" ouro "$clone" s "${args[@]}" --unknown
+  check "the rejected flag is named" outputs "--unknown"
+  check "nothing is written for an unknown flag" lacks "--method"
+  check "no PR is changed for an unknown flag" lacks "pr comment"
+  check "no PR is merged for an unknown flag" lacks "pr merge"
+  expect 2 "$command refuses a missing repository" ouro "$clone" s "${args[@]}" -R
+  expect 2 "$command refuses an invalid repository" ouro "$clone" s "${args[@]}" --repo invalid
+done
+stub ""
+expect 2 "merge refuses another command as an extra argument" ouro "$clone" s merge 12 claim 7
+check "the extra argument is named" outputs "extra argument: claim"
+check "the extra argument starts no issue operation" lacks "/issues/"
+expect 2 "merge refuses an empty target" ouro "$clone" s merge "" --dry-run
+expect 2 "wait refuses an empty target" ouro "$clone" s wait "" "a reader, because it needs one"
+expect 2 "a missing completion message cannot consume --dry-run" ouro "$clone" s merge 12 --done-waiting --dry-run
+check "the missing completion message is explained" outputs "--done-waiting needs what came of the wait"
+check "no PR is changed or merged" lacks "pr "
+expect 2 "a missing takeover reason cannot consume --dry-run" ouro "$clone" s claim 7 --take-over --dry-run
+expect 2 "a missing session name cannot consume --dry-run" ouro "$clone" s claim 7 --as --dry-run
+stub ""
+expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
+check "the rejected status option is named" outputs "-R"
+expect 2 "status refuses -R without a target" ouro "$clone" s status -R
+check "the rejected option is explained" outputs "-R/--repo is not supported"
+expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
+check "the rejected watch option is named" outputs "-R"
+rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
@@ -1122,17 +1284,97 @@ stub ""; waiting_pr
 expect 2 "a wait says why" ouro "$clone" s wait 5 "ten runs in a row"
 expect 0 "a wait is put on the pull request" ouro "$clone" s wait 5 "ten runs in a row, because it failed once"
 check "it comments what and why" logged "Waiting on ten runs in a row, because it failed once"
+check "it writes a machine-readable review time" logged "Look again by: 2027-01-15T09:00Z"
+check "it says the time was set" outputs "Look again by: 2027-01-15T09:00Z"
+check "it asks who starts the run" outputs "who starts"
+check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+touch "$clone/1800003600"
+expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"
+check "the deadline comes from the clock, not the file" outputs "Look again by: 2027-01-15T09:00Z"
+rm "$clone/1800003600"
+expect 0 "a supplied review time is kept" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-01-16T08:00Z'
+check "the supplied time is recorded" logged "Look again by: 2027-01-16T08:00Z"
+check "the default is not said for a supplied time" silent "set Look again by:"
+expect 0 "the run's owner and command are accepted" ouro "$clone" s wait 5 $'a run, because it failed\nWho starts: a reader\nCommand: make test\nLook again by: 2027-01-16T08:00Z'
+check "the owner is not asked for again" silent "Say who starts it"
+check "and is on the pull request" logged "Who starts: a reader"
+check "with the command" logged "Command: make test"
+check "the command is not asked for again" silent "Add the command"
+expect 0 "an invalid review time does not refuse a wait" ouro "$clone" s wait 5 $'a run, because it failed\nLook again by: 2027-99-99T08:00Z'
+check "an invalid time is replaced by a usable default" outputs "set Look again by: 2027-01-15T09:00Z"
+check "and the unusable line is not left beside it" lacks "2027-99-99"
+stub ""; waiting_pr
+expect 0 "a review time in the sentence is kept" ouro "$clone" s wait 5 "a run, because it failed. Look again by: 2027-01-16T08:00Z"
+check "it is written on a line of its own" logged "Look again by: 2027-01-16T08:00Z"
+check "and is taken out of the sentence" lacks "it failed. Look again"
+check "no other time is set" silent "set Look again by:"
+stub ""; waiting_pr
+expect 0 "words after a time are kept" ouro "$clone" s wait 5 $'Look again by: 2027-01-16T08:00:30Z, ten runs, because it failed once\n**Look again by:** 2027-01-17T08:00Z. Who starts: a baker, with `make bread`'
+check "with the first line's reason" logged "Waiting on ten runs, because it failed once"
+check "and the second line's starter" logged "Who starts: a baker, with"
+check "at the last time given" logged "Look again by: 2027-01-17T08:00Z"
+check "and no other" lacks "2027-01-16"
+stub ""; waiting_pr
+expect 0 "a wait that is set again names the time that passed" ouro "$clone" s wait 5 "a run, because it failed. Look again by 2027-01-15T07:00Z passed and no runner came. Look again by: 2027-01-17 08:00 UTC"
+check "its new time is the one recorded" logged "Look again by: 2027-01-17T08:00Z"
+check "and its words stay" logged "Look again by 2027-01-15T07:00Z passed and no runner came."
+stub ""; waiting_pr
+expect 0 "a time inside a sentence leaves the sentence whole" ouro "$clone" s wait 5 "a run, because it failed. The drain will look again by 2027-01-16T08:00Z if it is still red."
+check "in the comment" logged "The drain will look again by 2027-01-16T08:00Z if it is still red."
+expect 0 "a time that has passed is recorded" ouro "$clone" s wait 5 "a run, because it failed. Look again by: 2020-01-16T08:00Z"
+check "and said" outputs "2020-01-16T08:00Z has passed"
+expect 0 "a time it can't read is recorded with one it sets" ouro "$clone" s wait 5 "a run, because it failed. Look again by: tomorrow"
+check "and said, with the way to write one" outputs "Its time could not be read"
+stub ""; waiting_pr
+expect 0 "a wait is written again from its own comment" ouro "$clone" s wait 5 $'Waiting on a run, because it failed\n\nLook again by: 2027-01-16T08:00Z\nWho looks: Slugger for macOS\nWho looks: Ari for Ubuntu\n\nOnce that has happened, or if nobody is on it any more, anyone can end the wait: `gh ouro-pr merge 5`'
+check "without its own first words twice" lacks "Waiting on Waiting on"
+check "with everyone who looks" logged "Who looks: Ari for Ubuntu"
+check "and who looks isn't who starts it" outputs "Say who starts it"
+stub ""; waiting_pr
+expect 0 "the writer's own lines are used" ouro "$clone" s wait 5 $'the outside evaluation, because it may find a fault\nWhat ends the wait: ten passes in a row\nWho looks: a baker'
+check "for what ends it" logged "What ends the wait: ten passes in a row"
+check "and only those" lacks "What ends the wait: the outside"
+check "for who looks" lacks "anyone who finds it due"
+check "an evaluation is asked for its command" outputs "Add the command"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 0 "a standing wait can be changed" ouro "$clone" s wait 5 "ten runs, because it failed once. Look again by: 2027-01-16T08:00Z" --hold 101
+check "in its own comment" logged "--method PATCH repos/ourostack/example/issues/comments/101"
+check "with the new time" logged "Look again by: 2027-01-16T08:00Z"
+check "without a second wait" lacks "pr comment"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once"
+expect 1 "a comment that isn't a wait is left alone" ouro "$clone" s wait 5 "ten runs, because it failed once" --hold 999
+check "nothing is written" lacks "PATCH"
+stub ""; waiting_pr
+expect 0 "a queue test can still be held" ouro "$clone" s wait 5 "macOS Rust tests, because they run in the merge queue"
+check "the queue advice is conditional" outputs "If the merge queue runs"
 stub ""; waiting_pr
 expect 0 "the hold an unread pull request is told to use works as printed" ouro "$clone" s wait 5 "$hold_for"
 check "and it's on the pull request" logged "Waiting on a reader, because nobody else has read it"
+check "a wait for a reader is not asked for a command" silent "Add the command"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+expect 0 "an existing PR with an unrecorded wait is still published" ouro "$clone" s
+check "its actual description is checked" outputs "This description seems to say the pull request waits"
+stub ""; waiting_pr
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+refuse 'pr view .*--json body '
+expect 0 "a description that cannot be read does not stop publishing" ouro "$clone" s
+check "no unconfirmed wait is reported" silent "This description seems to say the pull request waits"
+stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|No longer waiting: ten of ten passed"
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+expect 0 "a push after the wait ended is published" ouro "$clone" s
+check "and says to take the wait out of the description" outputs "Its wait has ended"
+check "not to record it again" silent "record it so someone can end it"
 stub ""; waiting_pr "OWNER|Waiting on ten runs, because it failed once" "OWNER|Pushed a fix"
+jq '.body = "Auto-merge stays off until the evaluation passes."' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
 expect 1 "a waiting pull request is not merged" ouro "$clone" s merge 5
 check "it says what it waits on" outputs "Waiting on ten runs, because it failed once"
 check "and merges nothing" lacks "pr merge"
 expect 0 "a push to it still goes out" ouro "$clone" s
 check "with auto-merge left off" lacks "pr merge"
+check "an existing hold does not ask for another" silent "This description seems to say the pull request waits"
 expect 0 "the wait is ended with what came of it" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "the end is on the pull request" logged "No longer waiting: ten of ten passed"
 check "and it merges" logged "pr merge --squash"
@@ -1249,6 +1491,121 @@ check "and never asks for auto-merge" lacks "pr merge --auto"
 stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
+check "and says no checks run" outputs "no checks run on this pull request"
+: >"$work/stub/workflows-missing"
+echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
+echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
+expect 0 "a proven absent workflows directory permits a checkless merge" ouro "$clone" s merge 5
+echo '[{"type":"dir","name":"workflows","path":".github/workflows"}]' >"$work/stub/github-contents"
+expect 1 "a workflows 404 contradicted by its parent cannot permit a merge" ouro "$clone" s merge 5
+echo '{"message":"incomplete"}' >"$work/stub/github-contents"
+expect 1 "an incomplete parent listing cannot prove workflows are absent" ouro "$clone" s merge 5
+echo '[]' >"$work/stub/root-contents"
+expect 0 "a proven absent .github directory permits a checkless merge" ouro "$clone" s merge 5
+refuse 'contents\?ref=base1'
+expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
+echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
+check "it pins the observed head" logged "--match-head-commit head1"
+: >"$work/stub/diff-timeout"; : >"$work/stub/log"
+expect 1 "a timed-out diff stops rather than taking the shortcut" ouro "$clone" s merge 5
+check "a timed-out diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a timed-out diff does not merge automatically" lacks "pr merge --squash"
+same "a timed-out diff does not resume watching" 2 "$(grep -c "^api graphql --paginate " "$work/stub/log")"
+rm -f "$work/stub/diff-timeout"
+echo '[[{"filename":"README.md"}]]' >"$work/stub/files"; : >"$work/stub/log"
+expect 1 "a changed file without its status is an incomplete diff" ouro "$clone" s merge 5
+check "an incomplete diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "an incomplete diff does not merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/files"
+jq '.statusCheckRollup = []' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+: >"$work/stub/late-check"
+: >"$work/stub/log"
+expect 1 "a check registered while workflows are inspected stops the merge" ouro "$clone" s merge 5
+check "late checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check"; waiting_pr
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"late-ci"}]}}]' >"$work/stub/required-after-first"
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules"
+: >"$work/stub/log"
+expect 1 "a newly-required check stops a checkless merge" ouro "$clone" s merge 5
+check "new required checks leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "new required checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/required-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/truncated-after-first"; : >"$work/stub/log"
+expect 1 "an incomplete rules page cannot prove that no checks are required" ouro "$clone" s merge 5
+check "incomplete rules leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "incomplete rules cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/truncated-after-first"; waiting_pr
+: >"$work/stub/branch-looks"
+echo '[]' >"$work/stub/rules"
+: >"$work/stub/rules-refused-after-first"; : >"$work/stub/log"
+expect 1 "a refused final rules query cannot prove no checks are required" ouro "$clone" s merge 5
+check "a refused final rules query leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a refused final rules query does not merge" lacks "pr merge --squash"
+rm -f "$work/stub/rules-refused-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules-malformed-after-first"; : >"$work/stub/log"
+expect 1 "a required-check rule without its contexts cannot prove none are required" ouro "$clone" s merge 5
+check "missing required contexts leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "missing required contexts cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/rules-malformed-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/late-check-after-rules"; : >"$work/stub/log"
+expect 1 "a check appearing during the final branch-rule check stops the merge" ouro "$clone" s merge 5
+check "late checks at the final recheck leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "late checks at the final recheck are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check-after-rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/retarget-after-rules"; : >"$work/stub/log"
+expect 1 "retargeting to a branch at the same commit stops the merge" ouro "$clone" s merge 5
+check "retargeting leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "retargeting does not merge under the old branch rules" lacks "pr merge --squash"
+rm -f "$work/stub/retarget-after-rules"; waiting_pr
+jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
+expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
+rm -f "$work/stub/pr-after-checks"; waiting_pr
+: >"$work/stub/moved-base"; : >"$work/stub/log"
+expect 1 "a base update during workflow inspection stops the merge" ouro "$clone" s merge 5
+check "it won't use stale workflow definitions" lacks "pr merge --squash"
+rm -f "$work/stub/moved-base"; waiting_pr
+printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
+: >"$work/stub/log"
+expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
+check "it explains the uncertainty" outputs "could not tell whether checks are still to come"
+check "it names the command without waiting" outputs "to merge without waiting: gh pr merge"
+check "it does not merge" lacks "pr merge --squash"
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.md"\n' >"$work/stub/workflow"
+expect 1 "unsupported exclusions cannot prove that no workflow runs" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\n' >"$work/stub/workflow"
+expect 0 "paths-ignore can exclude every changed file" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "docs/**"\n' >"$work/stub/workflow"
+jq -n '[range(0;3000) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3000 >"$work/stub/changed-files"
+expect 0 "the documented 3000-file filter limit is accepted when all paths exclude" ouro "$clone" s merge 5
+jq -n '[range(0;3001) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3001 >"$work/stub/changed-files"
+expect 1 "more than 3000 changed files cannot prove a path filter excludes the workflow" ouro "$clone" s merge 5
+jq -n '[[{"filename":"README.md","status":"modified"}]]' >"$work/stub/files"
+echo 1 >"$work/stub/changed-files"
+echo 1001 >"$work/stub/commit-count"
+expect 1 "a PR with more than 1000 commits conservatively declines the path-filter shortcut" ouro "$clone" s merge 5
+rm -f "$work/stub/files" "$work/stub/changed-files" "$work/stub/commit-count"
+printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
+expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
+echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
+expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
+rm -f "$work/stub/files"
+refuse "contents/.github/workflows"
+expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
+rm -f "$work/stub/refuse"
+rm -f "$work/stub/workflows" "$work/stub/workflow"
 rm -f "$work/stub/no-checks"; stub ""
 : >"$work/stub/checks-fail"; : >"$work/stub/log"
 expect 1 "a failed check stops it" ouro "$clone" s merge 5
@@ -1285,7 +1642,7 @@ echo 1 >"$work/stub/merge-fails"; : >"$work/stub/log"
 expect 0 "a refusal once is asked again" ouro "$clone" s merge 5
 echo 2 >"$work/stub/merge-fails"
 expect 1 "a refusal twice is an error" ouro "$clone" s merge 5
-check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge 5"
+check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/merge-fails"
 check "with auto-merge" logged "pr merge --auto --squash"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"
