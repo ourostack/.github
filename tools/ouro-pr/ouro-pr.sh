@@ -265,11 +265,12 @@ claim_lapse_seconds=7200
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
 # <!-- ouro-claim-release: name --> to release, each a line of its own) makes a claim or release line, and a claim in a
-# comment that opens "Taken over by <session> from <session>:" a takeover line, after a "by" line of the same form with its login; any other comment makes a note. A line
-# "Ready for review: <commit link>" from somebody with write access also makes a "ready|owner/name|held|epoch|commit|url" line,
+# comment that opens "Taken over by <session> from <session>:" a takeover line, after a "by" line of the same form with its login; any other comment makes a note. A claim
+# counts only from somebody who can write here, and so does the rest: anybody can comment. GitHub calls a private org
+# member CONTRIBUTOR or NONE for some tokens, so the account every agent writes from also counts by name, as in
+# tools/pr-clock/red-owner.mjs. A line "Ready for review: <commit link>" also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
-# "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. Anybody can comment, and GitHub shows a fork's commits under
-# this repository's address, so nobody else's line counts. A release from somebody with write access that says more than
+# "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
@@ -285,14 +286,14 @@ claim_events() {
     | (($c.body // "") | unfenced) as $lines
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
-    | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null) as $writer
+    | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
     | (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
-      if ($ms | length) == 0 then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
+      if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $c.created_at, $c.html_url] | join("|")
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $c.created_at, $c.html_url] | join("|") else empty end),
-        (if $writer and .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
+        (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $c.created_at, $c.html_url] | join("|")) end'
 }
@@ -430,7 +431,7 @@ confirm_claim() {
       exit 1
     fi
   done
-  say "claimed #$n as $session, but could not read it back. Claim it again before you build."
+  say "claimed #$n as $session, but could not read it back. Claim it again before you build. If that keeps happening, ${user_login:-this account} may not be able to write to $name, and then its claims don't count."
   exit 1
 }
 
