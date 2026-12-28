@@ -176,6 +176,13 @@ test("a red main stays listed while its newer commits have no result", async () 
   assert.deepEqual(await read(cancelled, fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
   assert.deepEqual(await read(waiting, commit("eeeeeee1", "SUCCESS"), fails), []);
   assert.deepEqual(await read(fails), ["aaaaaaa1 red: `App`"]);
+  const started = (...runs) => ({ ...fails, oid: "fffffff1", checkSuites: { nodes: runs.map(([event, conclusion]) => ({ conclusion, workflowRun: event && { event } })) } });
+  const theirs = ["pull_request", "FAILURE"];
+  assert.deepEqual(await read(started(theirs)), [], "a pull request's failure on the commit its queue landed isn't main's");
+  assert.deepEqual(await read(started(theirs), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
+  assert.deepEqual(await read(started(theirs, ["push", null]), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
+  assert.deepEqual(await read(started(theirs, ["push", "SUCCESS"]), fails), []);
+  for (const own of ["push", "merge_group", null]) assert.deepEqual(await read(started(theirs, [own, "FAILURE"])), ["fffffff1 red: `App`"]);
 });
 
 test("a main whose only red checks were cancelled is not red: a merge queue cancels a merged group's other runs", () => {
