@@ -280,6 +280,53 @@ stub "$(claim7 session-a)"
 expect 0 "release by another session does nothing" ouro "$work/c1/clone" session-b release 7
 check "no comment is posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
 check "nobody is unassigned" lacks "--method DELETE"
+# A release says what work is left, so the next session needn't ask (#860).
+new_repo "$work/left"
+left="$work/left/clone"
+stub "$(claim7 session-b)"
+expect 0 "a release takes what is left" ouro "$left" session-b release 7 "nothing was started"
+check "the comment says it, and not what the folder has" logged "body=Released by session-b: nothing was started"
+check "the folder isn't mentioned then" lacks "The folder"
+check "its marker still has a line of its own" grep -qxF -- "<!-- ouro-claim-release: session-b -->" "$work/stub/log"
+stub "$(claim7 session-b)"
+expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
+check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"
+stub "$(claim7 session-b)"
+expect 2 "words without quotes are refused" ouro "$left" session-b release 7 nothing was started
+check "nothing is released then" lacks "ouro-claim-release"
+expect 2 "an empty note is refused" ouro "$left" session-b release 7 " "
+stub "$(claim7 session-b)"
+expect 0 "a release with commits that aren't pushed" ouro "$left" session-b release 7
+check "it names the branch" logged 'The folder it was released from, on branch `feature`, has:'
+check "it counts them" logged "- commits that aren't on GitHub: 1"
+check "it links no commit" lacks "pushed commits"
+check "it tells the session to push" outputs "isn't on GitHub, so nobody else can get it"
+git -C "$left" push -q origin feature; saved=$(git -C "$left" rev-parse HEAD)
+stub "$(claim7 session-b)"
+expect 0 "a release with pushed work, by link" ouro "$left" session-b release https://github.com/ourostack/example/issues/7
+check "it links the newest commit" logged "- pushed commits, up to https://github.com/ourostack/example/commit/$saved"
+check "it lists nothing that isn't pushed" lacks "aren't on GitHub"
+git -C "$left" commit -q --allow-empty -m more; echo x >"$left/new"
+stub "$(claim7 session-b)"
+expect 0 "a release with some of each" ouro "$left" session-b release 7
+check "the link is still the newest pushed commit" logged "up to https://github.com/ourostack/example/commit/$saved"
+check "it counts the one that isn't" logged "- commits that aren't on GitHub: 1"
+check "it says there are files" logged "- changed or new files that aren't committed"
+git -C "$left" remote set-url origin https://github.com/ourostack/other.git
+stub "$(claim7 session-b)"
+expect 0 "a release from another repository's clone" ouro "$left" session-b release https://github.com/ourostack/example/issues/7
+check "it is posted" logged "Released by session-b."
+git -C "$left" remote set-url origin "$work/left/origin.git"
+check "it says nothing about this folder" lacks "The folder"
+rm "$left/new"; git -C "$left" checkout -q -b fresh origin/main
+stub "$(claim7 session-b)"
+expect 0 "a release from a branch with no work" ouro "$left" session-b release 7
+check "it says there is none" logged 'on branch `fresh`, has no commits or changes of its own.'
+git -C "$left" checkout -q main
+stub "$(claim7 session-b)"
+expect 0 "a release from the default branch, which may be a shared clone" ouro "$left" session-b release 7
+check "it doesn't say there is no work" lacks "The folder"
+check "it asks the session to say" outputs "Comment on #7 that nothing was started, or where the work is."
 expect 2 "claim with no issue number is a usage error" ouro "$work/c1/clone" session-b claim
 expect 0 "help lists the claim commands and the probe flag" ouro "$work/c1/clone" "" --help
 check "help names claim, release, --as, --take-over and --probe" bash -c "grep -qF 'gh ouro-pr claim <issue>' '$work/out' && grep -qF -- '--probe' '$work/out' && grep -qF -- 'release <issue>' '$work/out' && grep -qF -- '--as name' '$work/out' && grep -qF -- '--take-over' '$work/out'"
