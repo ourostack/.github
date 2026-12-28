@@ -13,7 +13,8 @@
 #
 # Run from a clone (bash <clone>/tools/ouro-pr/ouro-pr.sh [flags]), it runs main's copy all the same: it fetches it
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
-# Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url>
+# Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url> [-R owner/repo]
+# For merge, wait, claim and release, a number uses -R/--repo, then GH_REPO, then the checkout. Use a URL without -R.
 # On a checkless merge, a check nobody requires can still arrive after the merge.
 #
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
@@ -667,7 +668,8 @@ do_wait() {
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
-  url=$(gh pr view "$1" --json url --jq .url)
+  url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
+  GH_REPO=${url#https://github.com/}; GH_REPO=${GH_REPO%/pull/*}; export GH_REPO
   if [ -n "$hold" ]; then
     held=$(holds "$url") || exit 1
     grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
@@ -969,22 +971,24 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" take_over="" take_over_set=0 selected_repo="" command=""
 extra=()
+repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
 command_help() {
   case "$1" in
     merge) cat <<'HELP'
-gh ouro-pr merge <pr-or-url> [--dry-run]
-  Merges it when its checks pass, with a clean message. A link works from anywhere; a number means this folder's repository.
+gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
+  Merges it when its checks pass, with a clean message. A number uses -R, GH_REPO, or this folder's repository.
   On a checkless merge, a check nobody requires can still arrive after the merge.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
   Ends the wait on it first. --hold says which comment, when more than one holds it.
 HELP
       ;;
     wait) cat <<'HELP'
-gh ouro-pr wait <pr-or-url> "<what>, because <why>" [--hold <comment>]
+gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
   Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
   Put "Look again by: 2026-12-26T22:00Z" in the text to say when somebody should look; without one it's an hour from now.
@@ -992,8 +996,8 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [--hold <comment>]
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
-  Claims the issue for this session and assigns it. Run it in a clone of the issue's repository.
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>"]
+  Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
@@ -1001,8 +1005,9 @@ gh ouro-pr claim <issue> [--as <name>] [--take-over "<reason>"]
 HELP
       ;;
     release|unclaim) cat <<'HELP'
-gh ouro-pr release <issue> ["<what is left>"] [--as <name>]
+gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>]
   Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
+  A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
   Without it, a run in a clone of the issue's repository says what that folder has: commits, pushed or not, and changed files.
 HELP
@@ -1029,20 +1034,21 @@ case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = status ]; then
-  [ $# -eq 2 ] || { echo "ouro-pr: status needs one pull request number or URL" >&2; exit 2; }
+  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   merge_status "$2"; exit $?
 fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
-  merge_pr=$2; shift 2
+  command=merge; merge_pr=$2; shift 2
 fi
-if [ "${1:-}" = wait ]; then
+if [ -z "$command" ] && [ "${1:-}" = wait ]; then
   [ $# -ge 3 ] || { echo "ouro-pr: wait needs a pull request and what it waits on: gh ouro-pr wait 12 \"<what>, because <why>\"" >&2; exit 2; }
-  wait_pr=$2 wait_for=$3; shift 3
+  command='wait'; wait_pr=$2; shift 2
 fi
-if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; then
+if [ -z "$command" ] && { [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; }; then
   claim_cmd=$1
   [ "$claim_cmd" != unclaim ] || claim_cmd=release
+  command=$claim_cmd
   [ $# -ge 2 ] || { echo "ouro-pr: $claim_cmd needs an issue number" >&2; exit 2; }
   claim_issue=${2#\#}; shift 2
   if [[ "$claim_issue" =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
@@ -1051,15 +1057,27 @@ if [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "${1:-}" = unclaim ]; the
   case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue: its number, such as 12, or its link" >&2; exit 2 ;; esac
 fi
 while [ $# -gt 0 ]; do
+  if [ -n "$command" ] && [[ $1 == -* ]]; then
+    case "$command:$1" in
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--take-over|release:--as) ;;
+      *) say "$command does not take $1"; exit 2 ;;
+    esac
+  fi
   case "$1" in
+    -R|--repo|--repo=*)
+      [ -n "$command" ] || { say "-R/--repo is not supported when publishing; set GH_REPO instead"; exit 2; }
+      [ -z "$selected_repo" ] || { say "-R/--repo can be given only once"; exit 2; }
+      if [[ $1 == --repo=* ]]; then selected_repo=${1#*=}; shift
+      else [ $# -ge 2 ] || { say "$1 needs owner/repo"; exit 2; }; selected_repo=$2; shift 2; fi
+      [[ $selected_repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { say "-R/--repo needs owner/repo"; exit 2; } ;;
     --title|-t|--body-file|-F|--base|-B)
       [ $# -ge 2 ] || { echo "ouro-pr: $1 needs a value" >&2; exit 2; }
       case "$1" in --title|-t) title="$2" ;; --body-file|-F) body_file="$2" ;; *) base="$2" ;; esac
       shift 2 ;;
     --dry-run) dry=1; shift ;;
-    --as) [ $# -ge 2 ] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
-    --take-over) [ $# -ge 2 ] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
-    --done-waiting) [ $# -ge 2 ] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
+    --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
+    --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
+    --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --hold) hold=${2:-}; hold=${hold##*-}
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
       shift 2 ;;
@@ -1077,11 +1095,24 @@ while [ $# -gt 0 ]; do
       if [ "$claim_cmd" = release ]; then
         [ -n "${1//[[:space:]]/}" ] && [ -z "$left" ] || { echo "ouro-pr: release takes one issue, then what is left in quotes: gh ouro-pr release $claim_issue \"nothing was started\"" >&2; exit 2; }
         left=$1
+      elif [ "$command" = wait ] && [ -z "$wait_for" ]; then
+        wait_for=$1
+      elif [ -n "$command" ]; then
+        say "$command does not take the extra argument: $1"; exit 2
       else extra+=("$1"); fi
       shift ;;
   esac
 done
 
+[ "$command" != merge ] || { [ -n "$merge_pr" ] && [[ $merge_pr != -* ]]; } || { say "merge needs a pull request before its options"; exit 2; }
+[ "$command" != wait ] || { [ -n "$wait_pr" ] && [[ $wait_pr != -* ]]; } || { say "wait needs a pull request before its options"; exit 2; }
+[ -z "$wait_pr" ] || [ -n "$wait_for" ] || { say "wait needs what it waits on and why"; exit 2; }
+if [ -n "$selected_repo" ]; then
+  if [ -n "$claim_repo" ] || [[ ${merge_pr:-$wait_pr} == https://* ]]; then
+    say "-R/--repo cannot be combined with a repository-qualified target; use its link or number"; exit 2
+  fi
+  repo_args=(-R "$selected_repo")
+fi
 text_given=$title$body_file text_unused=""
 [ -z "$hold" ] || [ -n "$done_waiting$wait_pr" ] || { say "--hold needs what came of it too: --done-waiting \"<what came of it>\"."; exit 2; }
 
@@ -1365,8 +1396,9 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_url=$(gh pr view "$merge_pr" --json url --jq .url)
+  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
+  GH_REPO=$pr_repo; export GH_REPO
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
@@ -1388,19 +1420,19 @@ if [ "${merge_pr:-}" ]; then
     exit 1
   fi
   warn_queue_replay "$pr_url"
-  pr_base=$(gh pr view "$merge_pr" --json baseRefName --jq .baseRefName)
+  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName)
   info=$(how_it_merges "$pr_repo" "$pr_base") || { nothing_merges_it "$pr_url"; exit 1; }
   read -r _ queue method required <<<"$info"
   if [ "$dry" = 1 ]; then
-    merge_with_message --auto "$method" "$merge_pr"
+    merge_with_message --auto "$method" "$pr_url"
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
-  elif err=$(merge_with_message --auto "$method" "$merge_pr" 2>&1); then
+  elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$pr_url"
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
-    merge_with_message "$method" --delete-branch "$merge_pr"
+    merge_with_message "$method" --delete-branch "$pr_url"
   else
     say "could not merge: $err"
     exit 1
@@ -1410,6 +1442,10 @@ fi
 
 if [ -n "$claim_cmd" ]; then
   if [ -n "$claim_repo" ]; then name=$claim_repo
+  elif [ -n "$selected_repo" ]; then name=$selected_repo
+  elif [ -n "${GH_REPO:-}" ]; then
+    [[ $GH_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { say "GH_REPO needs owner/repo for $claim_cmd"; exit 2; }
+    name=$GH_REPO
   elif git remote get-url origin >/dev/null 2>&1; then name=$(origin_repo)
   else say "this folder isn't a clone, so give the issue's link: gh ouro-pr $claim_cmd https://github.com/<owner>/<repo>/issues/$claim_issue"; exit 2; fi
   if [ "$claim_cmd" = claim ]; then
