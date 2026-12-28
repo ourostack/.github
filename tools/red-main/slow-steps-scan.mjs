@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Read-only scan of one repository; this does not create or update issues.
-import { readFileSync, writeFileSync, renameSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeGet } from "./red-main.mjs";
 import { readRecords } from "./slow-steps-read.mjs";
@@ -13,6 +14,17 @@ export async function scan(repo, now, get, cache = {}, onCache = () => {}) {
   if (!Number.isFinite(now)) throw new Error("Invalid end time");
   const records = await readRecords(repo, now, get, cache, onCache);
   return detect(records, now);
+}
+
+export function saveCache(file, cache) {
+  const dir = mkdtempSync(join(dirname(file), ".slow-steps-"));
+  try {
+    const tmp = join(dir, "cache");
+    writeFileSync(tmp, JSON.stringify(cache), { mode: 0o600 });
+    renameSync(tmp, file);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export async function main(args = process.argv.slice(2)) {
@@ -36,8 +48,7 @@ export async function main(args = process.argv.slice(2)) {
   }
   const save = () => {
     if (!file) return;
-    writeFileSync(`${file}.tmp`, JSON.stringify(cache));
-    renameSync(`${file}.tmp`, file);
+    saveCache(file, cache);
   };
   const read = makeGet();
   const get = async (path) => {

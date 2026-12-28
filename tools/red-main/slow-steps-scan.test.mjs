@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { scan } from "./slow-steps-scan.mjs";
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { saveCache, scan } from "./slow-steps-scan.mjs";
 
 test("reads earlier attempts across events and returns the recovered step", async () => {
   const now = Date.parse("2026-12-28T12:00:00Z");
@@ -19,4 +22,20 @@ test("reads earlier attempts across events and returns the recovered step", asyn
 
 test("rejects malformed repository names before making requests", async () => {
   await assert.rejects(scan("../project", Date.now(), () => { throw new Error("unexpected request"); }), /owner\/repository/);
+});
+
+test("saves private cache data without following a cache-file symlink", () => {
+  const dir = mkdtempSync(join(tmpdir(), "slow-steps-test-"));
+  try {
+    const target = join(dir, "target");
+    const file = join(dir, "cache");
+    writeFileSync(target, "untouched");
+    symlinkSync(target, file);
+    saveCache(file, { sample: true });
+    assert.equal(readFileSync(target, "utf8"), "untouched");
+    assert.equal(readFileSync(file, "utf8"), '{"sample":true}');
+    assert.equal(statSync(file).mode & 0o777, 0o600);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
