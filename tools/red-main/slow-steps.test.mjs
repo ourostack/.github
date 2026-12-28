@@ -1,0 +1,52 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { detect } from "./slow-steps.mjs";
+
+const now = Date.parse("2026-12-28T12:00:00Z");
+function record(id, offset, seconds, options = {}) {
+  const start = now + offset * 1000;
+  return {
+    run: { id, path: ".github/workflows/ci.yml", created_at: new Date(start).toISOString(), html_url: `https://github.com/example/project/actions/runs/${id}` },
+    attempt: options.attempt ?? 1,
+    job: { name: "test", conclusion: options.job ?? "success", steps: [{
+      name: options.name ?? "Checkout", conclusion: options.step ?? "success",
+      started_at: new Date(start).toISOString(), completed_at: new Date(start + seconds * 1000).toISOString(),
+    }] },
+  };
+}
+const baseline = () => Array.from({ length: 10 }, (_, i) => record(i + 1, -86400 + i * 60, 6));
+
+test("names a stall even when its job succeeds, at both thresholds", () => {
+  const found = detect([...baseline(), record(20, -60, 186)], now);
+  assert.equal(found.length, 1);
+  assert.deepEqual(found[0].kinds, ["stall"]);
+  assert.equal(found[0].median, 6);
+  assert.equal(detect([...baseline(), record(20, -60, 185)], now).length, 0);
+});
+
+test("needs ten earlier samples from the same workflow and job", () => {
+  assert.equal(detect([...baseline().slice(1), record(20, -60, 500)], now).length, 0);
+  const other = baseline();
+  other[0].job.name = "other";
+  assert.equal(detect([...other, record(20, -60, 500)], now).length, 0);
+});
+
+test("does not name steps with a variable baseline", () => {
+  const varied = baseline();
+  varied[8].job.steps[0].completed_at = new Date(Date.parse(varied[8].job.steps[0].started_at) + 70000).toISOString();
+  varied[9].job.steps[0].completed_at = new Date(Date.parse(varied[9].job.steps[0].started_at) + 70000).toISOString();
+  assert.equal(detect([...varied, record(20, -60, 500)], now).length, 0);
+});
+
+test("finds a failed step on an earlier attempt which later passed", () => {
+  const failed = record(20, -120, 10, { step: "failure", job: "failure" });
+  const passed = record(20, -120, 10, { attempt: 2 });
+  assert.deepEqual(detect([failed, passed], now)[0].kinds, ["recovered"]);
+  assert.equal(detect([failed, record(21, -120, 10, { attempt: 2 })], now).length, 0);
+});
+
+test("does not blame the step marked when a job times out", () => {
+  const timedOut = record(20, -120, 10, { step: "failure", job: "timed_out" });
+  const passed = record(20, -120, 10, { attempt: 2 });
+  assert.equal(detect([timedOut, passed], now).length, 0);
+});
