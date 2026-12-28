@@ -1,0 +1,51 @@
+name: Fixes for the queue go first
+
+# A fix for what makes a merge queue fail or stall used to wait behind the failures it fixes (ourostack/ouroboros#4033).
+# Every 10 minutes this finds queued pull requests labelled fixes-the-queue. While one waits it looks every 20 seconds
+# for the queue to restart, as it does when an entry at the front fails, and moves the fix to the front then, once.
+# With no such pull request it ends in seconds. The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue
+# itself goes first").
+#
+# It signs in as the Ouro Merge Keeper app: a pull request queued by a workflow's own token starts no queue checks.
+on:
+  schedule:
+    - cron: "4-59/10 * * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tools/queue-fixes-first/**", ".github/workflows/queue-fixes-first.yml"]
+  pull_request:
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", ".github/workflows/queue-fixes-first.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: queue-fixes-first-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  move:
+    runs-on: ubuntu-latest
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test when a fix moves
+        run: node --test tools/queue-fixes-first/queue-fixes-first.test.mjs
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        if: github.event_name != 'pull_request'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Move each waiting fix once its queue restarts
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        shell: bash
+        run: node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
