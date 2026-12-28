@@ -1,4 +1,4 @@
-import glob, gzip, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import glob, gzip, json, os, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
 asked = []; heads = []; lines = []; thing = {"value": "first", "size": 0}
@@ -38,7 +38,7 @@ class Cache(unittest.TestCase):
         asked.clear(); heads.clear(); lines.clear(); thing.update(value="first", size=0)
         self.home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.home, True)
         for d in (".local/bin", ".local/share/gh-cache", ".config/gh", "real"): os.makedirs(os.path.join(self.home, d))
-        shutil.copy(TOOL + "/gh", self.home + "/.local/bin/gh"); shutil.copy(TOOL + "/gh_cache.py", self.home + "/.local/share/gh-cache/")
+        shutil.copy(TOOL + "/gh", self.home + "/.local/bin/gh"); [shutil.copy(TOOL + f, self.home + "/.local/share/gh-cache/") for f in ("/gh_cache.py", "/closest.py")]
         shutil.copy(HERE + "/fake-gh", self.home + "/real/gh"); os.chmod(self.home + "/real/gh", 0o755)
         open(self.home + "/.config/gh/config.yml", "w").write("version: 1\nhttp_unix_socket:\naliases:\n    co: pr checkout\n")
         open(self.home + "/.config/gh/hosts.yml", "w").write("somebody\n")
@@ -169,6 +169,40 @@ class Cache(unittest.TestCase):
         open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.assertIn("through nothing", self.gh("api", "/thing"))
         os.unlink(self.home + "/.local/share/gh-cache/gh_cache.py"); self.assertIn("through nothing", self.gh("api", "/thing"))
 
+    def file(self, *args, found=("o/x/1", "o/r/2", "o/x/3", "o/r/4", "o/x/5", "o/r/6", "o/r/7"), cwd=None, **env):
+        items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
+        self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
+        r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=20, executable=self.home + "/.local/bin/gh")
+        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
+        return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
+
+    def searched(self):
+        try: return open(self.home + "/searched").read().splitlines()
+        except FileNotFoundError: return []
+
+    def test_filing_shows_the_closest_five_and_still_files(self):
+        self.assertEqual(self.file("-R", "o/r", "--title", "a thing"), ["o/x/issues/1", "o/r/issues/2", "o/x/issues/3", "o/r/issues/4", "o/x/issues/5", "o/r/issues/6"])
+        self.assertIn("  about  o/r/2\n", self.err); self.assertEqual(self.file("-R", "o/r", "-t", "a thing", found=()), []); self.assertEqual(self.err, "")
+        self.assertEqual(len(self.file("-R", "o/r", "-t", "the graphql allowance", "-b", "a graphql call", HTTPS_PROXY="http://127.0.0.1:1")), 6)
+
+    def test_the_title_is_searched_as_words(self):
+        for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)
+        self.assertEqual(self.searched(), ["q=fix it is:issue is:open repo:o/r"] * 2 + ["q=fix it it is:issue is:open repo:o/r"])
+        self.file("-R", "ourostack/r", "-t", "x" * 256); self.assertEqual(self.searched()[-1], "q=" + "x" * 180 + " is:issue is:open org:ourostack")
+
+    def test_the_folders_repository_is_used(self):
+        folder = self.home + "/clone"; os.makedirs(folder); git = lambda *a: subprocess.run(["git", *a], cwd=folder, check=True, env={**self.env, "GIT_CONFIG_NOSYSTEM": "1"})
+        git("init", "-q"); git("remote", "add", "origin", "git@github.com:me/fork.git"); self.file("-t", "x", cwd=folder); git("remote", "add", "upstream", "https://github.com/o/r.git"); self.file("-t", "x", cwd=folder)
+        git("config", "remote.origin.gh-resolved", "base"); self.file("-t", "x", cwd=folder); self.file("-t", "x", cwd=folder, GH_REPO="o/other")
+        self.assertEqual([q.split("repo:")[1] for q in self.searched()], ["me/fork", "o/r", "me/fork", "o/other"])
+
+    def test_without_a_list_it_files_with_nothing_said(self):
+        t = ("-R", "o/r", "-t", "x")
+        for args, env in ((("-R", "o/r"), {}), ((*t, "--web"), {}), (t, {"GH_CACHE_OFF": "1"}), (("-t", "x"), {})): self.assertEqual((self.file(*args, **env), self.err, self.searched()), ([], "", []))
+        for env in ({"FAKE_REFUSED": "1"}, {"FAKE_FOUND": "not json"}): self.assertEqual((self.file(*t, **env), self.err), ([], ""))
+        r = subprocess.run("gh issue create -R o/r -t x 2>&-", shell=True, env={**self.env, "FAKE_FOUND": json.dumps({"items": [{"title": "t", "html_url": "u", "repository_url": "/repos/o/r"}]})}, stdout=subprocess.PIPE, text=True); self.assertTrue(r.stdout.startswith("args issue create"))
+        os.unlink(self.home + "/.local/share/gh-cache/closest.py"); self.assertEqual((self.file(*t), self.err), ([], ""))
+
     def test_kept_answers_are_private(self):
         self.gh("api", "/thing"); d = self.home + "/.cache/gh-cache"; self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
 
@@ -179,7 +213,7 @@ class Cache(unittest.TestCase):
     def test_install_puts_it_in_and_leaves_anothers_gh_alone(self):
         home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, home, True); env = {**self.env, "HOME": home, "PATH": home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin"}
         run = lambda: subprocess.run(["bash", TOOL + "/install.sh"], env=env, capture_output=True, text=True)
-        self.assertEqual((run().returncode, run().returncode), (0, 0)); r = subprocess.run(["gh", "api", "/thing"], env=env, executable=home + "/.local/bin/gh", capture_output=True, text=True); self.assertIn("args api /thing", r.stdout)
+        self.assertEqual((run().returncode, run().returncode), (0, 0)); r = subprocess.run(["gh", "api", "/thing"], env=env, executable=home + "/.local/bin/gh", capture_output=True, text=True); self.assertIn("args api /thing", r.stdout); self.assertTrue(os.path.exists(home + "/.local/share/gh-cache/closest.py"))
         open(home + "/.local/bin/gh", "w").write("theirs"); self.assertEqual(run().returncode, 1); self.assertEqual(open(home + "/.local/bin/gh").read(), "theirs")
 
 

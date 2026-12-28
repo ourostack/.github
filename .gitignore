@@ -1,2 +1,3 @@
 __pycache__/
 .upscale-scratch/
+/tools/ouro-pr/test/.scratch-*/

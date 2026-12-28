@@ -4,6 +4,10 @@ Shared guidance for every agent and person working in this organization's reposi
 
 Two sessions that build the same fix at once waste both of them, and the pull request that loses is closed unmerged. A claim, made before any branch exists, tells every other session that the issue has an owner.
 
+## When you file one
+
+An open issue may already cover your problem. Where [`gh-cache`](../tools/gh-cache/README.md#filing-an-issue-shows-the-closest-open-ones) is installed, `gh issue create` shows you the closest ones as it files. If one of them covers yours, comment there with what yours adds and close yours: `gh issue close <yours> --duplicate-of <that one>`.
+
 ## The rule
 
 1. **Check for a claim first.** Before you open a branch for an issue, read its assignee and its comments. If another session holds a claim, don't build the same fix in parallel: coordinate with that session on the issue, or wait for it to release the claim.
