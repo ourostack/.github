@@ -1,0 +1,18 @@
+name: Sign-up check tests
+
+on:
+  pull_request:
+    paths: ["tools/sign-up/**", ".github/workflows/sign-up*.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools
+      - run: node --test tools/sign-up/test/*.test.mjs

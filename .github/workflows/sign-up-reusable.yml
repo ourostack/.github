@@ -1,0 +1,41 @@
+name: Sign-up is protected
+
+# Fails when a repository makes accounts and doesn't show that sign-up is protected (agents/sign-up-protections.md). It
+# reads the check from main, so one file serves every repository. Call it from a workflow of its own:
+#   name: sign-up
+#   on:
+#     pull_request:
+#     merge_group:
+#   permissions:
+#     contents: read
+#   jobs:
+#     sign-up:
+#       uses: ourostack/.github/.github/workflows/sign-up-reusable.yml@main
+# and require "sign-up / protected". A run it can't finish is red, never a pass.
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  protected:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: guard-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        timeout-minutes: 2
+        with:
+          path: repo
+          persist-credentials: false
+      - run: node guard-tools/tools/sign-up/check.mjs repo
+        env:
+          GH_TOKEN: ${{ github.token }}

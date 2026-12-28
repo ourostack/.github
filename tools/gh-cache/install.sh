@@ -1,21 +1,156 @@
 #!/bin/bash
-# Puts the cache in front of gh for this user, or brings it up to date. Run it again any time. README.md says what it does.
+# Installs or updates gh-cache for this user. README.md says what it does.
 #   curl -fsSL https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh | bash
-# To take it out: rm ~/.local/bin/gh
 set -euo pipefail
-from=https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache
-bin=$HOME/.local/bin share=$HOME/.local/share/gh-cache
-mkdir -p "$bin" "$share"
-if [ -e "$bin/gh" ] && ! grep -q 'gh_cache\.py' "$bin/gh"; then echo "$bin/gh is there already and isn't this, so nothing was changed." >&2; exit 1; fi
-here=$(dirname "${BASH_SOURCE[0]:-}")
-get() { # beside this script when it was run from a clone, or from GitHub
-  if [ -f "$here/gh_cache.py" ] && [ -f "$here/gh" ]; then cp "$here/$1" "$2.new"; else curl -fsSL "$from/$1" -o "$2.new"; fi
+
+share=$HOME/.local/share/gh-cache
+bin=$share/bin
+local_gh=$HOME/.local/bin/gh
+plist=$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist
+start='# >>> gh-cache PATH >>>'
+end='# <<< gh-cache PATH <<<'
+
+path_files() {
+  printf '%s\n' "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zlogin" "$HOME/.bashrc"
+  local file found=
+  for file in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [ -f "$file" ]; then printf '%s\n' "$file"; found=1; fi
+  done
+  # bash reads only the first of those three, so making one that isn't there would switch off another that is.
+  [ -n "$found" ] || printf '%s\n' "$HOME/.profile"
 }
-get gh_cache.py "$share/gh_cache.py"; get closest.py "$share/closest.py"; get gh "$bin/gh"
-chmod 755 "$bin/gh.new"
-# The parts that do the work go first, so gh is never without them.
-mv "$share/gh_cache.py.new" "$share/gh_cache.py"; mv "$share/closest.py.new" "$share/closest.py"; mv "$bin/gh.new" "$bin/gh"
-"$bin/gh" --version >/dev/null
-found=$(command -v gh || true)
-[ "$found" = "$bin/gh" ] || echo "Installed, but this shell finds ${found:-no gh} first. Put $bin ahead of it in PATH, or nothing changes."
-echo "Done: $bin/gh"
+
+# Fails when a block has no end, because then nothing says which of the lines after it are ours.
+without_block() { awk -v start="$start" -v end="$end" '$0 == start { bad = bad || skip; skip=1; next } $0 == end { skip=0; next } !skip; END { exit (bad || skip) }' "$1"; }
+
+# Whether a gh is a copy of ours: the second line of every version names gh_cache.py.
+ours() { [ -f "$1" ] && awk 'NR == 2 { found = /gh_cache\.py/; exit } END { exit !found }' "$1"; }
+
+damaged() { echo "$1 was left as it is: its gh-cache block has lost its last line, \"$end\". Put that back or take the block out, then run this again." >&2; }
+
+write_path_block() {
+  local file=$1 body block output
+  body=$(mktemp)
+  block=$(mktemp)
+  output=$(mktemp)
+  if ! without_block "$file" >"$body"; then damaged "$file"; rm -f "$body" "$block" "$output"; return; fi
+  cat >"$block" <<'EOF'
+# >>> gh-cache PATH >>>
+_gh_cache_bin="$HOME/.local/share/gh-cache/bin"
+_gh_cache_rest=${PATH-}
+_gh_cache_front=$_gh_cache_bin
+while :; do
+  case $_gh_cache_rest in
+    *:*) _gh_cache_entry=${_gh_cache_rest%%:*}; _gh_cache_rest=${_gh_cache_rest#*:}; _gh_cache_more=1 ;;
+    *) _gh_cache_entry=$_gh_cache_rest; _gh_cache_more=0 ;;
+  esac
+  if [ "$_gh_cache_entry" != "$_gh_cache_bin" ]; then
+    _gh_cache_front=$_gh_cache_front:$_gh_cache_entry
+  fi
+  [ "$_gh_cache_more" -eq 1 ] || break
+done
+PATH=$_gh_cache_front
+export PATH
+unset _gh_cache_bin _gh_cache_rest _gh_cache_front _gh_cache_entry _gh_cache_more
+# <<< gh-cache PATH <<<
+EOF
+  # Last, so that nothing in the file goes ahead of it. A .bashrc often stops early for a shell nobody types in, so there it's first too.
+  { case $file in */.bashrc) cat "$block" ;; esac; cat "$body" "$block"; } >"$output"
+  cmp -s "$output" "$file" || cat "$output" >"$file"
+  rm -f "$body" "$block" "$output"
+}
+
+if [ "${1:-}" = --uninstall ]; then
+  if command -v launchctl >/dev/null 2>&1 && [ -f "$plist" ]; then
+    launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+  fi
+  while IFS= read -r file; do
+    [ -f "$file" ] || continue
+    tmp=$(mktemp)
+    if ! without_block "$file" >"$tmp"; then damaged "$file"
+    elif [ -s "$tmp" ] || [ -L "$file" ]; then cat "$tmp" >"$file"; else rm -f "$file"; fi
+    rm -f "$tmp"
+  done < <(path_files)
+  if ours "$local_gh"; then rm -f "$local_gh"; fi
+  rm -f "$plist"
+  rm -rf "$share"
+  echo "Removed gh-cache and its PATH entries."
+  exit 0
+fi
+
+# The updater runs --set-up from each new version, so a change to anything below arrives by itself too.
+if [ "${1:-}" != --set-up ]; then
+  mkdir -p "$share"
+  script=${BASH_SOURCE[0]:-}
+  if [ -n "$script" ] && [ -f "$(dirname "$script")/update.sh" ]; then
+    updater=$(dirname "$script")/update.sh # run from a clone
+  else
+    updater=$(mktemp)
+    trap 'rm -f "$updater"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/update.sh" -o "$updater"
+  fi
+  if ! /bin/bash "$updater"; then
+    echo "gh-cache was not installed; the previous working copy, if any, was left in place." >&2
+    exit 1
+  fi
+  /bin/bash "$share/current/install.sh" --set-up --load
+  exit
+fi
+
+mkdir -p "$bin"
+for name in gh gh-cache; do
+  [ "$(readlink "$bin/$name")" != "../current/$name" ] || continue
+  # Renamed into place, so that there is a gh at every moment.
+  ln -sfn "../current/$name" "$bin/$name.new"
+  if [ "$(uname -s)" = Darwin ]; then mv -fh "$bin/$name.new" "$bin/$name"; else mv -fT "$bin/$name.new" "$bin/$name"; fi
+done
+cat >"$bin/update" <<'EOF'
+#!/bin/bash
+exec /bin/bash "$HOME/.local/share/gh-cache/current/update.sh"
+EOF
+chmod 755 "$bin/update"
+
+# Earlier versions were installed at ~/.local/bin/gh, and a daemon's own PATH may still find gh there. It becomes a way into this one,
+# so it can't fall behind. Anybody else's program there is left alone.
+if ours "$local_gh"; then
+  cat >"$local_gh.new" <<'EOF'
+#!/bin/bash
+# The way into gh-cache for anything that still finds gh here. gh_cache.py and the rest are in ~/.local/share/gh-cache.
+exec "$HOME/.local/share/gh-cache/bin/gh" "$@"
+EOF
+  chmod 755 "$local_gh.new"
+  mv -f "$local_gh.new" "$local_gh"
+  rm -f "$share/gh_cache.py" "$share/closest.py"
+fi
+
+while IFS= read -r file; do
+  touch "$file"
+  write_path_block "$file"
+done < <(path_files)
+
+mkdir -p "$(dirname "$plist")" "$HOME/.cache/gh-cache"
+cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>bot.ouro.gh-cache.update</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$bin/update</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>$HOME/.cache/gh-cache/update.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.cache/gh-cache/update.log</string>
+</dict>
+</plist>
+EOF
+if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
+  launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+  # bootout can still be finishing when it returns, and bootstrap fails until it has.
+  for try in 1 2 3 4 5; do
+    if launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; then try=; break; fi
+    sleep 1
+  done
+  [ -z "$try" ] || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
+fi
+[ "${2:-}" != --load ] || echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."

@@ -92,7 +92,7 @@ awk 'body { print } /^\r?$/ { body = 1 }' <<<"$raw" >"$body"
 CURL
 chmod +x "$STUB_DIR/bin/gh" "$STUB_DIR/bin/curl"
 fails=0
-fresh() { find "$STUB_DIR" -maxdepth 1 -type f -delete; }
+fresh() { find "$STUB_DIR" -maxdepth 1 -type f -delete; rm -rf "$HOME/.cache/ouro-pr-watch"; }
 answer() { echo "$3" >"$STUB_DIR/repos_o_r_${1//\//_}.$2"; }
 pull() { answer "pulls/$1" "$2" "{\"state\":\"${3}\",\"merged\":${4},\"mergeable_state\":\"${5}\",\"head\":{\"sha\":\"${6:-aaa}\"},\"auto_merge\":${7:-null}}"; }
 check() { printf '{"name":"%s","status":"%s","conclusion":%s}' "$1" "$2" "$3"; }
@@ -354,6 +354,83 @@ run
 is "it needs something to watch" 2 "name a pull request or a run"
 run --help
 is "--help says what it's for" 0 "until each has merged or passed"
+is "--help explains --any" 0 "exits 0 when one has merged or passed"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run --any o/r#1 o/r#2
+is "--any ends when the first PR merges" 0 "https://github.com/o/r/pull/1 merged"
+is "--any prints the command to watch the rest" 0 "gh ouro-pr watch https://github.com/o/r/pull/2"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run o/r#1 o/r#2 --for 0
+is "without --any it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
+is "the default still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 closed false unknown
+run --any o/r#1 o/r#2
+is "a PR needing attention still takes priority over --any" 1 "https://github.com/o/r/pull/2 closed without merging"
+
+# When there is no listener, waits share an open-PR list, but still read the pull request for changes the list cannot show.
+listed() { printf '{"number":%s,"updated_at":"%s","head":{"sha":"%s"}}' "$1" "$2" "$3"; }
+list_answer() { echo "$2" >"$STUB_DIR/repos_o_r_pulls.$1"; }
+fresh; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
+list_answer 1 "[$(listed 1 first aaa)]"
+run o/r#1
+is "an unchanged shared list still finds a merge on the periodic individual look" 0 "merged"
+if [ "$(cat "$STUB_DIR/repos_o_r_pulls.looks")" = 1 ] && [ "$(cat "$STUB_DIR/repos_o_r_pulls_1.looks")" = 7 ]; then echo "ok   unchanged fallback looks share one list"; else echo "FAIL shared fallback look counts"; fails=1; fi
+rm "$STUB_DIR/repos_o_r_pulls_1.looks"
+run o/r#1
+is "another wait can use the same list" 0 "merged"
+if [ "$(cat "$STUB_DIR/repos_o_r_pulls.looks")" = 1 ]; then echo "ok   the second wait made no list request"; else echo "FAIL the list was not shared"; fails=1; fi
+rm "$STUB_DIR/repos_o_r_pulls_1.looks"; echo secret-2 >"$STUB_DIR/sign-in"
+run o/r#1
+is "another sign-in can also watch" 0 "merged"
+if [ "$(cat "$STUB_DIR/repos_o_r_pulls.looks")" = 2 ]; then echo "ok   a different sign-in does not reuse the list"; else echo "FAIL the list was shared across sign-ins"; fails=1; fi
+
+for change in updated missing; do
+  fresh; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
+  list_answer 1 "[$(listed 1 first aaa)]"
+  if [ "$change" = updated ]; then list_answer 2 "[$(listed 1 later aaa)]"; else list_answer 2 '[]'; fi
+  OURO_WATCH_LIST_SECONDS=0 run o/r#1
+  is "a $change list entry prompts an individual look" 0 "merged"
+  if [ "$(cat "$STUB_DIR/repos_o_r_pulls.looks")" = 2 ]; then echo "ok   it did not wait for the periodic look"; else echo "FAIL $change list entry was not noticed"; fails=1; fi
+done
+
+fresh; pull 1 1 open false blocked; pull 1 7 open false dirty; checks aaa 1 "$running"; judged 1 BLOCKED queue false "$going"; judged 2 DIRTY queue false "$going"
+list_answer 1 "[$(listed 1 first aaa)]"
+run o/r#1
+is "a conflict the list cannot show is still found" 1 "conflicts with its base branch"
+
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; judged 1 BLOCKED queue false "$going"
+OUT='{"createdAt":"2026-01-01T05:00:00Z","reason":"failed_checks"}' judged 2 BLOCKED "" false "$going"
+list_answer 1 "[$(listed 1 first aaa)]"
+run o/r#1
+is "a queue drop the list cannot show is still found" 1 "taken out of the merge queue"
+
+fresh; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
+many_listed=(); for n in $(seq 2 101); do many_listed+=("$(listed "$n" first aaa)"); done
+list_answer 1 "[$(IFS=,; echo "${many_listed[*]}")]"; list_answer 2 "[$(listed 1 first aaa)]"
+run o/r#1
+is "the shared list includes later pages" 0 "merged"
+if [ "$(cat "$STUB_DIR/repos_o_r_pulls.looks")" = 2 ]; then echo "ok   both list pages were read"; else echo "FAIL list pagination"; fails=1; fi
+
+fresh; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
+list_answer 1 "[$(IFS=,; echo "${many_listed[*]}")]"; echo refused >"$STUB_DIR/repos_o_r_pulls.2"
+run o/r#1
+is "a refused later page falls back to the individual pull request" 0 "merged"
+
+fresh; list_answer 1 "[$(listed 1 first aaa)]"
+for repo in o_/r o/_r; do
+  prefix=$STUB_DIR/repos_${repo//\//_}
+  echo '{"state":"open","merged":false,"mergeable_state":"blocked","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.1
+  echo '{"state":"closed","merged":true,"mergeable_state":"unknown","head":{"sha":"aaa"},"auto_merge":null}' >"$prefix"_pulls_1.7
+  echo "{\"total_count\":1,\"check_runs\":[$running]}" >"$prefix"_commits_aaa_check-runs.1
+  cp "$STUB_DIR/repos_o_r_pulls.1" "$prefix"_pulls.1
+  run "$repo#1"
+  is "a wait for $repo ends" 0 "merged"
+  rm -f "$prefix"_pulls_1.looks
+done
+if [ "$(find "$HOME/.cache/ouro-pr-watch" -type f | wc -l | tr -d ' ')" = 2 ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
 # Listening. The looks at a pull request that says nothing are few, and what GitHub says is looked at straight away. The next
 # usual look is 5 passes after the fifth, so an answer that comes sooner than that came from listening.

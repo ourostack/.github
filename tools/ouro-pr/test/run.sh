@@ -1078,6 +1078,7 @@ same "the writer's own file is left alone" "What it does." "$(cat "$work/read-bo
 merges_by() { echo "{\"data\":{\"repository\":{\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"mergeQueue\":$1}}}" >"$work/stub/queue"; }
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
+check "the post-open watch advice explains --any" outputs "If your next work waits for one of these, add --any, or watch that one by itself."
 check "with the message at the end" told_last
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
 check "with the message at the end" told_last
@@ -1171,6 +1172,83 @@ new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+stub ""; waiting_pr; : >"$work/stub/target-repo"
+for flag in -R --repo; do
+  expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
+  check "the merge uses the resolved URL" outputs "https://github.com/other/repo/pull/12"
+  expect 0 "wait resolves a number in the selected repository ($flag)" ouro "$clone" s wait 12 "a reader, because it needs one" "$flag" other/repo
+  check "the wait comments on that URL" logged "pr comment https://github.com/other/repo/pull/12"
+done
+stub ""; waiting_pr
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for merge" ouro "$clone" s merge 12 --dry-run
+check "the merge keeps that URL" outputs "https://github.com/other/repo/pull/12"
+GH_REPO=other/repo expect 0 "GH_REPO selects the repository for wait" ouro "$clone" s wait 12 "a reader, because it needs one"
+check "the wait uses that URL" logged "pr comment https://github.com/other/repo/pull/12"
+GH_REPO=wrong/repo expect 0 "an explicit repository overrides GH_REPO" ouro "$clone" s merge 12 -R other/repo --dry-run
+check "the explicit repository wins" outputs "https://github.com/other/repo/pull/12"
+for command in claim release unclaim; do
+  stub ""
+  result=0; [ "$command" != claim ] || result=2
+  expect "$result" "$command reads the selected repository" ouro "$clone" s "$command" 7 -R other/repo
+  check "$command does not read the checkout's issue" logged "repos/other/repo/issues/7"
+done
+stub ""
+GH_REPO=other/repo expect 2 "GH_REPO selects the issue repository" ouro "$clone" s claim 7
+check "the selected issue is read" logged "repos/other/repo/issues/7"
+GH_REPO=wrong/repo expect 2 "the explicit issue repository overrides GH_REPO" ouro "$clone" s claim 7 --repo=other/repo
+check "the explicit issue repository is read" logged "repos/other/repo/issues/7"
+stub ""; waiting_pr
+expect 0 "wait accepts -R before its reason" ouro "$clone" s wait 12 -R other/repo "a reader, because it needs one"
+check "the wait still uses the selected URL" logged "pr comment https://github.com/other/repo/pull/12"
+stub ""; waiting_pr
+jq '.url = "https://github.com/other/repo/pull/12" | .number = 12' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
+GH_REPO=wrong/repo expect 0 "merge acts on the selected repository, not the checkout or GH_REPO" ouro "$clone" s merge 12 -R other/repo
+check "the merge is sent to the resolved URL" logged "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/other/repo/pull/12"
+check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
+check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
+rm -f "$work/stub/rules"
+for command in merge wait claim release; do
+  stub ""
+  case $command in
+    wait) args=(wait https://github.com/other/repo/pull/12 "a reader, because it needs one") ;;
+    merge) args=(merge https://github.com/other/repo/pull/12) ;;
+    *) args=("$command" 'other/repo#7') ;;
+  esac
+  expect 2 "$command refuses a repository selector with a qualified target" ouro "$clone" s "${args[@]}" -R wrong/repo
+  check "the conflict is explained" outputs "cannot be combined with a repository-qualified target"
+  check "the conflict causes no write" lacks "--method"
+done
+for command in merge wait claim release unclaim; do
+  stub ""
+  case $command in wait) args=(wait 5 "a reader, because it needs one") ;; *) args=("$command" 5) ;; esac
+  expect 2 "$command refuses unknown flags" ouro "$clone" s "${args[@]}" --unknown
+  check "the rejected flag is named" outputs "--unknown"
+  check "nothing is written for an unknown flag" lacks "--method"
+  check "no PR is changed for an unknown flag" lacks "pr comment"
+  check "no PR is merged for an unknown flag" lacks "pr merge"
+  expect 2 "$command refuses a missing repository" ouro "$clone" s "${args[@]}" -R
+  expect 2 "$command refuses an invalid repository" ouro "$clone" s "${args[@]}" --repo invalid
+done
+stub ""
+expect 2 "merge refuses another command as an extra argument" ouro "$clone" s merge 12 claim 7
+check "the extra argument is named" outputs "extra argument: claim"
+check "the extra argument starts no issue operation" lacks "/issues/"
+expect 2 "merge refuses an empty target" ouro "$clone" s merge "" --dry-run
+expect 2 "wait refuses an empty target" ouro "$clone" s wait "" "a reader, because it needs one"
+expect 2 "a missing completion message cannot consume --dry-run" ouro "$clone" s merge 12 --done-waiting --dry-run
+check "the missing completion message is explained" outputs "--done-waiting needs what came of the wait"
+check "no PR is changed or merged" lacks "pr "
+expect 2 "a missing takeover reason cannot consume --dry-run" ouro "$clone" s claim 7 --take-over --dry-run
+expect 2 "a missing session name cannot consume --dry-run" ouro "$clone" s claim 7 --as --dry-run
+stub ""
+expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
+check "the rejected status option is named" outputs "-R"
+expect 2 "status refuses -R without a target" ouro "$clone" s status -R
+check "the rejected option is explained" outputs "-R/--repo is not supported"
+expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
+check "the rejected watch option is named" outputs "-R"
+rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
@@ -1564,7 +1642,7 @@ echo 1 >"$work/stub/merge-fails"; : >"$work/stub/log"
 expect 0 "a refusal once is asked again" ouro "$clone" s merge 5
 echo 2 >"$work/stub/merge-fails"
 expect 1 "a refusal twice is an error" ouro "$clone" s merge 5
-check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge 5"
+check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/merge-fails"
 check "with auto-merge" logged "pr merge --auto --squash"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"

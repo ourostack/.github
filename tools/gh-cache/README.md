@@ -8,7 +8,21 @@ This goes in front of `gh` and asks that question for it. Scripts and habits sta
 curl -fsSL https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh | bash
 ```
 
-Run it again to update. To take it out: `rm ~/.local/bin/gh`. To skip it for one command: `GH_CACHE_OFF=1 gh ...`.
+Run it once on each machine. After that, what's merged to `tools/gh-cache` on `main` arrives by itself within about 15 minutes. A machine that got `gh-cache` before 28 December 2026 needs it run once more to start that.
+
+To see whether this machine is up to date, and whether `gh` here is this one:
+
+```sh
+~/.local/share/gh-cache/bin/gh-cache status
+```
+
+To take it out, run the same installer with `--uninstall` (`... | bash -s -- --uninstall`). To skip it for one command: `GH_CACHE_OFF=1 gh ...`.
+
+## How it's found, and how it stays up to date
+
+- **It's in `~/.local/share/gh-cache/bin`,** put first in `PATH` by a marked block in your zsh and bash startup files. Another program at `~/.local/bin/gh`, such as one that picks the account, is left alone, and `gh-cache` runs it as if it were `gh`.
+- **A daemon has its own `PATH`,** which those files don't change. Run the status command from something the daemon starts. If `gh` there isn't this one, put `~/.local/share/gh-cache/bin` first in the daemon's `PATH` and restart it.
+- **On a Mac, a LaunchAgent looks for a new version every 15 minutes** (`bot.ouro.gh-cache.update`). It uses `git`, so it takes nothing from the API allowance. A new version is used only once all of its files are there, so a failed update leaves the working one in place, and `status` says why it failed. The new version then sets itself up again, so a change to the startup files or the LaunchAgent arrives too; a changed LaunchAgent takes effect the next time you log in. On Linux, run `~/.local/share/gh-cache/bin/update` from cron.
 
 ## What it does
 
@@ -16,7 +30,7 @@ Run it again to update. To take it out: `rm ~/.local/bin/gh`. To skip it for one
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
 - **It never stops you.** It has no limit or budget, and the only wait is up to 15 seconds for the list when you file an issue. If it can't start, plain `gh` runs instead.
-- **Nothing stays running.** Its helper starts with `gh` and ends with it. The command you see is the real `gh`, with its own output, exit code and signals.
+- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 

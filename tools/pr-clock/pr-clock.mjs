@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The PR clock: every open pull request in our orgs that has been open past 30 minutes,
 // with what is holding it and who most likely owns it, and every repository whose default
-// branch is red at its latest commit (a red main holds every PR behind it). The rule and what to do about each
+// branch is red at its last commit with a result (a red main holds every PR behind it). The rule and what to do about each
 // blocker: agents/prs-merge-within-30-minutes.md.
 //
 //   node tools/pr-clock/pr-clock.mjs                 # print the issue body
@@ -161,8 +161,16 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-// Default branches whose latest commit is red. Each `main` is
-// { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, associatedPullRequests?, message, statusCheckRollup } }.
+function verdict(commit) {
+  const rollup = commit?.statusCheckRollup;
+  if (rollup?.state === "SUCCESS") return "green";
+  return RED.has(rollup?.state) && failed(rollup) ? "red" : undefined;
+}
+
+// Default branches whose last commit with a verdict is red. Each `main` is
+// { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, associatedPullRequests?, message, statusCheckRollup }, judged? },
+// where `judged` is that commit when the latest has no verdict yet: a run still waiting for a Mac proves nothing fixed
+// (Anyhoo and Poopalz, both red on 2026-12-28, weren't listed for hours).
 // GitHub's rollup calls a commit with a cancelled check FAILURE, and a merge queue cancels a group's other runs when it
 // merges, so a main can read red with nothing failed. A main is red only when a check failed: the counts by state cover
 // every check (ouro-ui's tips carry over 280, past the first 100 read), and without them the checks read decide.
@@ -175,14 +183,16 @@ function failed(rollup) {
 
 export function redMains(mains, now) {
   return mains
-    .filter((m) => RED.has(m.commit?.statusCheckRollup?.state) && failed(m.commit.statusCheckRollup))
-    .map((m) => {
-      const red = checks({ commits: { nodes: [{ commit: m.commit }] } }).filter((c) => c.red && !c.cancelled);
+    .map((main) => ({ main, commit: main.judged ?? main.commit }))
+    .filter(({ commit }) => verdict(commit) === "red")
+    .map(({ main, commit }) => {
+      const red = checks({ commits: { nodes: [{ commit }] } }).filter((c) => c.red && !c.cancelled);
       return {
-        main: m,
-        age: minutesBetween(landedAt(m.commit), now),
-        text: red.length ? `red: ${namesOf(red)}` : "red",
-        owner: m.who ?? NOBODY,
+        main,
+        commit,
+        age: minutesBetween(landedAt(commit), now),
+        text: (red.length ? `red: ${namesOf(red)}` : "red") + (main.judged ? ". Newer commits have no result yet" : ""),
+        owner: main.who ?? NOBODY,
       };
     })
     .sort((a, b) => b.age - a.age);
@@ -222,10 +232,10 @@ export function render(allPrs, now, seats, allMains = []) {
   const hiddenReds = redMains(allMains.filter((m) => m.repository?.isPrivate), now).length;
   if (reds.length) {
     out.push(`## 🔴 ${reds.length} red main branch${reds.length === 1 ? "" : "es"}`, "", "A red default branch holds every PR behind it. Its owner fixes it, or reverts, before their next PR. To say who has it, claim its issue: one titled \"main is red\", or labelled `fixes-main`.", "");
-    out.push("| Red for | Repository | Latest commit | Who has it |", "| --: | --- | --- | --- |");
+    out.push("| Red for | Repository | Commit | Who has it |", "| --: | --- | --- | --- |");
     for (const r of reds) {
       const repo = r.main.repository.nameWithOwner;
-      out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.main.commit.oid.slice(0, 7)}](https://github.com/${repo}/commit/${r.main.commit.oid}) ${r.text} | ${r.owner} |`);
+      out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.commit.oid.slice(0, 7)}](https://github.com/${repo}/commit/${r.commit.oid}) ${r.text} | ${r.owner} |`);
     }
     out.push("");
   }
@@ -339,8 +349,9 @@ export async function listRepos(owners = OWNERS) {
   return repos;
 }
 
-const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
-statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} ${CHECKS}}}}}}
+const COMMIT_FIELDS = `oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
+statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} ${CHECKS}}}`;
+const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{${COMMIT_FIELDS}}}}
 mergeQueue{entries{totalCount}}`;
 
 export async function fetchOpenPrs() {
@@ -504,6 +515,23 @@ export async function readRestOfChecks(full, commit, run) {
   }
 }
 
+// The newest of a default branch's last 30 commits that has a verdict. The states come first, because 30 commits' checks are too
+// much for one answer; a commit whose only red checks were cancelled needs its counts read before it can be passed over.
+async function lastJudged(main, run) {
+  const [owner, name] = main.repository.nameWithOwner.split("/").map((s) => JSON.stringify(s));
+  const read = async (oid, fields) => (await run(`query{repository(owner:${owner},name:${name}){object(oid:${JSON.stringify(oid)}){... on Commit{${fields}}}}}`))?.repository?.object;
+  try {
+    const history = (await read(main.commit.oid, "history(first:30){nodes{oid statusCheckRollup{state}}}"))?.history?.nodes ?? [];
+    for (const { oid, statusCheckRollup } of history.slice(1)) {
+      if (statusCheckRollup?.state !== "SUCCESS" && !RED.has(statusCheckRollup?.state)) continue;
+      const commit = await read(oid, COMMIT_FIELDS);
+      if (verdict(commit)) return commit;
+    }
+  } catch (err) {
+    console.error(`could not read the last verdict of ${main.repository.nameWithOwner}: ${err.message}`);
+  }
+}
+
 export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString()) {
   const repos = repoList ?? (await listRepos());
   // An empty list means the token could not read the owners, never that all is clear.
@@ -547,7 +575,8 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
   for (const pr of prs.filter((p) => minutesBetween(p.createdAt, now) >= LIMIT_MIN)) await readRestOfChecks(pr.repository.nameWithOwner, pr.commits?.nodes?.[0]?.commit, run);
-  for (const { main } of redMains(mains, now)) await readRestOfChecks(main.repository.nameWithOwner, main.commit, run);
+  for (const main of mains.filter((m) => !verdict(m.commit))) main.judged = await lastJudged(main, run);
+  for (const { main, commit } of redMains(mains, now)) await readRestOfChecks(main.repository.nameWithOwner, commit, run);
   await explainRemovals(prs, stalls, now, run, rules);
   await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
   console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
@@ -599,7 +628,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify({
         prs: view.rows.map((r) => ({ pr: r.pr.url, age: r.age, blocker: r.block, owner: r.owner })),
         stalledQueues: view.stalls.map((q) => ({ repository: q.main.repository.nameWithOwner, age: q.age, limit: q.limit, entries: q.entries, removals: q.removals })),
-        redMains: view.reds.map((r) => ({ repository: r.main.repository.nameWithOwner, commit: r.main.commit.oid, age: r.age, red: r.text, owner: r.owner })),
+        redMains: view.reds.map((r) => ({ repository: r.main.repository.nameWithOwner, commit: r.commit.oid, age: r.age, red: r.text, owner: r.owner })),
       }, null, 2));
     else if (process.argv.includes("--update-issue")) {
       const url = await updateIssue(view);
