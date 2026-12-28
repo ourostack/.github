@@ -10,29 +10,8 @@ cat >"$STUB_DIR/bin/gh" <<'GH'
 # gh api -i <path> --jq <filter> [-H "If-None-Match: <tag>"]. The answer is $STUB_DIR/<path with _ for />.<n> on look n,
 # or the last one there is. A file holding only "refused" is a refusal.
 # A GraphQL question is answered from $STUB_DIR/graphql.<n> in the same way.
-# Listening isn't there, unless $STUB_DIR/events is: then its lines are said once the pull request has had 5 looks. It ends at
-# once after that if $STUB_DIR/ends is there. It takes only the kinds of event GitHub has.
-# With $STUB_DIR/places, the account has room for that many subscriptions, and $STUB_DIR/subscriptions holds them as GitHub lists them.
-if [ "$1 $2" = "event subscription" ]; then
-  echo "$3 ${4:-}" >>"$STUB_DIR/subscribing"
-  if [ "$3" = list ]; then
-    jq -r "${!#}" "$STUB_DIR/subscriptions"
-    [ ! -f "$STUB_DIR/freed-elsewhere" ] || echo '[]' >"$STUB_DIR/subscriptions"
-    exit
-  fi
-  jq --arg id "$4" 'map(select(.id != $id))' "$STUB_DIR/subscriptions" >"$STUB_DIR/left" && mv "$STUB_DIR/left" "$STUB_DIR/subscriptions"; exit
-fi
-if [ "$1 $2" = "event listen" ]; then
-  if [ -f "$STUB_DIR/places" ] && [ "$(jq length "$STUB_DIR/subscriptions")" -ge "$(cat "$STUB_DIR/places")" ]; then
-    echo "invalid subscription request: HTTP 422: Subscription limit exceeded. Delete a subscription, or wait for one to expire." >&2; exit 1
-  fi
-  [ -f "$STUB_DIR/events" ] || { echo "not enabled" >&2; exit 1; }
-  case " $* " in *" --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1 "*) ;; *) exit 1 ;; esac
-  echo "$$" >"$STUB_DIR/listener"
-  until [ "$(cat "$STUB_DIR/repos_o_r_pulls_1.looks" 2>/dev/null || echo 0)" -ge 5 ]; do /bin/sleep 0.05; done
-  [ ! -f "$STUB_DIR/ends" ] || exit 8
-  /bin/sleep 0.3; cat "$STUB_DIR/events"; exec /bin/sleep 15
-fi
+# Nothing here may subscribe to a pull request's events: an account has 100 places (#901).
+if [ "$1" = event ]; then echo "$*" >>"$STUB_DIR/subscribed"; exit 1; fi
 # The sign-in is what $STUB_DIR/sign-in says, and "secret-1" without it. $STUB_DIR/asked has a line for each time it's read.
 if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1
   [ ! -f "$STUB_DIR/after-read" ] || { mv "$STUB_DIR/after-read" "$STUB_DIR/after-read.run"; bash "$STUB_DIR/after-read.run"; }; exit; fi
@@ -66,12 +45,22 @@ GH
 # refused, a $STUB_DIR/no-curl file means it reaches nothing, and $STUB_DIR/after-curl runs after the first look.
 cat >"$STUB_DIR/bin/curl" <<'CURL'
 #!/usr/bin/env bash
-settings=$(cat) body=""
+settings="" body="" data=""
+case "$*" in *"-K -"*) settings=$(cat) ;; esac
 case "$*" in *secret*) echo "the sign-in is on the command line" >>"$STUB_DIR/leaked" ;; esac
+case "$*" in *https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh) cat "$STUB_DIR/main" 2>/dev/null; exit ;; esac
 [ "$1 $2 $3" = "-q -K -" ] || exit 2
 [ ! -f "$STUB_DIR/no-curl" ] || { [ "$(cat "$STUB_DIR/no-curl")" != once ] || rm "$STUB_DIR/no-curl"; echo "curl: (6) Could not resolve host: api.github.com" >&2; exit 6; }
-while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; shift; done
+all=$*
+while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; [ "$1" != --data-binary ] || data=${2#@}; shift; done
 value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
+# The question all waits share is answered from $STUB_DIR/told.<n>, and refused where there's none. asks holds who was asked about.
+if [[ $all == *" https://api.github.com/graphql" ]]; then
+  jq -r .query "$data" | grep -oE 'owner:"[^"]*",name:"[^"]*"\)\{pullRequest\(number:[0-9]+' | sed -E 's/owner:"(.*)",name:"(.*)".*:/\1\/\2#/' | paste -sd' ' - >>"$STUB_DIR/asks"
+  n=$(($(wc -l <"$STUB_DIR/asks"))); while [ ! -f "$STUB_DIR/told.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
+  [ -f "$STUB_DIR/told.$n" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
+  cp "$STUB_DIR/told.$n" "$body"; exit
+fi
 path=$(value 'url = "https://api.github.com/') with=$(value 'header = "Authorization: Bearer ') tag=$(value 'header = "If-None-Match: ' | sed 's/\\"/"/g')
 if [ "$path" = repos/o/r/pulls/1 ] && [ -f "$STUB_DIR/late-check-after-poll" ]; then
   n=$(($(cat "$STUB_DIR/pull-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/pull-looks"
@@ -370,7 +359,90 @@ fresh; pull 1 1 closed true unknown; pull 2 1 closed false unknown
 run --any o/r#1 o/r#2
 is "a PR needing attention still takes priority over --any" 1 "https://github.com/o/r/pull/2 closed without merging"
 
-# When there is no listener, waits share an open-PR list, but still read the pull request for changes the list cannot show.
+# The answer all waits share. shared <n> <what of number>...: the nth answer, with one of these for each pull request asked about.
+shared() { local n=$1 k=0 all=""; shift; for one in "$@"; do all+="${all:+,}\"p$k\":$one"; k=$((k + 1)); done; echo "{\"data\":{$all}}" >"$STUB_DIR/told.$n"; }
+# is_told <state> <merge state> <"" or auto or queue> <head> <count of each check state, as NAME:n>...
+is_told() {
+  local state=$1 merge=$2 auto=null queue=null head=$4 out=${OUT:-} c counts=""
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  shift 4; for c in "$@"; do counts+="${counts:+,}{\"state\":\"${c%:*}\",\"count\":${c#*:}}"; done
+  echo "{\"pullRequest\":{\"state\":\"$state\",\"mergeStateStatus\":\"$merge\",\"headRefOid\":\"$head\",\"isDraft\":false,\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"statusCheckRollup\":{\"contexts\":{\"checkRunCountsByState\":[$counts,{\"state\":\"QUEUED\",\"count\":0}],\"statusContextCountsByState\":null}}}}]}}}"
+}
+asks() { local n; n=$(wc -l <"$STUB_DIR/asks" | tr -d ' '); if [ "$n" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: $n shared questions, wanted $2"; fails=1; fi; }
+looked() { local n; n=$(cat "$STUB_DIR/repos_o_r_pulls_1.looks"); if [ "$n" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: $n looks of its own, wanted $2"; fails=1; fi; }
+export OURO_WATCH_SHARED_SECONDS=0
+calm=$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:1 SUCCESS:3)
+start() { fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; shared 1 "$calm"; }
+
+start; shared 30 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
+run o/r#1
+is "the shared answer says when it merges" 0 "pull/1 merged"
+looked "with one look of its own, however long it took" 1
+if [ ! -f "$STUB_DIR/graphql.looks" ] && [ ! -f "$STUB_DIR/subscribed" ]; then echo "ok   nothing judged and no subscription"; else echo "FAIL it judged or subscribed"; fails=1; fi
+
+start; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+is "and when it's closed" 1 "closed without merging"
+
+start; shared 3 "$(is_told OPEN DIRTY auto aaa IN_PROGRESS:1)"; judged 1 DIRTY auto false "$going"; run o/r#1
+is "and when it conflicts" 1 "conflicts with its base branch"
+asks "at once" 3
+
+start; pull 1 2 open false blocked; shared 3 "$(is_told CLOSED UNKNOWN "" aaa SUCCESS:4)"; shared 4 "$calm"; shared 6 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; judged 1 BLOCKED auto false "$going"; run o/r#1
+is "one that was closed and opened again is waited for" 0 "pull/1 merged"
+
+start; shared 3 "$(is_told OPEN DIRTY auto aaa IN_PROGRESS:1)"; judged 1 UNKNOWN auto false "$going"; judged 2 DIRTY auto false "$going"; run o/r#1
+is "a conflict that GitHub's two answers don't agree on yet is asked about again" 1 "conflicts with its base branch"
+asks "at the next look" 4
+
+start; shared 3 "$(OUT=$left is_told OPEN BLOCKED "" aaa IN_PROGRESS:1)"; OUT=$left judged 1 BLOCKED "" false "$going"; run o/r#1
+is "and when the queue drops it" 1 "taken out of the merge queue"
+asks "at once too" 3
+
+start; shared 3 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"; judged 1 BLOCKED auto false "$bad" "$going"; run o/r#1
+is "and when a check fails while others run" 1 "failed: lint"
+asks "at the first answer that shows it" 3
+
+# It failed on the old commit, though not a required check. On the new one a required one did, which is the same count.
+start; one=$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1); shared 1 "$one"; shared 4 "${one/aaa/bbb}"; judged 1 BLOCKED auto false "$spare" "$going"; judged 2 BLOCKED auto false "$bad" "$going"; run o/r#1
+is "a new commit is judged afresh" 1 "failed: lint"
+asks "at once" 4
+
+start; shared 1 "$(is_told OPEN CLEAN "" aaa SUCCESS:4)"; judged 1 CLEAN "" false "$good"; run o/r#1
+is "one that nothing will merge says so" 1 "ready, with nothing set to merge it"
+# Its base branch moves just as it's asked about the second time.
+start; shared 1 "$(is_told OPEN CLEAN "" aaa SUCCESS:4)"; shared 6 "$(is_told OPEN UNKNOWN "" aaa SUCCESS:4)"; shared 9 "$(is_told OPEN CLEAN "" aaa SUCCESS:4)"; judged 1 CLEAN "" false "$good"; judged 2 UNKNOWN "" false "$good"; judged 3 CLEAN "" false "$good"; run o/r#1
+is "GitHub not knowing for a moment doesn't put that off" 1 "ready, with nothing set to merge it"
+asks "for longer than it doesn't know" 9
+start; shared 1 "$(is_told OPEN BLOCKED auto aaa SUCCESS:4)"; shared 3 "$calm"; shared 30 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; judged 1 BLOCKED auto false "$good"; run o/r#1
+is "but not while its next check is only starting" 0 "merged"
+
+start; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"; judged 1 BLOCKED auto false "$spare" "$going"; judged 2 BLOCKED auto false "$bad" "$going"; run o/r#1
+is "a failure that changes with no sign in the counts is found later" 1 "failed: lint"
+
+start; rm "$STUB_DIR/told.1"; shared 3 '{"pullRequest":null}'; pull 1 9 closed true unknown; run o/r#1
+is "one the shared answer leaves out is looked at by itself" 0 "merged"
+start; echo '{"data":null,"errors":[{"type":"RATE_LIMITED"}]}' >"$STUB_DIR/told.1"; pull 1 9 closed true unknown; run o/r#1
+is "and so it is when GraphQL refuses" 0 "merged"
+asks "which isn't asked again at once" 1
+
+fresh; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; judged 1 BLOCKED auto false "$going"; shared 1 "$calm"; shared 3 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+is "with REST refused, the shared answer still says when it merges" 0 "pull/1 merged"
+
+# Three waits: this one, another, and one that was killed and left its pull request behind.
+start; mkdir -p "$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)"; mine=$_
+echo o/r#7 >"$mine/waiting.$$"; echo o/r#8 >"$mine/waiting.99999999"; one=$(is_told MERGED UNKNOWN "" aaa SUCCESS:4); shared 1 "$one" "$one"
+run o/r#1
+is "a wait asks for the others as well" 0 "pull/1 merged"
+if [ "$(tr ' ' '\n' <"$STUB_DIR/asks" | sort | paste -sd' ' -)" = "o/r#1 o/r#7" ] && [ ! -e "$mine/waiting.99999999" ]; then echo "ok   but not for one that's gone"; else echo "FAIL it asked about $(cat "$STUB_DIR/asks")"; fails=1; fi
+rm "$STUB_DIR/asks"; echo o/r#07 >"$mine/waiting.$$"; run o/r#01
+if [ "$(cat "$STUB_DIR/asks")" = o/r#1 ]; then echo "ok   nor about a number that would spoil the question for all"; else echo "FAIL it asked about $(cat "$STUB_DIR/asks")"; fails=1; fi
+echo o/r#7 >"$mine/waiting.$$"; run o/r#1; rm "$STUB_DIR/asks"; pull 7 1 open false blocked; OURO_WATCH_SHARED_SECONDS=80 run o/r#7
+is "the next one reads that answer" 0 "pull/7 merged"
+if [ ! -e "$STUB_DIR/asks" ]; then echo "ok   and asks nothing"; else echo "FAIL it asked again"; fails=1; fi
+echo secret-2 >"$STUB_DIR/sign-in"; OURO_WATCH_SHARED_SECONDS=80 run o/r#7
+if [ -s "$STUB_DIR/asks" ]; then echo "ok   unless it has another sign-in"; else echo "FAIL the answer was shared across sign-ins"; fails=1; fi
+
+# When GraphQL refuses, waits share an open-PR list with REST, but still read the pull request for changes the list cannot show.
 listed() { printf '{"number":%s,"updated_at":"%s","head":{"sha":"%s"}}' "$1" "$2" "$3"; }
 list_answer() { echo "$2" >"$STUB_DIR/repos_o_r_pulls.$1"; }
 fresh; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
@@ -432,43 +504,41 @@ for repo in o_/r o/_r; do
 done
 if [ "$(find "$HOME/.cache/ouro-pr-watch" -type f | wc -l | tr -d ' ')" = 2 ]; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
-# Listening. The looks at a pull request that says nothing are few, and what GitHub says is looked at straight away. The next
-# usual look is 5 passes after the fifth, so an answer that comes sooner than that came from listening.
-looks() { cat "$STUB_DIR/repos_o_r_pulls_1.looks"; }
+# Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
-gone() { if kill -0 "$(cat "$STUB_DIR/listener")" 2>/dev/null; then echo "FAIL $1"; fails=1; else echo "ok   $1"; fi; }
-fresh; echo com.github.pull_request.state.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 6 closed true unknown; checks aaa 1 "$running"
-from=$SECONDS; OURO_WATCH_SECONDS=1.5 run o/r#1
-is "what GitHub says is looked at" 0 "merged"
-soon "before the next usual look"
-gone "the listener ends with the wait"
-
-fresh; : >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"
-OURO_WATCH_SECONDS=0.1 run o/r#1
-is "a change GitHub never mentions is still found" 0 "merged"
-if [ "$(looks)" = 7 ]; then echo "ok   and quiet looks don't ask"; else echo "FAIL $(looks) looks, wanted 7"; fails=1; fi
-
-fresh; echo com.github.pull_request.check_suite.status.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; checks aaa 1 "$running"; checks aaa 3 "$red" "$running"; judged 1 BLOCKED auto false "$bad" "$going"
-from=$SECONDS; OURO_WATCH_SECONDS=1.5 run o/r#1
-is "a check suite that failed is read when GitHub says so" 1 "failed: lint"
-soon "and at once"
-
-# The build passes and GitHub says so. The next required check starts 3 looks later.
-fresh; echo com.github.pull_request.check_suite.status.changed.v1 >"$STUB_DIR/events"; pull 1 1 open false blocked; pull 1 14 closed true unknown; checks aaa 1 "$running"; checks aaa 3 "$passing"; checks aaa 4 "$passing" "$running"; judged 1 BLOCKED auto false "$good"; judged 2 BLOCKED auto false "$good" "$going"
-OURO_WATCH_SECONDS=0.2 run o/r#1
-is "a check that starts a little after the last one ended is waited for" 0 "merged"
-
-fresh; : >"$STUB_DIR/events"; : >"$STUB_DIR/ends"; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"
-from=$SECONDS; OURO_WATCH_SECONDS=0.2 run o/r#1
-is "a listener that ends leaves the usual looks" 0 "merged"
-if [ "$out" = "$(grep -E '^[0-9:]+Z ' <<<"$out")" ]; then echo "ok   and says nothing of it"; else echo "FAIL it said: $out"; fails=1; fi
-
-fresh; : >"$STUB_DIR/events"; pull 1 1 open false blocked; checks aaa 1 "$running"
-OURO_WATCH_SECONDS=30 bash "$here/../watch.sh" o/r#1 >/dev/null 2>&1 & watch=$!
-until [ -s "$STUB_DIR/listener" ]; do /bin/sleep 0.1; done
+start
+OURO_WATCH_SECONDS=1 bash "$here/../watch.sh" o/r#1 >/dev/null 2>&1 & watch=$!
+until [ -s "$STUB_DIR/asks" ]; do /bin/sleep 0.1; done
 from=$SECONDS; kill "$watch"; wait "$watch"; code=$?; out=""
 is "being told to stop ends it" 143 ""
-soon "at once"; /bin/sleep 0.2; gone "with its listener"
+soon "at once"
+if [ -z "$(find "$HOME/.cache/ouro-pr-watch" -name 'waiting.*')" ]; then echo "ok   and it leaves nothing for the others to ask about"; else echo "FAIL it left its pull requests behind"; fails=1; fi
+
+# A newer watch.sh on main. The one that waits runs as the text ouro-pr.sh fetched.
+text=$(cat "$here/../watch.sh")
+as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1); code=$?; }
+newer=$'#!/usr/bin/env bash\n# gh ouro-pr watch: a newer one\nrenew() {\n:; }\necho "newer $$ got $* after ${OURO_WATCH_SO_FAR:-nothing}"; exit 7'
+export OURO_WATCH_RENEW_SECONDS=0
+start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
+as_text o/r#2 o/r#1 --for 9 --merge-checks
+is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --merge-checks after "
+not "and says how long it has waited" "after nothing"
+as_text --any --checks o/r#1
+is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --checks after "
+start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
+as_text o/r#1
+is "the real one carries on" 0 "merged"
+if [ "$(grep -c 'watching 1' <<<"$out")" = 1 ]; then echo "ok   without starting over aloud"; else echo "FAIL it said: $out"; fails=1; fi
+older=${newer/renew() {/old() {}
+for bad_text in 'if then' '404: Not Found' '' "$older"; do
+  start; [ "$bad_text" != 'if then' ] || bad_text=$'#!/usr/bin/env bash\n# gh ouro-pr watch\nrenew() {\nif then'
+  echo "$bad_text" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
+  as_text o/r#1
+  is "one that came broken, or from before waits did this, isn't run" 0 "merged"
+done
+start; echo "$newer" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; run o/r#1
+is "a clone's own watch.sh stays what it is" 0 "merged"
+unset OURO_WATCH_RENEW_SECONDS
 
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
 count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
@@ -526,27 +596,6 @@ long; mkdir -p "$HOME/.cache/gh-cache"; echo refused >"$STUB_DIR/repos_o_r_pulls
 run o/r#1
 log=$(cat "$HOME"/.cache/gh-cache/calls-*.tsv); rm -r "$STUB_DIR/home/.cache"
 [ "$(cut -f2-4,6- <<<"$log" | grep pulls/1 | paste -sd'|' -)" = $'charged\tGET\t/repos/o/r/pulls/1|refused\tGET\t/repos/o/r/pulls/1\tcore\t1767272280|charged\tGET\t/repos/o/r/pulls/1' ] && echo "ok   calls that count are in gh-cache's log" || { echo "FAIL gh-cache's log has: $log"; fails=1; }
-
-# No place left to listen from: the ones our finished waits hold are freed, and nobody else's.
-types='"com.github.pull_request.state.changed.v1","com.github.pull_request.merge_conflict.v1","com.github.pull_request.head.changed.v1","com.github.pull_request.check_suite.status.changed.v1"'
-held() { printf '{"id":"%s","resourceUrl":"https://github.com/o/r/pull/%s","eventTypes":[%s]}' "$1" "$2" "$3"; }
-full() { fresh; echo 3 >"$STUB_DIR/places"; : >"$STUB_DIR/events"; echo "[$(held ours-closed 7 "$types"),$(held ours-open 8 "$types"),$(held theirs-closed 9 '"com.github.pull_request.state.changed.v1"')]" >"$STUB_DIR/subscriptions"; pull 1 1 open false blocked; pull 1 7 closed true unknown; checks aaa 1 "$running"; }
-closed() { printf '{"data":{"p1":{"url":"https://github.com/o/r/pull/7","closed":%s},"p2":{"url":"https://github.com/o/r/pull/8","closed":false},"p3":{"url":"https://github.com/o/r/pull/9","closed":true}}}' "$1" >"$STUB_DIR/graphql.1"; }
-full; closed true
-OURO_WATCH_SECONDS=1 run o/r#1
-is "with no place left it still waits" 0 "merged"
-if [ "$(grep '^delete' "$STUB_DIR/subscribing")" = "delete ours-closed" ]; then echo "ok   and frees only what our own finished waits hold"; else echo "FAIL it did: $(cat "$STUB_DIR/subscribing")"; fails=1; fi
-if [ -s "$STUB_DIR/listener" ]; then echo "ok   and then listens"; else echo "FAIL it didn't listen"; fails=1; fi
-
-full; closed false
-OURO_WATCH_SECONDS=1 run o/r#1
-is "with nothing to free it looks as usual" 0 "merged"
-if [ "$(cat "$STUB_DIR/subscribing")" = "list -L" ] && [ ! -e "$STUB_DIR/listener" ]; then echo "ok   and asks only once"; else echo "FAIL it did: $(cat "$STUB_DIR/subscribing")"; fails=1; fi
-
-full; closed false; : >"$STUB_DIR/freed-elsewhere"
-OURO_WATCH_SECONDS=1 run o/r#1
-is "and when another wait freed the place" 0 "merged"
-if [ -s "$STUB_DIR/listener" ]; then echo "ok   it listens too"; else echo "FAIL it didn't listen"; fails=1; fi
 
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.

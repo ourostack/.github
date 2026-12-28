@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # gh ouro-pr watch: waits for pull requests and runs. help(), below, says how to use it.
 #
-# GitHub tells it when a pull request changes (listen), so it hardly has to look at one. It looks at runs, and at pull requests
-# it can't listen to, every 30 seconds. Those waits share a short-lived list of open pull requests per repository and sign-in,
-# and still look at each pull request periodically: the list cannot say whether it conflicts or left the merge queue.
-# Each look sends the last answer's ETag, and GitHub doesn't count an answer of
-# "unchanged" (#729). For a run nearly all are. For a pull request whose checks are running, about half its checks' answers
-# and a fifth of its own are charged. All this only notices that something moved. What it means for a pull request is GitHub's
-# own answer, from one GraphQL question (judge), because only GraphQL knows which checks are required and what's in a queue.
+# It looks every 30 seconds. All the waits of one sign-in on a machine share one answer about their pull requests (share), which
+# whichever finds it old asks for, in one GraphQL question: 3 points for 100 pull requests. Subscribing to each instead ran an account
+# out of its 100 places (#901). While GraphQL refuses, they look with REST: a shared list of open pull requests per repository, and
+# each pull request now and then, since the list cannot say whether it conflicts or left the merge queue.
+# Each look at a run, and each REST look, sends the last answer's ETag, and GitHub doesn't count an answer of
+# "unchanged" (#729). For a run nearly all are. All this only notices that something moved. What it means for a pull request is
+# GitHub's own answer to one more GraphQL question (judge), because only that knows which checks are required and what's in a queue.
+#
+# A wait can last for days, so it takes up a newer watch.sh from main by itself (renew).
 #
 # A look has to be cheap for the machine too, since a hundred of these may wait on one Mac (#845). So a look that finds nothing
 # new starts one program, curl, and the shell does the rest itself: a gh for each look also read the keychain each time.
@@ -20,7 +22,7 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
   Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
-  allowance that all our agents share. This one's looks are free while nothing changes.
+  allowance that all our agents share. All of these waits on one machine share one cheap question about their pull requests.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
   --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
@@ -31,8 +33,8 @@ HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
 checks_every=4 # looks between two readings of a pull request's checks, which change often while they run
-quiet_every=10 # looks between two of a pull request that's listened to and has said nothing. A listener misses what happens
-               # while it reconnects, and GitHub sends nothing when one job of a suite fails or a queue drops a pull request.
+quiet_every=10 # with REST only: looks between two of a pull request by itself, though the shared list says nothing changed
+sure_every=20 # looks between two judgements of a pull request that needs one and hasn't changed in the shared answer
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
 items=() minutes="" only_checks="" merge_checks="" any=""
@@ -54,6 +56,9 @@ here=""
 # the last judgement was made on. idle: what nothing running left it at, said only when the next judgement agrees, because
 # checks take a moment to start after a push.
 kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=() pull_known=() list_seen=()
+# From the shared answer. told: this pass's line for each. merges: the last merge state GitHub knew. told_seen and told_at: what was
+# judged last, and when.
+told=() merges=() told_seen=() told_at=()
 for item in "${items[@]}"; do
   if [[ $item =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/pull/|/actions/runs/|#)([0-9]+)([/?#].*)?$ ]]; then
     repo=${BASH_REMATCH[2]} number=${BASH_REMATCH[4]} kind=pull
@@ -69,37 +74,18 @@ for item in "${items[@]}"; do
     # A run's number has eleven digits or so. No repository of ours has a million pull requests.
     [ "$number" -lt 1000000 ] || kind=run
   else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
-  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=(""); pull_known+=(""); list_seen+=("")
+  number=$((10#$number))
+  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=(""); pull_known+=(""); list_seen+=(""); merges+=(""); told_seen+=(""); told_at+=(0)
 done
 
-# listen <i>: has GitHub say when pull request i changes, one line for each change in $heard/<i>. It costs two calls, however long
-# the wait. It's a preview (gh event), so where it isn't there, or ends, the looks go on as they would without it.
 heard=$(mktemp -d) || exit 2
-listeners=() lines=() since=() idle_at=() again=()
-kinds_heard=com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.state.changed.v1,com.github.pull_request.head.changed.v1,com.github.pull_request.merge_conflict.v1
+idle_at=() registered=""
 # Only what this shell still has running. The number of one that ended may be somebody else's process by now.
-trap 'kill $(jobs -pr) 2>/dev/null; rm -rf "$heard"' EXIT
-trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
-listen() {
-  : >"$heard/$1" || return 0
-  # An hour at a time, so that one whose watch was killed outright doesn't stay for long.
-  gh event listen --resource "$(link "$1")" --follow --timeout 1h --jq .type --event "$kinds_heard" >"$heard/$1" 2>"$heard/$1.why" </dev/null &
-  listeners[$1]=$! lines[$1]=0 since[$1]=$SECONDS
-} 2>/dev/null
-# An account can have 100 subscriptions, and each stays for 24 hours however soon its wait ends. So when there's no place left,
-# this deletes the ones these waits left behind on pull requests that have closed. It costs two calls and one for each it
-# deletes. Anybody else's, which ask for other kinds of event, stay.
-free_places() {
-  local ours ask="" id url closed n=0
-  ours=$(gh event subscription list -L 1000 --json id,resourceUrl,eventTypes --jq ".[] | select((.eventTypes | sort) == (\"$kinds_heard\" | split(\",\") | sort)) | [.id, .resourceUrl] | @tsv" 2>/dev/null) || return 1
-  [ -n "$ours" ] || return 1
-  while IFS=$'\t' read -r id url; do n=$((n + 1)); ask+="p$n:resource(url:\"$url\"){... on PullRequest{url closed}} "; done <<<"$ours"
-  closed=$(gh api graphql -f query="query{$ask}" --jq '.data[] | select(.closed) | .url' 2>/dev/null) || return 1
-  while IFS=$'\t' read -r id url; do
-    if grep -qxF -- "$url" <<<"$closed"; then gh event subscription delete "$id" >/dev/null 2>&1 </dev/null; fi
-  done <<<"$ours"
+traps() {
+  trap 'kill $(jobs -pr) 2>/dev/null; rm -rf "$heard" ${registered:+"$registered"}' EXIT
+  trap 'exit 143' TERM; trap 'exit 130' INT; trap 'exit 129' HUP
 }
-listening() { [ -f "$heard/$1" ] && [[ $'\n'$(jobs -pr)$'\n' == *$'\n'"${listeners[$1]:-none}"$'\n'* ]]; }
+traps
 link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]}/pull/${numbers[$1]}"; else echo "https://github.com/${repos[$1]}/actions/runs/${numbers[$1]}"; fi; }
 
 # The sign-in, kept in this shell and nowhere else. gh is asked for it again as soon as the keychain or gh's own file has changed,
@@ -158,11 +144,12 @@ ask() {
 # note <path> <counter> <reset>: adds a call that counted to the log gh-cache keeps on this machine, where it's installed, so that
 # what used up the allowance can still be found there. (tools/gh-cache/README.md)
 note() {
-  local log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache now kind=charged more=""
+  local log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache now kind=charged more="" how=GET
   [ "$status" != 304 ] && [ -d "$log" ] || return 0
   case $status in 403|429) if grep -q 'rate limit' "$heard/body"; then kind=refused more=$'\t'$2$'\t'$3; fi ;; esac
+  [ "$1" != graphql ] || how=POST
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  printf '%s\t%s\tGET\t/%s\t%s%s\n' "$now" "$kind" "$1" "$PWD" "$more" >>"$log/calls-${now%T*}.tsv"
+  printf '%s\t%s\t%s\t/%s\t%s%s\n' "$now" "$kind" "$how" "$1" "$PWD" "$more" >>"$log/calls-${now%T*}.tsv"
 } 2>/dev/null
 
 # look <path> <jq>: puts the answer in $answer. Fails when GitHub gave none, with the reason in $why. An unchanged answer
@@ -208,19 +195,95 @@ look_with_gh() {
   paths[i]=$path; tags[i]=$tag; kept[i]=$answer
 }
 
+# This machine's folder for what waits with the same sign-in share, in $shared. Another sign-in may see other pull requests.
+shared="" shared_with=""
+shared_folder() {
+  local key
+  [ -n "$direct" ] && signed_in && command -v shasum >/dev/null || return 1
+  [ "$shared_with" != "$sign_in" ] || [ ! -d "$shared" ] || return 0
+  key=$(printf %s "$sign_in" | shasum -a 256) || return 1
+  shared=${XDG_CACHE_HOME:-$HOME/.cache}/ouro-pr-watch/${key%% *}
+  (umask 077; mkdir -p "$shared") && chmod 700 "${shared%/*}" "$shared" 2>/dev/null || return 1
+  shared_with=$sign_in
+}
+
+# share: puts what the shared answer says of each pull request here in told[], or nothing where it says nothing. Each wait
+# leaves its pull requests in a file named after its process, and whoever finds the answer old asks about everybody's. Nobody
+# waits for that: until the new answer is there the others use the old one, and when that's too old they look by themselves.
+began=$(date +%s) || exit 2
+began=$((began - SECONDS)) waiting_for=""
+share() {
+  local i mine="" now fresh=${OURO_WATCH_SHARED_SECONDS:-25} at="" asked="" line
+  told=()
+  for i in "${!items[@]}"; do
+    if [ "${kinds[$i]}" = pull ] && [ -z "${finished[$i]}" ]; then mine+="${repos[$i]}#${numbers[$i]}"$'\n'; fi
+  done
+  [ -n "$mine" ] && shared_folder || return 0
+  if [ "$registered" != "$shared/waiting.$$" ] || [ "$waiting_for" != "$mine" ] || [ ! -f "$registered" ]; then
+    [ -z "$registered" ] || rm -f "$registered"
+    registered=$shared/waiting.$$ waiting_for=$mine
+    printf %s "$mine" >"$registered" || return 0
+  fi
+  now=$((began + SECONDS))
+  { read -r at <"$shared/answer"; read -r asked <"$shared/asked"; } 2>/dev/null
+  case $at in ''|*[!0-9]*) at=0 ;; esac
+  case $asked in ''|*[!0-9]*) asked=0 ;; esac
+  # An answer carries the time its question was asked, so one asked later than that is still on its way, or came to nothing.
+  if [ $((now - at)) -ge "$fresh" ] && { [ "$asked" -le "$at" ] || [ $((now - asked)) -ge 40 ]; }; then
+    echo "$now" >"$shared/asked"
+    if ask_for_all "$now"; then at=$now; fi
+  fi
+  [ $((now - at)) -lt 90 ] || return 0
+  while IFS= read -r line; do
+    for i in "${!items[@]}"; do
+      if [ "${line%%|*}" = "${repos[$i]}#${numbers[$i]}" ]; then told[i]=${line#*|}; fi
+    done
+  done <"$shared/answer"
+} 2>/dev/null
+# ask_for_all <now>: asks about the pull requests of every wait that's still there, a hundred to a question, and publishes the
+# answer whole. One that this sign-in can't see is left out of it, so its own wait looks and finds that out.
+ask_for_all() {
+  local file line all=$'\n' names=() pieces=() asking=() question="" n piece out=""
+  for file in "$shared"/waiting.*; do
+    if ! kill -0 "${file##*.}"; then rm -f "$file"; continue; fi
+    while IFS= read -r line; do
+      [[ $all != *$'\n'"$line"$'\n'* && $line =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]{0,8}$ ]] || continue # one GraphQL can't read would spoil it for all
+      all+=$line$'\n' n=${#names[@]} names+=("$line")
+      file=${line%#*}
+      question+="p$n:repository(owner:\\\"${file%/*}\\\",name:\\\"${file#*/}\\\"){pullRequest(number:${line##*#}){...told}} "
+      if [ $(((n + 1) % 100)) -eq 0 ]; then pieces+=("$question"); question=""; fi
+    done <"$file"
+  done
+  [ -z "$question" ] || pieces+=("$question")
+  for n in "${!pieces[@]}"; do
+    printf '{"query":"query{%s} fragment told on PullRequest{%s}"}' "${pieces[$n]}" "state mergeStateStatus headRefOid isDraft \
+autoMergeRequest{enabledAt} mergeQueueEntry{state} \
+timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}} \
+commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}}}}" >"$heard/question.$n"
+    printf 'header = "Authorization: Bearer %s"\n' "$sign_in" | curl -q -K - -fsS --proto =https --compressed --connect-timeout 20 --max-time 35 \
+      -A ouro-pr-watch --data-binary "@$heard/question.$n" -o "$heard/told.$n" https://api.github.com/graphql &
+    asking+=("$!")
+  done
+  for n in "${!pieces[@]}"; do
+    wait "${asking[$n]}" || return 1
+    status=200 && note graphql "" ""
+    # One that a new state of GitHub's falls in is "stopped", and judge knows better.
+    piece=$(jq -r '(.data // error("refused")) | to_entries[] | select(.value.pullRequest) | .key[1:] as $n | .value.pullRequest
+      | [(.commits.nodes[0].commit.statusCheckRollup.contexts // {}) | (.checkRunCountsByState, .statusContextCountsByState)[]? | select(.count > 0)] as $checks
+      | [$n, .state, .mergeStateStatus, .headRefOid, .isDraft, (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end), (.timelineItems.nodes[0].createdAt // ""),
+         ([$checks[] | select(.state | IN("SUCCESS", "SKIPPED", "NEUTRAL", "COMPLETED", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED") | not) | .count] | add // 0),
+         (any($checks[]; .state | IN("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED")))] | map(tostring) | join("|")' "$heard/told.$n") || return 1
+    while IFS= read -r line; do [ -z "$line" ] || out+="${names[${line%%|*}]}|${line#*|}"$'\n'; done <<<"$piece"
+  done
+  printf '%s\n%s' "$1" "$out" >"$shared/.answer.$$" && mv -f "$shared/.answer.$$" "$shared/answer"
+}
+
 # An account's open-PR list is shared only with waits using the same sign-in. Missing, stale, incomplete or refused lists
 # never stand in for an individual look. Writers publish the complete answer atomically; none waits for another writer.
-list_sign_in="" list_key=""
 shared_pull() {
-  local i=$1 repo=${repos[$1]} number=${numbers[$1]} dir file now stamp data page count part line found="" tmp
-  [ -n "$direct" ] && signed_in && command -v shasum >/dev/null || return 1
-  if [ "$list_sign_in" != "$sign_in" ]; then
-    list_key=$(printf %s "$sign_in" | shasum -a 256) || return 1
-    list_key=${list_key%% *} list_sign_in=$sign_in
-  fi
-  dir=${XDG_CACHE_HOME:-$HOME/.cache}/ouro-pr-watch/$list_key
-  (umask 077; mkdir -p "$dir") && chmod 700 "${dir%/*}" "$dir" 2>/dev/null || return 1
-  file=$dir/${repo//\//!}
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} file now stamp data page count part line found="" tmp
+  shared_folder || return 1
+  file=$shared/${repo//\//!}
   now=$(date +%s) || return 1
   data=""
   if [ -f "$file" ]; then
@@ -239,7 +302,7 @@ shared_pull() {
       page=$((page + 1))
     done
     [ "$page" -le 10 ] || return 1
-    tmp=$(mktemp "$dir/.list.XXXXXXXX") || return 1
+    tmp=$(mktemp "$shared/.list.XXXXXXXX") || return 1
     if ! { printf '%s\n%s' "$now" "$data" >"$tmp" && mv -f "$tmp" "$file"; }; then rm -f "$tmp"; return 1; fi
   fi
   while IFS= read -r line; do
@@ -290,7 +353,8 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // "")] | @tsv)' 2>&1
 }
 # GitHub's own word on pull request $2 of repository $1, for one point. $answer is "good <what>", "you <what>",
-# "idle <what>" when nothing is running and it still won't merge, or "wait".
+# "idle <what>" when nothing is running and it still won't merge, or "wait". "unsure", or "wait, unsure" while something runs, is
+# when GitHub hasn't worked out yet whether it can merge, which it does anew each time the base branch moves.
 judge() {
   local got id used=""
   if [ -n "$direct" ] && signed_in; then used=$sign_in; fi
@@ -329,13 +393,14 @@ judge() {
       else if (merge == "DIRTY") print "you conflicts with its base branch"
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
-      else if (running || itself == "queued") print "wait"
+      else if (running || itself == "queued") print (merge == "UNKNOWN" ? "wait, unsure" : "wait")
       else if (off != "") print "idle cancelled, and nothing is running again: " off
       else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
       else if (draft == "true") print "idle a draft, and nothing is running"
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
       else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
-      else if (merge == "UNKNOWN" || itself != "") print "wait"
+      else if (merge == "UNKNOWN") print "unsure"
+      else if (itself != "") print "wait"
       else if (spare != "") print "idle failed or cancelled, though not required: " spare
       else if (only_checks) print (any ? "good its checks passed" : "idle no checks to wait for")
       else print "idle ready, with nothing set to merge it: gh ouro-pr merge"
@@ -356,7 +421,8 @@ conclude() {
           if [ -n "$merge_checks" ]; then news="empty no checks reported"; else news="good has no checks to wait for"; fi
         fi
       fi ;;
-    wait) idle[i]="" ;;
+    wait*) idle[i]="" ;;
+    unsure) ;;
     *) news=$answer ;;
   esac
 }
@@ -367,21 +433,34 @@ refused_look() {
   refused[i]=$((refused[i] + 1)) why=$reason
   return 1
 }
-# Both set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
-pull() {
-  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known now told=""
-  [ -n "${since[$i]:-}" ] || listen "$i"
-  # Refused for want of a place, it listens once more whatever was freed here: another wait may have freed one just before.
-  if [ -z "${again[$i]:-}" ] && ! listening "$i" && [[ $( { echo "$(<"$heard/$i.why")"; } 2>/dev/null) == *'limit exceeded'* ]]; then
-    again[i]=1; free_places; listen "$i"; told=1
+# glance <i>: what the shared answer says of pull request i, judged when it changed and there's something to decide.
+glance() {
+  local i=$1 state merge head draft itself out stopped running known
+  IFS='|' read -r state merge head draft itself out stopped running <<<"${told[$i]}"
+  list_seen[i]="" # after this, the REST list has to look at the pull request itself first
+  if [ "$state" = MERGED ]; then news="good merged"; return 0; fi # closed is judged, since it may have been opened again
+  if [ "$head" != "${heads[$i]}" ]; then heads[i]=$head merges[i]="" told_seen[i]="" idle[i]=""; fi
+  # GitHub forgets it whenever the base branch moves, and works it out again. That's no news.
+  if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
+  known="$state $merge $draft $itself $out $stopped $running"
+  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then told_seen[i]=$known idle[i]=""; return 0; fi
+  if [ "$known" = "${told_seen[$i]}" ]; then
+    if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0
+    else [ $((turns[i] - told_at[i])) -ge "$sure_every" ] || return 0; fi
   fi
-  now=0; while read -r _; do now=$((now + 1)); done 2>/dev/null <"$heard/$i"
-  [ "$now" = "${lines[$i]:-0}" ] || told=1
-  # One that has ended is started again, but no sooner than ten minutes after the last start, since it may only end again.
-  if ! listening "$i" && [ $((SECONDS - ${since[$i]:-SECONDS})) -ge 600 ] && [ -d "$heard" ]; then again[i]=""; listen "$i"; now=0 told=1; fi
-  # The first looks happen as usual, while the listener starts, and so does the one that confirms what an idle one is left at.
-  if [ -z "$told" ] && [ "${looks[$i]}" -gt "$checks_every" ] && [ -z "${idle[$i]}" ] && [ $((looks[i] % quiet_every)) -ne 0 ] && listening "$i"; then return 0; fi
-  if [ -n "$told" ] || listening "$i" || [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
+  judge "${repos[$i]}" "${numbers[$i]}" || return 1
+  told_at[i]=${turns[$i]}
+  # Then it's judged again as soon as the shared answer has a merge state, whichever it is.
+  if [[ $answer == *unsure ]]; then merge=UNKNOWN merges[i]=""; fi
+  told_seen[i]="$state $merge $draft $itself $out $stopped $running"
+  conclude "$i"
+}
+# These set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
+pull() {
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
+  # The first look is always its own, which finds one that isn't there.
+  if [ "${turns[$i]}" -gt 1 ] && [ -n "${told[$i]:-}" ]; then glance "$i"; return; fi
+  if [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
      [ $((looks[i] % quiet_every)) -eq 0 ] || ! shared_pull "$i"; then
     look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
     pull_known[i]=$answer
@@ -393,17 +472,17 @@ pull() {
   if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
   # The first look, a new push, and every few looks after that.
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
-  [ -n "$told" ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || { lines[i]=$now; return 0; }
+  [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || return 0
   checks "$repo" "$head" || { refused_look "$i"; return; }
   known+=" $answer"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
   # is well and something still runs, only now and then.
   if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ]; then
-    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]="" lines[i]=$now; return 0; fi
-    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then lines[i]=$now; return 0; fi
+    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
+    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then return 0; fi
   fi
   judge "$repo" "$number" || return 1
-  seen[i]=$known lines[i]=$now
+  seen[i]=$known
   conclude "$i"
 }
 waits() {
@@ -428,8 +507,36 @@ run() {
   esac
 }
 
+# renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
+# so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
+# address costs no API call. Whatever is wrong with what came, this one goes on.
+this_text=${BASH_EXECUTION_STRING:-} renew_every=${OURO_WATCH_RENEW_SECONDS:-1800}
+# Not all of them at once, and not in the first ten minutes: the raw address can serve the text from before a change for five.
+renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
+shopt -s execfail
+renew() {
+  local new i again=()
+  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] || return 0
+  renew_at=$((SECONDS + renew_every))
+  new=$(curl -q -fsSL --proto =https --connect-timeout 20 --max-time 30 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh 2>/dev/null) || return 0
+  [ "$new" != "$this_text" ] && [[ $new == '#!/usr/bin/env bash'$'\n# gh ouro-pr watch'*$'\nrenew() {'* ]] && bash -n <<<"$new" 2>/dev/null || return 0
+  for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || again+=("$(link "$i")"); done
+  [ -z "$minutes" ] || again+=(--for "$minutes")
+  [ -z "$any" ] || again+=(--any)
+  if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
+  rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
+  registered=""
+  OURO_WATCH_SO_FAR=$((SECONDS - started)) exec bash -c "$new" watch "${again[@]}"
+  unset OURO_WATCH_SO_FAR; mkdir -m 700 "$heard" 2>/dev/null
+  traps # it couldn't, so this one goes on, and macOS's bash has dropped them
+}
+
 started=$SECONDS blind=""
-say "watching ${#items[@]}. Nothing more is printed until one ends or needs you."
+case ${OURO_WATCH_SO_FAR:-} in
+  ''|*[!0-9]*) say "watching ${#items[@]}. Nothing more is printed until one ends or needs you." ;;
+  *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
+esac
+unset OURO_WATCH_SO_FAR
 while :; do
   need=0 left=0 success=0 unseen=""
   for i in "${!items[@]}"; do
@@ -472,4 +579,6 @@ while :; do
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
+  renew
+  share
 done
