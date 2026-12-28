@@ -3,7 +3,10 @@
 // its text describes); a surface is stale when a material change landed in those sources after the surface's own text was
 // last touched. No model decides anything: a change is material when it is a commit on a mapped path (or a published
 // release) that brand/tells.json does not skip, and a surface is stale at its threshold of them, or at one commit that
-// says feat:. With --issue it keeps ONE issue in ourostack/.github: opens it, rewrites its body when the list changes,
+// says feat:. A surface someone re-read and found right needs no edit: its reviewed date in brand/tells.json says so. Changes
+// to its sources list it again only once QUIET_DAYS have passed, counted from the re-read or a later text edit, so busy products are
+// re-read weekly and not every morning.
+// With --issue it keeps ONE issue in ourostack/.github: opens it, rewrites its body when the list changes,
 // closes it when every surface is current. The brand-audit workflow runs it each morning.
 //
 //   GH_TOKEN=... node brand/tools/stale.mjs [--format text|json] [--only <id prefix>] [--issue] [--dry-run]
@@ -22,6 +25,14 @@ export const TITLE = "Public surfaces have not caught up with the products";
 export const LABEL = "surface-staleness";
 const HEADLINE = /^feat(\(.+\))?!?:/i;
 const SAMPLES = 4;
+const DAY = 86400000;
+export const QUIET_DAYS = 7;
+const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d)) && !Number.isNaN(new Date(d).getTime()) && new Date(d).toISOString().startsWith(d);
+// A future date would hide its text until that day came. One day of slack, for people ahead of UTC.
+const isFuture = (d, now) => isDate(d) && new Date(d).getTime() > now + DAY;
+// A policy review date is a whole day: a step's review usually lands with the workflow change it describes, which must not list it again.
+const endOfDay = (d) => new Date(new Date(d).getTime() + DAY - 1).toISOString();
+const isQuiet = (reviewed, now) => Boolean(reviewed) && now - new Date(reviewed).getTime() < QUIET_DAYS * DAY;
 
 // Commit messages can contain words infra.mjs reads as a transient failure, so only a failed response is shown to it.
 export async function gh(path, { method = "GET", body, token, doFetch = fetch, sleep } = {}) {
@@ -76,7 +87,7 @@ export function expand(tells, surfaces) {
   return [...tells.tells, ...extra];
 }
 
-export function problems(tells, surfaces) {
+export function problems(tells, surfaces, now = Date.now()) {
   const out = [];
   const ids = new Set(surfaces.map((s) => s.id));
   const seen = new Set();
@@ -85,14 +96,17 @@ export function problems(tells, surfaces) {
     seen.add(t.id);
     if (t.registry ? !ids.has(t.registry) : !ids.has(t.id)) out.push(`${t.id}: not in surfaces.json (${t.registry ?? t.id})`);
     if (!t.text?.repo || !t.text.paths?.length) out.push(`${t.id}: needs text.repo and text.paths`);
+    if (t.reviewed && !isDate(t.reviewed)) out.push(`${t.id}: reviewed is not a date`);
+    if (isFuture(t.reviewed, now)) out.push(`${t.id}: reviewed is in the future`);
     if (!t.sources?.length) out.push(`${t.id}: needs at least one source`);
     for (const s of t.sources ?? []) if (!s.repo || !(s.releases || s.paths?.length) || !(s.threshold >= 1)) out.push(`${t.id}: source ${s.repo} needs paths or releases, and a threshold of 1 or more`);
   }
   return out;
 }
 
-// One source of a tell: its material changes after `since`, and whether they are enough to call the text stale.
-async function checkSource(s, { since, exceptSha, api, skip }) {
+// One source of a tell: its material changes after `since`, and whether they are enough to call the text stale. Never while
+// `quiet`: they are counted once the quiet days end.
+async function checkSource(s, { since, exceptSha, quiet, api, skip }) {
   const key = (c) => new Date(c.commit.committer.date).getTime();
   let changes;
   let capped = false;
@@ -116,13 +130,13 @@ async function checkSource(s, { since, exceptSha, api, skip }) {
     capped,
     headline,
     threshold: s.threshold,
-    stale: changes.length >= s.threshold || headline > 0,
+    stale: !quiet && (changes.length >= s.threshold || headline > 0),
     samples: changes.slice(0, SAMPLES)
   };
 }
 
 // api(path) returns parsed JSON or throws. Returns one record per tell: { id, url, status: "current"|"stale"|"unchecked", ... }.
-export async function evaluate(tell, { api, skip }) {
+export async function evaluate(tell, { api, skip, now = Date.now() }) {
   const touched = [];
   for (const p of tell.text.paths) {
     const list = await api(`/repos/${tell.text.repo}/commits?path=${encodeURIComponent(clean(p))}&per_page=50`);
@@ -132,17 +146,19 @@ export async function evaluate(tell, { api, skip }) {
   if (!touched.length) return { id: tell.id, url: tell.url, status: "unchecked", reason: `no commit touches ${tell.text.paths.join(", ")} in ${tell.text.repo}` };
   const key = (c) => new Date(c.commit.committer.date).getTime();
   const last = touched.reduce((a, b) => (key(b) > key(a) ? b : a));
-  const since = last.commit.committer.date;
-  const text = { date: since, url: last.html_url, title: subjectOf(last.commit.message) };
+  const touchedAt = last.commit.committer.date;
+  // From the start of the review day: a change made later that day may not have been read, and counting it only costs a re-read.
+  const readAt = tell.reviewed ? new Date(tell.reviewed).toISOString() : null;
+  const since = readAt && new Date(readAt) > new Date(touchedAt) ? readAt : touchedAt;
+  const quiet = isQuiet(tell.reviewed, now);
+  const text = { date: touchedAt, url: last.html_url, title: subjectOf(last.commit.message) };
   const sources = [];
-  for (const s of tell.sources) sources.push(await checkSource(s, { since, exceptSha: last.sha, api, skip }));
+  for (const s of tell.sources) sources.push(await checkSource(s, { since, exceptSha: last.sha, quiet, api, skip }));
   const hit = sources.filter((s) => s.stale);
-  return { id: tell.id, url: tell.url, status: hit.length ? "stale" : "current", text, sources: hit.length ? hit : sources };
+  return { id: tell.id, url: tell.url, status: hit.length ? "stale" : "current", text, ...(since === readAt ? { reviewed: tell.reviewed } : {}), sources: hit.length ? hit : sources };
 }
 
-const DAY = 86400000;
 const POLICY_REPO = "ourostack/.github";
-const isDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d)) && !Number.isNaN(new Date(d).getTime());
 
 // The policy items brand/policy.json names, plus a default item for every other file in `files` (the agents/ folder).
 export function expandPolicy(policy, files) {
@@ -153,7 +169,7 @@ export function expandPolicy(policy, files) {
 }
 
 // read(file) returns the file's text, or null when it does not exist.
-export function policyProblems(policy, read) {
+export function policyProblems(policy, read, now = Date.now()) {
   const out = [];
   const seen = new Set();
   for (const i of policy.items) {
@@ -164,6 +180,7 @@ export function policyProblems(policy, read) {
     else if (i.find && !text.includes(i.find)) out.push(`${i.id}: ${i.file} no longer contains "${i.find}"; update find, then re-read the text and set reviewed`);
     if (i.find && !isDate(i.reviewed)) out.push(`${i.id}: needs reviewed as YYYY-MM-DD`);
     if (i.reviewed && !isDate(i.reviewed)) out.push(`${i.id}: reviewed is not a date`);
+    if (isFuture(i.reviewed, now)) out.push(`${i.id}: reviewed is in the future`);
     if (!(i.everyDays >= 1)) out.push(`${i.id}: needs everyDays of 1 or more`);
     for (const s of i.truth ?? []) if (!s.repo || !(s.releases || s.paths?.length) || !(s.threshold >= 1)) out.push(`${i.id}: truth ${s.repo} needs paths or releases, and a threshold of 1 or more`);
   }
@@ -171,13 +188,12 @@ export function policyProblems(policy, read) {
 }
 
 // A policy text is stale when it was last read (its reviewed date, or for an item with no find its file's last edit) more
-// than everyDays ago, or when a source of truth it states changed materially since. Editing a step is not reviewing it: only
+// than everyDays ago, or when a source of truth it states changed materially since and QUIET_DAYS have passed. Editing a step is not reviewing it: only
 // reviewed moves a step's date, because one edit to a file says nothing about the other steps in it.
 export async function evaluatePolicy(item, { api, skip, now = Date.now() }) {
   const id = `policy:${item.id}`;
   const url = `https://github.com/${POLICY_REPO}/blob/main/${item.file}`;
-  // A review date is a whole day: changes made that day came before the person finished reading.
-  let date = item.reviewed ? new Date(new Date(item.reviewed).getTime() + DAY - 1).toISOString() : null;
+  let date = item.reviewed ? endOfDay(item.reviewed) : null;
   let exceptSha;
   if (!item.find) {
     const list = await api(`/repos/${POLICY_REPO}/commits?path=${encodeURIComponent(item.file)}&per_page=50`);
@@ -192,7 +208,7 @@ export async function evaluatePolicy(item, { api, skip, now = Date.now() }) {
   const why = [];
   if (days > item.everyDays) why.push(`not read for over ${item.everyDays} days`);
   const sources = [];
-  for (const s of item.truth ?? []) sources.push(await checkSource(s, { since: date, exceptSha, api, skip }));
+  for (const s of item.truth ?? []) sources.push(await checkSource(s, { since: date, exceptSha, quiet: isQuiet(item.reviewed, now), api, skip }));
   const hit = sources.filter((s) => s.stale);
   return { id, url, kind: "policy", status: why.length || hit.length ? "stale" : "current", reviewed: date, why, sources: hit };
 }
@@ -206,7 +222,7 @@ export function lineOf(r) {
   }
   const since = r.text.date.slice(0, 10);
   const parts = r.sources.map((s) => `${plural(s.count, s.releases ? "release" : "change")} in ${s.repo} ${s.what}${s.capped ? " (and more)" : ""}`);
-  return `[\`${r.id}\`](${r.url}): text last touched ${since} ([${r.text.title}](${r.text.url})); since then ${parts.join("; ")}`;
+  return `[\`${r.id}\`](${r.url}): text last touched ${since} ([${r.text.title}](${r.text.url}))${r.reviewed ? `, last read ${r.reviewed}` : ""}; since then ${parts.join("; ")}`;
 }
 
 export function render(stale) {
@@ -214,7 +230,7 @@ export function render(stale) {
   const surfaces = stale.filter((r) => r.kind !== "policy");
   const policy = stale.filter((r) => r.kind === "policy");
   const parts = ["The mapping is brand/tells.json for surfaces and brand/policy.json for policy text; this issue rewrites itself and closes when both lists are empty. Close it as \"not planned\" to silence it until the list changes."];
-  if (surfaces.length) parts.push(`### Surfaces\n\nThese describe products that have changed since the surface's own text was last touched. Update the text, or, if the change does not alter what the product can do, say so in the pull request that touches the surface. Each line shows what changed, newest first.\n\n${list(surfaces)}`);
+  if (surfaces.length) parts.push(`### Surfaces\n\nThese describe products that have changed since the surface's own text was last touched. Re-read each one against its product, fix what drifted, then set its \`reviewed\` date in brand/tells.json to today, whether or not the text changed. Each line shows what changed, newest first.\n\n${list(surfaces)}`);
   if (policy.length) parts.push(`### Policy text\n\nThese rules were last read too long ago, or the thing they state changed since. Re-read the step against its source, fix it if it drifted, then set its \`reviewed\` date in brand/policy.json to today.\n\n${list(policy)}`);
   parts.push("`node brand/tools/stale.mjs` prints the same lists.");
   return parts.join("\n\n");
