@@ -152,7 +152,10 @@ export function fixPrOpen(openPrs, pr, sha) {
   const n = pr.number;
   const short = (sha ?? "").slice(0, 7);
   const refs = new RegExp(`(^|[^0-9])#${n}([^0-9]|$)${short ? `|${short}` : ""}`);
-  return openPrs.find((o) => o.head?.ref?.startsWith(`revert-${n}-`) || (/^revert\b|\b(fix|fixes|repair)\b/i.test(o.title ?? "") && refs.test(`${o.title}\n${o.body ?? ""}`)));
+  // A title that only has the word "fix" in it, over a body that mentions #N, is about something else. It must start as a fix
+  // (after a "scope:" at most), name #N itself, or carry fixes-main.
+  const fix = (o) => /^(?:[\w./-]+(?:\([^)]*\))?!?:\s*)?(?:revert|fix|fixes|repair)\b/i.test(o.title ?? "") || (/\b(fix|fixes|repair)\b/i.test(o.title ?? "") && refs.test(o.title)) || (o.labels ?? []).some((l) => l.name === "fixes-main");
+  return openPrs.find((o) => o.head?.ref?.startsWith(`revert-${n}-`) || (fix(o) && refs.test(`${o.title}\n${o.body ?? ""}`)));
 }
 
 // An open fixes-main pull request whose title or body names one of `failures`' test files or jobs: a fix in flight, which a
@@ -160,6 +163,35 @@ export function fixPrOpen(openPrs, pr, sha) {
 export function fixForFailure(openPrs, failures) {
   const names = failures.flatMap((f) => [f.file, f.job]).filter(Boolean);
   return (openPrs ?? []).find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && names.some((n) => `${o.title}\n${o.body ?? ""}`.includes(n)));
+}
+
+// The culprit without the failures an open fix already names, each with that fix, so a fix for one test never holds the report
+// on the rest. A fix that names any of the failing files is for those files, and for a named job's failures that have no file,
+// whatever culprit it mentions too; one that names only a job is for that job. `openPrs` is then what may still hold the rest. A revert of the culprit is for all of it.
+// Unchanged when no failure is named, or every one is: decide then says which fix holds it.
+export function unfixed(c, openPrs) {
+  const failures = c.failures ?? [];
+  const held = new Map();
+  const partial = new Set();
+  for (const o of openPrs ?? []) {
+    const revert = o.head?.ref?.startsWith(`revert-${c.pr}-`) || /^(?:[\w./-]+(?:\([^)]*\))?!?:\s*)?revert\b/i.test(o.title ?? "");
+    if (revert && fixPrOpen([o], { number: c.pr }, c.sha)) continue;
+    const names = (x, by) => x.failure?.[by] && fixForFailure([o], [{ [by]: x.failure[by] }]);
+    const files = failures.some((x) => names(x, "file"));
+    // A job called `test` is not named by the path test/a.test.ts.
+    const bare = (t) => String(t ?? "").replace(/[\w@.+-]+(?:\/[\w@.+-]+)*\.[a-z]\w*/gi, " ");
+    const prose = { ...o, title: bare(o.title), body: bare(o.body) };
+    const its = failures.filter((x) => names(x, "file") || (files ? !x.failure?.file && x.failure?.job && fixForFailure([prose], [{ job: x.failure.job }]) : names(x, "job")));
+    if (its.length) partial.add(o);
+    for (const x of its) if (!held.has(x)) held.set(x, o);
+  }
+  if (!held.size || held.size === failures.length) return { c, openPrs, held: [] };
+  const left = failures.filter((x) => !held.has(x));
+  return {
+    c: { ...c, failures: left, confirmed: left.some((x) => x.confirmed), flake: left.every((x) => x.flake) },
+    openPrs: openPrs.filter((o) => !partial.has(o)),
+    held: [...held].map(([x, fix]) => ({ x, fix })),
+  };
 }
 
 // An open fixes-main pull request that links one of `ids`, the runs a failure failed in: a consuming app's fixes link a run
@@ -4079,9 +4111,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const later = await s.later(r.newest.head_sha);
         const after = new Set(later.map((c) => c.sha));
         const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
-        for (const c of cs.slice(0, 5)) {
+        for (const whole of cs.slice(0, 5)) {
+          const { c, openPrs: others, held: fixing } = unfixed(whole, openPrs);
+          for (const { x, fix } of fixing) log(`  not judging #${c.pr} for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
           try {
-            let d = decide(c, { later, openPrs, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven });
+            let d = decide(c, { later, openPrs: others, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven });
             if (unproven && !c.confirmed && d.action === "report") {
               for (const x of c.failures) if (!x.flake) x.unproven = unproven;
               d = { ...d, reason: unproven };
@@ -4145,7 +4179,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action === "known") {
-              await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => held(e, `the evidence on #${c.pr}`) || log(`  could not post the evidence on #${c.pr}: ${e.message}`));
+              // Its comment says none of the failures is the culprit's, which nobody knows of one left to its open fix.
+              if (!fixing.length) await postKnown(repo, c, c.failures.map((x) => knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x) ?? [], flakes: flakes ?? new Map(), flakeDoc: cfg.knownFlakes })), { run: r.newest, apply: apply && !asOf, a, log }).catch((e) => held(e, `the evidence on #${c.pr}`) || log(`  could not post the evidence on #${c.pr}: ${e.message}`));
               continue;
             }
             if (d.action === "issue") {
