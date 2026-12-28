@@ -605,7 +605,7 @@ long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; answer issues/1/c
 run o/r#1 --comments
 is "the next wait starts from GitHub's own time" 1 "--since 2026-12-28T08:09:10Z"
 # One that failed can be mended, and words can come meanwhile.
-fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "" "$bad"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"
 run o/r#1 --since "$since"
 is "a failed one still gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 fresh; pull 1 1 closed false unknown; run o/r#1 --since "$since"
