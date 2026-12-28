@@ -281,6 +281,7 @@ class Cache(unittest.TestCase):
             self.file("-R", "o/r", "-t", "x", *body, found=()); self.assertEqual((self.err, self.code), ("", 0))
             self.file("-R", "o/r", "-t", "x", *body, found=(), FAKE_NO_LINK="1"); self.assertIn("NOT FILED", self.err); self.assertEqual(self.code, 1)
         self.file("-R", "o/r", "-t", "x", "-b", "words", found=(), FAKE_EXIT="4", FAKE_NO_LINK="1"); self.assertEqual((self.err, self.code), ("", 4))
+        r = subprocess.run(["bash", "-c", "gh issue create -R o/r -t x -F <(echo words)"], env={**self.env, "FAKE_FOUND": '{"items": []}'}, capture_output=True, text=True); self.assertEqual((r.returncode, "words" in r.stdout), (0, True))
 
     def test_the_title_is_searched_as_words(self):
         for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)

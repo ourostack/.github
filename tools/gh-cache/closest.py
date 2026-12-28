@@ -85,7 +85,7 @@ def note(issues):
 
 def file(real, args):
     """Runs gh, passes its output on, and gives its exit code, or 1 when it says it worked and gives no link."""
-    gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE)
+    gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE, close_fds=False)  # --body-file <(...) is an open file this process was given
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda number, _: gh.send_signal(number))
     out = gh.stdout.read()
