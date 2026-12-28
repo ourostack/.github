@@ -13,6 +13,7 @@
 
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
+import { redNow } from "../red-main/red-main.mjs";
 import { NOBODY, findOwners, mayDecide } from "./red-owner.mjs";
 import { InfraError, callWithInfraRetry, exitInfra } from "../infra/infra.mjs";
 
@@ -161,51 +162,12 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-function verdict(commit) {
-  const rollup = commit?.statusCheckRollup;
-  if (rollup?.state === "SUCCESS") return "green";
-  if (!RED.has(rollup?.state) || !failed(rollup)) return undefined;
-  // A merge queue can land the very commit a pull request's runs are on, and their failures aren't main's (ouro-ui's 1efa32c, red
-  // only for its pull request's description). Nor is a queue run that was cancelled, where a job that needed the cancelled one
-  // fails (Anyhoo's 2b57c03). Then main's own runs decide, and with none there is no verdict.
-  const suites = commit.checkSuites?.nodes ?? [];
-  const event = (s) => s.workflowRun?.event ?? "";
-  const theirs = suites.filter((s) => event(s).startsWith("pull_request") || (event(s) === "merge_group" && s.conclusion === "CANCELLED"));
-  const broke = (s) => RED.has(s.conclusion) && s.conclusion !== "CANCELLED";
-  const statusFailed = rollup.contexts?.statusContextCountsByState?.some((c) => RED.has(c.state) && c.count > 0);
-  if (statusFailed || !theirs.length || suites.some((s) => broke(s) && !theirs.includes(s))) return "red";
-  const own = suites.filter((s) => s.workflowRun && !theirs.includes(s));
-  return own.length && own.every((s) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s.conclusion)) ? "green" : undefined;
-}
-
-// Default branches whose last commit with a verdict is red. Each `main` is
-// { repository: { nameWithOwner, isPrivate }, name, commit: { oid, committedDate, associatedPullRequests?, message, statusCheckRollup }, judged? },
-// where `judged` is that commit when the latest has no verdict yet: a run still waiting for a Mac proves nothing fixed
-// (Anyhoo and Poopalz, both red on 2026-12-28, weren't listed for hours).
-// GitHub's rollup calls a commit with a cancelled check FAILURE, and a merge queue cancels a group's other runs when it
-// merges, so a main can read red with nothing failed. A main is red only when a check failed: the counts by state cover
-// every check (ouro-ui's tips carry over 280, past the first 100 read), and without them the checks read decide.
-function failed(rollup) {
-  const counts = [...(rollup.contexts?.checkRunCountsByState ?? []), ...(rollup.contexts?.statusContextCountsByState ?? [])];
-  if (counts.length) return counts.some((c) => RED.has(c.state) && c.state !== "CANCELLED" && c.count > 0);
-  const red = checks({ commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }).filter((c) => c.red);
-  return !red.length || red.some((c) => !c.cancelled);
-}
-
+// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on one since. `red`
+// is what redNow gives for the branch.
 export function redMains(mains, now) {
   return mains
-    .map((main) => ({ main, commit: main.judged ?? main.commit }))
-    .filter(({ commit }) => verdict(commit) === "red")
-    .map(({ main, commit }) => {
-      const red = checks({ commits: { nodes: [{ commit }] } }).filter((c) => c.red && !c.cancelled);
-      return {
-        main,
-        commit,
-        age: minutesBetween(landedAt(commit), now),
-        text: (red.length ? `red: ${namesOf(red)}` : "red") + (main.judged ? ". Newer commits have no result yet" : ""),
-        owner: main.who ?? NOBODY,
-      };
-    })
+    .filter((main) => main.red?.length)
+    .map((main) => ({ main, first: main.red[0], age: minutesBetween(main.red[0].at, now), text: `red: ${namesOf(main.red)}`, owner: main.who ?? NOBODY }))
     .sort((a, b) => b.age - a.age);
 }
 
@@ -246,7 +208,7 @@ export function render(allPrs, now, seats, allMains = []) {
     out.push("| Red for | Repository | Commit | Who has it |", "| --: | --- | --- | --- |");
     for (const r of reds) {
       const repo = r.main.repository.nameWithOwner;
-      out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.commit.oid.slice(0, 7)}](https://github.com/${repo}/commit/${r.commit.oid}) ${r.text} | ${r.owner} |`);
+      out.push(`| ${fmtAge(r.age)} | [${repo}](https://github.com/${repo}) \`${r.main.name}\` | [${r.first.sha.slice(0, 7)}](${r.first.url}) ${r.text} | ${r.owner} |`);
     }
     out.push("");
   }
@@ -360,9 +322,7 @@ export async function listRepos(owners = OWNERS) {
   return repos;
 }
 
-const COMMIT_FIELDS = `oid committedDate message associatedPullRequests(first:5){nodes{mergedAt}}
-statusCheckRollup{state contexts(first:100){checkRunCountsByState{state count} statusContextCountsByState{state count} ${CHECKS}}}`;
-const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{${COMMIT_FIELDS}}}}
+const MAIN_FIELDS = `nameWithOwner isPrivate defaultBranchRef{name target{... on Commit{oid committedDate associatedPullRequests(first:5){nodes{mergedAt}}}}}
 mergeQueue{entries{totalCount}}`;
 
 export async function fetchOpenPrs() {
@@ -526,35 +486,6 @@ export async function readRestOfChecks(full, commit, run) {
   }
 }
 
-// What started each run on a commit that looks red. Read apart, so a token refused it still reads the repository.
-async function readRuns(full, commit, run) {
-  if (!RED.has(commit?.statusCheckRollup?.state)) return;
-  const [owner, name] = full.split("/").map((s) => JSON.stringify(s));
-  try {
-    commit.checkSuites = (await run(`query{repository(owner:${owner},name:${name}){object(oid:${JSON.stringify(commit.oid)}){... on Commit{checkSuites(first:100){nodes{conclusion workflowRun{event}}}}}}}`))?.repository?.object?.checkSuites;
-  } catch (err) {
-    console.error(`could not read what started the runs of ${full}@${commit.oid}: ${err.message}`);
-  }
-}
-
-// The newest of a default branch's last 30 commits that has a verdict. The states come first, because 30 commits' checks are too
-// much for one answer; a commit whose only red checks were cancelled needs its counts read before it can be passed over.
-async function lastJudged(main, run) {
-  const [owner, name] = main.repository.nameWithOwner.split("/").map((s) => JSON.stringify(s));
-  const read = async (oid, fields) => (await run(`query{repository(owner:${owner},name:${name}){object(oid:${JSON.stringify(oid)}){... on Commit{${fields}}}}}`))?.repository?.object;
-  try {
-    const history = (await read(main.commit.oid, "history(first:30){nodes{oid statusCheckRollup{state}}}"))?.history?.nodes ?? [];
-    for (const { oid, statusCheckRollup } of history.slice(1)) {
-      if (statusCheckRollup?.state !== "SUCCESS" && !RED.has(statusCheckRollup?.state)) continue;
-      const commit = await read(oid, COMMIT_FIELDS);
-      await readRuns(main.repository.nameWithOwner, commit, run);
-      if (verdict(commit)) return commit;
-    }
-  } catch (err) {
-    console.error(`could not read the last verdict of ${main.repository.nameWithOwner}: ${err.message}`);
-  }
-}
-
 export async function fetchState(repoList, run = async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, rules = gh, now = new Date().toISOString()) {
   const repos = repoList ?? (await listRepos());
   // An empty list means the token could not read the owners, never that all is clear.
@@ -598,9 +529,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
   for (const pr of prs.filter((p) => minutesBetween(p.createdAt, now) >= LIMIT_MIN)) await readRestOfChecks(pr.repository.nameWithOwner, pr.commits?.nodes?.[0]?.commit, run);
-  for (const main of mains) await readRuns(main.repository.nameWithOwner, main.commit, run);
-  for (const main of mains.filter((m) => !verdict(m.commit))) main.judged = await lastJudged(main, run);
-  for (const { main, commit } of redMains(mains, now)) await readRestOfChecks(main.repository.nameWithOwner, commit, run);
+  await Promise.all(mains.map(async (main) => { main.red = await redNow(main.repository.nameWithOwner, main.name, rules); }));
   await explainRemovals(prs, stalls, now, run, rules);
   await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
   console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
@@ -652,7 +581,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       console.log(JSON.stringify({
         prs: view.rows.map((r) => ({ pr: r.pr.url, age: r.age, blocker: r.block, owner: r.owner })),
         stalledQueues: view.stalls.map((q) => ({ repository: q.main.repository.nameWithOwner, age: q.age, limit: q.limit, entries: q.entries, removals: q.removals })),
-        redMains: view.reds.map((r) => ({ repository: r.main.repository.nameWithOwner, commit: r.commit.oid, age: r.age, red: r.text, owner: r.owner })),
+        redMains: view.reds.map((r) => ({ repository: r.main.repository.nameWithOwner, commit: r.first.sha, age: r.age, red: r.text, owner: r.owner })),
       }, null, 2));
     else if (process.argv.includes("--update-issue")) {
       const url = await updateIssue(view);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { OWNERS, main, commitVerdicts, episodes, fetchMainRuns, fmtMin, infraFailures, makeGet, markInfra, QuotaFloor, measure, median, route, table } from "./red-main.mjs";
+import { OWNERS, main, commitVerdicts, episodes, fetchMainRuns, fmtMin, infraFailures, makeGet, markInfra, QuotaFloor, measure, median, redNow, route, table } from "./red-main.mjs";
 
 const T = (min) => new Date(Date.UTC(2026, 10, 17, 0, 0) + min * 60000).toISOString();
 const at = (min) => Date.UTC(2026, 10, 17, 0, 0) + min * 60000;
@@ -487,4 +487,24 @@ test("the default run says what it has read and keeps its cache as each repo fin
     console.error = saved.error;
     console.log = saved.log;
   }
+});
+
+test("main is red now for each workflow that failed on a push and hasn't passed on one since, however far back", async () => {
+  const push = (sha, id, conclusion, min) => run(sha, `w${id}`, conclusion, min, min + 5, { id: `${sha}${id}`, workflow_id: id, path: `.github/workflows/w${id}.yml` });
+  // Anyhoo, 2026-12-28: App (w1) failed at b, and 38 newer commits had only a merge queue's or a pull request's runs on them.
+  const failures = [push("e", 4, "failure", 60), push("c", 1, "failure", 40), push("b", 1, "failure", 20), push("b", 2, "failure", 20), push("a", 1, "failure", 0), push("a", 3, "failure", 0)];
+  const passes = { 1: push("a2", 1, "success", 10), 2: push("d", 2, "success", 50) };
+  const asked = [];
+  const get = async (path) => {
+    asked.push(path);
+    if (path.includes("/jobs?")) return { jobs: path.includes("/e4/") ? [{ id: 9, conclusion: "failure", runner_id: 0 }] : [{ id: 1, conclusion: "failure", runner_id: 5 }] };
+    if (path.includes("/annotations")) return [];
+    if (path.endsWith("/logs")) return "1 test failed";
+    if (path.includes("/contents/")) return [1, 2, 4].map((id) => ({ path: `.github/workflows/w${id}.yml` })); // w3's file is gone
+    if (path.includes("/actions/runs?")) return { workflow_runs: failures };
+    const id = /workflows\/(\d)\/runs/.exec(path)?.[1];
+    return id ? { workflow_runs: passes[id] ? [passes[id]] : [] } : { state: "active" };
+  };
+  assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.name, f.sha, f.at]), [["w1", "b", at(25)]]);
+  assert.ok(asked.filter((p) => p.includes("/runs?")).every((p) => p.includes("branch=main&event=push")));
 });

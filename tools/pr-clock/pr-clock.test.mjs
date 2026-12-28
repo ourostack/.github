@@ -138,80 +138,36 @@ test("late PRs render one line each, with a count in the title", () => {
   assert.match(lines[0], /🔴 red: `t`/);
 });
 
-const main = (state, over = {}, checks = [], message = "x") => ({
+const failing = (name = "App", at = "2026-11-07T18:00:00Z") => ({ name, at: Date.parse(at), sha: "dbcffdb0123456789", url: "https://github.com/o/x/actions/runs/7" });
+const main = (red = [], over = {}) => ({
   repository: { nameWithOwner: "ourostack/gatefold", isPrivate: false },
   name: "main",
-  commit: { oid: "dbcffdb0123456789", committedDate: "2026-11-07T18:00:00Z", message, statusCheckRollup: state && { state, contexts: { nodes: checks } } },
+  commit: { oid: "dbcffdb0123456789", committedDate: "2026-11-07T18:00:00Z" },
+  red,
   ...over,
 });
 
-test("a red main is reported with its red checks, age and who has it; green or pending mains are not", () => {
+test("a red main is reported with what fails, its age and who has it", () => {
   const reds = redMains([
-    main("FAILURE", { who: "`session-a` has it" }, [run("iPad (place)", "COMPLETED", "FAILURE"), run("lint", "COMPLETED", "SUCCESS")]),
-    main("SUCCESS", { repository: { nameWithOwner: "ourostack/ok" } }),
-    main("PENDING", { repository: { nameWithOwner: "ourostack/running" } }),
-    main(null, { repository: { nameWithOwner: "ourostack/no-ci" } }),
+    main([failing("App"), failing("Release", "2026-11-07T19:00:00Z")], { who: "`session-a` has it" }),
+    main([], { repository: { nameWithOwner: "ourostack/ok" } }),
   ], NOW);
-  assert.equal(reds.length, 1);
-  assert.equal(reds[0].age, 120);
-  assert.equal(reds[0].text, "red: `iPad (place)`");
-  assert.equal(reds[0].owner, "`session-a` has it");
-  assert.equal(redMains([main("ERROR")], NOW)[0].owner, "**Nobody has it**");
-});
-
-test("a red main stays listed while its newer commits have no result", async () => {
-  const commit = (oid, state, checks = []) => ({ ...main(state, {}, checks).commit, oid });
-  const fails = commit("aaaaaaa1", "FAILURE", [run("App", "COMPLETED", "FAILURE")]);
-  const cancelled = commit("ccccccc1", "FAILURE", [run("App", "COMPLETED", "CANCELLED")]);
-  const read = async (...history) => {
-    const { mains } = await fetchState(["o/x"], async (q) => {
-      if (q.includes("pullRequests(")) return { r0: { nameWithOwner: "o/x", defaultBranchRef: { name: "main", target: history[0] }, pullRequests: { nodes: [] } } };
-      if (q.includes("history(")) return { repository: { object: { history: { nodes: history } } } };
-      return { repository: { object: history.find((c) => q.includes(c.oid)) } };
-    }, undefined, NOW);
-    return redMains(mains, NOW).map((r) => `${r.commit.oid} ${r.text}`);
-  };
-  const waiting = commit("bbbbbbb1", "PENDING");
-  assert.deepEqual(await read(waiting, cancelled, commit("ddddddd1", null), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
-  assert.deepEqual(await read(cancelled, fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
-  assert.deepEqual(await read(waiting, commit("eeeeeee1", "SUCCESS"), fails), []);
-  assert.deepEqual(await read(fails), ["aaaaaaa1 red: `App`"]);
-  const started = (...runs) => ({ ...fails, oid: "fffffff1", checkSuites: { nodes: runs.map(([event, conclusion]) => ({ conclusion, workflowRun: event && { event } })) } });
-  const theirs = ["pull_request", "FAILURE"];
-  assert.deepEqual(await read(started(theirs)), [], "a pull request's failure on the commit its queue landed isn't main's");
-  assert.deepEqual(await read(started(theirs), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
-  assert.deepEqual(await read(started(theirs, ["push", null]), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
-  assert.deepEqual(await read(started(theirs, ["push", "SUCCESS"]), fails), []);
-  assert.deepEqual(await read(started(["merge_group", "CANCELLED"], ["merge_group", "SUCCESS"])), [], "a job that failed because the queue cancelled what it needed isn't main's");
-  assert.deepEqual(await read(started(["push", "CANCELLED"])), ["fffffff1 red: `App`"]);
-  for (const own of ["push", "merge_group", null]) assert.deepEqual(await read(started(theirs, [own, "FAILURE"])), ["fffffff1 red: `App`"]);
-});
-
-test("a main whose only red checks were cancelled is not red: a merge queue cancels a merged group's other runs", () => {
-  const counts = (runs, contexts = []) => ({ checkRunCountsByState: runs, statusContextCountsByState: contexts });
-  const cancelledOnly = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")]);
-  cancelledOnly.commit.statusCheckRollup.contexts = { ...cancelledOnly.commit.statusCheckRollup.contexts, ...counts([{ state: "CANCELLED", count: 1 }, { state: "SUCCESS", count: 286 }]) };
-  assert.deepEqual(redMains([cancelledOnly], NOW), []);
-  const failedPastThePage = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")]);
-  failedPastThePage.commit.statusCheckRollup.contexts = { ...failedPastThePage.commit.statusCheckRollup.contexts, ...counts([{ state: "CANCELLED", count: 1 }], [{ state: "ERROR", count: 1 }]) };
-  assert.equal(redMains([failedPastThePage], NOW).length, 1, "a failure counted beyond the first 100 checks still counts");
-  const both = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED"), run("App", "COMPLETED", "FAILURE")]);
-  assert.equal(redMains([both], NOW)[0].text, "red: `App`", "a cancelled check is not named as red");
-  assert.equal(redMains([main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")])], NOW).length, 0, "with no counts, the checks read decide");
+  assert.deepEqual(reds.map((r) => [r.age, r.text, r.owner]), [[120, "red: `App`, `Release`", "`session-a` has it"]]);
+  assert.equal(redMains([main([failing()])], NOW)[0].owner, "**Nobody has it**");
 });
 
 test("a red main shows above the PRs and in the title, and is never all clear", () => {
-  const view = render([], NOW, undefined, [main("FAILURE", {}, [run("App", "COMPLETED", "FAILURE")])]);
+  const view = render([], NOW, undefined, [main([failing()])]);
   assert.match(view.body, /## 🔴 1 red main branch\n/);
   assert.match(view.body, /\| 2h 00m \| \[ourostack\/gatefold\]\(https:\/\/github.com\/ourostack\/gatefold\) `main` \| \[dbcffdb\]/);
   assert.doesNotMatch(view.body, /All clear/);
   assert.equal(view.title, "PRs past 30 minutes: none · 1 red main");
-  const late1 = render([pr({}, [run("t", "COMPLETED", "FAILURE")])], NOW, undefined, [main("FAILURE")]);
+  const late1 = render([pr({}, [run("t", "COMPLETED", "FAILURE")])], NOW, undefined, [main([failing()])]);
   assert.equal(late1.title, "PRs past 30 minutes: 1 · 1 red main");
 });
 
 test("a private repository's red main is counted but never named", () => {
-  const view = render([], NOW, undefined, [main("FAILURE", { repository: { nameWithOwner: "arimendelow/desk", isPrivate: true } })]);
+  const view = render([], NOW, undefined, [main([failing()], { repository: { nameWithOwner: "arimendelow/desk", isPrivate: true } })]);
   assert.doesNotMatch(view.body, /arimendelow\/desk/);
   assert.match(view.body, /🔒 1 red main branch in private repositories/);
 });
@@ -219,33 +175,33 @@ test("a private repository's red main is counted but never named", () => {
 const queue = (entries, over = {}) => ({ configuration: { checkResponseTimeout: 3600 }, entries: { totalCount: entries }, ...over });
 
 test("a queue with entries and no merge past its limit is stalled; healthy and queue-less repositories are not", () => {
-  const stalled = main(null, { queue: queue(42), removals: [{ createdAt: "2026-11-07T19:30:00Z", reason: "BRANCH_PROTECTION_FAILURE", actor: { login: "arimendelow" } }] });
-  const healthy = main(null, { repository: { nameWithOwner: "ourostack/ok" }, queue: queue(3), commit: { oid: "a", committedDate: "2026-11-07T19:30:00Z" } });
-  const empty = main(null, { repository: { nameWithOwner: "ourostack/empty" }, queue: queue(0) });
-  const none = main(null, { repository: { nameWithOwner: "ourostack/noqueue" }, queue: null });
+  const stalled = main([], { queue: queue(42), removals: [{ createdAt: "2026-11-07T19:30:00Z", reason: "BRANCH_PROTECTION_FAILURE", actor: { login: "arimendelow" } }] });
+  const healthy = main([], { repository: { nameWithOwner: "ourostack/ok" }, queue: queue(3), commit: { oid: "a", committedDate: "2026-11-07T19:30:00Z" } });
+  const empty = main([], { repository: { nameWithOwner: "ourostack/empty" }, queue: queue(0) });
+  const none = main([], { repository: { nameWithOwner: "ourostack/noqueue" }, queue: null });
   const found = stalledQueues([stalled, healthy, empty, none], NOW);
   assert.deepEqual(found.map((q) => [q.main.repository.nameWithOwner, q.age, q.limit, q.entries]), [["ourostack/gatefold", 120, 60, 42]]);
-  assert.equal(stalledQueues([main(null, { queue: queue(1, { configuration: null }) })], NOW)[0].limit, 60);
+  assert.equal(stalledQueues([main([], { queue: queue(1, { configuration: null }) })], NOW)[0].limit, 60);
 });
 
 test("a queue is judged by when main's tip merged, not its squash commit's older date", () => {
-  const merged = (mergedAt) => main(null, { queue: queue(55), commit: { oid: "a", committedDate: "2026-11-07T18:00:00Z", associatedPullRequests: { nodes: [{ mergedAt }] } } });
+  const merged = (mergedAt) => main([], { queue: queue(55), commit: { oid: "a", committedDate: "2026-11-07T18:00:00Z", associatedPullRequests: { nodes: [{ mergedAt }] } } });
   assert.deepEqual(stalledQueues([merged("2026-11-07T19:45:00Z")], NOW), []);
   assert.equal(stalledQueues([merged(null)], NOW)[0].age, 120);
 });
 
 test("a stalled queue shows above the PRs with its removals and in the title, and is never all clear", () => {
-  const view = render([], NOW, undefined, [main(null, { queue: queue(42), removals: [{ createdAt: "2026-11-07T19:30:00Z", reason: "BRANCH_PROTECTION_FAILURE", actor: { login: "arimendelow" } }] })]);
+  const view = render([], NOW, undefined, [main([], { queue: queue(42), removals: [{ createdAt: "2026-11-07T19:30:00Z", reason: "BRANCH_PROTECTION_FAILURE", actor: { login: "arimendelow" } }] })]);
   assert.match(view.body, /## 🟣 1 stalled merge queue\n/);
   assert.match(view.body, /\| 2h 00m \(limit 1h 00m\) \| \[ourostack\/gatefold\].*\| 42 \| BRANCH_PROTECTION_FAILURE by arimendelow 30m ago \|/);
   assert.doesNotMatch(view.body, /All clear/);
   assert.equal(view.title, "PRs past 30 minutes: none · 1 stalled queue");
-  assert.doesNotMatch(render([], NOW, undefined, [main(null, { queue: queue(0) })]).body, /## 🟣/);
-  assert.match(render([], NOW, undefined, [main(null, { queue: null })]).title, /all clear/);
+  assert.doesNotMatch(render([], NOW, undefined, [main([], { queue: queue(0) })]).body, /## 🟣/);
+  assert.match(render([], NOW, undefined, [main([], { queue: null })]).title, /all clear/);
 });
 
 test("a private repository's stalled queue is counted but never named", () => {
-  const view = render([], NOW, undefined, [main(null, { repository: { nameWithOwner: "arimendelow/desk", isPrivate: true }, queue: queue(5) })]);
+  const view = render([], NOW, undefined, [main([], { repository: { nameWithOwner: "arimendelow/desk", isPrivate: true }, queue: queue(5) })]);
   assert.doesNotMatch(view.body, /arimendelow\/desk/);
   assert.match(view.body, /🔒 1 stalled merge queue in private repositories/);
 });
@@ -268,7 +224,7 @@ test("a fresh merge_conflict on a MERGEABLE PR explains replay even after the qu
       if (query.includes("UPDATED_AT")) return { repository: { pullRequests: { nodes: [{ number: 1, timelineItems: { nodes: [event] } }] } } };
       if (query.includes("pullRequests(")) return { r0: {
         nameWithOwner: "ourostack/x", mergeQueue: queue(stalled ? 1 : 0),
-        defaultBranchRef: { name: "release/stable", target: main(null).commit },
+        defaultBranchRef: { name: "release/stable", target: main().commit },
         pullRequests: { nodes: open.map((p) => ({ ...p, createdAt: stalled ? "2026-11-07T19:45:00Z" : p.createdAt })) },
       } };
       if (failed) throw new Error("optional read refused");
@@ -280,6 +236,7 @@ test("a fresh merge_conflict on a MERGEABLE PR explains replay even after the qu
       })) };
     };
     const rules = async (path) => {
+      if (path.includes("/actions/")) return { workflow_runs: [] };
       requests.push(path);
       if (!method) throw new Error("rule read refused");
       return [{ type: "merge_queue", parameters: { merge_method: method } }];
@@ -353,7 +310,7 @@ test("a merge queue's limit is read apart, so a token refused it still reads the
     for (const [, alias, name] of q.matchAll(/(\w+):repository\(owner:"o",name:"([^"]+)"\)/g)) data[alias] = { nameWithOwner: `o/${name}`, isPrivate: false, defaultBranchRef: { name: "main", target: { oid: "abc", committedDate: new Date().toISOString() } }, mergeQueue: { entries: { totalCount: name === "idle" ? 0 : 1 } }, pullRequests: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } };
     return data;
   };
-  const { mains } = await fetchState(["o/q1", "o/q2", "o/idle"], run);
+  const { mains } = await fetchState(["o/q1", "o/q2", "o/idle"], run, async () => ({ workflow_runs: [] }));
   assert.equal(mains.length, 3);
   assert.ok(queries.filter((q) => q.includes("pullRequests")).every((q) => !q.includes("configuration")));
   assert.equal(queries.filter((q) => q.includes("configuration")).length, 2);
