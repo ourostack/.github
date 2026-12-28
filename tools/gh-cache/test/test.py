@@ -233,6 +233,13 @@ class Cache(unittest.TestCase):
         open(local_gh, "w").write("#!/bin/sh\necho selected account\n"); os.chmod(local_gh, 0o755)
         open(home + "/.bash_profile", "w").write("export EXISTING_LOGIN_SETUP=kept\n")
         open(home + "/.profile", "w").write("export EXISTING_PROFILE_SETUP=kept\n")
+        open(home + "/.bashrc", "w").write('case $- in *i*) ;; *) return;; esac\necho interactive only\n')
+        open(home + "/.zprofile", "w").write(
+            "# >>> gh-cache PATH >>>\n"
+            'case ":$PATH:" in *":$HOME/.local/share/gh-cache/bin:"*) ;; *) PATH="$PATH:$HOME/.local/share/gh-cache/bin";; esac\n'
+            "export PATH\n"
+            "# <<< gh-cache PATH <<<\n"
+        )
         stubs = home + "/stubs"; os.makedirs(stubs)
         open(stubs + "/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(stubs + "/launchctl", 0o755)
         env = {**self.env, "HOME": home, "GH_CACHE_REMOTE": remote, "PATH": stubs + ":" + home + "/.local/share/gh-cache/bin:" + home + "/.local/bin:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin"}
@@ -243,10 +250,20 @@ class Cache(unittest.TestCase):
         r = subprocess.run(["gh", "auth", "status"], env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "selected account")
         self.assertIn("current:", subprocess.run([home + "/.local/share/gh-cache/bin/gh-cache", "status"], env=env, capture_output=True, text=True).stdout)
-        for file in (".zshenv", ".zprofile", ".bashrc", ".bash_profile", ".profile"):
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"):
             contents = open(os.path.join(home, file)).read()
             self.assertEqual(contents.count("# >>> gh-cache PATH >>>"), 1)
             self.assertEqual(contents.count("# <<< gh-cache PATH <<<"), 1)
+            self.assertIn("_gh_cache_front=$_gh_cache_bin", contents)
+        brew = home + "/brew/bin"; os.makedirs(brew)
+        open(brew + "/gh", "w").write("#!/bin/sh\necho brew\n"); os.chmod(brew + "/gh", 0o755)
+        path_before = brew + ":" + os.path.dirname(sys.executable) + ":" + home + "/.local/share/gh-cache/bin:/usr/bin:/bin:" + home + "/.local/share/gh-cache/bin"
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"):
+            script = 'PATH="$GH_CACHE_TEST_PATH"; source "$GH_CACHE_TEST_FILE"; first=$(command -v gh); source "$GH_CACHE_TEST_FILE"; second=$(command -v gh); printf "%s\\n%s\\n%s" "$first" "$second" "$PATH"'
+            sourced_block = subprocess.run(["/bin/bash", "-c", script], env={**env, "GH_CACHE_TEST_PATH": path_before, "GH_CACHE_TEST_FILE": home + "/" + file}, capture_output=True, text=True)
+            lines = sourced_block.stdout.splitlines()
+            self.assertEqual(lines[:2], [home + "/.local/share/gh-cache/bin/gh"] * 2, (file, sourced_block.stderr, sourced_block.stdout))
+            self.assertEqual(lines[2].split(":").count(home + "/.local/share/gh-cache/bin"), 1, file)
         login = subprocess.run(["bash", "--login", "-c", "command -v gh"], env=env, capture_output=True, text=True)
         self.assertEqual(login.stdout.strip(), home + "/.local/share/gh-cache/bin/gh")
         sourced = subprocess.run(["bash", "-c", "source ~/.bashrc; command -v gh"], env=env, capture_output=True, text=True)

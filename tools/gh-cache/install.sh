@@ -10,15 +10,39 @@ start='# >>> gh-cache PATH >>>'
 end='# <<< gh-cache PATH <<<'
 
 path_files() {
-  printf '%s\n' "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.bashrc"
-  if [ -f "$HOME/.bash_profile" ]; then
-    printf '%s\n' "$HOME/.bash_profile"
-  elif [ -f "$HOME/.bash_login" ]; then
-    printf '%s\n' "$HOME/.bash_login"
-  else
-    printf '%s\n' "$HOME/.profile"
+  printf '%s\n' "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.zshrc" "$HOME/.zlogin"
+  printf '%s\n' "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"
+}
+
+write_path_block() {
+  local file=$1 body block output
+  body=$(mktemp)
+  block=$(mktemp)
+  output=$(mktemp)
+  awk -v start="$start" -v end="$end" '$0 == start { skip=1; next } $0 == end { skip=0; next } !skip' "$file" >"$body"
+  cat >"$block" <<'EOF'
+# >>> gh-cache PATH >>>
+_gh_cache_bin="$HOME/.local/share/gh-cache/bin"
+_gh_cache_rest=${PATH-}
+_gh_cache_front=$_gh_cache_bin
+while :; do
+  case $_gh_cache_rest in
+    *:*) _gh_cache_entry=${_gh_cache_rest%%:*}; _gh_cache_rest=${_gh_cache_rest#*:}; _gh_cache_more=1 ;;
+    *) _gh_cache_entry=$_gh_cache_rest; _gh_cache_more=0 ;;
+  esac
+  if [ "$_gh_cache_entry" != "$_gh_cache_bin" ]; then
+    _gh_cache_front=$_gh_cache_front:$_gh_cache_entry
   fi
-  [ ! -f "$HOME/.profile" ] || printf '%s\n' "$HOME/.profile"
+  [ "$_gh_cache_more" -eq 1 ] || break
+done
+PATH=$_gh_cache_front
+export PATH
+unset _gh_cache_bin _gh_cache_rest _gh_cache_front _gh_cache_entry _gh_cache_more
+# <<< gh-cache PATH <<<
+EOF
+  { cat "$block"; cat "$body"; } >"$output"
+  cat "$output" >"$file"
+  rm -f "$body" "$block" "$output"
 }
 
 if [ "${1:-}" = --uninstall ]; then
@@ -66,17 +90,7 @@ chmod 755 "$bin/update"
 
 while IFS= read -r file; do
   touch "$file"
-  if ! grep -Fqx "$start" "$file"; then
-    cat >>"$file" <<'EOF'
-# >>> gh-cache PATH >>>
-case ":$PATH:" in
-  *":$HOME/.local/share/gh-cache/bin:"*) ;;
-  *) PATH="$HOME/.local/share/gh-cache/bin:$PATH" ;;
-esac
-export PATH
-# <<< gh-cache PATH <<<
-EOF
-  fi
+  write_path_block "$file"
 done < <(path_files | sort -u)
 
 mkdir -p "$(dirname "$plist")" "$HOME/.cache/gh-cache"
