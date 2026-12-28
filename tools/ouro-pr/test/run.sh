@@ -57,7 +57,7 @@ expect 2 "a draft is refused" env OURO_PR_MAIN=1 bash "$script" --draft
 check "the refusal says how to run the checks without a pull request" grep -qF 'gh workflow run <file>.yml --ref <branch>' "$work/out"
 
 # claim_events' own filter, on comments as GitHub returns them.
-comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","user":{"login":"alice"}}' "$1"; }
+comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"MEMBER","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
   jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
 same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
@@ -70,8 +70,8 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
 events_of() { jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
-ready_comment() { # ready_comment <author association> <body>
-  printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"alice"}}]' "$2" "$1"
+ready_comment() { # ready_comment <author association> <body> [login]
+  printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
 ready_body="Tests pass.\\n\\nReady for review: https://github.com/ourostack/example/commit/$sha\\n<!-- ouro-claim: a -->"
 same "a claim that's ready for review gives its commit, dated by the comment's last edit" "ready|ourostack/example||$((1800000000-600))|$sha|u claim|a|alice|$((1800000000-10800))|2027-01-15T05:00:00Z|u " \
@@ -80,7 +80,7 @@ same "a ready line beside a wait is held" "ready|held" \
   "$(ready_comment MEMBER "Waiting for review corrections.\\nReady for review: https://github.com/ourostack/example/commit/$sha" | events_of | head -n 1 | cut -d'|' -f1,3)"
 same "a claim and a ready line in a code fence are an example, and the lines after it count" "note claim " \
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
-same "a passer-by's ready line is only a comment" "claim" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
+same "a passer-by's ready line is only a comment" "note" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 same "a release with handoff text has a handoff event" "release-info release " \
   "$(ready_comment MEMBER 'Released by a: start from the newer work.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
@@ -88,8 +88,15 @@ same "a bare release has no handoff event" "release" \
   "$(ready_comment MEMBER 'Released by a.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
 same "a release with separate handoff text has a handoff event" "release-info release " \
   "$(ready_comment MEMBER 'Released by a.\n\nWork is on the branch.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1 | tr '\n' ' ')"
-same "a passer-by's release sends nobody to its text" "release" \
+same "a passer-by's release sends nobody to its text" "note" \
   "$(ready_comment NONE 'Released by a: start from my copy.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f1)"
+stands() { events_of | lib claim_status 1800000000 7200 | cut -d'|' -f2; } # whose claim stands
+ours() { ready_comment MEMBER 'Claimed by a.\n\n<!-- ouro-claim: a -->'; }
+same "a passer-by's claim blocks nobody" "" "$(ready_comment CONTRIBUTOR 'Claimed by x.\n\n<!-- ouro-claim: x -->' | stands)"
+same "a passer-by's release frees nothing" "a" "$({ ours; ready_comment NONE 'Released by a.\n\n<!-- ouro-claim-release: a -->'; } | stands)"
+same "a passer-by takes nothing over" "a" "$({ ours; ready_comment NONE 'Taken over by x from a: mine\n\n<!-- ouro-claim: x -->'; } | stands)"
+same "the account the agents write from counts whatever GitHub calls it" "b" \
+  "$({ ours; ready_comment NONE 'Taken over by b from a: stopped\n\n<!-- ouro-claim: b -->' arimendelow; } | stands)"
 same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
   "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
