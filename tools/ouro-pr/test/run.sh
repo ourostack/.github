@@ -1447,10 +1447,17 @@ expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
 check "the rejected watch option is named" outputs "-R"
 rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
-echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
-check "status says when it joined" outputs "2026-12-27T22:10:10Z"
+check "status says when it joined" outputs "2027-01-15T07:50:00Z"
+check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
+check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
+check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
+check "status changes nothing" lacks "dequeuePullRequest"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
+check "status does not invent a wait or a count" outputs "It has waited an unknown number of minutes, and an unknown number are behind it"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":{"enabledAt":"2026-12-27T22:00:00Z"}}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes auto-merge" ouro "$clone" s status 5
 check "status says it is set to merge" outputs "set to merge"
@@ -1487,6 +1494,40 @@ check "it asks who starts the run" outputs "who starts"
 check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+entry() { echo "{\"data\":{\"resource\":{\"state\":\"$1\",\"isInMergeQueue\":$2,\"autoMergeRequest\":${3:-null},\"id\":\"PR_5\"}}}"; }
+wait_wrong() { ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder" "$@"; }
+check "outside a queue, it takes nothing out of one" lacks "dequeuePullRequest"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry OPEN false >"$work/stub/after-dequeue"
+expect 0 "a wait on a queued pull request" wait_wrong
+check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
+check "and says so" outputs "It is out of the merge queue."
+order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
+check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
+expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
+check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
+check "and doesn't say auto-merge is off" lacks_out "Auto-merge is off"
+check "but the wait is written" logged "pr comment"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry MERGED false >"$work/stub/after-dequeue"
+expect 1 "one that merges before it can be taken out is an error" wait_wrong
+check "and says it merged" outputs "HAS ALREADY MERGED"
+check "and writes no wait" lacks "pr comment"
+stub ""; waiting_pr; entry OPEN false '{\"enabledAt\":\"2027-01-15T07:50:00Z\"}' | tr -d '\\' >"$work/stub/merge-status"
+expect 1 "one that is still set to merge is an error" wait_wrong
+check "and says so" outputs "AUTO-MERGE IS STILL ON"
+stub ""; waiting_pr; echo '{"data":{"resource":null}}' >"$work/stub/merge-status"
+expect 1 "an empty answer about the queue is an error" wait_wrong
+rm -f "$work/stub/merge-status"
+stub ""; waiting_pr; refuse 'isInMergeQueue'
+expect 1 "a wait that can't see the queue is an error" wait_wrong
+check "and says it may still merge" outputs "COULD NOT SEE"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
+expect 0 "a dry run of a wait" wait_wrong --dry-run
+check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "or that it waits" lacks_out "now waits on"
+check "and takes nothing out" lacks "dequeuePullRequest"
+rm -f "$work/stub/merge-status"
+stub ""; waiting_pr
 touch "$clone/1800003600"
 expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"
 check "the deadline comes from the clock, not the file" outputs "Look again by: 2027-01-15T09:00Z"
