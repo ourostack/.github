@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -370,7 +374,7 @@ test("a forbidden queue field is not evidence that the PR has no queue", (t) => 
   ]);
 });
 
-test("a stale REBASE queue entry stays queued and unchanged through both passes, even with a SQUASH auto-merge request", (t) => {
+test("stale REBASE entries stay queued while other queue methods repair and re-arm", (t) => {
   const nodes = ["REBASE", undefined, "MERGE", "SQUASH"].map((mergeMethod, i) => ({
     nameWithOwner: `o/r${i}`, defaultBranchRef: { name: "trunk" },
     mergeQueue: {
@@ -392,7 +396,7 @@ test("a stale REBASE queue entry stays queued and unchanged through both passes,
   const log = (m) => logs.push(m);
   processQueue(entries, { dryRun: true, log });
   assert.deepEqual(writes, []);
-  const result = processQueue(entries, { log: () => {} });
+  const result = processQueue(entries, { now: 0, log: () => {}, checkAttempts: 1 });
   processPrs([{ ...racing, id: "p0", isInMergeQueue: true, mergeQueue: { configuration: { mergeMethod: "REBASE" } } }], new Set(), { log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), ["p2", "p3"].flatMap((id) => [
     ["dequeuePullRequest", id], ["updatePullRequestBranch", id], ["enablePullRequestAutoMerge", id],
@@ -400,21 +404,35 @@ test("a stale REBASE queue entry stays queued and unchanged through both passes,
   assert.match(asked, /mergeQueue\s*\{\s*configuration\s*\{\s*mergeMethod/);
   assert.equal(result.dequeued, 2);
   assert.equal(result.failed, 0);
-  assert.ok(!logs.some((m) => /would dequeue o\/r[01]/.test(m)));
+  assert.ok(!logs.some((m) => /would dequeue o\/r0|would dequeue o\/r1/.test(m)));
   assert.ok(logs.some((m) => /o\/r0#.*REBASE/.test(m)));
   assert.ok(logs.some((m) => /o\/r1#.*unknown/i.test(m)));
 });
 
-test("confirmed conflicts and failed checks still leave a REBASE queue without suggesting a merge", (t) => {
-  const writes = recordMutations(t, () => ({ node: { comments: { nodes: [] } } }));
-  const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk" };
-  processQueue([entry(queue, { mergeable: "CONFLICTING" }), entry(queue, { id: "P2", ...failing })], { log: () => {} });
+test("only confirmed base conflicts leave a REBASE queue, without suggesting a merge", (t) => {
+  const writes = recordMutations(t, (q) => q.includes("isInMergeQueue") ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "head", baseRefName: "trunk", baseRef: { target: { oid: "base" } } } } : { node: { comments: { nodes: [] } } });
+  const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk", baseOid: "base" };
+  const checker = { check: () => "conflict", close: () => {} };
+  processQueue([entry(queue, { mergeable: "CONFLICTING", headRefOid: "head" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
     ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
   assert.match(writes[3][1].b, /required checks failed/);
+});
+
+test("required check failures still dequeue and explain the failed checks", (t) => {
+  const writes = recordMutations(t, () => ({ node: { comments: { nodes: [] } } }));
+  const queued = entry({ state: "QUEUED", queueMethod: "REBASE", enqueuedAt: "2026-11-19T14:00:00Z" }, { ...failing, mergeable: "UNKNOWN" });
+  const result = processQueue([queued], {
+    now: T0,
+    checker: { check: () => assert.fail("failed checks do not need a conflict test"), close: () => {} },
+    log: () => {},
+  });
+  assert.equal(result.dequeued, 1);
+  assert.deepEqual(writes.map(([op]) => op), ["dequeuePullRequest", "addComment"]);
+  assert.match(writes[1][1].b, /required checks failed/);
 });
 
 test("failedChecks reports a failing rollup", () => {
@@ -466,24 +484,51 @@ test("queueEntries reads every page of a red head's contexts", () => {
   }
 });
 
+test("queueEntries reads entries beyond the first page in order", (t) => {
+  const pr = (n) => ({ id: `P${n}`, number: n });
+  const nodes = Array.from({ length: 50 }, (_, i) => ({ pullRequest: pr(i + 1) }));
+  setTransport((q, v) => {
+    if (/organization/.test(q)) return { organization: { repositories: {
+      pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: "o/r", defaultBranchRef: { name: "main" },
+        mergeQueue: { configuration: { mergeMethod: "REBASE" }, entries: { nodes, pageInfo: { hasNextPage: true, endCursor: "next" } } } }],
+    } } };
+    assert.deepEqual(v, { owner: "o", name: "r", after: "next" });
+    return { repository: { mergeQueue: { entries: { nodes: [{ pullRequest: pr(51) }], pageInfo: { hasNextPage: false } } } } };
+  });
+  t.after(() => setTransport(null));
+  const entries = queueEntries();
+  assert.deepEqual(entries.map((e) => e.pullRequest.number), Array.from({ length: 51 }, (_, i) => i + 1));
+  assert.equal(entries[50].queueMethod, "REBASE");
+});
+
 test("stuckReason keeps an entry whose only failed check is optional", () => {
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", false))), T0 + 3600000), null);
   assert.equal(stuckReason(entry({}, rollup("FAILURE", run("Shots (ipad)", "FAILURE", true))), T0 + 3600000), "failed-checks");
 });
 
-test("processQueue dequeues, comments on a conflict once, and updates and re-arms a stale base", () => {
+test("processQueue still repairs a stale base when conflict checking cannot confirm a conflict", () => {
   const calls = [];
   setTransport((q, v) => {
-    calls.push([q.match(/dequeuePullRequest|updatePullRequestBranch|enablePullRequestAutoMerge|addComment|comments\(|commits\(last:1\)/)?.[0], v.id]);
-    if (/comments\(/.test(q)) return { node: { comments: { nodes: [] } } };
-    if (/commits\(last:1\)/.test(q)) return { node: { commits: { nodes: [{ commit: { oid: "newsha", statusCheckRollup: { state: "PENDING", contexts: { totalCount: 1 } } } }] } } };
+    calls.push([q.match(/dequeuePullRequest|updatePullRequestBranch|closePullRequest|reopenPullRequest|enablePullRequestAutoMerge|addComment|comments\(|commits\(last:1\)/)?.[0], v.id]);
+    if (/commits\(last:1\)/.test(q)) return { node: { commits: { nodes: [{ commit: { oid: "newsha", statusCheckRollup: { state: "PENDING", contexts: { totalCount: 0 } } } }] } } };
     return {};
   });
-  const logs = [];
-  const r = processQueue([entry({}, { mergeable: "CONFLICTING" }), entry({ state: "UNMERGEABLE" }, { id: "P2", number: 8 }), entry()], { now: T0, log: (m) => logs.push(m) });
+  const r = processQueue([
+    entry({}, { mergeable: "CONFLICTING" }),
+    entry({ state: "UNMERGEABLE" }, { id: "P2", number: 8, mergeable: "UNKNOWN" }),
+  ], {
+    now: T0,
+    checker: { check: () => "fetch failed", close: () => {} },
+    checkAttempts: 1,
+    checkWaitMs: 0,
+    log: () => {},
+  });
   setTransport(null);
-  assert.equal(r.dequeued, 2);
-  assert.deepEqual(calls.map((c) => c[0]), ["dequeuePullRequest", "comments(", "addComment", "dequeuePullRequest", "updatePullRequestBranch", "commits(last:1)", "enablePullRequestAutoMerge"]);
+  assert.equal(r.dequeued, 1);
+  assert.deepEqual(calls, [
+    ["dequeuePullRequest", "P2"], ["updatePullRequestBranch", "P2"], ["commits(last:1)", "P2"], ["closePullRequest", "P2"],
+    ["reopenPullRequest", "P2"], ["enablePullRequestAutoMerge", "P2"],
+  ]);
 });
 
 test("processQueue dry run changes nothing", () => {
@@ -491,6 +536,171 @@ test("processQueue dry run changes nothing", () => {
   const r = processQueue([entry({ state: "UNMERGEABLE" })], { dryRun: true, log: () => {} });
   setTransport(null);
   assert.equal(r.dequeued, 0);
+});
+
+test("base conflict checks agree, disagree, or fail closed using real local commits", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  const commit = (text, message) => {
+    writeFileSync(join(dir, "file"), text);
+    git("add", "file");
+    git("commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  const initial = commit("initial\n", "initial");
+  git("checkout", "-qb", "topic");
+  const conflicting = commit("topic\n", "topic");
+  const reverted = commit("initial\n", "revert");
+  git("checkout", "-q", "--detach", initial);
+  const base = commit("base\n", "base");
+  assert.equal(checkBaseConflict(dir, base, conflicting), "conflict");
+  assert.equal(checkBaseConflict(dir, initial, conflicting), "clean");
+  assert.equal(checkBaseConflict(dir, base, initial), "clean");
+  assert.match(checkBaseConflict(dir, base, reverted), /disagreement/);
+  assert.match(checkBaseConflict(dir, base, "f".repeat(40)), /unavailable/);
+  assert.match(checkBaseConflict(dir, base, conflicting, { deadline: Date.now() - 1 }), /time budget/);
+  assert.match(checkBaseConflict(dir, base, conflicting, { runGit: () => 1 }), /replay unavailable/);
+});
+
+test("the checker fetches a blobless local remote and detects a real conflict", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-origin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "uploadpack.allowFilter", "true");
+  const commit = (text) => {
+    writeFileSync(join(dir, "file"), text);
+    git("add", "file");
+    git("commit", "-qm", text);
+    return git("rev-parse", "HEAD");
+  };
+  commit("initial");
+  git("branch", "topic");
+  const base = commit("base");
+  git("update-ref", "refs/heads/main", base);
+  git("checkout", "-q", "topic");
+  const head = commit("topic");
+  git("update-ref", "refs/pull/1/head", head);
+  const e = entry({ baseOid: base }, { number: 1, mergeable: "UNKNOWN", headRefOid: head });
+  const checker = baseConflictChecker([e], { token: "", runGit: (cwd, args, timeout, env) => {
+    const actual = args[0] === "remote" && args[1] === "add" ? [...args.slice(0, -1), `file://${dir}`] : args;
+    return spawnSync("timeout", ["-k", "1s", `${timeout / 1000}s`, "git", "-C", cwd, ...actual], { env, stdio: "ignore" }).status;
+  } });
+  try {
+    assert.equal(checker.check(e), "conflict");
+  } finally {
+    checker.close();
+  }
+});
+
+test("unknown queue entries require agreement and unchanged base, head and membership", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const queue = { baseOid: base, queueMethod: "REBASE" };
+  const entries = Array.from({ length: 56 }, (_, i) => entry(queue, { id: `P${i}`, number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
+  const verdicts = new Map([[0, "fetch failed or timed out"], [1, "merge-tree=1, replay=0 (disagreement or check failed)"], [2, "conflict"], [54, "conflict"], [55, "conflict"]]);
+  let closed = false;
+  const checker = { check: (e) => verdicts.get(e.pullRequest.number - 1) ?? "clean", close: () => { closed = true; } };
+  const writes = recordMutations(t, (q, v) => {
+    if (q.includes("isInMergeQueue")) return { node: { state: "OPEN", isInMergeQueue: true, headRefOid: v.id === "P2" ? "changed" : head, baseRefName: "main", baseRef: { target: { oid: base } } } };
+    return { node: { comments: { nodes: [] } } };
+  });
+  const logs = [];
+  const result = processQueue(entries, { checker, log: (m) => logs.push(m) });
+  assert.equal(result.dequeued, 2);
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["P54", "P55"]);
+  assert.ok(logs.some((m) => /fetch failed/.test(m)));
+  assert.ok(logs.some((m) => /disagreement/.test(m)));
+  assert.ok(logs.some((m) => /changed/.test(m)));
+  assert.ok(closed);
+});
+
+test("a slow repository cannot consume another repository's conflict-check budget", () => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const entries = ["o/slow", "o/fast"].map((repo, i) => entry({ repo, baseOid: base }, { number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
+  let time = Date.now();
+  const calls = [];
+  const checker = baseConflictChecker(entries, { now: () => time, token: "", runGit: (_dir, args, timeout) => {
+    calls.push({ args, timeout });
+    if (args[0] === "fetch" && args.some((a) => a.includes("/1/"))) {
+      time += timeout;
+      return 124;
+    }
+    return args[0] === "replay" && args[1] === "-h" ? 129 : 0;
+  } });
+  try {
+    assert.match(checker.check(entries[0]), /timed out/);
+    assert.equal(checker.check(entries[1]), "clean");
+    const fetches = calls.filter((c) => c.args[0] === "fetch");
+    assert.equal(fetches.length, 2);
+    assert.ok(fetches.every((c) => c.timeout <= 45_000 && c.args.includes("--filter=blob:none")));
+  } finally {
+    checker.close();
+  }
+});
+
+test("confirmed conflicts are removed front first with a per-run cap", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const entries = Array.from({ length: 5 }, (_, i) => entry({ baseOid: base }, { id: `P${i}`, number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
+  const writes = recordMutations(t, (q) => q.includes("isInMergeQueue")
+    ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } } }
+    : { node: { comments: { nodes: [] } } });
+  const logs = [];
+  const result = processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: (m) => logs.push(m) });
+  assert.equal(result.dequeued, 3);
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["P0", "P1", "P2"]);
+  assert.ok(logs.some((m) => /removal limit/.test(m)));
+});
+
+test("an entry GitHub is already building is never taken out for a conflict", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const pr = (id) => ({ id, number: 1, mergeable: "UNKNOWN", headRefOid: head });
+  const now = { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } };
+  const writes = recordMutations(t, (_q, v) => ({ node: { ...now, mergeQueueEntry: { state: v.id === "started" ? "AWAITING_CHECKS" : "UNMERGEABLE" }, comments: { nodes: [] } } }));
+  const entries = [
+    ...["AWAITING_CHECKS", "MERGEABLE", "LOCKED"].map((state) => entry({ state, baseOid: base }, pr(state))),
+    entry({ baseOid: base }, pr("started")), // its build began after the queue was read
+    entry({ baseOid: base, state: "UNMERGEABLE", queueMethod: "REBASE" }, pr("waiting")),
+  ];
+  processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: () => {} });
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["waiting"]);
+});
+
+test("a changed base or queue membership prevents removal", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const current = { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } };
+  const writes = recordMutations(t, (_q, v) => ({ node: v.id === "base" ? { ...current, baseRef: { target: { oid: "c".repeat(40) } } } : { ...current, isInMergeQueue: false } }));
+  const entries = ["base", "queue"].map((id, i) => entry({ baseOid: base }, { id, number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
+  const logs = [];
+  processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: (m) => logs.push(m) });
+  assert.deepEqual(writes, []);
+  assert.equal(logs.filter((m) => /changed/.test(m)).length, 2);
+});
+
+test("the first repository rotates between runs while each queue remains front first", (t) => {
+  const base = "a".repeat(40), head = "b".repeat(40);
+  const entries = ["o/a", "o/b"].flatMap((repo) => [1, 2, 3].map((n) => entry({ repo, baseOid: base }, { id: `${repo}-${n}`, number: n, mergeable: "UNKNOWN", headRefOid: head })));
+  const writes = recordMutations(t, (q) => q.includes("isInMergeQueue")
+    ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } } }
+    : { node: { comments: { nodes: [] } } });
+  const checker = () => ({ check: () => "conflict", close: () => {} });
+  processQueue(entries, { now: 0, checker: checker(), log: () => {} });
+  processQueue(entries, { now: 600_000, checker: checker(), log: () => {} });
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id),
+    ["o/a-1", "o/a-2", "o/a-3", "o/b-1", "o/b-2", "o/b-3"]);
+});
+
+test("the PR pass leaves queued REBASE entries alone and repairs queued MERGE branches", (t) => {
+  const writes = recordMutations(t, () => assert.fail("unexpected read"));
+  const rebase = { ...behindWithoutQueue, isInMergeQueue: true, mergeQueue: { configuration: { mergeMethod: "REBASE" } } };
+  const merge = { ...behindWithoutQueue, id: "merge", isInMergeQueue: true, mergeQueue: { configuration: { mergeMethod: "MERGE" } } };
+  processPrs([rebase, merge], new Set(), { log: () => {} });
+  assert.deepEqual(writes, [["updatePullRequestBranch", { id: "merge" }]]);
 });
 
 test("ghArgs sends a number as a typed -F value and a string as -f (an Int! PR number failed as a string and crashed every pass)", () => {
@@ -669,7 +879,7 @@ test("processPrs closes, reopens, comments once, and restores auto-merge on a BL
   }
 });
 
-test("processQueue closes and reopens a dequeued PR after updateBranch if 0 check runs appear before re-arming", () => {
+test("processQueue leaves an unmergeable REBASE entry alone", () => {
   const calls = [];
   setTransport((q, v) => {
     const op = q.match(/dequeuePullRequest|updatePullRequestBranch|closePullRequest|reopenPullRequest|enablePullRequestAutoMerge|commits\(last:1\)/)?.[0];
@@ -680,18 +890,18 @@ test("processQueue closes and reopens a dequeued PR after updateBranch if 0 chec
     return {};
   });
   try {
-    const r = processQueue([entry({ state: "UNMERGEABLE" }, { id: "P8", number: 8, commits: { nodes: [{ commit: { oid: "oldsha0000" } }] } })], {
+    const r = processQueue([entry({ state: "UNMERGEABLE", queueMethod: "REBASE" }, { id: "P8", number: 8, commits: { nodes: [{ commit: { oid: "oldsha0000" } }] } })], {
       now: T0,
       checkAttempts: 2,
       checkWaitMs: 0,
       sleep: () => {},
       log: () => {},
     });
-    assert.equal(r.dequeued, 1);
+    assert.equal(r.dequeued, 0);
     assert.equal(r.failed, 0);
     assert.deepEqual(
       calls.map((c) => c[0]),
-      ["dequeuePullRequest", "updatePullRequestBranch", "commits(last:1)", "commits(last:1)", "closePullRequest", "reopenPullRequest", "enablePullRequestAutoMerge"],
+      [],
     );
   } finally {
     setTransport(null);
