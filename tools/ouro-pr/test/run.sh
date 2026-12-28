@@ -1447,10 +1447,24 @@ expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
 check "the rejected watch option is named" outputs "-R"
 rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
-echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
-check "status says when it joined" outputs "2026-12-27T22:10:10Z"
+check "status says when it joined" outputs "2027-01-15T07:50:00Z"
+check "status says how long it has waited and how many are behind" outputs "Waited: 10 minutes; behind it: 3"
+check "status advises fixing a wrong change" outputs "Wrong or harmful? Take it out and fix it."
+check "status advises keeping a correct change queued" outputs "Leave it queued and open a second PR."
+check "status does not change the queue" lacks "pr merge"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
+check "status does not invent a wait or a count" outputs "Waited: unknown minutes; behind it: unknown"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"2027-01-15T08:01:00Z","mergeQueue":{"entries":{"totalCount":1}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status handles a future enqueue time" ouro "$clone" s status 5
+check "status reports a zero count but no negative wait" outputs "Waited: unknown minutes; behind it: 0"
+expect 0 "general help explains a queued follow-up" ouro "$clone" s --help
+check "general help distinguishes extras" outputs "leave it queued and open a second PR"
+expect 0 "status help explains a queued follow-up" ouro "$clone" s status --help
+check "status help distinguishes extras" outputs "leave a correct one queued"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":{"enabledAt":"2026-12-27T22:00:00Z"}}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes auto-merge" ouro "$clone" s status 5
 check "status says it is set to merge" outputs "set to merge"
