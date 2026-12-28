@@ -370,7 +370,10 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
             return;
           }
           const { jobs } = await get(`/repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`);
-          const failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "startup_failure");
+          let failed = jobs.filter((j) => j.conclusion === "failure" || j.conclusion === "startup_failure");
+          // GitHub cancels a job it finds no machine for, and the run still fails. A cancelled job that ran steps hit its limit.
+          const cancelled = jobs.filter((j) => j.conclusion === "cancelled");
+          if (!failed.length && cancelled.every(neverStarted)) failed = cancelled;
           if (!failed.length) return;
           // Each failed job is read at once; the run is infra only when every one is.
           const reasons = await Promise.all(
