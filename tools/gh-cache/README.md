@@ -26,10 +26,10 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also [shows the closest open issues](#filing-an-issue-shows-the-closest-open-ones) when you file one. Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it). Every other command is the real `gh`, untouched.
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
-- **It never stops you.** It has no limit or budget, and the only wait is up to 15 seconds for the list when you file an issue. If it can't start, plain `gh` runs instead.
+- **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, and up to 20 after a rerun has started. If it can't start, plain `gh` runs instead.
 - **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
@@ -46,9 +46,16 @@ Agents file issues that an open one already covers, because nothing shows them t
 - **GitHub allows 10 of these searches a minute, and our agents share them.** When they're used up, or GitHub takes over 15 seconds, the issue is filed without a list.
 - **It doesn't see** an issue filed through `gh api`, in the browser, by a command without `--title`, or with a flag before `create`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
 
+## A rerun shows what failed and where to report it
+
+Agents rerun a run that failed through no fault of their change, and nobody else hears, so the next agent meets the same fault. `gh run rerun <run>` and `gh api` calls to `rerun` and `rerun-failed-jobs` start the rerun, then print what failed last time, the open issues closest to it, and the commands to add the run to one or file a new one. It goes to the error stream, so the rerun's own output and exit code stay as they were.
+
+- **For a job that ran out of time, it names the step that used the time up**, by comparing each step with the last run that passed before it. GitHub marks only the step that was running at the end, and then fails the job that waits for the others.
+- **It says nothing** when nothing had failed, when GitHub refuses one of its questions or takes over 20 seconds, or when `gh run rerun` is given no run and asks you to pick one. For no notice on one command: `GH_CACHE_OFF=1 gh run rerun ...`.
+
 ## What it saved
 
-It writes a line for each call to GitHub, apart from the search for the closest issues: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
+It writes a line for each call to GitHub, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
