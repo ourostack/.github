@@ -159,6 +159,25 @@ test("a red main is reported with its red checks, age and who has it; green or p
   assert.equal(redMains([main("ERROR")], NOW)[0].owner, "**Nobody has it**");
 });
 
+test("a red main stays listed while its newer commits have no result", async () => {
+  const commit = (oid, state, checks = []) => ({ ...main(state, {}, checks).commit, oid });
+  const fails = commit("aaaaaaa1", "FAILURE", [run("App", "COMPLETED", "FAILURE")]);
+  const cancelled = commit("ccccccc1", "FAILURE", [run("App", "COMPLETED", "CANCELLED")]);
+  const read = async (...history) => {
+    const { mains } = await fetchState(["o/x"], async (q) => {
+      if (q.includes("pullRequests(")) return { r0: { nameWithOwner: "o/x", defaultBranchRef: { name: "main", target: history[0] }, pullRequests: { nodes: [] } } };
+      if (q.includes("history(")) return { repository: { object: { history: { nodes: history } } } };
+      return { repository: { object: history.find((c) => q.includes(c.oid)) } };
+    }, undefined, NOW);
+    return redMains(mains, NOW).map((r) => `${r.commit.oid} ${r.text}`);
+  };
+  const waiting = commit("bbbbbbb1", "PENDING");
+  assert.deepEqual(await read(waiting, cancelled, commit("ddddddd1", null), fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
+  assert.deepEqual(await read(cancelled, fails), ["aaaaaaa1 red: `App`. Newer commits have no result yet"]);
+  assert.deepEqual(await read(waiting, commit("eeeeeee1", "SUCCESS"), fails), []);
+  assert.deepEqual(await read(fails), ["aaaaaaa1 red: `App`"]);
+});
+
 test("a main whose only red checks were cancelled is not red: a merge queue cancels a merged group's other runs", () => {
   const counts = (runs, contexts = []) => ({ checkRunCountsByState: runs, statusContextCountsByState: contexts });
   const cancelledOnly = main("FAILURE", {}, [run("Feel corners", "COMPLETED", "CANCELLED")]);
