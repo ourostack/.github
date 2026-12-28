@@ -32,7 +32,7 @@ case "$*" in
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
     else
       all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
-      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      case "$all" in *"Taken over by "*) kind=takeover; echo "by|${by%% *}|alice|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events" ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
     fi
     echo "https://example.test/7#issuecomment-2" ;;

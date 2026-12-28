@@ -60,7 +60,7 @@ check "the refusal says how to run the checks without a pull request" grep -qF '
 comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
   jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
-same "a claim, a takeover, a release and a note are told apart" "claim|a|alice takeover|b|a release|b|alice note||alice " "$kinds"
+same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
   'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
@@ -159,6 +159,9 @@ stub ""
 expect 0 "claiming a free issue assigns the claimant and comments the marker" ouro "$work/c1/clone" session-b claim 7
 check "the claimant is assigned to the issue" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the comment says so, with the hidden marker" logged "<!-- ouro-claim: session-b -->"
+# A run cut off after its comment left an issue claimed that looked free (ourostack/desk#3843).
+after_claim() { grep -A1 -F -- "<!-- ouro-claim: $1 -->" "$work/stub/log" | tail -n 1; }
+same "it assigns in the very next call" "api --method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice --jq [.assignees[].login] | join(\",\")" "$(after_claim session-b)"
 stub ""
 { claim7 session-a; second7 session-b; } >"$work/stub/after-comment"
 expect 1 "of two sessions claiming together, the second stops" ouro "$work/c1/clone" session-b claim 7
@@ -167,6 +170,36 @@ check "it releases nothing" lacks "ouro-claim-release"
 # The second claim stayed on the page, so the issue looked like two sessions had it (#855).
 same "the issue is left with the first claim alone" "$(claim7 session-a)" "$(cat "$work/stub/events")"
 check "it says its claim is gone" outputs "deleted your claim on #7, which came second, so the issue shows one owner."
+check "the account both share stays assigned" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/events"
+echo bob,alice >"$work/stub/assignees"
+expect 1 "a dry run after a run cut off before it knew it came second" ouro "$work/c1/clone" session-b claim 7 --dry-run
+check "it shows the unassignment" outputs "[dry-run] gh api --method DELETE repos/ourostack/example/issues/7/assignees"
+expect 1 "claiming again after a run cut off before it knew it came second" ouro "$work/c1/clone" session-b claim 7
+check "takes its own account off the issue" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+check "and says so" outputs "unassigned alice from #7."
+same "before it deletes its claim, so a run cut off between them can finish" "assignees comments" "$(sed -n 's|.*--method DELETE repos/ourostack/example/issues/7/assignees.*|assignees|p;s|.*--method DELETE repos/ourostack/example/issues/comments/2.*|comments|p' "$work/stub/log" | tr '\n' ' ' | sed 's/ $//')"
+stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/events"; echo alice >"$work/stub/assignees"
+expect 1 "claiming again when the holder isn't assigned" ouro "$work/c1/clone" session-b claim 7
+check "leaves the only account on, so the issue doesn't look free" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
+taken_over() { second7 session-b; ev by session-c carol "$NOW" now u3; ev takeover session-c session-b "$NOW" now u3; }
+stub ""; taken_over >"$work/stub/after-comment"
+expect 1 "a claim taken over before it's read back stops" ouro "$work/c1/clone" session-b claim 7
+check "its account comes off" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub ""; taken_over >"$work/stub/events"; echo alice,carol >"$work/stub/assignees"
+expect 1 "claiming again after a run cut off before it knew it was taken over" ouro "$work/c1/clone" session-b claim 7
+check "takes its account off too" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub ""; { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/after-comment"
+{ ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; ev by session-d alice "$NOW" now u4; ev takeover session-d session-a "$NOW" now u4; } >"$work/stub/after-unassign"
+expect 1 "a second claim stops while another session on its account takes the issue over" ouro "$work/c1/clone" session-b claim 7
+check "that session's account goes back on" outputs "session-d has claimed #7, so it stays assigned to alice."
+for before in "" alice; do
+  stub ""; echo "$before" >"$work/stub/assignees"
+  { ev claim session-a bob "$RECENT" "$RECENT_ISO" https://example.test/c1; second7 session-b; } >"$work/stub/after-comment"
+  expect 1 "a claim that came second to another account's stops (assigned before: ${before:-nobody})" ouro "$work/c1/clone" session-b claim 7
+  if [ -z "$before" ]; then check "its own account comes off the issue" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+  else check "an account assigned before it stays" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"; fi
+done
 stub ""
 { claim7 session-a; second7 session-b 1; second7 session-b; } >"$work/stub/after-comment"
 expect 1 "a session that claimed twice and came second stops" ouro "$work/c1/clone" session-b claim 7
@@ -237,6 +270,9 @@ stub "$(claim7 session-b)"; echo bob >"$work/stub/assignees"
 expect 0 "claiming again finishes the assignment" ouro "$work/c1/clone" session-b claim 7
 check "it assigns" logged "issues/7/assignees"
 check "it doesn't claim twice" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-b)"
+expect 0 "a dry run of claiming again" ouro "$work/c1/clone" session-b claim 7 --dry-run
+check "it shows the assignment that is missing" outputs "[dry-run] gh api --method POST repos/ourostack/example/issues/7/assignees"
 stub "$(claim7 session-b)"; refuse 'POST .*/comments'
 expect 1 "a refused release fails" ouro "$work/c1/clone" session-b release 7
 check "it says it wasn't released" outputs "GitHub refused the comment on #7, so it was not released. Run the same command again."
@@ -265,6 +301,9 @@ check "it says how to unassign by hand" outputs "--remove-assignee <your user>"
 stub "$(claim7 session-b "$OLD" "$OLD_ISO")"; { claim7 session-b "$OLD" "$OLD_ISO"; ev claim session-a alice "$RECENT" "$RECENT_ISO" https://example.test/c2; } >"$work/stub/after-unassign"
 expect 0 "a release while another session on the same account claims" ouro "$work/c1/clone" session-b release 7
 check "it puts the account back" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub "$(claim7 session-b)"; { claim7 session-b; ev by session-a alice "$RECENT" "$RECENT_ISO" u2; ev takeover session-a session-b "$RECENT" "$RECENT_ISO" u2; } >"$work/stub/after-unassign"
+expect 0 "a release while another session on the same account takes the issue over" ouro "$work/c1/clone" session-b release 7
+check "it puts the account back too" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 stub ""; echo alice >"$work/stub/assignees"
 expect 0 "a claim on an issue that already looked assigned" ouro "$work/c1/clone" session-b claim 7
 check "it assigns after its claim, in case a release unassigned it since" logged "--method POST repos/ourostack/example/issues/7/assignees"
@@ -678,6 +717,16 @@ check "it carries the marker for the new session" logged "<!-- ouro-claim: sessi
 check "it says so" outputs "took #7 over from session-a."
 check "the branch is pushed" pushed "$work/t1" feature
 check "the PR is opened" logged "pr create"
+new_repo "$work/t3"
+stub "$(claim7 session-a)"; refuse 'POST .*/assignees'
+expect 0 "a refused assignment doesn't stop the publish" ouro "$work/t3/clone" session-b --take-over "stopped" --body-file "$body"
+check "the PR is still opened" logged "pr create"
+check "it says what finishes the assignment" outputs "Run gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as session-b to finish."
+new_repo "$work/t4"
+stub "$(claim7 session-a)"; echo alice >"$work/stub/assignees"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a publish whose takeover came second stops" ouro "$work/t4/clone" session-b --take-over "stopped" --body-file "$body"
+check "an account assigned before it stays" lacks "--method DELETE repos/ourostack/example/issues/7/assignees"
 new_repo "$work/t2"
 stub "$(claim7 session-a)"
 expect 0 "--take-over in a dry run only prints" ouro "$work/t2/clone" session-b --take-over "plan changed" --dry-run --body-file "$body"
@@ -687,12 +736,14 @@ stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
+same "a takeover assigns in the very next call too" "api --method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice --jq [.assignees[].login] | join(\",\")" "$(after_claim session-b)"
 check "no separate claim is posted" lacks "Claimed by session-b"
 stub "$(claim7 session-a)"
-{ claim7 session-a; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
 expect 1 "of two sessions taking an issue over together, the second stops" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "it names the first" outputs "session-c claimed #7 first"
 check "its takeover is deleted" lacks_event "session-b"
+check "its account comes off, since the first is another's" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 stub "$(claim7 session-a)"
 claim7 session-a >"$work/stub/after-comment"
 expect 1 "a takeover GitHub doesn't show yet is not taken for a lost one" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
