@@ -4,11 +4,12 @@
 //
 //   node tools/sign-up/scan.mjs                 # print them
 //   node tools/sign-up/scan.mjs --update-issue  # keep one open issue in $GITHUB_REPOSITORY, closed when there are none
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 import { ORGS, call, updateIssue } from "../red-main/watched.mjs";
 import { accountFiles, check } from "./check.mjs";
 
@@ -60,8 +61,9 @@ async function repositories(get) {
   return names.sort();
 }
 
-function clone(name, folder) {
-  execFileSync("git", ["clone", "-q", "--depth", "1", `https://github.com/${name}`, folder], { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" }, timeout: 300_000 });
+// Not execFileSync: blocked that long, Node misses GitHub closing the idle connection, and the next request fails on it.
+async function clone(name, folder) {
+  await promisify(execFile)("git", ["clone", "-q", "--depth", "1", `https://github.com/${name}`, folder], { env: { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" }, timeout: 300_000 });
 }
 
 /** Every repository with something wrong. One that can't be read fails the run once the others are done. */
@@ -70,7 +72,7 @@ export async function scan(get, { fetch = clone, state } = {}) {
   for (const repo of await repositories(get)) {
     const folder = mkdtempSync(join(tmpdir(), "sign-up-scan-"));
     try {
-      fetch(repo, folder);
+      await fetch(repo, folder);
       const wrong = await problems(folder, state);
       if (wrong.length) found.push({ repo, wrong });
     } catch (error) {
