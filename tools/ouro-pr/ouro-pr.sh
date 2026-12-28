@@ -871,6 +871,39 @@ find_left_work() {
   elif [ -n "$branch" ] && [ "$branch" != "${base#origin/}" ]; then left_note="$place has no commits or changes of its own."; fi
 }
 
+# A release's words on standard input, as its comment gives them: on one line, so nothing in them reads as a marker or a "Ready for
+# review:" line. A time to look again comes after it, with its "Look again by:" at the start of a line, because programs read the
+# time only there, and what the wait is for only from the words after it (#903). Those words are the rest of the time's paragraph,
+# behind a label for the same reason as the one line; each of several times gets them all. A time with no words takes the paragraph
+# before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
+release_words() {
+  tr '\r' ' ' | sed 's/[[:space:]]*$//' | awk '
+    function add(more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : " ") more }
+    BEGIN { RS = ""; again = "look again by[*_`]*[ \t]*:[*_` \t]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
+    { n = split($0, line, "\n")
+      for (i = 1; i <= n; i++) {
+        low = tolower(line[i]); at = 0
+        if (low ~ /^[ \t]*(```|~~~)/) fenced = !fenced
+        else if (!fenced && low !~ /^[ \t]*([-+*][ \t]+)?>/) while (match(substr(low, at + 1), again)) { at += RSTART; size = RLENGTH }
+        head = substr(line[i], 1, at - 1)
+        if (!at || head ~ /("|“)$/) { add(line[i]); continue }
+        sub(/[ \t]*[*_`(]*$/, "", head)
+        if (head !~ /^[ \t]*([-+*]|[0-9]+[.)]|#+)?[ \t]*(\[ \])?$/) add(head)
+        times[NR]++; time[NR, times[NR]] = substr(line[i], at + size - 10)
+      } }
+    END {
+      for (i = 1; i <= NR; i++) if (times[i] == 1 && said[i] == "") {
+        rest = time[i, 1]; sub(/^[-0-9]+[Tt ]*[0-9:.]*[ ]?([Zz]|[Uu][Tt][Cc]|[-+][0-9:]+)?/, "", rest); sub(/\([Uu][Tt][Cc]\)/, "", rest)
+        if (rest ~ /[^ \t.,;*_`()]/) continue
+        from = (i > 1 && !times[i - 1] && said[i - 1] != "") ? i - 1 : i + 1
+        if (!times[from]) { said[i] = said[from]; said[from] = "" }
+      }
+      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : " ") said[i]
+      printf "%s", (first == "" ? "." : ": " first)
+      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) printf "\n\nLook again by: %s%s", time[i, k], (said[i] == "" ? "" : "\nWhat is left: " said[i])
+    }'
+}
+
 # gh ouro-pr release <issue> ["<what is left>"]: says this session has stopped, and what work it leaves, so the next one needn't
 # ask (#860). The session's own words win over what the folder shows, because one folder can hold work for several issues.
 # Only the session that holds the claim can release it, lapsed or not.
@@ -887,9 +920,7 @@ do_release() {
     here=$(origin_repo 2>/dev/null) || here=""
     if [ "$(tr '[:upper:]' '[:lower:]' <<<"$here")" = "$(tr '[:upper:]' '[:lower:]' <<<"$name")" ]; then find_left_work "$here"; fi
   fi
-  # On one line with the name, so nothing in it reads as a marker or a "Ready for review:" line.
-  left=$(printf '%s' "$left" | tr '\r\n' '  ')
-  if [ -n "$left" ]; then says=": $left"; else says=".${left_note:+$'\n\n'$left_note}"; fi
+  if [ -n "$left" ]; then says=$(printf '%s\n' "$left" | release_words); else says=".${left_note:+$'\n\n'$left_note}"; fi
   unassign_issue "$name" "$n" "$session"
   issue_comment "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again"
   say "released #$n."
@@ -1010,6 +1041,7 @@ gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>]
   Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
+  If it waits for something, put "Look again by: 2026-12-26T22:00Z" beside what it waits for, and somebody looks then.
   Without it, a run in a clone of the issue's repository says what that folder has: commits, pushed or not, and changed files.
 HELP
       ;;
