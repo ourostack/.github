@@ -40,6 +40,9 @@ if [ "$2" = graphql ]; then
   echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
+  if [ -f "$STUB_DIR/late-check-after-poll" ] && [ "$n" -eq 2 ] && [ -f "$STUB_DIR/late-check-registered" ]; then
+    jq -r "${!#}" "$STUB_DIR/graphql.late" && : >"$STUB_DIR/late-answer-succeeded"; exit
+  fi
   while [ ! -f "$STUB_DIR/graphql.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
   jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
@@ -52,6 +55,8 @@ else body=$(cat "$name.$n"); fi
 if [ "$body" = signed-out ]; then printf 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n' >&2; exit 4; fi
 if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
 if [ "$body" = refused ]; then printf 'HTTP/2.0 403 Forbidden\r\n\r\n{}\n'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi
+if [ "$path" = repos/o/r/commits/aaa/check-runs ] && [ -f "$STUB_DIR/late-check-after-poll" ] &&
+    [ ! -f "$STUB_DIR/late-check-registered" ] && [ "$n" = 2 ]; then body='{"total_count":0,"check_runs":[]}'; fi
 tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
 if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"; printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo "gh: HTTP 304" >&2; exit 1; fi
 echo "200 $path" >>"$STUB_DIR/log"
@@ -68,6 +73,10 @@ case "$*" in *secret*) echo "the sign-in is on the command line" >>"$STUB_DIR/le
 while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; shift; done
 value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
 path=$(value 'url = "https://api.github.com/') with=$(value 'header = "Authorization: Bearer ') tag=$(value 'header = "If-None-Match: ' | sed 's/\\"/"/g')
+if [ "$path" = repos/o/r/pulls/1 ] && [ -f "$STUB_DIR/late-check-after-poll" ]; then
+  n=$(($(cat "$STUB_DIR/pull-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/pull-looks"
+  [ "$n" -lt 3 ] || : >"$STUB_DIR/late-check-registered"
+fi
 echo "$with" >>"$STUB_DIR/used"
 if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 'HTTP/2 401 \r\n\r\n'; echo '{"message":"Bad credentials"}' >"$body"; exit 0; fi
 if [ -n "$tag" ]; then raw=$(gh api -i "$path" --jq . -H "If-None-Match: $tag" 2>"$STUB_DIR/curl.err"); else raw=$(gh api -i "$path" --jq . 2>"$STUB_DIR/curl.err"); fi
@@ -299,6 +308,24 @@ fresh; pull 1 1 open false clean; judged 1 CLEAN "" false
 run --checks o/r#1
 is "--checks with no checks ends well" 0 "has no checks to wait for"
 if [ "$(cat "$STUB_DIR/graphql.looks")" = 2 ]; then echo "ok   once it has looked twice"; else echo "FAIL it asked $(cat "$STUB_DIR/graphql.looks") times, wanted 2"; fails=1; fi
+
+fresh; pull 1 1 open false clean; judged 1 CLEAN "" false
+run --merge-checks o/r#1
+is "--merge-checks distinguishes an empty rollup from passing checks" 3 "no checks reported"
+
+# A second empty observation is required: a suite registering after the first empty rollup must still be watched.
+fresh; pull 1 1 open false clean; checks aaa 1; checks aaa 2 "$passing"; judged 1 CLEAN "" false; judged 2 CLEAN "" false "$going"; judged 3 CLEAN "" false "$good"
+run --merge-checks o/r#1
+is "--merge-checks waits when a check registers after an empty rollup" 0 "its checks passed"
+
+# A check registered after the first empty observation must be seen at the normal recheck interval.
+fresh; pull 1 1 open false clean; checks aaa 1; checks aaa 2 "$running"; checks aaa 3 "$passing"
+judged 1 CLEAN "" false; judged 2 CLEAN "" false "$going"; cp "$STUB_DIR/graphql.2" "$STUB_DIR/graphql.late"
+judged 2 CLEAN "" false; judged 3 CLEAN "" false "$good"; judged 99 CLEAN "" false "$good"
+: >"$STUB_DIR/late-check-after-poll"
+run --merge-checks o/r#1
+is "--merge-checks waits for a check registered a few polls after an empty rollup" 0 "its checks passed"
+if [ -f "$STUB_DIR/late-answer-succeeded" ]; then echo "ok   the late check was returned successfully"; else echo "FAIL the late check answer failed"; fails=1; fi
 
 by() { sed "s/\"workflowRun\":{/&\"event\":\"$1\",/"; }
 for first in '"FAILURE"|failed: test' '"STALE"|failed: test'; do

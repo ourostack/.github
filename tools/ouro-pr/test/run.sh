@@ -105,7 +105,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -379,6 +379,8 @@ for command in merge wait claim release unclaim; do
     check "$command $flag asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
   done
 done
+expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
+check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
 # Opening a pull request refuses before anything is pushed.
 new_repo "$work/r1"
@@ -1366,6 +1368,121 @@ check "and never asks for auto-merge" lacks "pr merge --auto"
 stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
+check "and says no checks run" outputs "no checks run on this pull request"
+: >"$work/stub/workflows-missing"
+echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
+echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
+expect 0 "a proven absent workflows directory permits a checkless merge" ouro "$clone" s merge 5
+echo '[{"type":"dir","name":"workflows","path":".github/workflows"}]' >"$work/stub/github-contents"
+expect 1 "a workflows 404 contradicted by its parent cannot permit a merge" ouro "$clone" s merge 5
+echo '{"message":"incomplete"}' >"$work/stub/github-contents"
+expect 1 "an incomplete parent listing cannot prove workflows are absent" ouro "$clone" s merge 5
+echo '[]' >"$work/stub/root-contents"
+expect 0 "a proven absent .github directory permits a checkless merge" ouro "$clone" s merge 5
+refuse 'contents\?ref=base1'
+expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
+echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
+check "it pins the observed head" logged "--match-head-commit head1"
+: >"$work/stub/diff-timeout"; : >"$work/stub/log"
+expect 1 "a timed-out diff stops rather than taking the shortcut" ouro "$clone" s merge 5
+check "a timed-out diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a timed-out diff does not merge automatically" lacks "pr merge --squash"
+same "a timed-out diff does not resume watching" 2 "$(grep -c "^api graphql --paginate " "$work/stub/log")"
+rm -f "$work/stub/diff-timeout"
+echo '[[{"filename":"README.md"}]]' >"$work/stub/files"; : >"$work/stub/log"
+expect 1 "a changed file without its status is an incomplete diff" ouro "$clone" s merge 5
+check "an incomplete diff prints the manual merge command" outputs "to merge without waiting: gh pr merge"
+check "an incomplete diff does not merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/files"
+jq '.statusCheckRollup = []' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+: >"$work/stub/late-check"
+: >"$work/stub/log"
+expect 1 "a check registered while workflows are inspected stops the merge" ouro "$clone" s merge 5
+check "late checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check"; waiting_pr
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"late-ci"}]}}]' >"$work/stub/required-after-first"
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules"
+: >"$work/stub/log"
+expect 1 "a newly-required check stops a checkless merge" ouro "$clone" s merge 5
+check "new required checks leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "new required checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/required-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/truncated-after-first"; : >"$work/stub/log"
+expect 1 "an incomplete rules page cannot prove that no checks are required" ouro "$clone" s merge 5
+check "incomplete rules leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "incomplete rules cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/truncated-after-first"; waiting_pr
+: >"$work/stub/branch-looks"
+echo '[]' >"$work/stub/rules"
+: >"$work/stub/rules-refused-after-first"; : >"$work/stub/log"
+expect 1 "a refused final rules query cannot prove no checks are required" ouro "$clone" s merge 5
+check "a refused final rules query leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "a refused final rules query does not merge" lacks "pr merge --squash"
+rm -f "$work/stub/rules-refused-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules-malformed-after-first"; : >"$work/stub/log"
+expect 1 "a required-check rule without its contexts cannot prove none are required" ouro "$clone" s merge 5
+check "missing required contexts leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "missing required contexts cannot merge automatically" lacks "pr merge --squash"
+rm -f "$work/stub/rules-malformed-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/late-check-after-rules"; : >"$work/stub/log"
+expect 1 "a check appearing during the final branch-rule check stops the merge" ouro "$clone" s merge 5
+check "late checks at the final recheck leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "late checks at the final recheck are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check-after-rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/retarget-after-rules"; : >"$work/stub/log"
+expect 1 "retargeting to a branch at the same commit stops the merge" ouro "$clone" s merge 5
+check "retargeting leaves a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "retargeting does not merge under the old branch rules" lacks "pr merge --squash"
+rm -f "$work/stub/retarget-after-rules"; waiting_pr
+jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
+expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
+rm -f "$work/stub/pr-after-checks"; waiting_pr
+: >"$work/stub/moved-base"; : >"$work/stub/log"
+expect 1 "a base update during workflow inspection stops the merge" ouro "$clone" s merge 5
+check "it won't use stale workflow definitions" lacks "pr merge --squash"
+rm -f "$work/stub/moved-base"; waiting_pr
+printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
+: >"$work/stub/log"
+expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
+check "it explains the uncertainty" outputs "could not tell whether checks are still to come"
+check "it names the command without waiting" outputs "to merge without waiting: gh pr merge"
+check "it does not merge" lacks "pr merge --squash"
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.md"\n' >"$work/stub/workflow"
+expect 1 "unsupported exclusions cannot prove that no workflow runs" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\n' >"$work/stub/workflow"
+expect 0 "paths-ignore can exclude every changed file" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "docs/**"\n' >"$work/stub/workflow"
+jq -n '[range(0;3000) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3000 >"$work/stub/changed-files"
+expect 0 "the documented 3000-file filter limit is accepted when all paths exclude" ouro "$clone" s merge 5
+jq -n '[range(0;3001) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3001 >"$work/stub/changed-files"
+expect 1 "more than 3000 changed files cannot prove a path filter excludes the workflow" ouro "$clone" s merge 5
+jq -n '[[{"filename":"README.md","status":"modified"}]]' >"$work/stub/files"
+echo 1 >"$work/stub/changed-files"
+echo 1001 >"$work/stub/commit-count"
+expect 1 "a PR with more than 1000 commits conservatively declines the path-filter shortcut" ouro "$clone" s merge 5
+rm -f "$work/stub/files" "$work/stub/changed-files" "$work/stub/commit-count"
+printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
+echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
+expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
+echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
+expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
+rm -f "$work/stub/files"
+refuse "contents/.github/workflows"
+expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
+rm -f "$work/stub/refuse"
+rm -f "$work/stub/workflows" "$work/stub/workflow"
 rm -f "$work/stub/no-checks"; stub ""
 : >"$work/stub/checks-fail"; : >"$work/stub/log"
 expect 1 "a failed check stops it" ouro "$clone" s merge 5

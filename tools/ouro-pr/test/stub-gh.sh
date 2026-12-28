@@ -73,7 +73,36 @@ case "$*" in
       exit
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
+    if [[ "$*" == *"baseRefOid,headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"baseRefOid,headRefOid,statusCheckRollup"* ]]; then
+      if [ -f "$STUB_DIR/late-check" ] || [ -f "$STUB_DIR/moved-base" ]; then
+        n=$(($(cat "$STUB_DIR/workflow-reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/workflow-reads"
+        if [ "$n" -ge 2 ]; then
+          if [ -f "$STUB_DIR/late-check" ]; then
+            jq '.statusCheckRollup = [{"name":"late"}]' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
+          fi
+          if [ -f "$STUB_DIR/moved-base" ]; then
+            jq '.baseRefOid = "base2"' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
+          fi
+        fi
+      fi
+      changed=$(cat "$STUB_DIR/changed-files" 2>/dev/null || echo 1)
+      jq --argjson changed "$changed" '. + {changedFiles: $changed, statusCheckRollup: (.statusCheckRollup // [])}' "$STUB_DIR/pr"; exit
+    fi
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
+  "api repos/ourostack/example/pulls/5 --jq .commits"*)
+    cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+  "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
+    if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
+    cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md","status":"modified"}]]' ;;
+  "api repos/ourostack/example/contents/.github/workflows?ref=base1")
+    if [ -f "$STUB_DIR/workflows-missing" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    cat "$STUB_DIR/workflows" 2>/dev/null || echo '[]' ;;
+  "api repos/ourostack/example/contents?ref=base1")
+    cat "$STUB_DIR/root-contents" ;;
+  "api repos/ourostack/example/contents/.github?ref=base1")
+    cat "$STUB_DIR/github-contents" ;;
+  "api -H Accept: application/vnd.github.raw repos/ourostack/example/contents/.github/workflows/"*)
+    cat "$STUB_DIR/workflow" ;;
   "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
     [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
     [ -f "$STUB_DIR/commits" ] || exit 0
@@ -90,8 +119,24 @@ case "$*" in
     nodes="[{\"name\":\"ci\",\"conclusion\":\"$how\",\"isRequired\":false,\"startedAt\":\"2026-01-01T00:00:00Z\"}]"; [ ! -f "$STUB_DIR/no-checks" ] || nodes="[]"
     jq -rn "{data:{repository:{pullRequest:{state:\"OPEN\",isDraft:false,mergeStateStatus:\"CLEAN\",commits:{nodes:[{commit:{committedDate:\"2026-01-01T00:00:00Z\",statusCheckRollup:{contexts:{nodes:$nodes}}}}]}}}}} | ${*: -1}" ;;
   "api graphql "*refUpdateRule*) # how the branch takes a merge: $STUB_DIR/queue's repository, with $STUB_DIR/rules as GraphQL has them
-    jq -n --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
-      {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {nodes:
+    if [ -f "$STUB_DIR/required-after-first" ] || [ -f "$STUB_DIR/late-check-after-rules" ] || [ -f "$STUB_DIR/retarget-after-rules" ] || [ -f "$STUB_DIR/truncated-after-first" ] || [ -f "$STUB_DIR/rules-refused-after-first" ] || [ -f "$STUB_DIR/rules-malformed-after-first" ]; then
+      n=$(($(cat "$STUB_DIR/branch-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/branch-looks"
+      if [ "$n" -ge 2 ]; then
+        [ ! -f "$STUB_DIR/rules-refused-after-first" ] || exit 1
+        [ ! -f "$STUB_DIR/required-after-first" ] || cp "$STUB_DIR/required-after-first" "$STUB_DIR/rules"
+        [ ! -f "$STUB_DIR/rules-malformed-after-first" ] || echo '[{"type":"required_status_checks","parameters":{}}]' >"$STUB_DIR/rules"
+        if [ -f "$STUB_DIR/late-check-after-rules" ]; then
+          jq '.statusCheckRollup = [{"name":"late"}]' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
+        fi
+        if [ -f "$STUB_DIR/retarget-after-rules" ]; then
+          jq '.baseRefName = "other"' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"
+        fi
+      fi
+    fi
+    truncated=false
+    if [ -f "$STUB_DIR/truncated-after-first" ] && [ "${n:-0}" -ge 2 ]; then truncated=true; fi
+    jq -n --argjson truncated "$truncated" --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
+      {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {pageInfo:{hasNextPage:$truncated}, nodes:
         [$rules[0] // [] | .[] | {type: (.type | ascii_upcase), parameters: {requiredStatusChecks: .parameters.required_status_checks}}]}}})}}' | jq -r "${@: -1}" ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0

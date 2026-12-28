@@ -32,11 +32,12 @@ quiet_every=10 # looks between two of a pull request that's listened to and has 
                # while it reconnects, and GitHub sends nothing when one job of a suite fails or a queue drops a pull request.
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks=""
+items=() minutes="" only_checks="" merge_checks=""
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
     --checks) only_checks=1; shift ;;
+    --merge-checks) only_checks=1; merge_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
     -*) echo "watch: it takes pull requests, runs, --for <minutes> and --checks, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
@@ -305,7 +306,10 @@ conclude() {
       if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${turns[$i]}
       elif [ $((turns[i] - idle_at[i])) -ge "$checks_every" ]; then
         news="you ${answer#idle }"
-        [ "$answer" != "idle no checks to wait for" ] || news="good has no checks to wait for"
+        if [ "$answer" = "idle no checks to wait for" ]; then
+          # This is a second empty rollup at a later poll; the merge caller still verifies workflows and required checks.
+          if [ -n "$merge_checks" ]; then news="empty no checks reported"; else news="good has no checks to wait for"; fi
+        fi
       fi ;;
     wait) idle[i]="" ;;
     *) news=$answer ;;
@@ -390,6 +394,7 @@ while :; do
     else looks[i]=$((looks[i] + 1)); fi
     case $news in
       good*) finished[i]=1; say "$(link "$i") ${news#good }" ;;
+      empty*) say "$(link "$i") ${news#empty }"; exit 3 ;;
       you*) finished[i]=1; need=1; say "$(link "$i") ${news#you }" ;;
       *) left=$((left + 1)) ;;
     esac
