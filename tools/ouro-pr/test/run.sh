@@ -978,6 +978,7 @@ check "nor is told to get one" silent "get a reader now"
 # A description can hold a merge without leaving a comment for anyone to end.
 not_description_waits() { ! lib description_waits; }
 for text in "auto-merge stays off until the outside evaluation passes" \
+  "Pending: the Rust tests on macOS and the PR checks. Keep auto-merge off until they pass." \
   "This can't merge yet. The evaluation is still running." \
   "Read by: an independent agent is reading it now; this waits, unmerged, for what it finds."; do
   check "a description names a wait: $text" lib description_waits <<<"$text"

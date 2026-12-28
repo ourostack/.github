@@ -465,7 +465,7 @@ description_waits() {
     {
       line = tolower($0)
       gsub(/\*/, "", line)
-      if (line ~ /auto[- ]merge[^.]*((stays?|is|remain(s)?) (off|disabled)|not (enabled|on))[^.]*until/ ||
+      if (line ~ /auto[- ]merge[^.]*((stays?|is|remain(s)?) (off|disabled)|not (enabled|on)|off|disabled)[^.]*until/ ||
           line ~ /(this (pr|pull request) |this |the (pr|pull request) )(can.t|cannot|won.t) merge (yet|until)/ ||
           line ~ /don.t merge (this|the (pr|pull request))?[^.]*until/ ||
           line ~ /(^|[^[:alnum:]_])(this (pr|pull request) |this |the (pr|pull request) )(waits|is waiting)([, ]|$)/ ||
