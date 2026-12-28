@@ -71,6 +71,9 @@ case "$*" in
   "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
   "api -i repos/ourostack/example/commits/head1/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  "api graphql "*isInMergeQueue*)
+    [ -f "$STUB_DIR/merge-status" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*mergeStateStatus*) # what watch.sh judges a pull request by
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     how=SUCCESS; [ ! -f "$STUB_DIR/checks-fail" ] || how=FAILURE
