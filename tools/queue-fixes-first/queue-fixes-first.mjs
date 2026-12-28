@@ -21,13 +21,17 @@ const KEEPER = "ouro-merge-keeper";
 export const FRESH_MS = 3 * 60 * 1000;
 const LOOK_EVERY_MS = 20 * 1000;
 
-// A pull request says it is such a fix with a label, or by closing an open issue about its repository's red main.
+// A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, or
+// one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
 const OPEN = "org:ourostack is:public is:open";
 const RED = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
   labelled:search(query:"${OPEN} is:pr label:fixes-the-queue,fixes-main,red-main-fix",type:ISSUE,first:50){nodes{... on PullRequest{id}}}
   titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${RED}}}
-  filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${RED}}}}`;
+  filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${RED}}}
+  queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
+    id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
+const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion}}}`).join(" ")}}`;
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
   mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
@@ -125,11 +129,23 @@ export async function moveToFront(pr, { gql, sleep, log }) {
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
+const runLinks = (pr) => pr.closingIssuesReferences.nodes.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
+  .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
+  .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
+
+async function failedInQueue(prs, gql) {
+  const urls = [...new Set(prs.flatMap(runLinks))];
+  if (!urls.length) return [];
+  const found = await gql(runs(urls), {});
+  const failed = new Set(urls.filter((_, i) => found[`r${i}`]?.event === "merge_group" && found[`r${i}`].checkSuite?.conclusion === "FAILURE"));
+  return prs.filter((pr) => runLinks(pr).some((url) => failed.has(url)));
+}
+
 async function findFixes(gql) {
-  const { labelled, titled, filed } = await gql(FIXES, {});
+  const { labelled, titled, filed, queued } = await gql(FIXES, {});
   const closing = [...titled.nodes, ...filed.nodes].filter(aboutRedMain)
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const ids = [...new Set([...labelled.nodes, ...closing].map((pr) => pr.id))];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql)].map((pr) => pr.id))];
   return ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
 }
 

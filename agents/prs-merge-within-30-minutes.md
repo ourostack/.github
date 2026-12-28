@@ -98,7 +98,7 @@ Draining someone else's late PR is fine when its owner is gone; read the PR and 
 A pull request that turns a red main green, or stops the merge queue failing or stalling (a known flaky test, a lost machine), shouldn't wait behind the failures it fixes. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost. It finds the fix by itself in every repository with a queue:
 
 - **A red main:** the pull request closes the open issue about it ("main is red" in the title, or labelled `fixes-main`). If it closes no such issue, label the pull request `fixes-main` as soon as its auto-merge is on.
-- **The queue:** label the pull request `fixes-the-queue`.
+- **The queue:** the pull request closes an open issue in its repository whose description links a failed run the merge queue started, so link that run when you report a flaky test. If there is no such issue, label the pull request `fixes-the-queue`.
 
 If the repository doesn't have the label, make it with `gh label create <label> -R <repo>`. Never move a pull request to the front by hand: a jump restarts every build in progress.
 
