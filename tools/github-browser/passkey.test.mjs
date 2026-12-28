@@ -3,10 +3,11 @@ import { test } from "node:test";
 import { sharedPasskey, signInAfresh, signInWithPasskey, whatPageShows } from "./passkey.mjs";
 
 // A GitHub sign-in page and a virtual key, recording the order of everything that touches the passkey.
-const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: "" }, saveFails = false, settleFails = false } = {}) => {
+const setup = ({ offered = true, readyAt = 0, state = "wait", signs = true, after = { login: "octo", path: "/", trouble: "" }, saveFails = false, settleFails = false } = {}) => {
   const log = [];
   const opened = [];
   let held;
+  let looks = 0;
   const cdp = {
     send: async (method, params) => {
       const name = method.replace("WebAuthn.", "");
@@ -24,8 +25,10 @@ const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: ""
     url: () => "https://github.com/login?x=1",
     waitForTimeout: async () => {},
     evaluate: async (code) => {
+      if (code.includes("webauthn-get")) return ++looks >= readyAt ? "ready" : state;
       if (!code.includes(".click()")) return after;
-      if (offered) { held.signCount += 1; log.push("pressed"); }
+      if (looks < readyAt) return false;
+      if (offered) { if (signs) held.signCount += 1; log.push("pressed"); }
       return offered;
     },
   };
@@ -35,13 +38,33 @@ const setup = ({ offered = true, after = { login: "octo", path: "/", trouble: ""
     next: async () => { if (saveFails) throw new Error("the count did not save"); log.push("saved 8"); return 8; },
     settle: async (n) => { log.push(`settled ${n}`); if (settleFails) throw new Error("vault away"); },
   };
-  return { page, log, opened, options: { passkey: async () => key, timeoutMs: 20 } };
+  return { page, log, opened, looks: () => looks, options: { passkey: async () => key, timeoutMs: 20, buttonMs: 20 } };
 };
 
 test("saves the next count before the key goes in, presses once, then settles the count and unplugs the key", async () => {
   const { page, log, options } = setup();
   assert.equal(await signInWithPasskey(page, "octo", options), "octo");
   assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
+});
+
+test("a button that comes late is waited for before a count is saved, then pressed once", async () => {
+  const { page, log, options } = setup({ readyAt: 4 });
+  assert.equal(await signInWithPasskey(page, "octo", { ...options, buttonMs: 60_000 }), "octo");
+  assert.deepEqual(log, ["saved 8", "key in, sends 8", "pressed", "settled 8", "key out"]);
+});
+
+test("a button that never works saves no count and says the passkey was not pressed", async () => {
+  for (const state of ["wait", "none"]) {
+    const { page, log, looks, options } = setup({ readyAt: Infinity, state, after: { login: "", path: "/login", title: "Sign in to GitHub" } });
+    await assert.rejects(signInWithPasskey(page, "octo", options), /no working passkey button, so the passkey was not pressed\. The page showed \/login, titled "Sign in to GitHub"/);
+    assert.deepEqual(log, ["key out"]);
+    if (state === "none") assert.equal(looks(), 1);
+  }
+});
+
+test("a pressed passkey that did not sign is not called a refusal", async () => {
+  const { page, options } = setup({ signs: false, after: { login: "", path: "/login", trouble: "" } });
+  await assert.rejects(signInWithPasskey(page, "octo", options), /pressed but did not sign/);
 });
 
 test("a count that did not save stops before the key goes in", async () => {
@@ -64,9 +87,9 @@ test("any other page stops with where it stayed, and a count that can't be settl
   assert.equal(signedIn.log.at(-1), "key out");
 });
 
-test("a page with no passkey button, or a passkey for someone else, stops", async () => {
+test("a button that goes before the press, or a passkey for someone else, stops", async () => {
   const none = setup({ offered: false, after: { login: "", path: "/login", title: "Sign in to GitHub" } });
-  await assert.rejects(signInWithPasskey(none.page, "octo", none.options), /no passkey button\. The page showed \/login, titled "Sign in to GitHub"/);
+  await assert.rejects(signInWithPasskey(none.page, "octo", none.options), /took its passkey button away before it could be pressed\. The page showed \/login, titled "Sign in to GitHub"/);
   const other = setup();
   await assert.rejects(signInWithPasskey(other.page, "hubot", other.options), /signs in Octo, not hubot/);
   assert.deepEqual(other.log, []);
