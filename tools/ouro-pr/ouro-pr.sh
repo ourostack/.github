@@ -923,8 +923,8 @@ do_release() {
   who=""
   [ -z "$status" ] || IFS='|' read -r _ who _ _ _ <<<"$status"
   if [ "$who" != "$session" ]; then
-    say "#$n is not claimed by $session: nothing to release or hand over."
-    [ -z "$to" ]; return
+    if [ -n "$to" ]; then say "#$n is not claimed by $session: nothing to hand over."; return 1; fi
+    say "#$n is not claimed by $session: nothing to release."; return 0
   fi
   if [ -n "$to" ]; then
     issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was handed over."; exit 1; }
@@ -1133,7 +1133,11 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --dry-run) dry=1; shift ;;
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
-    --to) [ -z "$to" ] && [ $# -ge 2 ] && [[ $2 =~ ^[A-Za-z0-9._-]+$ ]] || { say "--to needs one session name (letters, digits, dots, underscores or dashes)."; exit 2; }; to=$2; shift 2 ;;
+    --to)
+      if [ -n "$to" ] || [ $# -lt 2 ] || ! [[ $2 =~ ^[A-Za-z0-9._-]+$ ]]; then
+        say "--to needs one session name (letters, digits, dots, underscores or dashes)."; exit 2
+      fi
+      to=$2; shift 2 ;;
     --take-over) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --take-over needs a reason" >&2; exit 2; }; take_over=$2; take_over_set=1; shift 2 ;;
     --done-waiting) [ $# -ge 2 ] && [[ $2 != -* ]] && [ -n "${2//[[:space:]]/}" ] || { echo "ouro-pr: --done-waiting needs what came of the wait" >&2; exit 2; }; done_waiting=$2; shift 2 ;;
     --hold) hold=${2:-}; hold=${hold##*-}

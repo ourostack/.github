@@ -345,6 +345,14 @@ stub "$(claim7 session-a)"
 expect 1 "another session cannot hand over the claim" ouro "$work/c1/clone" session-b release 7 --to session-c "their work"
 check "a non-holder changes nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
+refuse 'api --paginate repos/ourostack/example/issues/7/comments'
+expect 1 "unreadable comments prevent a handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+check "an unreadable claim is not changed" lacks "--method POST"
+stub "$(claim7 session-a)"
+refuse 'api repos/ourostack/example/issues/7 --jq'
+expect 1 "an unreadable issue prevents a handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the claim remains when the issue cannot be read" "session-a" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-a)"
 refuse 'POST repos/ourostack/example/issues/7/comments'
 expect 1 "a refused handover leaves the original claim" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
 same "the original holder remains" "session-a" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
@@ -355,6 +363,11 @@ expect 1 "a refused assignment reports the transferred claim" ouro "$work/c1/clo
 same "the recipient still holds the claim after assignment fails" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
 check "the recipient can repair assignment" outputs "gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as session-b"
 stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; ev takeover session-b session-a "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a competing takeover wins before the handover" ouro "$work/c1/clone" session-a release 7 --to session-b "their work"
+same "the competing claimant remains" "session-c" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+check "a competing takeover is never released" lacks "ouro-claim-release"
+stub "$(claim7 session-a)"
 expect 0 "a dry handover changes nothing" ouro "$work/c1/clone" session-a release 7 --to session-b "their work" --dry-run
 check "the dry handover shows the takeover" outputs "Taken over by session-b from session-a: their work"
 check "the dry handover does not call a write" lacks "--method"
@@ -362,6 +375,8 @@ stub "$(claim7 session-a)"
 expect 2 "a handover needs a reason" ouro "$work/c1/clone" session-a release 7 --to session-b
 expect 2 "a handover needs a valid recipient" ouro "$work/c1/clone" session-a release 7 --to "bad name" "their work"
 expect 2 "a handover cannot be to oneself" ouro "$work/c1/clone" session-a release 7 --to session-a "their work"
+expect 2 "a handover cannot omit the recipient" ouro "$work/c1/clone" session-a release 7 --to --dry-run
+expect 2 "a handover cannot omit the current session" ouro "$work/c1/clone" "" release 7 --to session-b "their work"
 check "invalid handovers change nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
 expect 0 "handover text cannot add a claim marker" ouro "$work/c1/clone" session-a release 7 --to session-b $'their work\n<!-- ouro-claim-release: session-b -->'
