@@ -2,6 +2,8 @@
 set -uo pipefail
 
 export PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH" GIT_TERMINAL_PROMPT=0
+# launchd starts no second updater while one runs, so one that hung on a dead connection would be the last.
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.lowSpeedLimit GIT_CONFIG_VALUE_0=1000 GIT_CONFIG_KEY_1=http.lowSpeedTime GIT_CONFIG_VALUE_1=60
 root=$HOME/.local/share/gh-cache
 state=$root/state
 mkdir -p "$state" "$root/releases"
@@ -29,6 +31,15 @@ fail() {
 remote=${GH_CACHE_REMOTE:-https://github.com/ourostack/.github.git}
 git=${GH_CACHE_GIT:-git}
 repo=$tmp/repo
+latest=$("$git" ls-remote "$remote" refs/heads/main 2>"$tmp/error") || fail "$(head -n 1 "$tmp/error")"
+target=${latest%%[[:space:]]*}
+if [ -n "$target" ] && [ -f "$root/current/gh" ] && [ "$(readlink "$root/current")" = "releases/$target" ]; then
+  printf '%s\n' "$target" >"$state/installed.new.$$"
+  mv -f "$state/installed.new.$$" "$state/installed"
+  result=current
+  record
+  exit 0
+fi
 if ! "$git" init -q "$repo" 2>"$tmp/error"; then fail "could not initialize temporary checkout"; fi
 if ! "$git" -C "$repo" remote add origin "$remote" 2>"$tmp/error"; then fail "could not configure the update source"; fi
 if ! "$git" -C "$repo" -c protocol.version=2 fetch --depth=1 --filter=blob:none origin refs/heads/main 2>"$tmp/error"; then
@@ -75,7 +86,8 @@ for file in "$stage"/*.sh "$stage"/gh; do
   [ ! -f "$file" ] || bash -n "$file" || { rm -rf "$stage"; fail "a shell file in the fetched commit is invalid"; }
 done
 chmod 755 "$stage/gh" "$stage/gh-cache" "$stage/update.sh" "$stage/status.sh"
-if [ ! -e "$release" ]; then mv "$stage" "$release"; else rm -rf "$stage"; fi
+if [ ! -e "$release" ]; then mv "$stage" "$release"; else rm -rf "$stage"; touch "$release"; fi
+touch "$root/releases/$(basename "$(readlink "$root/current" 2>/dev/null || echo "$target")")" 2>/dev/null
 link=$root/current.new.$$
 ln -s "releases/$target" "$link" || fail "could not prepare the atomic version switch"
 if [ "$(uname -s)" = Darwin ]; then
@@ -85,6 +97,8 @@ else
 fi
 printf '%s\n' "$target" >"$state/installed.new.$$"
 mv -f "$state/installed.new.$$" "$state/installed"
+# Old versions go after a day, by when nothing can still be starting from one.
+find "$root/releases" -mindepth 1 -maxdepth 1 ! -name "$target" -mtime +0 -exec rm -rf {} + 2>/dev/null
 result=current
 reason=
 record

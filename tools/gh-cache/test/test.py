@@ -231,8 +231,9 @@ class Cache(unittest.TestCase):
         fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); _, remote = self.remote_repo(fixture)
         os.makedirs(home + "/.local/bin"); local_gh = home + "/.local/bin/gh"
         open(local_gh, "w").write("#!/bin/sh\necho selected account\n"); os.chmod(local_gh, 0o755)
-        open(home + "/.bash_profile", "w").write("export EXISTING_LOGIN_SETUP=kept\n")
-        open(home + "/.profile", "w").write("export EXISTING_PROFILE_SETUP=kept\n")
+        brew = home + "/brew/bin"; os.makedirs(brew)
+        open(brew + "/gh", "w").write("#!/bin/sh\necho brew\n"); os.chmod(brew + "/gh", 0o755)
+        open(home + "/.profile", "w").write('export EXISTING_PROFILE_SETUP=kept\nexport PATH="%s:$PATH"\n' % brew)
         open(home + "/.bashrc", "w").write('case $- in *i*) ;; *) return;; esac\necho interactive only\n')
         open(home + "/.zprofile", "w").write(
             "# >>> gh-cache PATH >>>\n"
@@ -250,22 +251,20 @@ class Cache(unittest.TestCase):
         r = subprocess.run(["gh", "auth", "status"], env=env, capture_output=True, text=True)
         self.assertEqual(r.stdout.strip(), "selected account")
         self.assertIn("current:", subprocess.run([home + "/.local/share/gh-cache/bin/gh-cache", "status"], env=env, capture_output=True, text=True).stdout)
-        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"):
+        self.assertFalse(os.path.exists(home + "/.bash_profile") or os.path.exists(home + "/.bash_login"), "either one makes bash ignore .profile")
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".profile"):
             contents = open(os.path.join(home, file)).read()
-            self.assertEqual(contents.count("# >>> gh-cache PATH >>>"), 1)
-            self.assertEqual(contents.count("# <<< gh-cache PATH <<<"), 1)
-            self.assertIn("_gh_cache_front=$_gh_cache_bin", contents)
-        brew = home + "/brew/bin"; os.makedirs(brew)
-        open(brew + "/gh", "w").write("#!/bin/sh\necho brew\n"); os.chmod(brew + "/gh", 0o755)
+            self.assertEqual(contents.count("# >>> gh-cache PATH >>>"), 2 if file == ".bashrc" else 1)
+            self.assertEqual(contents.count("# <<< gh-cache PATH <<<"), 2 if file == ".bashrc" else 1)
         path_before = brew + ":" + os.path.dirname(sys.executable) + ":" + home + "/.local/share/gh-cache/bin:/usr/bin:/bin:" + home + "/.local/share/gh-cache/bin"
-        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile"):
+        for file in (".zshenv", ".zprofile", ".zshrc", ".zlogin", ".bashrc", ".profile"):
             script = 'PATH="$GH_CACHE_TEST_PATH"; source "$GH_CACHE_TEST_FILE"; first=$(command -v gh); source "$GH_CACHE_TEST_FILE"; second=$(command -v gh); printf "%s\\n%s\\n%s" "$first" "$second" "$PATH"'
             sourced_block = subprocess.run(["/bin/bash", "-c", script], env={**env, "GH_CACHE_TEST_PATH": path_before, "GH_CACHE_TEST_FILE": home + "/" + file}, capture_output=True, text=True)
             lines = sourced_block.stdout.splitlines()
             self.assertEqual(lines[:2], [home + "/.local/share/gh-cache/bin/gh"] * 2, (file, sourced_block.stderr, sourced_block.stdout))
             self.assertEqual(lines[2].split(":").count(home + "/.local/share/gh-cache/bin"), 1, file)
-        login = subprocess.run(["bash", "--login", "-c", "command -v gh"], env=env, capture_output=True, text=True)
-        self.assertEqual(login.stdout.strip(), home + "/.local/share/gh-cache/bin/gh")
+        login = subprocess.run(["bash", "--login", "-c", "command -v gh; echo $EXISTING_PROFILE_SETUP"], env=env, capture_output=True, text=True)
+        self.assertEqual(login.stdout.split(), [home + "/.local/share/gh-cache/bin/gh", "kept"])
         sourced = subprocess.run(["bash", "-c", "source ~/.bashrc; command -v gh"], env=env, capture_output=True, text=True)
         self.assertEqual(sourced.stdout.strip(), home + "/.local/share/gh-cache/bin/gh")
         if shutil.which("zsh"):
@@ -276,9 +275,26 @@ class Cache(unittest.TestCase):
         self.assertTrue(plist["RunAtLoad"])
         self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=env, capture_output=True).returncode, 0)
         self.assertEqual(open(local_gh).read(), "#!/bin/sh\necho selected account\n")
-        self.assertNotIn("# >>> gh-cache PATH >>>", open(home + "/.bashrc").read())
-        self.assertIn("EXISTING_LOGIN_SETUP=kept", open(home + "/.bash_profile").read())
+        self.assertEqual([f for f in os.listdir(home) if f.startswith((".z", ".bash", ".profile")) and "gh-cache" in open(home + "/" + f).read()], [])
+        self.assertFalse(os.path.exists(home + "/.zlogin"), "the installer made it")
         self.assertIn("EXISTING_PROFILE_SETUP=kept", open(home + "/.profile").read())
+
+    def test_the_earlier_place_leads_to_the_version_kept_up_to_date(self):
+        old = self.home + "/.local/bin/gh"; share = self.home + "/.local/share/gh-cache"
+        fixture = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, fixture, True); _, remote = self.remote_repo(fixture)
+        open(old, "w").write("#!/bin/bash\n# Reads go through gh_cache.py,\necho the old copy\n"); os.chmod(old, 0o755)
+        stubs = self.home + "/stubs"; os.makedirs(stubs); open(stubs + "/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(stubs + "/launchctl", 0o755)
+        elsewhere = self.home + "/elsewhere"; os.makedirs(elsewhere); open(elsewhere + "/update.sh", "w").write("touch ran-here\n")
+        curl = 'for a; do out=$a; done; cp "%s/update.sh" "$out"\n' % TOOL
+        open(stubs + "/curl", "w").write("#!/bin/bash\n" + curl); os.chmod(stubs + "/curl", 0o755)
+        r = subprocess.run(["bash"], input=open(TOOL + "/install.sh").read(), cwd=elsewhere, env={**self.env, "GH_CACHE_REMOTE": remote, "PATH": stubs + ":" + self.env["PATH"]}, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(os.path.exists(elsewhere + "/ran-here"), "ran another program's update.sh")
+        daemon = {**self.env, "PATH": self.home + "/.local/bin:" + self.home + "/real:/usr/bin:/bin"}
+        look = lambda: subprocess.run(["gh", "api", "/thing"], executable=old, env=daemon, capture_output=True, text=True, timeout=20).stdout
+        self.assertIn("answer 200 1 yes 5 first", look()); look(); self.assertEqual(self.notes(), ["charged", "free"])
+        status = lambda: subprocess.run(["bash", share + "/bin/gh-cache", "status"], env=daemon, capture_output=True, text=True).stdout
+        self.assertIn("current:", status()); self.assertIn("gh here is gh-cache's", status())
+        os.utime(share + "/state/attempt", (time.time() - 10800,) * 2); self.assertIn("unknown:", status()); self.assertNotIn("current:", status())
 
     def test_failed_or_partial_update_keeps_the_active_version(self):
         home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, home, True)
@@ -304,11 +320,14 @@ class Cache(unittest.TestCase):
         os.makedirs(root + "/bin")
         os.symlink("../current/gh", root + "/bin/gh")
         status = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": root + "/bin:/usr/bin:/bin"}, capture_output=True, text=True).stdout
-        self.assertIn("behind:", status); self.assertIn("PATH: gh-cache is first", status)
+        self.assertIn("behind:", status); self.assertIn("PATH: gh here is gh-cache's", status)
         status_without_daemon_path = subprocess.run(["bash", TOOL + "/status.sh"], env={**env, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True).stdout
-        self.assertIn("daemon must set its own PATH and be restarted", status_without_daemon_path)
+        self.assertIn("so gh-cache isn't used", status_without_daemon_path)
+        os.makedirs(root + "/releases/long-gone"); os.utime(root + "/releases/long-gone", (1, 1))
         latest = update()
         self.assertEqual(latest.returncode, 0, latest.stdout + latest.stderr)
+        self.assertEqual(sorted(os.listdir(root + "/releases")), sorted([before.rsplit("/", 1)[-1], new_commit]))
+        self.assertEqual((update().returncode, update().stdout), (0, ""))
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 

@@ -8,25 +8,21 @@ This goes in front of `gh` and asks that question for it. Scripts and habits sta
 curl -fsSL https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh | bash
 ```
 
-**After this change merges, run the installer once more on each machine that already has gh-cache.** That last manual install adds its updater; later changes on `main` arrive automatically. It also adds a `gh-cache` command and puts its wrapper in `~/.local/share/gh-cache/bin`, beside rather than over any existing `~/.local/bin/gh`.
+Run it once on each machine. After that, what's merged to `tools/gh-cache` on `main` arrives by itself within about 15 minutes. A machine that got `gh-cache` before 28 December 2026 needs it run once more to start that.
 
-The installer adds an idempotent PATH entry to zsh and bash startup files, including login shells and remote-shell startup. To undo the install and remove only those marked entries, run the same installer with `--uninstall`. To skip gh-cache for one command: `GH_CACHE_OFF=1 gh ...`.
-
-## Updates and status
-
-On macOS, an agent periodically runs the installed LaunchAgent updater (at login and every 15 minutes). It fetches `main` once, takes the commit from that fetch, checks out and verifies the whole `tools/gh-cache` file set against that commit, and stages a complete version before atomically switching `current`. It uses Git rather than the GitHub API. A failed/offline fetch, incomplete checkout, or failed validation leaves the previous version active; it never runs as part of a `gh` call.
-
-Run:
+To see whether this machine is up to date, and whether `gh` here is this one:
 
 ```sh
-gh-cache status
+~/.local/share/gh-cache/bin/gh-cache status
 ```
 
-It reports the installed commit and whether the last successful check found it current or behind; a failed attempt includes its reason and the last known target. It also checks the current process's PATH and says if `gh` does not resolve to the cache. This is local status, so run it on each machine to see which ones are behind.
+To take it out, run the same installer with `--uninstall` (`... | bash -s -- --uninstall`). To skip it for one command: `GH_CACHE_OFF=1 gh ...`.
 
-The updater's LaunchAgent does not set the PATH of an agent daemon that has its own environment. Set that daemon's PATH to put `$HOME/.local/share/gh-cache/bin` before other `gh` directories, preserve the rest of its existing PATH, and restart the daemon. Then run `$HOME/.local/share/gh-cache/bin/gh-cache status` from a command it starts; the full path works even when the daemon has not yet added the cache directory.
+## How it's found, and how it stays up to date
 
-The cache wrapper finds the next actual `gh` after itself. A different program already at `~/.local/bin/gh` is left unchanged and remains the account-selecting command it delegates to.
+- **It's in `~/.local/share/gh-cache/bin`,** put first in `PATH` by a marked block in your zsh and bash startup files. Another program at `~/.local/bin/gh`, such as one that picks the account, is left alone, and `gh-cache` runs it as if it were `gh`.
+- **A daemon has its own `PATH`,** which those files don't change. Run the status command from something the daemon starts. If `gh` there isn't this one, put `~/.local/share/gh-cache/bin` first in the daemon's `PATH` and restart it.
+- **On a Mac, a LaunchAgent looks for a new version every 15 minutes** (`bot.ouro.gh-cache.update`). It uses `git`, so it takes nothing from the API allowance. A new version is used only once all of its files are there, so a failed update leaves the working one in place, and `status` says why it failed. On Linux, run `~/.local/share/gh-cache/bin/update` from cron.
 
 ## What it does
 
@@ -34,7 +30,7 @@ The cache wrapper finds the next actual `gh` after itself. A different program a
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
 - **It never stops you.** It has no limit or budget, and the only wait is up to 15 seconds for the list when you file an issue. If it can't start, plain `gh` runs instead.
-- **No updater runs in a `gh` call.** The helper starts with `gh` and ends with it. The command you see is the real `gh`, with its own output, exit code and signals.
+- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 

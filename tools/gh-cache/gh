@@ -1,18 +1,19 @@
 #!/bin/bash
-# Installed as ~/.local/bin/gh, ahead of the real gh. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
+# Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
 # and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
 # here, is the real gh untouched. README.md says why, and how to turn it off.
-real="" first="" past=""
+real="" first="" past="" self=""
 set -f; IFS=: # no here-strings: they need a temporary file, and gh has to work without one
 for folder in $PATH; do
-  if [ "${folder:-.}/gh" -ef "$0" ]; then past=1
+  if [ "${folder:-.}/gh" -ef "$0" ]; then past=1 real="" self=1
   elif [ -x "${folder:-.}/gh" ] && [ ! -d "${folder:-.}/gh" ]; then
-    # Skip another installed cache wrapper, including the legacy ~/.local/bin/gh,
-    # without treating a user's unrelated gh (and its account choice) as ours.
-    if grep -q 'gh_cache\.py' "${folder:-.}/gh" 2>/dev/null; then continue; fi
+    # Another copy of this one, such as the one-line ~/.local/bin/gh install.sh leaves. Its second line names gh_cache.py.
+    second=""; { read -r _; read -r second; } 2>/dev/null <"${folder:-.}/gh"
+    case $second in *gh_cache.py*) past=1; continue ;; esac
     [ -n "$first" ] || first=${folder:-.}/gh
     # Only what comes after this one, so that two programs in front of gh can't send each other round in circles.
-    if [ -n "$past" ]; then real=${folder:-.}/gh; break; fi
+    [ -z "$past" ] || [ -n "$real" ] || real=${folder:-.}/gh
+    [ -z "$self" ] || break
   fi
 done
 unset IFS; set +f

@@ -10,7 +10,14 @@ result=$(sed -n '2p' "$state/attempt" 2>/dev/null || true)
 target=$(sed -n '3p' "$state/attempt" 2>/dev/null || true)
 reason=$(sed -n '4p' "$state/attempt" 2>/dev/null || true)
 
+# The updater looks every 15 minutes, so an old answer means it isn't running and says nothing about now.
+if [ -n "$(find "$state/attempt" -mmin +120 2>/dev/null)" ]; then
+  echo "unknown: installed ${installed:-none}; the updater last ran $attempted. Run install.sh again to restart it"
+  result=stale
+fi
+
 case "$result" in
+  stale) ;;
   current)
     if [ "$installed" = "$target" ]; then
       echo "current: $installed (checked $attempted)"
@@ -32,16 +39,9 @@ case "$result" in
     ;;
 esac
 
-case ":${PATH:-}:" in
-  *":$bin:"*)
-    resolved=$(command -v gh 2>/dev/null || true)
-    if [ "$resolved" = "$bin/gh" ]; then
-      echo "PATH: gh-cache is first for this process"
-    else
-      echo "PATH: gh-cache is present, but gh resolves to ${resolved:-nothing}; place $bin first in this process's PATH"
-    fi
-    ;;
-  *)
-    echo "PATH: this process does not include $bin; a daemon must set its own PATH and be restarted"
-    ;;
-esac
+resolved=$(command -v gh 2>/dev/null || true)
+if [ -n "$resolved" ] && awk 'NR == 2 { found = /gh_cache\.py/; exit } END { exit !found }' "$resolved" 2>/dev/null; then
+  echo "PATH: gh here is gh-cache's ($resolved)"
+else
+  echo "PATH: gh here is ${resolved:-missing}, so gh-cache isn't used. Put $bin first in the PATH of whatever started this, and restart it if it's a daemon"
+fi
