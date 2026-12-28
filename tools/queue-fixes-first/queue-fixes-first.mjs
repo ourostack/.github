@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// Moves a pull request labelled fixes-the-queue to the front of its merge queue, once, at a moment when that costs
-// almost nothing. A fix for what makes a queue fail or stall otherwise waits behind the failures it fixes
-// (ourostack/ouroboros#4033). A jump restarts every build in progress, so it waits until the queue has just
+// Moves a fix for a merge queue or a red main to the front of its merge queue, once, at a moment when that costs almost
+// nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails.
-// The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue itself goes first").
+// The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --dry-run     # look once and only say what it would do
@@ -14,28 +13,34 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
 
-export const LABEL = "fixes-the-queue";
-const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-itself-goes-first";
+const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
 const KEEPER = "ouro-merge-keeper";
 export const FRESH_MS = 3 * 60 * 1000;
 const LOOK_EVERY_MS = 20 * 1000;
 
-const WAITING = `query($q:String!){search(query:$q,type:ISSUE,first:20){nodes{... on PullRequest{
+// A pull request says it is such a fix with a label, or by closing an open issue about its repository's red main.
+const OPEN = "org:ourostack is:public is:open";
+const RED = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
+const FIXES = `query{
+  labelled:search(query:"${OPEN} is:pr label:fixes-the-queue,fixes-main,red-main-fix",type:ISSUE,first:50){nodes{... on PullRequest{id}}}
+  titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${RED}}}
+  filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${RED}}}}`;
+const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
-  labels(first:50){nodes{id name}} mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
+  mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
   mergeable commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   comments(last:100){totalCount nodes{body createdAt authorAssociation author{login} url}}
   timelineItems(last:2,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
-    ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt actor{login}}}}}}}}`;
+    ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
   entries(first:30){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
 const NOTE = "mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}";
-const UNLABEL = "mutation($id:ID!,$label:ID!){removeLabelsFromLabelable(input:{labelableId:$id,labelIds:[$label]}){clientMutationId}}";
 
 const slug = (pr) => `${pr.repository.owner.login}/${pr.repository.name}`;
 
@@ -47,10 +52,18 @@ const mayPass = (err) => TRANSIENT.test(err.message) || QUOTA_OUT.test(err.messa
 // Somebody put it on hold, or it has more comments than one read holds, so a hold or this job's note could be missed.
 const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >= 100;
 
-// Green, queued, not on hold, and neither moved already nor at the front.
-export function canGoFirst(pr) {
-  return Boolean(pr?.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1 && isGreen(pr) && !isHeld(pr));
+const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
+const moveNote = (pr) => pr.comments.nodes.findLast((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
+
+// Queued behind others, and this job hasn't moved this commit before: it left the queue after the note written just
+// before a move. An entry that failed at the front and was queued again waits its turn.
+function isBehind(pr) {
+  if (!pr.isInMergeQueue || !pr.mergeQueueEntry || pr.mergeQueueEntry.jump || pr.mergeQueueEntry.position <= 1) return false;
+  const note = moveNote(pr);
+  return !note || !pr.timelineItems.nodes.some((e) => e.__typename === "RemovedFromMergeQueueEvent" && e.createdAt >= note.createdAt);
 }
+
+export const canGoFirst = (pr) => isBehind(pr) && isGreen(pr) && !isHeld(pr);
 
 // It can go first soon: it joins the queue by itself once its required checks pass, or it's queued and an optional check
 // still runs. The queue may restart just after that, so somebody has to be looking.
@@ -58,16 +71,14 @@ export function canSoonGoFirst(pr) {
   const failed = ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
   if (failed || pr.mergeable === "CONFLICTING" || isHeld(pr)) return false;
   if (!pr.isInMergeQueue) return Boolean(pr.autoMergeRequest);
-  return Boolean(pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1 && !isGreen(pr));
+  return isBehind(pr) && !isGreen(pr);
 }
-
-const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
 
 // This job took this very commit out to move it, and it never went back in. The same app's other job
 // (tools/rearm-merges) also takes entries out, on purpose, so the note written just before a move tells them apart.
 export function leftOut(pr) {
-  if (!pr || pr.isInMergeQueue || !isGreen(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
-  const note = pr.comments.nodes.findLast((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
+  if (pr.isInMergeQueue || !isGreen(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
+  const note = moveNote(pr);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
   return Boolean(note && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
@@ -87,10 +98,10 @@ export function justRestarted(entries, now) {
 const isIn = (err) => /already in the queue/i.test(err.message);
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
-// or, if GitHub keeps refusing, at the end. The label stays on until a later look sees the entry has jumped, because a
-// call GitHub answers with an error may still have worked, and "already in the queue" doesn't say where.
+// or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
+// reads what happened.
 export async function moveToFront(pr, { gql, sleep, log }) {
-  await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix for it goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
+  await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
     await gql(OUT, { id: pr.id });
   } catch (err) {
@@ -111,20 +122,22 @@ export async function moveToFront(pr, { gql, sleep, log }) {
   await gql(BACK, { id: pr.id, head: pr.headRefOid }).catch((err) => {
     if (!isIn(err)) throw new Error(`${label(pr)} is OUT of the queue until the next look puts it back. GitHub refused the front (${refused}) and the end (${err.message})`);
   });
-  // Trying again at every restart would send it to the end each time.
-  await gql(UNLABEL, unlabel(pr));
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-const unlabel = (pr) => ({ id: pr.id, label: pr.labels.nodes.find((l) => l.name === LABEL).id });
+async function findFixes(gql) {
+  const { labelled, titled, filed } = await gql(FIXES, {});
+  const closing = [...titled.nodes, ...filed.nodes].filter(aboutRedMain)
+    .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
+  const ids = [...new Set([...labelled.nodes, ...closing].map((pr) => pr.id))];
+  return ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
+}
 
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
 // try a run.
 export async function look({ gql, sleep, log, now, failed = [], tried = new Set(), dryRun = false }) {
-  const found = (await gql(WAITING, { q: `org:ourostack is:pr is:open label:${LABEL}` })).search.nodes
-    // The search can lag behind the labels.
-    .filter((pr) => pr?.labels.nodes.some((l) => l.name === LABEL));
+  const found = await findFixes(gql);
   let again = false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
@@ -138,8 +151,7 @@ export async function look({ gql, sleep, log, now, failed = [], tried = new Set(
     });
   };
   for (const pr of found) {
-    if (pr.mergeQueueEntry?.jump) await act(`${label(pr)}: it has been to the front, so its label comes off`, () => gql(UNLABEL, unlabel(pr)));
-    else if (leftOut(pr)) {
+    if (leftOut(pr)) {
       await act(`${label(pr)}: it was left out of the queue, so it goes back in`, () => gql(BACK, { id: pr.id, head: pr.headRefOid }).catch((err) => {
         if (!isIn(err)) throw err;
       }));

@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { LABEL, FRESH_MS, main } from "./queue-fixes-first.mjs";
+import { FRESH_MS, main } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -15,7 +15,6 @@ const note = (head, createdAt, login = "ouro-merge-keeper") => ({ body: `Moving.
 const fix = (number, position, extra = {}) => ({
   id: `pr${number}`, number, headRefOid: `head${number}`, baseRefName: "main", isInMergeQueue: true,
   repository: { owner: { login: "ourostack" }, name: "app" },
-  labels: { nodes: [{ id: "other", name: "bug" }, { id: "L", name: LABEL }] },
   mergeQueueEntry: { position, jump: false }, mergeable: "MERGEABLE",
   comments: { totalCount: 0, nodes: [] }, timelineItems: { nodes: [added(ago(HOUR))] },
   commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
@@ -23,8 +22,13 @@ const fix = (number, position, extra = {}) => ({
 });
 const build = (position, startedAgo) => ({ position, headCommit: { checkSuites: { nodes: startedAgo === null ? [] : [{ createdAt: ago(startedAgo) }] } } });
 
-// A GitHub that keeps the state of these pull requests. `answer` can fail a call, before or after it takes effect.
-function github({ fixes, builds, answer = () => null, staleSearch = false }) {
+// An open issue about a red main and the pull requests that close it.
+const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { nodes: [] }, repository: { nameWithOwner: "ourostack/app" },
+  closedByPullRequestsReferences: { nodes: numbers.map((n) => ({ id: `pr${n}`, repository: { nameWithOwner: "ourostack/app" } })) }, ...extra });
+
+// A GitHub that keeps the state of these pull requests, all labelled unless `labelled` or `issues` say otherwise.
+// `answer` can fail a call, before or after it takes effect.
+function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [] }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -40,7 +44,6 @@ function github({ fixes, builds, answer = () => null, staleSearch = false }) {
     back: (pr) => put(pr, false),
     out: (pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: { nodes: [pr.timelineItems.nodes.at(-1), removedBy("ouro-merge-keeper", at())] } }),
     note: (pr, body) => pr.comments.nodes.push({ body, createdAt: at(), author: { login: "ouro-merge-keeper" } }),
-    unlabel: (pr) => { pr.labels.nodes = pr.labels.nodes.filter((l) => l.name !== LABEL); },
   };
   return {
     calls, logs, seen,
@@ -49,8 +52,8 @@ function github({ fixes, builds, answer = () => null, staleSearch = false }) {
       sleep: async (ms) => { clock += ms; },
       log: (line) => logs.push(line),
       gql: async (query, vars) => {
-        const kind = query.startsWith("query($q") ? "search" : query.startsWith("query($owner") ? "builds"
-          : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out" : query.includes("removeLabels") ? "unlabel" : query.includes("addComment") ? "note" : "back";
+        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+          : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
         if (no && !no.worked) throw new Error(no);
@@ -58,9 +61,9 @@ function github({ fixes, builds, answer = () => null, staleSearch = false }) {
         if (no) throw new Error(no.worked);
         if (kind === "search") {
           seen.looks++;
-          if (staleSearch) return structuredClone({ search: { nodes: fixes } });
-          return structuredClone({ search: { nodes: fixes.filter((pr) => !pr || pr.labels.nodes.some((l) => l.name === LABEL)) } });
+          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues } };
         }
+        if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
         if (kind === "builds") return { repository: { mergeQueue: { entries: { nodes: typeof builds === "function" ? builds(seen.looks) : builds } } } };
         return {};
       },
@@ -72,7 +75,7 @@ const nine = ["--minutes", "9"];
 test("just after a restart, each fix goes to the front once, in the order they had", async () => {
   const g = github({ fixes: [fix(8, 61), fix(7, 56)], builds: [build(1, 60_000), build(2, null), { position: 3, headCommit: null }] });
   await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8", "unlabel pr8", "unlabel pr7"]);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
 
 test("while any build is older than a restart's, nothing moves", async () => {
@@ -84,7 +87,7 @@ test("while any build is older than a restart's, nothing moves", async () => {
 test("it keeps looking while a fix waits, and moves it when the queue restarts", async () => {
   const g = github({ fixes: [fix(7, 56)], builds: (looks) => [build(1, looks < 4 ? 30 * 60_000 : 0)] });
   await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7"]);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
 test("a run says a fix still waits when it is queued or about to be, and not once it has moved or can't join", async () => {
@@ -116,7 +119,6 @@ test("a fix that isn't queued, isn't green, is on hold or is first stays where i
     fix(4, 1),
     fix(5, 9, { comments: { totalCount: 100, nodes: [] } }),
     fix(6, 9, { comments: { totalCount: 1, nodes: [{ body: "Waiting on a test, because it is new.", authorAssociation: "OWNER", author: { login: "owner" } }] } }),
-    null,
   ];
   const g = github({ fixes, builds: [build(1, 0)] });
   await main(nine, g.deps);
@@ -127,12 +129,12 @@ test("a fix that isn't queued, isn't green, is on hold or is first stays where i
 test("a fix GitHub won't put first is tried again; if it still won't, it goes to the end once and the run fails", async () => {
   let g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], answer: (kind, n) => (kind === "front" && n < 3 ? "HTTP 502" : null) });
   await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "front pr7", "front pr7", "unlabel pr7"]);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "front pr7", "front pr7"]);
 
   const fixes = [fix(7, 56)];
   g = github({ fixes, builds: [build(1, 0)], answer: (kind) => (kind === "front" ? "API rate limit exceeded" : null) });
   await assert.rejects(main(nine, g.deps), /app#7 is at the end of the queue.*rate limit/);
-  assert.deepEqual(g.calls.slice(-2), ["back pr7", "unlabel pr7"]);
+  assert.equal(g.calls.at(-1), "back pr7");
   assert.equal(fixes[0].isInMergeQueue, true);
 });
 
@@ -176,18 +178,17 @@ test("a pull request GitHub refuses doesn't stop the others, and the run says so
   ];
   const g = github({ fixes, builds: (looks) => [build(1, looks < 6 ? HOUR : 0)], answer: (kind) => (kind === "back" ? "Pull request is in draft" : null) });
   await assert.rejects(main(nine, g.deps), /in draft/);
-  assert.deepEqual(g.calls, ["back pr1", "out pr7", "front pr7", "unlabel pr7"]);
+  assert.deepEqual(g.calls, ["back pr1", "out pr7", "front pr7"]);
 });
 
 test("a call that failed but worked anyway, or an entry someone else put back, is settled by the next look", async () => {
-  for (const kind of ["out", "front", "unlabel"]) {
+  for (const kind of ["out", "front"]) {
     const fixes = [fix(7, 56)];
     const g = github({ fixes, builds: [build(1, 0)], answer: (k, n) => (k === kind && n === 1 ? { worked: "HTTP 502" } : null) });
     await main(nine, g.deps);
     assert.equal(fixes[0].mergeQueueEntry.jump, true, kind);
-    assert.equal(fixes[0].labels.nodes.length, 1, kind);
   }
-  // Neither the removal nor the first jump took effect: it is still in its old place, so its label stays for the next run.
+  // Neither the removal nor the first jump took effect: it is still in its old place, so the next run tries again.
   const fixes = [fix(7, 56)];
   const g = github({ fixes, builds: [build(1, null)], answer: (k, n) => ((k === "out" || k === "front") && n === 1 ? "HTTP 502" : null) });
   await main(nine, g.deps);
@@ -197,18 +198,29 @@ test("a call that failed but worked anyway, or an entry someone else put back, i
   assert.equal(fixes[0].mergeQueueEntry.jump, true);
 });
 
-test("a label that wouldn't come off after the jump doesn't cause another", async () => {
-  const fixes = [fix(7, 56)];
-  const g = github({ fixes, builds: [build(1, 0)], answer: (k, n) => (k === "unlabel" && n < 3 ? "HTTP 502" : null) });
-  for (let run = 0; run < 3; run++) await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7", "unlabel pr7", "unlabel pr7"]);
+test("a fix that was moved, failed at the front and was queued again waits its turn, until it has new commits", async () => {
+  const again = { comments: { totalCount: 1, nodes: [note("head7", ago(2 * HOUR))] }, timelineItems: { nodes: [removedBy("github-merge-queue", ago(HOUR)), added(ago(HOUR / 2))] } };
+  const g = github({ fixes: [fix(7, 56, again)], builds: [build(1, 0)] });
+  assert.equal(await main(nine, g.deps), false);
+  assert.deepEqual(g.calls, []);
+  const pushed = github({ fixes: [fix(7, 56, { ...again, headRefOid: "newer" })], builds: [build(1, 0)] });
+  await main(nine, pushed.deps);
+  assert.deepEqual(pushed.calls, ["out pr7", "front pr7"]);
+});
+
+test("a pull request that closes an open issue about its repository's red main goes first without a label", async () => {
+  const elsewhere = { closedByPullRequestsReferences: { nodes: [{ id: "pr9", repository: { nameWithOwner: "ourostack/other" } }] } };
+  const issues = [redMain([7]), redMain([8], { title: "Main red: #5 broke CI", labels: { nodes: [{ name: "fixes-main" }] } }), redMain([], elsewhere), redMain([6], { title: "Say when the main is redrawn" })];
+  const g = github({ fixes: [fix(6, 50), fix(7, 56), fix(8, 61), fix(9, 70)], labelled: [], issues, builds: [build(1, 0)] });
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
 
 test("a read GitHub can't answer is tried at the next look; any other failure ends the run", async () => {
   const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], answer: (kind, n) => (kind === "search" && g.seen.looks === 0 && !g.failed++ ? "API rate limit already exceeded" : null) });
   g.failed = 0;
   await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7"]);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
   const bad = github({ fixes: [], builds: [], answer: () => "Bad credentials" });
   await assert.rejects(main(nine, bad.deps), /Bad credentials/);
 });
@@ -220,18 +232,13 @@ test("a dry run changes nothing", async () => {
   assert.match(g.logs.join(), /would do: .*#7: moves to the front/);
 });
 
-test("a search that still finds a pull request without the label changes nothing", async () => {
-  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], staleSearch: true });
-  await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7"]);
-});
-
 // Every other test hands main() a stand-in for the call to GitHub, which hid that the real one broke the run (28 December 2026).
 test("a change made through the real gh command doesn't end the run", async () => {
   const dir = mkdtempSync(join(tmpdir(), "queue-fixes-first-"));
   const path = process.env.PATH;
-  const moved = fix(7, 1, { mergeQueueEntry: { position: 1, jump: true } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { search: { nodes: [moved] } } }));
+  const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
+    timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh\ncat "${dir}/answer.json"\n`, { mode: 0o755 });
   process.env.PATH = `${dir}${delimiter}${path}`;
   const logs = [];
@@ -242,5 +249,5 @@ test("a change made through the real gh command doesn't end the run", async () =
     process.env.PATH = path;
     rmSync(dir, { recursive: true });
   }
-  assert.match(logs.join(), /#7: it has been to the front, so its label comes off/);
+  assert.match(logs.join(), /#7: it was left out of the queue, so it goes back in/);
 });

@@ -1,12 +1,12 @@
-name: Fixes for the queue go first
+name: Fixes for the queue or a red main go first
 
-# A fix for what makes a merge queue fail or stall used to wait behind the failures it fixes (ourostack/ouroboros#4033).
-# Every 10 minutes this finds queued pull requests labelled fixes-the-queue. While one waits it looks every 20 seconds
+# A fix for a merge queue or a red main used to wait behind the failures it fixes (ourostack/ouroboros#4033).
+# Every 10 minutes this finds queued pull requests that are such a fix. While one waits it looks every 20 seconds
 # for the queue to restart, as it does when an entry at the front fails, and moves the fix to the front then, once.
 # GitHub starts scheduled runs up to half an hour late, and a restart lasts 3 minutes, so a run that ends while a fix
 # still waits starts the next one itself (#888). A run that fails doesn't, or it would fail again every 10 minutes.
 # With no such pull request it ends in seconds. The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue
-# itself goes first").
+# or a red main goes first").
 #
 # It signs in as the Ouro Merge Keeper app: a pull request queued by a workflow's own token starts no queue checks.
 on:
@@ -17,7 +17,7 @@ on:
     branches: [main]
     paths: ["tools/queue-fixes-first/**", ".github/workflows/queue-fixes-first.yml"]
   pull_request:
-    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", ".github/workflows/queue-fixes-first.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/red-owner.mjs", ".github/workflows/queue-fixes-first.yml"]
 
 permissions:
   contents: read
