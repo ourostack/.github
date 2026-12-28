@@ -181,6 +181,7 @@ test("a failed job that never started, or whose log or annotation shows a lost r
     { job: { steps: [] } },
     { job: { runner_id: 0 } },
     { job: { runner_id: null } },
+    { job: { conclusion: "cancelled", steps: [] } },
     { log: "The runner has received a shutdown signal." },
     { log: "lost communication with the server" },
     { log: "The job was not acquired by Runner of type hosted" },
@@ -192,9 +193,11 @@ test("a failed job that never started, or whose log or annotation shows a lost r
     await markInfra("o/r", runs, job(c));
     assert.ok(runs[0].infra, JSON.stringify(c));
   }
-  const runs = [run("b", "ci", "failure", 10, 15, { id: 7 })];
-  await markInfra("o/r", runs, job({ job: { runner_id: 5, steps: [{ name: "t", conclusion: "failure" }] } }));
-  assert.equal(runs[0].infra, undefined);
+  for (const conclusion of ["failure", "cancelled"]) {
+    const runs = [run("b", "ci", "failure", 10, 15, { id: 7 })];
+    await markInfra("o/r", runs, job({ job: { conclusion, runner_id: 5, steps: [{ name: "t", conclusion }] } }));
+    assert.equal(runs[0].infra, undefined, conclusion);
+  }
 });
 
 test("a fix commit that waits an hour for runners ends the red at its push; the queue is wait, not red", () => {
