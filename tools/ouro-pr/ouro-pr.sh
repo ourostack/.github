@@ -299,22 +299,23 @@ claim_events() {
 }
 
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
-# lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the others. They're dated by GitHub's
+# lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the others. A body can name the issue by
+# number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
 # be any time its writer's clock said (#532). Everything claiming reads or writes goes over REST, because GraphQL's allowance
-# runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line, because a claim that looks old may still
-# be live. A PR from a deleted fork, or with no push on record, gives nothing.
+# runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line of the same form, because a claim that looks old
+# may still be live, and one with no push on record a "quiet" line. A PR from a deleted fork gives nothing.
 open_pr_pushes() {
-  local name=$1 n=$2 refs url head_repo ref how dated
-  # shellcheck disable=SC2016 # jq variables, not shell ones
+  local name=$1 n=$2 refs url head_repo ref how dated issue
+  issue=":?[ \\t]+((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to) +#'"$n"'([^0-9]|$)")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
-      (if (.body | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?) +#'"$n"'([^0-9]|$)")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
+    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+      (if (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
     # shellcheck disable=SC2016 # jq variables, not shell ones
-    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { echo "unread|||0||"; continue; }
-    [ -n "$dated" ] || continue
+    dated=$(gh api --method GET "repos/$head_repo/activity" -f ref="refs/heads/$ref" -F per_page=1 --jq '.[0].timestamp // empty | [(fromdateiso8601), .] | join("|")') || { printf 'unread|%s||0||%s\n' "$how" "$url"; continue; }
+    [ -n "$dated" ] || { printf 'quiet|%s||0||%s\n' "$how" "$url"; continue; }
     printf 'push|%s||%s|%s\n' "$how" "$dated" "$url"
   done <<<"$refs"
 }
@@ -378,7 +379,7 @@ drop_second_claims() {
   while IFS= read -r url; do
     [ -n "$url" ] || continue
     id=${url##*#issuecomment-}
-    plain=$(gh api "repos/$name/issues/comments/$id" --jq '.created_at == .updated_at and (.body | startswith("Claimed by '"$session"': ") or startswith("Taken over by '"$session"' from "))' 2>&1) || case "$plain" in
+    plain=$(gh api "repos/$name/issues/comments/$id" --jq '.created_at == .updated_at and (.body | startswith("Claimed by '"$session"': ") or startswith("Claim renewed by '"$session"': ") or startswith("Taken over by '"$session"' from "))' 2>&1) || case "$plain" in
       *"HTTP 404"*) continue ;; # Already gone: the list was behind.
       *) printf '%s\n' "$plain" >&2; plain="" ;;
     esac
@@ -442,7 +443,7 @@ confirm_claim() {
 # claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
 saved_note="" saved_say=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state into use other how unread=""
+  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state into use other how first="" unread=""
   saved_note="" saved_say=""
   IFS='|' read -r _ _ hold dated sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
@@ -456,7 +457,7 @@ find_saved_work() {
   IFS='|' read -r pr_state pr into <<<"$found"
   [ -z "$into" ] || into=", but only into the branch $into"
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
-  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 == "push" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
+  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
     saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
@@ -480,16 +481,15 @@ find_saved_work() {
   elif [ -n "$pr" ]; then
     saved_note="An earlier fix merged in $pr$into."
     saved_say="An earlier fix for #$n merged in $pr$into, and the issue is still open. Check what's still wrong before you build."
-    if [ -n "$other" ]; then
-      saved_note="$saved_note Look at $other first: it's open and $how this issue."
-      saved_say="$saved_say Look at $other first: it's open and $how #$n."
-    fi
+    first=$other
   elif [ -n "$hold" ]; then
     saved_note="There is saved work, but it's held: read $at before you use it."
-    saved_say="#$n has saved work, but it's blocked or waiting: read $at. Settle that first, then carry on from its commit instead of building it again: $use"
+    saved_say="#$n has saved work, but it's blocked or waiting: read $at. Settle that first, then carry on from its commit instead of building it again: $use${other:+.}"
+    first=$other
   elif [ -n "$unread" ]; then
     saved_note="There is finished work: read $at before you build."
     saved_say="#$n has finished work, $link, but its pull requests couldn't be read. Read $at and look on that commit's page for one before you build or open anything."
+    first=$other
   elif [ -n "$other" ] && [ "$how" != mentions ]; then
     saved_note="$other is open and says it fixes this. Another build is saved: $at ($link)."
     saved_say="#$n already has an open pull request that says it fixes it: $other. Look there first, and don't open another. A commit that isn't in it is saved too, $link: read $at for what it has."
@@ -501,6 +501,10 @@ find_saved_work() {
       saved_note="Look at $other first: it's open and mentions this issue. If it doesn't have this work: it's already built, so read $at for what's left, then open the pull request with $link."
       saved_say="$saved_say. Look at $other first: it's open and mentions #$n. If it already has this work, carry on there."
     fi
+  fi
+  if [ -n "$first" ]; then
+    saved_note="$saved_note Look at $first first: it's open and $how this issue."
+    saved_say="$saved_say Look at $first first: it's open and $how #$n."
   fi
 }
 

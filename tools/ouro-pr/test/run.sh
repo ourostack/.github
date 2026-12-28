@@ -122,7 +122,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -715,6 +715,7 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 { claim7 session-a "$OLD" "$OLD_ISO"; claim7 session-b; second7 session-a; } >"$work/stub/after-comment"
 expect 1 "a session that took the lapsed claim first keeps the issue" ouro "$work/c1/clone" session-a claim 7
 check "it names that session" outputs "session-b claimed #7 first"
+check "and the renewal that came second is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 claim7 session-a "$OLD" "$OLD_ISO" >"$work/stub/after-comment"
 expect 1 "a renewal that can't be read back is not reported as made" ouro "$work/c1/clone" session-a claim 7
@@ -830,6 +831,38 @@ check "the comment names the one that fixes it" logged "Claim renewed by session
 check "and tells nobody to open one" lacks "open the pull request"
 check "the session hears the same" outputs "#7 already has an open pull request that says it fixes it: https://github.com/ourostack/example/pull/6."
 check "and isn't told to open one" lacks_out "open the pull request"
+for says in "Fixes https://github.com/ourostack/example/issues/7" "Closes: ourostack/example#7."; do
+  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
+  check "fixes it too" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
+done
+for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70"; do
+  open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
+  check "doesn't" lacks "says it fixes this"
+done
+open_pull 6 "Fixes #7" | jq -s . >"$work/stub/open-pulls"
+stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"; refuse /activity
+expect 0 "one whose pushes can't be read" ouro "$work/c1/clone" session-a claim 7
+check "is still named" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
+stub "$(ready7)"
+expect 0 "one with no push on record" ouro "$work/c1/clone" session-b claim 7
+check "is named as well" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
+stub "$(ev ready ourostack/example held "$RECENT" "$sha" https://example.test/ready)"
+expect 0 "one beside work that's held" ouro "$work/c1/clone" session-b claim 7
+check "is in the comment" logged "read https://example.test/ready before you use it. Look at https://github.com/ourostack/example/pull/6 first: it's open and says it fixes this issue."
+stub "$(ready7)"; touch "$work/stub/commit-pulls-refused"
+expect 0 "one beside a commit whose pull requests can't be read" ouro "$work/c1/clone" session-b claim 7
+check "is in the comment too" logged "read https://example.test/ready before you build. Look at https://github.com/ourostack/example/pull/6 first: it's open and says it fixes this issue."
+rm -f "$work/stub/commit-pulls-refused"
+stub "$({ ready7; ev release-info session-a alice "$((RECENT+60))" now https://example.test/release; })"
+expect 0 "one beside a newer release" ouro "$work/c1/clone" session-b claim 7
+check "comes after the release" logged "Saved work: https://example.test/ready ($saved). Look at https://github.com/ourostack/example/pull/6 too: it's open and says it fixes this issue."
+jq '[.[] | {state: "open", merged_at: null, html_url}]' "$work/stub/open-pulls" >"$work/stub/commit-pulls"
+stub "$({ ready7; ev release-info session-a alice "$((RECENT+60))" now https://example.test/release; })"
+expect 0 "one that has the commit, beside a newer release" ouro "$work/c1/clone" session-b claim 7
+check "is named once" lacks "pull/6 too"
+rm -f "$work/stub/commit-pulls"
 rm -f "$work/stub/open-pulls"
 ready_stub ""
 expect 0 "an issue with no ready commit" ouro "$work/c1/clone" session-b claim 7
