@@ -1,21 +1,102 @@
 #!/bin/bash
-# Puts the cache in front of gh for this user, or brings it up to date. Run it again any time. README.md says what it does.
+# Installs or updates gh-cache for this user. README.md says what it does.
 #   curl -fsSL https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/install.sh | bash
-# To take it out: rm ~/.local/bin/gh
 set -euo pipefail
-from=https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache
-bin=$HOME/.local/bin share=$HOME/.local/share/gh-cache
-mkdir -p "$bin" "$share"
-if [ -e "$bin/gh" ] && ! grep -q 'gh_cache\.py' "$bin/gh"; then echo "$bin/gh is there already and isn't this, so nothing was changed." >&2; exit 1; fi
-here=$(dirname "${BASH_SOURCE[0]:-}")
-get() { # beside this script when it was run from a clone, or from GitHub
-  if [ -f "$here/gh_cache.py" ] && [ -f "$here/gh" ]; then cp "$here/$1" "$2.new"; else curl -fsSL "$from/$1" -o "$2.new"; fi
+
+share=$HOME/.local/share/gh-cache
+bin=$share/bin
+plist=$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist
+start='# >>> gh-cache PATH >>>'
+end='# <<< gh-cache PATH <<<'
+
+path_files() {
+  printf '%s\n' "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.bashrc"
+  if [ -f "$HOME/.bash_profile" ]; then
+    printf '%s\n' "$HOME/.bash_profile"
+  elif [ -f "$HOME/.bash_login" ]; then
+    printf '%s\n' "$HOME/.bash_login"
+  else
+    printf '%s\n' "$HOME/.profile"
+  fi
+  [ ! -f "$HOME/.profile" ] || printf '%s\n' "$HOME/.profile"
 }
-get gh_cache.py "$share/gh_cache.py"; get closest.py "$share/closest.py"; get gh "$bin/gh"
-chmod 755 "$bin/gh.new"
-# The parts that do the work go first, so gh is never without them.
-mv "$share/gh_cache.py.new" "$share/gh_cache.py"; mv "$share/closest.py.new" "$share/closest.py"; mv "$bin/gh.new" "$bin/gh"
-"$bin/gh" --version >/dev/null
-found=$(command -v gh || true)
-[ "$found" = "$bin/gh" ] || echo "Installed, but this shell finds ${found:-no gh} first. Put $bin ahead of it in PATH, or nothing changes."
-echo "Done: $bin/gh"
+
+if [ "${1:-}" = --uninstall ]; then
+  if command -v launchctl >/dev/null 2>&1 && [ -f "$plist" ]; then
+    launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+  fi
+  for file in "$HOME/.zshenv" "$HOME/.zprofile" "$HOME/.bashrc" "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    [ -f "$file" ] || continue
+    tmp=$(mktemp)
+    awk -v start="$start" -v end="$end" '$0 == start { skip=1; next } $0 == end { skip=0; next } !skip' "$file" >"$tmp"
+    cat "$tmp" >"$file"
+    rm -f "$tmp"
+  done
+  rm -f "$plist" "$bin/gh" "$bin/gh-cache" "$bin/update"
+  rm -rf "$share"
+  echo "Removed gh-cache and its PATH entries. The existing ~/.local/bin/gh was not changed."
+  exit 0
+fi
+
+mkdir -p "$share" "$bin"
+updater=$share/current/update.sh
+if [ ! -f "$updater" ]; then
+  here=$(dirname "${BASH_SOURCE[0]:-}")
+  if [ -f "$here/update.sh" ]; then
+    updater=$here/update.sh
+  else
+    updater=$share/update.bootstrap.sh
+    curl -fsSL "https://raw.githubusercontent.com/ourostack/.github/main/tools/gh-cache/update.sh" -o "$updater"
+    chmod 700 "$updater"
+  fi
+fi
+/bin/bash "$updater"
+if [ ! -f "$share/current/gh" ] || [ ! -f "$share/current/gh_cache.py" ]; then
+  echo "gh-cache was not installed; the previous working copy, if any, was left in place." >&2
+  exit 1
+fi
+
+ln -sfn ../current/gh "$bin/gh"
+ln -sfn ../current/gh-cache "$bin/gh-cache"
+cat >"$bin/update" <<'EOF'
+#!/bin/bash
+exec /bin/bash "$HOME/.local/share/gh-cache/current/update.sh"
+EOF
+chmod 755 "$bin/update"
+
+while IFS= read -r file; do
+  touch "$file"
+  if ! grep -Fqx "$start" "$file"; then
+    cat >>"$file" <<'EOF'
+# >>> gh-cache PATH >>>
+case ":$PATH:" in
+  *":$HOME/.local/share/gh-cache/bin:"*) ;;
+  *) PATH="$HOME/.local/share/gh-cache/bin:$PATH" ;;
+esac
+export PATH
+# <<< gh-cache PATH <<<
+EOF
+  fi
+done < <(path_files | sort -u)
+
+mkdir -p "$(dirname "$plist")" "$HOME/.cache/gh-cache"
+cat >"$plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>bot.ouro.gh-cache.update</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/bash</string><string>$bin/update</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>StartInterval</key><integer>900</integer>
+  <key>StandardOutPath</key><string>$HOME/.cache/gh-cache/update.log</string>
+  <key>StandardErrorPath</key><string>$HOME/.cache/gh-cache/update.log</string>
+</dict>
+</plist>
+EOF
+if command -v launchctl >/dev/null 2>&1; then
+  launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+  launchctl bootstrap "gui/$(id -u)" "$plist" || echo "Could not load the updater; run install.sh again from a logged-in session." >&2
+fi
+echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."

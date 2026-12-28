@@ -7,6 +7,9 @@ set -f; IFS=: # no here-strings: they need a temporary file, and gh has to work 
 for folder in $PATH; do
   if [ "${folder:-.}/gh" -ef "$0" ]; then past=1
   elif [ -x "${folder:-.}/gh" ] && [ ! -d "${folder:-.}/gh" ]; then
+    # Skip another installed cache wrapper, including the legacy ~/.local/bin/gh,
+    # without treating a user's unrelated gh (and its account choice) as ours.
+    if grep -q 'gh_cache\.py' "${folder:-.}/gh" 2>/dev/null; then continue; fi
     [ -n "$first" ] || first=${folder:-.}/gh
     # Only what comes after this one, so that two programs in front of gh can't send each other round in circles.
     if [ -n "$past" ]; then real=${folder:-.}/gh; break; fi
@@ -15,7 +18,7 @@ done
 unset IFS; set +f
 real=${real:-$first}
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
-helper=$(dirname "$0")/../share/gh-cache/gh_cache.py
+helper=$(dirname "$0")/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
 case "${1:-} ${2:-}" in
   "issue create"|"issue new") helper=${helper%/*}/closest.py proxy="" ;;

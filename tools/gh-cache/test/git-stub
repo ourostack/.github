@@ -1,0 +1,10 @@
+#!/bin/bash
+set -e
+case "${GH_CACHE_GIT_MODE:-}:$*" in
+  fail-fetch:*fetch*) echo "network unavailable" >&2; exit 1 ;;
+  partial-checkout:*checkout*)
+    set -- "${@:1:$(($# - 1))}" tools/gh-cache/gh
+    exec "$GH_CACHE_REAL_GIT" "$@"
+    ;;
+esac
+exec "$GH_CACHE_REAL_GIT" "$@"
