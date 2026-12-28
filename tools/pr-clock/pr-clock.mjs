@@ -164,7 +164,16 @@ const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p
 function verdict(commit) {
   const rollup = commit?.statusCheckRollup;
   if (rollup?.state === "SUCCESS") return "green";
-  return RED.has(rollup?.state) && failed(rollup) ? "red" : undefined;
+  if (!RED.has(rollup?.state) || !failed(rollup)) return undefined;
+  // A merge queue can land the very commit a pull request's runs are on, and their failures aren't main's (ouro-ui's 1efa32c, red
+  // only for its pull request's description). Then main's own runs decide, and with none there is no verdict.
+  const suites = commit.checkSuites?.nodes ?? [];
+  const theirs = suites.filter((s) => s.workflowRun?.event?.startsWith("pull_request"));
+  const broke = (s) => RED.has(s.conclusion) && s.conclusion !== "CANCELLED";
+  const statusFailed = rollup.contexts?.statusContextCountsByState?.some((c) => RED.has(c.state) && c.count > 0);
+  if (statusFailed || !theirs.some(broke) || suites.some((s) => broke(s) && !theirs.includes(s))) return "red";
+  const own = suites.filter((s) => s.workflowRun && !theirs.includes(s));
+  return own.length && own.every((s) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(s.conclusion)) ? "green" : undefined;
 }
 
 // Default branches whose last commit with a verdict is red. Each `main` is
@@ -515,6 +524,17 @@ export async function readRestOfChecks(full, commit, run) {
   }
 }
 
+// What started each run on a commit that looks red. Read apart, so a token refused it still reads the repository.
+async function readRuns(full, commit, run) {
+  if (!RED.has(commit?.statusCheckRollup?.state)) return;
+  const [owner, name] = full.split("/").map((s) => JSON.stringify(s));
+  try {
+    commit.checkSuites = (await run(`query{repository(owner:${owner},name:${name}){object(oid:${JSON.stringify(commit.oid)}){... on Commit{checkSuites(first:100){nodes{conclusion workflowRun{event}}}}}}}`))?.repository?.object?.checkSuites;
+  } catch (err) {
+    console.error(`could not read what started the runs of ${full}@${commit.oid}: ${err.message}`);
+  }
+}
+
 // The newest of a default branch's last 30 commits that has a verdict. The states come first, because 30 commits' checks are too
 // much for one answer; a commit whose only red checks were cancelled needs its counts read before it can be passed over.
 async function lastJudged(main, run) {
@@ -525,6 +545,7 @@ async function lastJudged(main, run) {
     for (const { oid, statusCheckRollup } of history.slice(1)) {
       if (statusCheckRollup?.state !== "SUCCESS" && !RED.has(statusCheckRollup?.state)) continue;
       const commit = await read(oid, COMMIT_FIELDS);
+      await readRuns(main.repository.nameWithOwner, commit, run);
       if (verdict(commit)) return commit;
     }
   } catch (err) {
@@ -575,6 +596,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   // A repository it cannot read could hold a late PR: fail loudly rather than say all clear.
   if (unread.length) throw new Error(`could not read ${unread.length} of ${repos.length} repositories: ${unread.join(", ")}`);
   for (const pr of prs.filter((p) => minutesBetween(p.createdAt, now) >= LIMIT_MIN)) await readRestOfChecks(pr.repository.nameWithOwner, pr.commits?.nodes?.[0]?.commit, run);
+  for (const main of mains) await readRuns(main.repository.nameWithOwner, main.commit, run);
   for (const main of mains.filter((m) => !verdict(m.commit))) main.judged = await lastJudged(main, run);
   for (const { main, commit } of redMains(mains, now)) await readRestOfChecks(main.repository.nameWithOwner, commit, run);
   await explainRemovals(prs, stalls, now, run, rules);
