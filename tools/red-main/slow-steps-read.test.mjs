@@ -29,9 +29,11 @@ test("reads earlier attempts and caches completed jobs", async () => {
   const cache = {};
   const records = await readRecords("example/project", now, get, cache);
   assert.deepEqual(records.map((r) => r.attempt), [1, 2]);
-  assert.equal(calls.length, 3);
+  assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
+  const firstCount = calls.length;
   await readRecords("example/project", now, get, cache);
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length - firstCount, 12);
+  assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
 });
 
 test("refuses an incomplete run listing", async () => {
@@ -56,10 +58,21 @@ test("overlaps split ranges so boundary runs cannot fall through", async () => {
     const range = decodeURIComponent(path.match(/created=([^&]+)/)[1]);
     paths.push(range);
     if (paths.length === 1) return { total_count: 1001, workflow_runs: [] };
-    return { total_count: 1, workflow_runs: [run(1)] };
+    return { total_count: 1, workflow_runs: [run(1, { created_at: new Date(now - 5000).toISOString() })] };
   };
   assert.equal((await runsInRange("example/project", now - 10000, now, get)).length, 1);
   assert.equal(paths[1].split("..")[1], paths[2].split("..")[0]);
+});
+
+test("reads completed runs on fixed UTC-day intervals across all event types", async () => {
+  let request;
+  await runsInRange("example/project", now - 10000, now, async (path) => {
+    request = path;
+    return { total_count: 0, workflow_runs: [] };
+  });
+  assert.ok(request.includes("status=completed"));
+  assert.ok(decodeURIComponent(request).includes("created=2026-12-28T00:00:00Z..2026-12-28T23:59:59Z"));
+  assert.ok(!request.includes("event="));
 });
 
 test("does not cache incomplete jobs", async () => {

@@ -2,7 +2,12 @@
 // Detect unusually slow steps and failures which passed on a later attempt.
 const DAY = 86400000;
 const time = (s) => Date.parse(s);
-const duration = (step) => (time(step.completed_at) - time(step.started_at)) / 1000;
+const endTime = (record, step) => {
+  const ended = time(step.completed_at);
+  if (Number.isFinite(ended)) return ended;
+  return step.status === "in_progress" && record.job.conclusion === "timed_out" ? time(record.job.completed_at) : NaN;
+};
+const duration = (record, step) => (endTime(record, step) - time(step.started_at)) / 1000;
 const key = (record, step) => JSON.stringify([record.run.path, record.job.name, step.name]);
 const median = (a) => {
   const sorted = [...a].sort((x, y) => x - y);
@@ -15,9 +20,9 @@ export function detect(records, now = Date.now()) {
   const samples = new Map();
   for (const record of records) {
     for (const step of record.job.steps ?? []) {
-      const seconds = duration(step);
-      const at = time(step.completed_at);
-      if (step.conclusion === "skipped" || !Number.isFinite(at) || !Number.isFinite(seconds) || seconds < 0) continue;
+      const seconds = duration(record, step);
+      const at = endTime(record, step);
+      if (step.conclusion === "skipped" || step.status === "in_progress" || !Number.isFinite(at) || !Number.isFinite(seconds) || seconds < 0) continue;
       const k = key(record, step);
       if (!samples.has(k)) samples.set(k, []);
       samples.get(k).push({ at, seconds, run: record.run.id, attempt: record.attempt });
@@ -42,8 +47,9 @@ export function detect(records, now = Date.now()) {
   for (const record of records) {
     for (const step of record.job.steps ?? []) {
       const at = time(step.started_at);
-      const seconds = duration(step);
-      if (!Number.isFinite(at) || at < now - 7 * DAY || time(step.completed_at) > now || !Number.isFinite(seconds) || seconds < 0) continue;
+      const finished = endTime(record, step);
+      const seconds = duration(record, step);
+      if (!Number.isFinite(at) || at < now - 7 * DAY || finished > now || !Number.isFinite(seconds) || seconds < 0) continue;
       const byRun = new Map();
       for (const sample of samples.get(key(record, step)) ?? []) {
         if (sample.at < at - 4 * DAY || sample.at >= at || sample.run === record.run.id) continue;

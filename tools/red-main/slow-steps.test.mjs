@@ -52,6 +52,17 @@ test("does not use a step still running when the incident began", () => {
   assert.ok(detect([...normal, laterAttempt, record(20, -300, 186)], now).some((event) => event.run === 20));
 });
 
+test("measures the in-progress step at a timed-out job's end, but never uses it as baseline", () => {
+  const failed = record(20, -300, 0, { job: "timed_out", step: "in_progress" });
+  failed.job.completed_at = new Date(Date.parse(failed.job.steps[0].started_at) + 186000).toISOString();
+  failed.job.steps[0].status = "in_progress";
+  failed.job.steps[0].completed_at = null;
+  const findings = detect([...baseline(), failed], now);
+  assert.equal(findings.length, 1);
+  assert.equal(findings[0].seconds, 186);
+  assert.equal(findings[0].timeout, true);
+});
+
 test("does not name steps with a variable baseline", () => {
   const varied = baseline();
   varied[8].job.steps[0].completed_at = new Date(Date.parse(varied[8].job.steps[0].started_at) + 70000).toISOString();

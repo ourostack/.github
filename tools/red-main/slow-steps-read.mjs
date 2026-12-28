@@ -5,7 +5,7 @@ const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 export async function runsInRange(repo, from, to, get) {
   const found = new Map();
   async function read(start, end) {
-    const query = `/repos/${repo}/actions/runs?created=${encodeURIComponent(`${iso(start)}..${iso(end)}`)}&per_page=100`;
+    const query = `/repos/${repo}/actions/runs?created=${encodeURIComponent(`${iso(start)}..${iso(end)}`)}&status=completed&per_page=100`;
     const first = await get(`${query}&page=1`);
     if (!Number.isInteger(first?.total_count) || !Array.isArray(first.workflow_runs)) throw new Error("Run list is malformed");
     if (first.total_count > 1000) {
@@ -32,8 +32,13 @@ export async function runsInRange(repo, from, to, get) {
     }
     if (count !== first.total_count) throw new Error("Run list changed during the scan; retry");
   }
-  await read(from, to);
-  return [...found.values()];
+  const firstDay = Math.floor(from / DAY) * DAY;
+  const lastDay = Math.floor(to / DAY) * DAY;
+  for (let day = firstDay; day <= lastDay; day += DAY) await read(day, day + DAY - 1000);
+  return [...found.values()].filter((run) => {
+    const created = Date.parse(run.created_at);
+    return created >= from && created <= to;
+  });
 }
 
 // Keep every failure, timeout and rerun. Sample successful first attempts across each workflow/day.
@@ -60,6 +65,12 @@ export function sampleRuns(runs, limit = 50) {
 
 export async function readRecords(repo, now, get, cache = {}, onCache = () => {}) {
   const runs = await runsInRange(repo, now - 11 * DAY, now, get);
+  const present = new Set(runs.map((run) => String(run.id)));
+  for (const key of Object.keys(cache)) {
+    if (!key.startsWith(`${repo}/`)) continue;
+    const runId = key.slice(repo.length + 1).split("/")[0];
+    if (!present.has(runId)) delete cache[key];
+  }
   const records = [];
   for (const run of sampleRuns(runs)) {
     const cacheKey = `${repo}/${run.id}/${run.run_attempt}`;

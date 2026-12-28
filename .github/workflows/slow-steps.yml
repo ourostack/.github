@@ -1,0 +1,49 @@
+name: Notice stalled and recovered CI steps
+
+on:
+  schedule:
+    - cron: "11 6,18 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: slow-steps-monitor
+  cancel-in-progress: false
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sign in as the issue reporter
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          permission-issues: write
+      - name: Sign in for public issues in the second watched organization
+        id: spoonjoy-app
+        continue-on-error: true
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: spoonjoy
+          permission-issues: write
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slow-steps
+          key: slow-steps-${{ github.run_id }}
+          restore-keys: slow-steps-
+      - name: Scan watched public repositories and reconcile reports
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WRITE_TOKEN_OUROSTACK: ${{ steps.app.outputs.token }}
+          WRITE_TOKEN_SPOONJOY: ${{ steps.spoonjoy-app.outputs.token }}
+          SLOW_STEPS_CACHE: ${{ runner.temp }}/slow-steps
+          SLOW_STEPS_READ_LIMIT: "3000"
+        run: node tools/red-main/slow-steps-report.mjs

@@ -50,7 +50,7 @@ export async function main(args = process.argv.slice(2)) {
     if (!file) return;
     saveCache(file, cache);
   };
-  const read = makeGet();
+  const read = makeGet(cache);
   const get = async (path) => {
     if (read.calls.total >= 500) throw new Error("Stopped at 500 reads; resume with the same cache");
     return read(path);
