@@ -304,9 +304,10 @@ conclude() {
     # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
     idle*)
       if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${turns[$i]}
-      elif [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || { [ -n "$merge_checks" ] && [ "$answer" = "idle no checks to wait for" ]; }; then
+      elif [ $((turns[i] - idle_at[i])) -ge "$checks_every" ]; then
         news="you ${answer#idle }"
         if [ "$answer" = "idle no checks to wait for" ]; then
+          # This is a second empty rollup at a later poll; the merge caller still verifies workflows and required checks.
           if [ -n "$merge_checks" ]; then news="empty no checks reported"; else news="good has no checks to wait for"; fi
         fi
       fi ;;
@@ -342,7 +343,7 @@ pull() {
   if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
   # The first look, a new push, and every few looks after that.
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
-  [ -n "$told" ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || { [ -n "$merge_checks" ] && [ "${idle[$i]}" = "idle no checks to wait for" ]; } || { lines[i]=$now; return 0; }
+  [ -n "$told" ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || { lines[i]=$now; return 0; }
   checks "$repo" "$head" || { refused_look "$i"; return; }
   known+=" $answer"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all

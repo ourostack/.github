@@ -105,7 +105,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -1045,9 +1045,33 @@ echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflow
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
+jq '.statusCheckRollup = []' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+: >"$work/stub/late-check"
+: >"$work/stub/log"
+expect 1 "a check registered while workflows are inspected stops the merge" ouro "$clone" s merge 5
+check "late checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check"; waiting_pr
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"late-ci"}]}}]' >"$work/stub/required-after-first"
+: >"$work/stub/branch-looks"
+: >"$work/stub/rules"
+: >"$work/stub/log"
+expect 1 "a newly-required check stops a checkless merge" ouro "$clone" s merge 5
+check "new required checks leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "new required checks are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/required-after-first" "$work/stub/rules"; waiting_pr
+: >"$work/stub/branch-looks"
+: >"$work/stub/late-check-after-rules"; : >"$work/stub/log"
+expect 1 "a check appearing during the final branch-rule check stops the merge" ouro "$clone" s merge 5
+check "late checks at the final recheck leave a manual merge command" outputs "to merge without waiting: gh pr merge"
+check "late checks at the final recheck are not merged" lacks "pr merge --squash"
+rm -f "$work/stub/late-check-after-rules"; waiting_pr
 jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
 expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
 rm -f "$work/stub/pr-after-checks"; waiting_pr
+: >"$work/stub/moved-base"; : >"$work/stub/log"
+expect 1 "a base update during workflow inspection stops the merge" ouro "$clone" s merge 5
+check "it won't use stale workflow definitions" lacks "pr merge --squash"
+rm -f "$work/stub/moved-base"; waiting_pr
 printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
 : >"$work/stub/log"
 expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
@@ -1058,6 +1082,18 @@ printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.
 expect 1 "unsupported exclusions cannot prove that no workflow runs" ouro "$clone" s merge 5
 printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**/*.md"\n' >"$work/stub/workflow"
 expect 0 "paths-ignore can exclude every changed file" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths-ignore:\n      - "docs/**"\n' >"$work/stub/workflow"
+jq -n '[range(0;3000) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3000 >"$work/stub/changed-files"
+expect 0 "the documented 3000-file filter limit is accepted when all paths exclude" ouro "$clone" s merge 5
+jq -n '[range(0;3001) | {filename:("docs/file" + tostring + ".md"), status:"modified"}] | [.]' >"$work/stub/files"
+echo 3001 >"$work/stub/changed-files"
+expect 1 "more than 3000 changed files cannot prove a path filter excludes the workflow" ouro "$clone" s merge 5
+jq -n '[[{"filename":"README.md","status":"modified"}]]' >"$work/stub/files"
+echo 1 >"$work/stub/changed-files"
+echo 1001 >"$work/stub/commit-count"
+expect 1 "a PR with more than 1000 commits conservatively declines the path-filter shortcut" ouro "$clone" s merge 5
+rm -f "$work/stub/files" "$work/stub/changed-files" "$work/stub/commit-count"
 printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"

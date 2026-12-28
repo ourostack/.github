@@ -809,6 +809,11 @@ merge_with_message() {
   run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
   run "${ask[@]}" || run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
+# gh pr merge with a message already prepared by merge_with_message's caller.
+merge_with_prepared_message() {
+  local pr=${*: -1} flags=("${@:1:$#-1}")
+  run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
+}
 
 # How branch <base> of <owner/repo> takes a merge: "<auto-merge allowed> <has a queue> <method flag> <required checks>". With no
 # required check, GitHub's auto-merge merges at once, before any check has run, so merge_after_checks waits instead.
@@ -856,13 +861,16 @@ unheld() {
 }
 # Succeeds only when every workflow at the base is provably excluded by its path filters.
 no_workflows_for_pr() (
-  local pr=$1 repo number info base head count files listing path encoded dir n=0
+  local pr=$1 repo number info base head count commits files listing path encoded dir n=0
   repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   command -v ruby >/dev/null || return 1
   info=$(gh pr view "$pr" --json baseRefOid,headRefOid,changedFiles,statusCheckRollup) || return 1
   base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
   head=$(jq -er '.headRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
-  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . < 3000)' <<<"$info") || return 1
+  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . <= 3000)' <<<"$info") || return 1
+  commits=$(gh api "repos/$repo/pulls/$number" --jq '.commits | select(type == "number" and . >= 0 and . <= 1000)') || return 1
+  # GitHub's path filters stop being authoritative beyond these documented diff limits.
+  [ -n "$commits" ] || return 1
   jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
   files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
   files=$(jq -ce --argjson count "$count" '
@@ -872,7 +880,7 @@ no_workflows_for_pr() (
     | map([.filename, .previous_filename // empty]) | flatten
     | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
   listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base") || return 1
-  jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
+  jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and startswith(".github/workflows/") and (split("/") | all(.[]; . != "." and . != "..")) and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
   dir=$(mktemp -d) || return 1
   trap 'rm -rf "$dir"' EXIT
   printf '%s' "$files" >"$dir/files"
@@ -931,30 +939,57 @@ no_workflows_for_pr() (
       end
     end
   ' "$dir/files" "$dir"/[0-9]* 2>/dev/null || return 1; fi
+  # Recheck after reading workflow files so a check suite registered during that inspection isn't mistaken for none.
   info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup) || return 1
   jq -e --arg base "$base" --arg head "$head" '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
-  printf '%s\n' "$head"
+  printf '%s %s\n' "$base" "$head"
 )
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
 # the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 code=0 head watched_head command; shift
-  watched_head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid 2>/dev/null) || watched_head=""
+  local pr=$1 code=0 head watched_base watched_head state repo base_ref base_oid info queue=unknown required=unknown command; shift
+  state=$(gh pr view "$pr" --json baseRefOid,headRefOid --jq '"\(.baseRefOid) \(.headRefOid)"' 2>/dev/null) || state=""
+  read -r watched_base watched_head <<<"$state"
   watch_them --merge-checks "$pr" >&2 || code=$?
   case $code in
     0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
     3)
-      if head=$(no_workflows_for_pr "$pr") && [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
-        say "no checks run on this pull request: its changed files are excluded from the base workflows."
-        unheld "$pr" && merge_with_message "$@" --match-head-commit "$head" "$pr"
+      repo=${pr#https://github.com/}; repo=${repo%/pull/*}
+      state=$(gh pr view "$pr" --json baseRefName,baseRefOid --jq '"\(.baseRefName) \(.baseRefOid)"' 2>/dev/null) || state=""
+      read -r base_ref base_oid <<<"$state"
+      if [ -n "$base_ref" ] && state=$(no_workflows_for_pr "$pr") && read -r base_oid head <<<"$state" &&
+          [ -n "$watched_base" ] && [ "$base_oid" = "$watched_base" ] &&
+          [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
+        unheld "$pr" || return 1
+        if merge_message "$pr" && { [[ " $* " != *" --squash "* ]] || add_cloud_line "$pr"; }; then
+          if info=$(how_it_merges "$repo" "$base_ref"); then
+            read -r _ queue _ required <<<"$info"
+            if [ "$queue" = false ] && [ "$required" = 0 ]; then
+              # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
+              info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup 2>/dev/null) || info=""
+              if jq -e --arg base "$base_oid" --arg head "$head" \
+                  '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
+                  <<<"$info" >/dev/null; then
+                say "no checks run on this pull request: its changed files are excluded from the base workflows."
+                # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
+                merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
+                return $?
+              fi
+              say "the check rollup or base changed while confirming no workflows run; not merged."
+            fi
+          fi
+        fi
+      fi
+      if [ "$queue" = true ] || [[ $required =~ ^[1-9][0-9]*$ ]]; then
+        say "required checks or a merge queue are configured; not merged."
       else
         say "could not tell whether checks are still to come; not merging."
-        if merge_message "$pr" && add_cloud_line "$pr"; then
-          printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
-          say "to merge without waiting: ${command% }"
-        fi
-        return 1
-      fi ;;
+      fi
+      if merge_message "$pr" && add_cloud_line "$pr"; then
+        printf -v command '%q ' gh pr merge "$@" --subject "$msg_subject" --body "$msg_body" "$pr"
+        say "to merge without waiting: ${command% }"
+      fi
+      return 1 ;;
     1) say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1 ;;
     *) say "stopped waiting before its checks finished."; nothing_merges_it "$pr"; return 1 ;;
   esac
