@@ -17,7 +17,7 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>]
+gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>]
   Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
@@ -32,7 +32,8 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
   while nothing is new. It leaves out the drain's status notes. It can't tell your posts from another agent's with the same sign-in,
   so post first and then wait. It starts from now. --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read
-  them.
+  them. --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
+  timer, or one comment by its link, such as your own answer. Name each with a --skip of its own.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
 HELP
@@ -43,7 +44,7 @@ quiet_every=10 # with REST only: looks between two of a pull request by itself, 
 sure_every=20 # looks between two judgements of a pull request that needs one and hasn't changed in the shared answer
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks="" merge_checks="" any="" heard_until="" from_now=""
+items=() minutes="" only_checks="" merge_checks="" any="" heard_until="" from_now="" skips="" skipped=empty
 a_time='^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
 while [ $# -gt 0 ]; do
   case $1 in
@@ -56,9 +57,15 @@ while [ $# -gt 0 ]; do
       latest=$(($(date +%s) + 300)); latest=$(date -u -r "$latest" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$latest" +%Y-%m-%dT%H:%M:%SZ)
       [[ $heard_until =~ $a_time && ! $heard_until > $latest ]] || { echo "watch: --since needs a time in UTC that has passed, such as $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2; exit 2; }
       shift 2 ;;
+    --skip) at=${2:-}; at=${at%"[bot]"}
+      if [[ $at =~ ^[A-Za-z0-9-]+$ ]]; then skipped+=",\"${at}[bot]\""
+      elif [[ $at =~ ^https://github\.com/[A-Za-z0-9_./-]+#[a-z_]+-?[0-9]+$ ]]; then skipped+=",\"$at\""
+      else echo "watch: --skip needs the name of an app that writes comments, such as queue-status for queue-status[bot], or the link of one comment" >&2; exit 2; fi
+      skips+=" --skip $at"; [ -n "$heard_until" ] || from_now=1
+      shift 2 ;;
     --merge-checks) only_checks=1; merge_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes>, --checks, --comments and --since <time>, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes>, --checks, --comments, --since <time> and --skip <app or link>, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
@@ -568,7 +575,7 @@ run() {
 # A line comment has the time it was drafted in created_at, and the time its review was sent in updated_at. A review without words is
 # an approval or the envelope of line comments. The drain's status notes and the merge keeper's restarts, each marked on a line of its
 # own, ask nothing of anyone; a quoted marker is somebody's answer.
-told_of="" deaf="" next_from=$heard_until unread=()
+told_of="" deaf="" next_from=$heard_until unread=() apps=""
 hear() {
   local i now="" kind page count line at who what whole new
   told_of="" deaf="" unread=()
@@ -579,13 +586,15 @@ hear() {
       page=1
       while :; do
         look "repos/${repos[$i]}/${kind}per_page=100&page=$page" 'length, (.[] | (.submitted_at // (if .pull_request_review_id then .updated_at else .created_at end) // "") as $at | (.body // "") as $words
+          | select([.user.login, .html_url] | any(IN('"$skipped"')) | not)
           | select($at >= "'"$heard_until"'" and $words != "" and ($words | test("(^|\n)[ \t]*<!-- (ouro-drain-status|ourostack:rearm-merges:restarted:[^ ]*) -->[ \t\r]*(\n|$)") | not))
           | [$at, (.user.login // "somebody"), .html_url] | join("|"))' || { whole="" deaf=${why:-no answer from gh}; break; }
         [ -n "$now" ] || { github_time; now=$at; }
         count=${answer%%$'\n'*} new=${answer#"$count"}
         while IFS='|' read -r at who what; do
           [ -n "$what" ] || continue
-          told_of=1; say "$(link "$i") $who wrote at $at: $what"
+          told_of=1; [[ $who != *"[bot]" || $apps == *" ${who%"[bot]"} "* ]] || apps+=" ${who%"[bot]"} "
+          say "$(link "$i") $who wrote at $at: $what"
         done <<<"$new"
         [ "$count" = 100 ] || break
         page=$((page + 1))
@@ -614,7 +623,9 @@ go_on() {
   [ -z "$any" ] || flags+=" --any"
   [ -z "$only_checks" ] || flags+=" --checks"
   [ -z "$minutes" ] || flags+=" --for $minutes"
-  say "to go on waiting: gh ouro-pr watch$links$flags --since $next_from"
+  say "to go on waiting: gh ouro-pr watch$links$flags --since $next_from$skips"
+  [ -z "$told_of" ] || say "if you answer first, add --skip <the link of your answer>, or it ends the wait"
+  for i in $apps; do say "if all ${i}[bot] posts is a status on a timer, add --skip $i"; done
 }
 
 # renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
@@ -633,7 +644,8 @@ renew() {
   for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] && [[ -z $heard_until || -n ${left_out[$i]} ]] || again+=("$(link "$i")"); done
   [ -z "$minutes" ] || again+=(--for "$minutes")
   [ -z "$any" ] || again+=(--any)
-  [ -z "$heard_until" ] || again+=(--since "$heard_until")
+  # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
+  [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""

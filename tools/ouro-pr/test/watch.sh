@@ -633,6 +633,21 @@ long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --any --checks --for 9 --sin
 is "--any gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --any --checks --for 9 --since 20"
 long; : >"$STUB_DIR/no-curl"; answer issues/1/comments 1 "[$(remark robin "$new" "Through gh")]"; run o/r#1 --since "$since"
 is "gh hears them where curl can't" 1 "robin wrote"
+# An app that posts on a timer, and one's own answer.
+long; answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued"),$(remark 'queue-status[bot]' "$new" "Still queued")]"
+run o/r#1 --since "$since"
+is "an app's note is heard" 1 "queue-status[bot] wrote"
+is "with the flag that leaves its next ones out" 1 "if all queue-status[bot] posts is a status on a timer, add --skip queue-status"
+if [ "$(grep -c 'on a timer' <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL it said it for each note: $out"; fails=1; fi
+run o/r#1 --since "$since" --skip queue-status
+is "and then they are left out" 0 "merged"
+long; answer issues/1/comments 1 "[$(remark queue-status "$new" "I am a person"),$(remark mine "$new" "My answer" | sed 's/#mine/#issuecomment-12/')]"
+run o/r#1 --since "$since" --skip 'queue-status[bot]' --skip https://github.com/o/r/pull/1#issuecomment-12
+is "a person with the app's name isn't" 1 "queue-status wrote"
+not "one's own answer is" "mine wrote"
+is "and the next command leaves out the same" 1 "Z --skip queue-status --skip https://github.com/o/r/pull/1#issuecomment-12"
+run o/r#1 --skip "some body"
+is "--skip takes an app or a link" 2 "--skip needs the name of an app"
 for wrong in "" yesterday '2026-01-01T00:00:00Z"' 2026-13-01T00:00:00Z 2026-01-01T24:00:00Z "$new"; do
   run o/r#1 --since "$wrong"
   is "--since '$wrong' isn't a time" 2 "--since needs a time in UTC"
