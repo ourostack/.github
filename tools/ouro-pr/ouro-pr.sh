@@ -651,7 +651,7 @@ do_wait() {
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
-  url=$(gh pr view "$1" "${repo_args[@]}" --json url --jq .url)
+  url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   GH_REPO=${url#https://github.com/}; GH_REPO=${GH_REPO%/pull/*}; export GH_REPO
   if [ -n "$hold" ]; then
     held=$(holds "$url") || exit 1
@@ -1379,7 +1379,7 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_url=$(gh pr view "$merge_pr" "${repo_args[@]}" --json url --jq .url)
+  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   GH_REPO=$pr_repo; export GH_REPO
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
