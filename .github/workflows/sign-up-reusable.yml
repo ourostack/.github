@@ -11,7 +11,8 @@ name: Sign-up is protected
 #   jobs:
 #     sign-up:
 #       uses: ourostack/.github/.github/workflows/sign-up-reusable.yml@main
-# and require "sign-up / protected". A run it can't finish is red, never a pass.
+# Where every action must be pinned, use the commit of the newest `sign-up/` tag, with its version as a comment (`# v1`);
+# the check itself still comes from main. Require "sign-up / protected". A run it can't finish is red, never a pass.
 on:
   workflow_call:
 

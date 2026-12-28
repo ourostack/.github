@@ -11,6 +11,11 @@ export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
 export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its description says which fault it fixes, so read that but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
+// A pull request that names no issue is listed when its description says nobody has tried it on the real thing. Of 1,289 merged in our
+// repositories from 26 to 28 December 2026, 39 closed no issue and said so; 369 closed none and had a "Caught by:" line, too many to try.
+const UNTRIED_FROM = "2026-12-25T00:00Z";
+const UNTRIED = /\b(?:nobody|no one|not|never|(?:has|have|had|was|were|did)n['’]t)\b[^.\n]{0,40}\b(?:tried|tested|checked|seen|run|used)\b[^.\n]{0,60}\b(?:real|by hand|in a release|TestFlight)\b/i;
+export const ALONE = `A line such as "pull request #15" is a fix that no issue asked for. Its description is the report: it says what went wrong and what nobody has tried, so read that but not its code, and try that. Comment on the pull request. If it still goes wrong, open an issue that links to it.`;
 export const BODY = `The releases below have these fixes. See whether each one works for the people who get it. If you helped make a fix, leave it to a session that didn't.
 
 Assign this issue to yourself first, because more fixes are added in comments until somebody has it. Then, for each fix here and in the comments:
@@ -44,6 +49,7 @@ const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name
   nodes{number state stateReason createdAt closedAt labels(first:50){nodes{name}} timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]){nodes{... on CrossReferencedEvent{source{${PULL}}} ... on ClosedEvent{closer{${PULL} ... on Commit{oid committedDate repository{nameWithOwner}}}}}}}}}}`;
 const CLOSED = ISSUES("CLOSED", ",$since:DateTime!", ",filterBy:{since:$since}");
 const OPEN = ISSUES("OPEN");
+const MERGED = `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${PULL}}}}`;
 const LISTS = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],last:50){
   nodes{number state createdAt body assignees{totalCount} labels(first:50){nodes{name}} comments(last:100){nodes{createdAt body}}}}}}`;
 
@@ -134,7 +140,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     return tags;
   };
 
-  const fixes = [], unlinked = [], unshipped = [], elsewhere = [];
+  const named = new Set(), fixes = [], unlinked = [], unshipped = [], elsewhere = [];
   const add = (issue, tags, pull = "") => fixes.push({ number: issue.number, pull, line: `- ${pull && `${pull} for `}#${issue.number} in ${[...new Set(tags)].join(" and ")}` });
   const listed = (issue, after, pull) => entries.some((e) => Date.parse(e.createdAt) > after && new RegExp(`^- (?:${pull} for )?#${issue.number} in `, "m").test(e.body));
   for (const issue of [...issues(CLOSED, "--paginate", "-f", `since=${new Date(since).toISOString()}`), ...issues(OPEN, "--paginate")]) {
@@ -145,6 +151,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository)
       .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, ref: `${c.repository.nameWithOwner === repo ? "" : c.repository.nameWithOwner}#${c.number}`, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
       .filter((c) => c.date > Date.parse(issue.createdAt) && ((!isOpen && c.repo === repo) || (c.named && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)))).map((c) => [c.oid, c]));
+    for (const c of all.values()) named.add(c.oid);
     // An open issue may have more to come, so each pull request is listed by itself, and still is once the issue closes.
     // Any other closed one is tried whole, once all of it is out.
     const each = isOpen || [...all.values()].some((c) => listed(issue, c.date, c.ref));
@@ -158,12 +165,20 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     if (each) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
+  const text = entries.map((e) => e.body).join("\n");
+  const listedIssues = [...text.matchAll(/^- (?:\S+ for )?#(\d+) in /gm)].map((m) => m[1]);
+  const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
+  for (const p of lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l))) {
+    if (!p.mergeCommit || !UNTRIED.test(p.body) || named.has(p.mergeCommit.oid) || listedIssues.some((n) => names(p, repo, n)) || new RegExp(`^- pull request #${p.number} in `, "m").test(text)) continue;
+    const tags = outIn({ repo, oid: p.mergeCommit.oid, pull: p.number });
+    if (tags?.length) fixes.push({ number: p.number, alone: true, line: `- pull request #${p.number} in ${[...new Set(tags)].join(" and ")}` });
+  }
   if (unlinked.length) log(`Closed as fixed with no merged pull request here that names them after they were opened, so no release can be matched: ${unlinked.join(", ")}`);
   if (unshipped.length) log(`Closed as fixed by changes to nothing that ships: ${unshipped.join(", ")}`);
   if (elsewhere.length) log(`Fixed in another repository, and nothing here says which version of it is used: ${elsewhere.join(", ")}`);
   if (!fixes.length) return log("No new fix in a release.");
 
-  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "");
+  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "") + (fixes.some((f) => f.alone) ? `\n\n${ALONE}` : "");
   const open = lists.findLast((l) => l.state === "OPEN" && !l.assignees.totalCount && !labelled(l, "waiting"));
   log(`${open ? `Added to #${open.number}` : "On a new list"}:\n${found}`);
   if (dryRun) return;
