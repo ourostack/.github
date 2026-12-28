@@ -3,7 +3,12 @@
 import gzip, http.client, json, os, re, signal, socket, sys, time
 if os.environ.get("FAKE_RERUN"):
     if sys.argv[1:3] == ["auth", "token"]: print(os.environ.get("FAKE_TOKEN", "a")); sys.exit(0)
-    print("rerun started", *sys.argv[1:], flush=True); time.sleep(float(os.environ.get("FAKE_SLEEP", "0"))); sys.exit(int(os.environ.get("FAKE_RERUN_EXIT", "0")))
+    def stop(number, _): print("got", number, flush=True); signal.signal(number, signal.SIG_DFL); os.kill(os.getpid(), number)
+    signal.signal(signal.SIGTERM, stop)
+    print("rerun started", *sys.argv[1:], flush=True)
+    if "--input" in sys.argv: print(open(sys.argv[sys.argv.index("--input") + 1]).read())
+    if os.environ.get("FAKE_KILL"): os.kill(os.getpid(), signal.SIGKILL)
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "0"))); sys.exit(int(os.environ.get("FAKE_RERUN_EXIT", "0")))
 if "search/issues" in sys.argv: # what closest.py asks: the question is written down, and FAKE_FOUND is the answer
     open(os.environ["HOME"] + "/searched", "a").write(sys.argv[-1] + "\n"); print(os.environ.get("FAKE_FOUND", "")); sys.exit(int(os.environ.get("FAKE_REFUSED", "0")))
 print("args", *sys.argv[1:], "pid", os.getpid(), flush=True)

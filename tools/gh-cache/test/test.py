@@ -203,6 +203,7 @@ class Cache(unittest.TestCase):
         late = [{"message": "The job has exceeded the maximum execution time of 15m0s"}]; gate = ("gate", "failure", 900, [("Stop when a shard failed", "failure", 1)])
         for took, tests, passed, blamed in ((810, 90, 200, '"Checkout" took 13 min 30 s, and 6 s in the last run that passed'),
                                             (500, 1200, 700, '"Checkout" took 8 min 20 s, and 6 s in the last run that passed'), # the tests lost more time, and were still only what got cut off
+                                            (85, 815, 60, '"Test" took 13 min 35 s, and 1 min in the last run that passed'),
                                             (7, 893, 200, '"Test" took 14 min 53 s, and 3 min 20 s in the last run that passed')):
             with self.subTest(took=took):
                 a = self.run5(("shard", "cancelled", 0, [("Checkout", "success", took), ("Test", "cancelled", tests)]), ("other", "cancelled", 0, [("Test", "cancelled", 9)]), (gate[0], gate[1], took + tests, gate[3]))
@@ -220,8 +221,30 @@ class Cache(unittest.TestCase):
 
     def test_a_rerun_gets_its_signals_and_ends_as_gh_does(self):
         p = subprocess.Popen(["gh", "run", "rerun", "5", "-R", "o/r"], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1", "FAKE_SLEEP": "30"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertTrue(p.stdout.readline().startswith("rerun started")); time.sleep(0.5); p.send_signal(signal.SIGTERM)
-        self.assertEqual(p.wait(20), -signal.SIGTERM); self.assertEqual(p.stderr.read(), ""); p.stdout.close(); p.stderr.close()
+        self.assertTrue(p.stdout.readline().startswith("rerun started")); time.sleep(1); self.assertEqual(asked, []); p.send_signal(signal.SIGTERM) # nothing is asked while the rerun is still starting
+        self.assertEqual(p.stdout.read(), "got 15\n"); self.assertEqual(p.wait(20), -signal.SIGTERM); self.assertEqual(p.stderr.read(), ""); p.stdout.close(); p.stderr.close()
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", FAKE_KILL="1"); self.assertEqual((self.code, self.err), (-signal.SIGKILL, ""))
+
+    def test_a_rerun_keeps_its_open_files_and_its_output(self):
+        self.run5(self.FAILED); go = lambda line: subprocess.run(["bash", "-c", line], env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = go("gh api repos/o/r/actions/runs/5/rerun --input <(echo debug)"); self.assertIn("debug\n", r.stdout); self.assertIn("mirror unavailable", r.stderr)
+        self.assertEqual(go("gh run rerun 5 -R o/r 2>&-").stdout, "rerun started run rerun 5 -R o/r\n")
+
+    def test_a_lost_machine_is_shown_and_never_the_job_that_waits_for_it(self):
+        a = self.run5(("shard", "failure", 0, [("Test", "cancelled", 300)]), ("gate", "failure", 300, [("Stop when a shard failed", "failure", 1)]))
+        answers["/repos/o/r/check-runs/1/annotations"] = [{"message": "The runner lost communication with the server."}]
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("  shard failed: The runner lost communication with the server.\n", self.err); self.assertNotIn("gate", self.err)
+        answers[a + "runs/5/attempts/1/jobs"]["jobs"][0]["conclusion"] = "cancelled"; self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertEqual(self.err, "") # somebody stopped it
+
+    def test_the_error_is_the_failed_steps_own(self):
+        a = self.run5(("build", "failure", 0, [("Test", "failure", 5), ("Upload", "failure", 5)])); at = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.5Z ", time.gmtime(1700000000 + t)).encode()
+        answers["/storage"] = at(2) + b"##[error]2 is not 3\n" + at(8) + b"##[error]no such folder\n"
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn('build failed in "Test, Upload": 2 is not 3\n', self.err)
+
+    def test_a_rerun_of_one_job_shows_that_job(self):
+        for command in (("run", "rerun", "--job", "2", "-R", "o/r"), ("api", "-X", "POST", "repos/o/r/actions/jobs/2/rerun")):
+            a = self.run5(self.FAILED, ("lint", "failure", 0, [("Lint", "failure", 9)])); answers.update({a + "jobs/2": {"run_id": 5}, a + "jobs/2/logs": b"##[error]unused name"})
+            self.gh(*command, FAKE_RERUN="1"); self.assertIn('  lint failed in "Lint": unused name\n', self.err); self.assertNotIn("build", self.err)
 
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))

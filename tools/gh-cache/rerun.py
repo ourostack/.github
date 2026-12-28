@@ -4,7 +4,7 @@ The rerun starts first, exactly as asked, and keeps its output, exit code and si
 20 seconds at most, and says nothing when a lookup is slow, refused or empty. It asks GitHub itself: on a busy Mac, starting gh
 for each of the six or so questions took a minute.
 """
-import json, os, re, shlex, signal, subprocess, sys, time, urllib.parse, urllib.request
+import json, os, re, shlex, signal, subprocess, sys, urllib.parse, urllib.request
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -12,24 +12,26 @@ import closest
 
 API = os.environ.get("GH_CACHE_API", "https://api.github.com")  # the tests put their own server here
 SECONDS = 20
+TIME = "exceeded the maximum execution time"
 SHOWN = 3
 ENDED = 5     # cancelled jobs asked about: when one shard fails, GitHub may cancel dozens
 PASSED = 3    # earlier runs looked through for the job's usual times
-OVER = 60     # seconds more than usual that make a finished step the likelier cause than the one cut off
+OVER = 60     # seconds more than usual that a finished step took, and at least half of what the one cut off did, to be named before it
 REPORTER = 60  # seconds: a job that starts after another failed, and fails sooner than this, only reports that failure
 
 
+class Late(Exception):
+    """The 20 seconds are over."""
+
+
 class GitHub:
-    def __init__(self, token, seconds=SECONDS):
-        self.token, self.deadline = token, time.monotonic() + seconds
+    def __init__(self, token):
+        self.token = token
 
     def read(self, path, **query):
-        left = self.deadline - time.monotonic()
-        if left <= 0:
-            raise TimeoutError
         q = urllib.request.Request(API + path + ("?" + urllib.parse.urlencode(query) if query else ""), headers={"User-Agent": "gh-cache"})
         q.add_unredirected_header("Authorization", "token " + self.token)  # a log is a redirect to another company's storage
-        with urllib.request.urlopen(q, timeout=left) as answer:
+        with urllib.request.urlopen(q, timeout=SECONDS) as answer:
             return answer.read()
 
     def ask(self, path, **query):
@@ -46,7 +48,7 @@ class GitHub:
 
 
 def target(github, args):
-    """The repository and run that a rerun command names, or None."""
+    """The repository, the run and the one job if any that a rerun command names, or None."""
     if args[:2] == ["run", "rerun"]:
         given, runs, rest = {}, [], iter(args[2:])
         for arg in rest:
@@ -62,16 +64,20 @@ def target(github, args):
             elif not arg.startswith("-"):
                 runs.append(arg)
         repo = closest.repository(given)
-        run = runs[0] if runs else None
-        if given.get("--job"):
-            run = github.ask("/repos/%s/actions/jobs/%s" % (repo, given["--job"]))["run_id"]
-        return (repo, str(run)) if str(run).isdigit() else None
+        return at(github, repo, runs[0] if runs else None, given.get("--job"))
     for arg in args[1:]:
-        match = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/actions/runs/(\d+)/rerun(?:-failed-jobs)?(?:\?.*)?$", arg)
+        match = re.search(r"(?:^|/)repos/([^/]+)/([^/]+)/actions/(runs|jobs)/(\d+)/rerun(?:-failed-jobs)?(?:\?.*)?$", arg)
         if match:
-            owner, name, run = match.groups()
-            return (closest.repository({}) if "{" in owner + name else owner + "/" + name), run
+            owner, name, kind, number = match.groups()
+            repo = closest.repository({}) if "{" in owner + name else owner + "/" + name
+            return at(github, repo, number, None) if kind == "runs" else at(github, repo, None, number)
     return None
+
+
+def at(github, repo, run, job):
+    if job:
+        run = github.ask("/repos/%s/actions/jobs/%s" % (repo, job))["run_id"]
+    return (repo, str(run), job and str(job)) if str(run).isdigit() else None
 
 
 def clean(text):
@@ -79,8 +85,21 @@ def clean(text):
     return "".join(c if c.isprintable() else " " for c in text).strip()
 
 
-def error_line(text):
-    lines = [clean(re.sub(r"^\ufeff?\d{4}-\d\d-\d\dT\S+\s?", "", line)) for line in text.decode("utf-8", "replace").splitlines()]
+def error_line(text, step):
+    """The last error in a job's log that this step wrote: a cleanup step after it can log errors of its own."""
+    every, its, during = [], [], False
+    for line in text.decode("utf-8", "replace").splitlines():
+        when = re.match(r"\ufeff?(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\S*\s?", line)
+        if when:
+            line = line[when.end():]
+            during = (step.get("started_at") or "")[:19] <= when[1] <= (step.get("completed_at") or "9")[:19]
+        every.append(clean(line))
+        if during:
+            its.append(clean(line))
+    return error_in(its) or error_in(every)
+
+
+def error_in(lines):
     marked = [line.partition("##[error]")[2].strip() for line in lines if "##[error]" in line]
     useful = [line for line in marked if not re.match(r"Process completed with exit code \d+\.?$", line)]
     said = [line for line in lines if "##[" not in line and re.search(r"\b(error|failed|failure|timed out)\b", line, re.I)]
@@ -102,9 +121,9 @@ def spell(seconds):
     return " ".join(([str(minutes) + " min"] if minutes else []) + ([str(seconds) + " s"] if seconds or not minutes else []))
 
 
-def out_of_time(github, repo, job):
-    notes = github.ask("/repos/%s/check-runs/%s/annotations" % (repo, job["id"]))
-    return any("exceeded the maximum execution time" in (n.get("message") or "") for n in notes)
+def notes(github, repo, job):
+    """What GitHub itself says about a job: that it ran out of time, or lost its machine."""
+    return [clean(n.get("message") or "") for n in github.ask("/repos/%s/check-runs/%s/annotations" % (repo, job["id"]))]
 
 
 def usual(github, repo, workflow, name):
@@ -121,38 +140,46 @@ def slowest(github, repo, workflow, job):
     before = usual(github, repo, workflow, job["name"])
     extra = lambda s: took(s) - (before or {}).get(s["name"], 0)
     done = max((s for s in job["steps"] if s["conclusion"] == "success"), key=extra, default=None)
-    step = done if done and before is not None and extra(done) >= OVER else max(job["steps"], key=extra)
+    most = max(job["steps"], key=extra)
+    step = done if done and before is not None and extra(done) >= max(OVER, extra(most) / 2) else most
     said = 'ran out of time. "%s" took %s' % (clean(step["name"]), spell(took(step)))
     if step["name"] in (before or {}):
         said += ", and %s in the last run that passed" % spell(before[step["name"]])
     return clean(step["name"]), said
 
 
-def failures(github, repo, workflow, jobs):
+def failures(github, repo, workflow, jobs, only=None):
     """What failed in an attempt, first failure first: a line for each job, and the words to search for."""
-    bad, asked = [], 0
+    bad, ended, asked = [], [], 0
     for job in sorted(jobs, key=took, reverse=True):
-        steps = [clean(s["name"]) for s in job.get("steps") or [] if s["conclusion"] == "failure"]
+        if job["conclusion"] not in ("cancelled", "timed_out", "failure") or not job.get("completed_at"):
+            continue
+        ended.append(job["completed_at"])
+        steps = [s for s in job.get("steps") or [] if s["conclusion"] == "failure"]
         if job["conclusion"] == "failure" and steps:
-            bad.append((job, steps))
-        elif job["conclusion"] in ("cancelled", "timed_out", "failure") and job.get("steps") and asked < ENDED:
+            bad.append((job, steps, []))
+        elif asked < ENDED:
             asked += 1
-            if out_of_time(github, repo, job):
-                bad.append((job, None))
-    bad.sort(key=lambda b: b[0]["completed_at"])
-    first = bad[0][0]["completed_at"] if bad else ""
-    bad = [b for b in bad if b[0]["started_at"] < first or took(b[0]) >= REPORTER]
-    for job, steps in bad[:SHOWN]:
+            said = notes(github, repo, job)
+            if job["conclusion"] != "cancelled" or any(TIME in n for n in said):
+                bad.append((job, [], said))
+    bad = [b for b in bad if (b[0].get("started_at") or "") < min(ended) or took(b[0]) >= REPORTER]
+    bad = [b for b in bad if str(b[0]["id"]) == only] or sorted(bad, key=lambda b: b[0]["completed_at"])
+    for job, steps, said in bad[:SHOWN]:
         name = clean(job["name"])
-        if steps is None:
+        if job.get("steps") and any(TIME in n for n in said):
             step, said = slowest(github, repo, workflow, job)
             yield "%s %s." % (name, said), step + " hung"
             continue
+        if not steps:
+            said = (said or ["GitHub names no step that failed."])[0][:300]
+            yield "%s failed: %s" % (name, said), said
+            continue
         try:
-            error = error_line(github.read("/repos/%s/actions/jobs/%s/logs" % (repo, job["id"])))
+            error = error_line(github.read("/repos/%s/actions/jobs/%s/logs" % (repo, job["id"])), steps[0])
         except OSError:  # a job that was cut off can have no log
             error = ""
-        yield '%s failed in "%s"%s' % (name, ", ".join(steps), error and ": " + error), "%s %s" % (steps[0], error)
+        yield '%s failed in "%s"%s' % (name, ", ".join(clean(s["name"]) for s in steps), error and ": " + error), "%s %s" % (clean(steps[0]["name"]), error)
     if len(bad) > SHOWN:
         yield "%d more jobs failed." % (len(bad) - SHOWN), ""
 
@@ -161,12 +188,12 @@ def notice(github, args):
     found = target(github, args)
     if not found:
         return None
-    repo, number = found
+    repo, number, job = found
     base = "/repos/%s/actions/runs/%s" % (repo, number)
     run = github.ask(base)
     # Just after a rerun GitHub can still describe the attempt before it, and that one has ended.
     attempt = run["run_attempt"] if run["status"] == "completed" else max(1, run["run_attempt"] - 1)
-    failed = list(failures(github, repo, run["workflow_id"], github.jobs(base + "/attempts/%d/jobs" % attempt)))
+    failed = list(failures(github, repo, run["workflow_id"], github.jobs(base + "/attempts/%d/jobs" % attempt), job))
     if not failed:
         return None
     issues = closest.nearest(github.ask("/search/issues", search_type="hybrid", per_page=30, q=closest.query(failed[0][1], repo))["items"], repo)
@@ -182,7 +209,7 @@ def notice(github, args):
 
 
 def main(real, args):
-    child = subprocess.Popen([real] + args)
+    child = subprocess.Popen([real] + args, close_fds=False)  # --input <(...) is an open file this process was given
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
     before = {s: signal.signal(s, lambda number, _: child.send_signal(number)) for s in signals}
     elsewhere = os.environ.get("GH_HOST", "github.com") != "github.com" or any(a.startswith("--hostname") for a in args)
@@ -192,11 +219,17 @@ def main(real, args):
     for s in signals:
         signal.signal(s, before[s])
     if status < 0:
-        signal.signal(-status, signal.SIG_DFL)
+        if -status != signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
         os.kill(os.getpid(), -status)
-    if status == 0 and token:
+    if status == 0 and token and sys.stderr:
+        def late(*_):
+            raise Late
         try:
-            said = notice(GitHub(token.communicate(timeout=SECONDS)[0].strip()), args)
+            signal.signal(signal.SIGALRM, late)
+            signal.alarm(SECONDS)
+            said = notice(GitHub(token.communicate()[0].strip()), args)
+            signal.alarm(0)
             if said:
                 print(said, file=sys.stderr, flush=True)
         except (Exception, KeyboardInterrupt):
