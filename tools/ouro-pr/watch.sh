@@ -17,7 +17,7 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
+gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments]
   Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
@@ -28,6 +28,11 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
   --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
+  --comments also ends it, with 1, within about two minutes of a new comment, review or line comment on one of the pull requests,
+  so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
+  while nothing is new. It leaves out edits and our tools' own claims and status notes. It can't tell your posts from another
+  agent's with the same sign-in, so post first and then wait. It starts from now; --since <time, as 2026-01-31T09:30:00Z> starts
+  from the last time you read them.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
 HELP
@@ -38,15 +43,19 @@ quiet_every=10 # with REST only: looks between two of a pull request by itself, 
 sure_every=20 # looks between two judgements of a pull request that needs one and hasn't changed in the shared answer
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks="" merge_checks="" any=""
+items=() minutes="" only_checks="" merge_checks="" any="" heard_until=""
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
     --checks) only_checks=1; shift ;;
     --any) any=1; shift ;;
+    --comments) heard_until=${heard_until:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}; shift ;;
+    --since) heard_until=${2:-}
+      [[ $heard_until =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "watch: --since needs a time in UTC, such as $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2; exit 2; }
+      shift 2 ;;
     --merge-checks) only_checks=1; merge_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes> and --checks, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes>, --checks, --comments and --since <time>, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
@@ -56,7 +65,7 @@ here=""
 # kinds: pull or run. looks: how often each was looked at. turns: that, and the looks that were refused (refused). seen: what
 # the last judgement was made on. idle: what nothing running left it at, said only when the next judgement agrees, because
 # checks take a moment to start after a push.
-kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=() pull_known=() list_seen=()
+kinds=() repos=() numbers=() heads=() attempts=() looks=() turns=() seen=() idle=() finished=() refused=() pull_known=() list_seen=() left_out=()
 # From the shared answer. told: this pass's line for each. merges: the last merge state GitHub knew. told_seen and told_at: what was
 # judged last, and when.
 told=() merges=() told_seen=() told_at=()
@@ -76,7 +85,7 @@ for item in "${items[@]}"; do
     [ "$number" -lt 1000000 ] || kind=run
   else echo "watch: $item isn't a pull request or a run" >&2; exit 2; fi
   number=$((10#$number))
-  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=(""); pull_known+=(""); list_seen+=(""); merges+=(""); told_seen+=(""); told_at+=(0)
+  kinds+=("$kind"); repos+=("$repo"); numbers+=("$number"); heads+=(""); attempts+=(""); looks+=(0); turns+=(0); refused+=(0); seen+=(""); idle+=(""); finished+=(""); pull_known+=(""); list_seen+=(""); left_out+=(""); merges+=(""); told_seen+=(""); told_at+=(0)
 done
 
 heard=$(mktemp -d) || exit 2
@@ -548,6 +557,48 @@ run() {
   esac
 }
 
+# hear: looks for what somebody has said on the pull requests since $heard_until, and says it. Sets $told_of when there was anything.
+# An unchanged answer is free here too, as each address stays the same. A comment without words is an approval or the envelope of a
+# line comment. What our tools post by themselves carries one of these marks. $heard_until moves on only when every look got its
+# answer, so the next wait may repeat something but misses nothing.
+told_of=""
+hear() {
+  local i now kind page count line at who what whole=1 new
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ) told_of=""
+  for i in "${!items[@]}"; do
+    [ "${kinds[$i]}" = pull ] && [ -z "${left_out[$i]}" ] || continue
+    for kind in "issues/${numbers[$i]}/comments?since=$heard_until&" "pulls/${numbers[$i]}/comments?since=$heard_until&" "pulls/${numbers[$i]}/reviews?"; do
+      page=1
+      while :; do
+        look "repos/${repos[$i]}/${kind}per_page=100&page=$page" 'length, (.[] | (.submitted_at // .created_at // "") as $at | (.body // "") as $words
+          | select($at > "'"$heard_until"'" and $words != "" and ($words | test("<!-- (ouro-drain-status|ouro-claim|ourostack:)") | not))
+          | [$at, (.user.login // "somebody"), .html_url] | join("|"))' || { whole="" unseen=${why:-no answer from gh}; break; }
+        count=${answer%%$'\n'*} new=${answer#"$count"}
+        while IFS='|' read -r at who what; do
+          [ -n "$what" ] || continue
+          told_of=1; say "$(link "$i") $who wrote at $at: $what"
+        done <<<"$new"
+        [ "$count" = 100 ] || break
+        page=$((page + 1))
+      done
+    done
+    [ -z "${finished[$i]}" ] || left_out[i]=1
+  done
+  [ -z "$whole" ] || next_from=$now
+}
+# go_on: the command for the next wait, which misses nothing said in between.
+go_on() {
+  local i flags="" links=""
+  [ -n "$heard_until" ] || return 0
+  for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || links+=" $(link "$i")"; done
+  [ -n "$links" ] || return 0
+  [ -z "$any" ] || flags+=" --any"
+  [ -z "$only_checks" ] || flags+=" --checks"
+  [ -z "$minutes" ] || flags+=" --for $minutes"
+  say "to go on waiting: gh ouro-pr watch$links$flags --since $next_from"
+}
+next_from=$heard_until
+
 # renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
 # so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
 # address costs no API call. Whatever is wrong with what came, this one goes on.
@@ -564,6 +615,7 @@ renew() {
   for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || again+=("$(link "$i")"); done
   [ -z "$minutes" ] || again+=(--for "$minutes")
   [ -z "$any" ] || again+=(--any)
+  [ -z "$heard_until" ] || again+=(--since "$next_from")
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
@@ -572,7 +624,7 @@ renew() {
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
-started=$SECONDS blind=""
+started=$SECONDS blind="" turn=0
 case ${OURO_WATCH_SO_FAR:-} in
   ''|*[!0-9]*) say "watching ${#items[@]}. Nothing more is printed until one ends or needs you." ;;
   *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
@@ -597,11 +649,16 @@ while :; do
       *) left=$((left + 1)) ;;
     esac
   done
+  turn=$((turn + 1)) told_of="" over=""
+  [ -z "$minutes" ] || [ $((SECONDS - started)) -lt $((minutes * 60)) ] || over=1
+  # Every few looks, and always before it ends, so that whoever comes back knows of everything said so far.
+  if [ -n "$heard_until" ] && { [ $((turn % checks_every)) -eq 1 ] || [ "$need$success$over" != 00 ] || [ "$left" = 0 ]; }; then hear; fi
   # A refused look hasn't looked at anything, so it's said, once, and the wait goes on.
   if [ -n "$unseen" ] && [ -z "$blind" ] && [ "$left" -gt 0 ]; then say "couldn't look, and will keep trying: $unseen"; blind=1
   elif [ -z "$unseen" ] && [ -n "$blind" ]; then say "looking again."; blind=""; fi
-  if [ "$need" = 1 ]; then
+  if [ "$need" = 1 ] || [ -n "$told_of" ]; then
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") still going"; done
+    go_on
     exit 1
   fi
   if [ "$any" = 1 ] && [ "$success" = 1 ]; then
@@ -609,14 +666,15 @@ while :; do
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || rest+=("$(link "$i")"); done
     if [ "${#rest[@]}" -gt 0 ]; then
       printf -v rest_command '%s ' "${rest[@]}"
-      say "to watch the rest: gh ouro-pr watch ${rest_command% }"
+      say "to watch the rest: gh ouro-pr watch ${rest_command% }${heard_until:+ --since $next_from}"
     fi
     exit 0
   fi
   [ "$left" -gt 0 ] || exit 0
-  if [ -n "$minutes" ] && [ $((SECONDS - started)) -ge $((minutes * 60)) ]; then
+  if [ -n "$over" ]; then
     last="still going after $minutes minutes"; [ -z "$unseen" ] || last+=", as far as could be seen: the last look was refused"
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") $last"; done
+    go_on
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once

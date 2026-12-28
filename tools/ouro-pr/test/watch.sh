@@ -29,7 +29,7 @@ fi
 path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
 while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
-if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; */comments|*/reviews) body='[]' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 else body=$(cat "$name.$n"); fi
 if [ "$body" = signed-out ]; then printf 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n' >&2; exit 4; fi
 if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
@@ -545,6 +545,49 @@ done
 mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)
 if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
+# What people say on it (--comments). Times are far in the past or the future, so that the clock can't matter.
+old=2020-01-01T00:00:00Z new=2090-01-01T00:00:00Z
+# remark <who> <when> <words> [<review state>]
+remark() { printf '{"%s":"%s","body":"%s","html_url":"https://github.com/o/r/pull/1#%s","user":{"login":"%s"}%s}' "$([ -n "${4:-}" ] && echo submitted_at || echo created_at)" "$2" "$3" "$1" "$1" "${4:+,\"state\":\"$4\"}"; }
+for where in issues/1/comments pulls/1/comments pulls/1/reviews; do
+  long; answer "$where" 1 '[]'; state=""; [ "$where" != pulls/1/reviews ] || state=COMMENTED
+  answer "$where" 2 "[$(remark robin "$new" "There is a faster way" "$state")]"
+  run o/r#1 --comments --for 30
+  is "new words in $where end the wait" 1 "https://github.com/o/r/pull/1 robin wrote at $new: https://github.com/o/r/pull/1#robin"
+  is "and it gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 30 --since 20"
+done
+long; answer issues/1/comments 1 "[$(remark robin "$new" "There is a faster way")]"
+run o/r#1
+is "without --comments nobody's words end it" 0 "merged"
+if grep -q comments "$STUB_DIR/log"; then echo "FAIL it read comments nobody asked for"; fails=1; else echo "ok   and none are read"; fi
+long; answer issues/1/comments 1 "[$(remark a "$old" Before),$(remark b "$new" "Status <!-- ouro-drain-status -->"),$(remark c "$new" "Mine <!-- ouro-claim: s -->"),$(remark d "$new" "Again <!-- ourostack:rearm-merges:restarted:1 -->")]"
+answer pulls/1/reviews 1 "[$(remark e "$new" "" APPROVED),$(remark f "$old" Older COMMENTED)]"
+run o/r#1 --comments
+is "older words, status notes and an approval without words don't" 0 "merged"
+not "and aren't told of" wrote
+if [ "$(grep -c '^200 .*/issues/1/comments' "$STUB_DIR/log")" = 1 ] && [ "$(grep -c '^304 .*/issues/1/comments' "$STUB_DIR/log")" -ge 1 ]; then echo "ok   and hearing nothing new is free"; else echo "FAIL hearing nothing new was paid for"; fails=1; fi
+long; answer issues/1/comments 1 "[$(remark robin 2026-01-02T00:00:00Z "While you were away")]"
+run o/r#1 --since 2026-01-01T00:00:00Z
+is "--since hears what was said before the wait began" 1 "robin wrote"
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; answer pulls/1/comments 1 "[$(remark robin "$new" "On line 3")]"
+run o/r#1 --since 2026-01-01T00:00:00Z
+is "a refused look is said, and what others heard still is" 1 "couldn't look, and will keep trying"
+is "and the next wait starts from before it" 1 "--since 2026-01-01T00:00:00Z"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; run o/r#1 --comments --for 0
+is "with its time up it gives the command that goes on" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 20"
+fresh; pull 1 1 closed true unknown; answer issues/1/comments 1 "[$(remark robin "$new" "One more thing")]"
+run o/r#1 --comments
+is "words that came with the merge are told too" 1 "robin wrote"
+is "beside the merge" 1 "pull/1 merged"
+long; answer issues/1/comments 1 "[$(for n in $(seq 100); do remark a "$old" Before; [ "$n" = 100 ] || printf ,; done)]"
+answer issues/1/comments 2 "[$(remark robin "$new" "On the second page")]"
+run o/r#1 --comments
+is "a hundred comments have a second page" 1 "robin wrote"
+for wrong in "" yesterday '2026-01-01T00:00:00Z"'; do
+  run o/r#1 --since "$wrong"
+  is "--since '$wrong' isn't a time" 2 "--since needs a time in UTC"
+done
+
 # Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
 start
@@ -564,8 +607,9 @@ start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
 as_text o/r#2 o/r#1 --for 9 --merge-checks
 is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --merge-checks after "
 not "and says how long it has waited" "after nothing"
-as_text --any --checks o/r#1
-is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --checks after "
+as_text --any --checks o/r#1 --since 2026-01-01T00:00:00Z
+is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --since 20"
+is "all of them" 7 "Z --checks after "
 start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
 as_text o/r#1
 is "the real one carries on" 0 "merged"
