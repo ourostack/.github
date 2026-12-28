@@ -84,6 +84,28 @@ test("it keeps looking while a fix waits, and moves it when the queue restarts",
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "unlabel pr7"]);
 });
 
+test("a run says a fix still waits when it is queued or about to be, and not once it has moved or can't join", async () => {
+  const coming = (state, extra = {}) => fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
+    commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] }, ...extra });
+  const hold = { body: "Waiting on a test, because it is new.", authorAssociation: "OWNER", author: { login: "owner" } };
+  const cases = {
+    "it is queued": [fix(7, 56), HOUR, true],
+    "it moved": [fix(7, 56), 0, false],
+    "its checks run": [coming("PENDING"), HOUR, true],
+    "its checks haven't started": [coming(null), HOUR, true],
+    "it is queued and an optional check runs": [coming("PENDING", { isInMergeQueue: true, mergeQueueEntry: { position: 56, jump: false } }), 0, true],
+    "its checks failed": [coming("FAILURE"), HOUR, false],
+    "it conflicts": [coming("PENDING", { mergeable: "CONFLICTING" }), HOUR, false],
+    "nobody turned auto-merge on": [coming("PENDING", { autoMergeRequest: null }), HOUR, false],
+    "it is on hold": [coming("PENDING", { comments: { totalCount: 1, nodes: [hold] } }), HOUR, false],
+  };
+  for (const [name, [pr, started, waiting]] of Object.entries(cases)) {
+    const gh = github({ fixes: [pr], builds: [build(1, started)] });
+    assert.equal(await main(nine, gh.deps), waiting, name);
+    assert.equal(gh.calls.length > 0, name === "it moved", name);
+  }
+});
+
 test("a fix that isn't queued, isn't green, is on hold or is first stays where it is, and nothing waits for it", async () => {
   const fixes = [
     fix(1, 9, { isInMergeQueue: false, mergeQueueEntry: null }),

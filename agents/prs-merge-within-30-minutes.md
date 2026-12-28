@@ -95,7 +95,7 @@ Draining someone else's late PR is fine when its owner is gone; read the PR and 
 
 ### A fix for the queue itself goes first
 
-A pull request that stops the merge queue failing or stalling (a known flaky test, a lost machine, a failed run that waits for its other jobs) shouldn't wait behind the failures it fixes. Once it is in the queue, label it `fixes-the-queue`. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost, and takes the label off. If the repository doesn't have the label, make it: `gh label create fixes-the-queue -R <repo> -d "Goes to the front of the merge queue at its next restart"`. Never move a pull request to the front by hand: a jump restarts every build in progress.
+A pull request that stops the merge queue failing or stalling (a known flaky test, a lost machine, a failed run that waits for its other jobs) shouldn't wait behind the failures it fixes. Label it `fixes-the-queue` as soon as its auto-merge is on. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost, and takes the label off. If the repository doesn't have the label, make it: `gh label create fixes-the-queue -R <repo> -d "Goes to the front of the merge queue at its next restart"`. Never move a pull request to the front by hand: a jump restarts every build in progress.
 
 ## The PR clock
 
