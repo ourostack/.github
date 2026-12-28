@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { orphanRuns, run } from "./cancel.mjs";
+import { orphanRuns, run, runOrSkip } from "./cancel.mjs";
 
 const q = (...oids) => JSON.stringify({ data: { repository: { mergeQueue: { entries: { nodes: oids.map((oid) => ({ headCommit: { oid } })) } } } } });
 const mk = (id, sha, branch = "gh-readonly-queue/main/pr-1-x") => ({ id, name: "App", head_sha: sha, head_branch: branch });
@@ -58,4 +58,20 @@ test("a run that finished first is no failure, and any other refusal is", () => 
   };
   assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow run that is completed. (HTTP 409)"), log() {} }).failed, 0);
   assert.equal(run({ repo: "o/r", call: refuse("gh: Cannot cancel a workflow re-run that has not yet queued. (HTTP 409)"), log() {} }).failed, 1);
+});
+
+test("a spent API allowance skips the run with a warning, whichever call it refuses, and any other refusal to list still fails it", () => {
+  const refuse = (stderr) => () => {
+    throw Object.assign(new Error("x"), { stderr });
+  };
+  const logs = [];
+  const spent = refuse("gh: API rate limit exceeded for installation. (HTTP 403)");
+  assert.deepEqual(runOrSkip({ repo: "o/r", call: spent, log: (m) => logs.push(m) }), { cancelled: 0, failed: 0 });
+  assert.match(logs[0], /^::warning.*rate limit/);
+  const spentOnCancel = (args) => {
+    if (args.includes("POST")) return spent();
+    return args[1] === "graphql" ? q("live") : JSON.stringify({ workflow_runs: [mk(2, "gone")] });
+  };
+  assert.equal(runOrSkip({ repo: "o/r", call: spentOnCancel, log() {} }).failed, 0);
+  assert.throws(() => runOrSkip({ repo: "o/r", call: refuse("gh: Resource not accessible by integration (HTTP 403)"), log() {} }));
 });
