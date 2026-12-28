@@ -7,10 +7,12 @@ import { execFileSync } from "node:child_process";
 const LABEL = "see-it-working";
 const DAY = 24 * 60 * 60 * 1000;
 const MORE = "More fixes are released:";
+const SOURCE_TITLE = "See-it-working may be missing tagged releases";
+const SOURCE_LABEL = "see-it-working-source";
 export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
-export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its description says which fault it fixes, so read that but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
+export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its title and description say which fault it fixes, if any, so read those but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
 // A pull request that names no issue is listed when its description says nobody has tried it on the real thing. Of 1,289 merged in our
 // repositories from 26 to 28 December 2026, 39 closed no issue and said so; 369 closed none and had a "Caught by:" line, too many to try.
 const UNTRIED_FROM = "2026-12-25T00:00Z";
@@ -36,9 +38,11 @@ Four kinds need something else in that comment:
 
 For the first two, this list waits. Unassign yourself and label it \`waiting\` (create the label if there's none). Then comment here with what's left and what it needs. Give it a line of its own that says \`Look again by: YYYY-MM-DDTHH:MMZ\`, in UTC and at most a week away, so a script finds this list when it's due. On the next line, say what ends the wait and who looks. Whoever looks then deletes that line or moves its time.
 
+**A pull request may only mention an issue.** In a line such as "#15 for #9", compare what #15's title and description say it fixed with what #9 reports. If they clearly fix no part of #9, there's nothing to try: say so here, not on #9, and go on to the next line. If you can't tell, try it. Don't go by the word before the number: a real fix may only say "Relates to #9".
+
 If you start virtual machines on a Mac or PC that other agents use, make one base disk image for this check and give each release its own machine, on a throwaway copy of it (QEMU's \`snapshot=on\` drops everything written inside when it exits, so use a separate overlay file if a test must survive that). Before you finish, copy out the logs you need, shut down the machines you started, and delete the disk images you made or downloaded for this check. If you're not sure one is yours, leave it. Keep your notes, scripts and logs.
 
-Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, or has one of the four kinds of comment above.`;
+Read the comments again before you finish. Close this issue once every fix has been seen working, reported as still going wrong, said here to be only a mention, or has one of the four kinds of comment above.`;
 
 const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const lines = (text) => text.split("\n").filter((line) => line.trim());
@@ -83,6 +87,13 @@ export function pin(other, [record, ...swift]) {
 /** Whether a pull request names an issue as its own subject: `#9`, `owner/name#9` or a link to it, but not a link to one comment on it. */
 export const names = (pull, repo, number) => new RegExp(`${pull.repository.nameWithOwner === repo ? `(?<![\\w/.-])#${number}\\b|` : ""}\\b${repo.replaceAll(".", "\\.")}(?:#|/issues/)${number}\\b(?!#)`).test(`${pull.title}\n${pull.body}`);
 
+const version = (name) => name.match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)?.slice(1).map(BigInt);
+const compareVersions = (a, b) => {
+  const left = version(a), right = version(b);
+  for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
+  return 0;
+};
+
 export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRun = false, call = gh, log = console.log }) {
   const [owner, name] = repo.split("/");
   if (from && Number.isNaN(Date.parse(from))) throw new Error(`\`${from}\` isn't a time: write it like 2026-12-25T22:00Z.`);
@@ -101,6 +112,30 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     got = JSON.parse(call(["api", `repos/${repo}/releases?per_page=100&page=${page}`]));
     releases.push(...got.filter((r) => !r.draft).map((r) => ({ name: r.tag_name, oid: r.tag_name, date: r.created_at })));
     for (const t of byRelease) t.releases = releases.filter((r) => r.name.startsWith(t.of)).sort((a, b) => Date.parse(b.date) - Date.parse(a.date));
+  }
+  if (byRelease.length) {
+    try {
+      const tags = lines(call(["api", "--paginate", `repos/${repo}/tags?per_page=100`, "--jq", ".[].name"])).filter(version);
+      const releaseTags = tags.length ? lines(call(["api", "--paginate", `repos/${repo}/releases?per_page=100`, "--jq", '.[] | select(.draft == false) | .tag_name'])).filter(version) : [];
+      const behind = byRelease.flatMap((t) => {
+        const latest = tags.filter((tag) => tag.startsWith(t.of)).sort(compareVersions).at(-1);
+        const released = releaseTags.filter((tag) => tag.startsWith(t.of)).sort(compareVersions).at(-1);
+        return latest && (!released || compareVersions(latest, released) > 0) ? [{ latest, released }] : [];
+      });
+      if (behind.length) {
+        const details = [...new Set(behind.map(({ latest, released }) => `- Newest version tag: \`${latest}\`; newest version Release: ${released ? `\`${released}\`` : "none"}.`))].join("\n");
+        log(`${repo}: ${SOURCE_TITLE}:\n${details}`);
+        if (!dryRun) {
+          const found = lines(call(["api", "--paginate", `repos/${repo}/issues?state=all&labels=${SOURCE_LABEL}&per_page=100`, "--jq", ".[] | select(.pull_request == null) | .number"]));
+          if (!found.length) {
+            call(["label", "create", SOURCE_LABEL, "-R", repo, "--force", "--color", "0E8A16", "--description", "A possible gap in release discovery"]);
+            call(["issue", "create", "-R", repo, "--title", SOURCE_TITLE, "--label", SOURCE_LABEL, "--body", `This repository reads GitHub Releases for its see-it-working list, but a newer stable version tag exists:\n\n${details}\n\nCheck how people get releases. If tags are what ships, set \`ships\` to \`tags:\` followed by the version tag prefix and shipped paths, and make the workflow run after the tag is created. If Releases are what ships, no change is needed.`]);
+          }
+        }
+      }
+    } catch (error) {
+      log(`Could not check whether version tags are ahead of Releases: ${error.message}`);
+    }
   }
   for (const t of things.filter((t) => t.way)) {
     const got = lines(call(["api", ...(t.way.query ? ["graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `of=${t.of}`, "-f", `query=${t.way.query}`] : [`repos/${repo}/${t.way.path(t.of)}`]), "--jq", t.way.jq])).map((l) => JSON.parse(l));

@@ -32,6 +32,8 @@ Where every action must be pinned, use the commit of the newest `see-it-working/
 
 With nothing more, it reads GitHub Releases. A repository that ships another way, or ships several things, says so, a line each: how it reaches people, then the folders that go into it.
 
+On a run that reads Releases, it also compares stable three-part version tags (`v1.2.3` or `1.2.3`) with those Releases. If a tag is newer, it opens one issue labelled `see-it-working-source` asking someone to check what actually ships. It does not open another, even if that issue is closed. Prerelease and other tag names are ignored, as are things configured to ship by another route. A failed check is logged and does not stop the list. This check needs a run; it cannot start a workflow whose trigger never fires.
+
 ```yaml
     with:
       from: 2026-12-25T22:00Z
@@ -54,7 +56,7 @@ Name everything a release is built from. The run's summary lists the fixes that 
 
 It finds a closed issue's fix through the commit that closed it, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
 
-**An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. This started with what merged after 06:00Z on 26 December 2026.
+**An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. That includes a pull request that only mentions the issue, so the list says to pass over a line whose pull request fixes no part of it. This started with what merged after 06:00Z on 26 December 2026.
 
 **A fix that no issue asked for** gets a line too, `- pull request #15 in v3`, once, when its description says nobody has tried it on the real thing: "Nobody has tried it on a real phone", or "Not tried yet: a real upload". It has to have merged on or after 25 December 2026. Without those words it isn't listed.
 

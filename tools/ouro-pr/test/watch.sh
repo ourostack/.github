@@ -159,6 +159,53 @@ MUST='{"context":"CI gate"}' judged 1 BLOCKED auto false "$(job 'CI gate' '"SUCC
 run o/r#1
 is "one that an earlier run of the workflow reported is still to come" 1 "not reported yet: CI gate, which may depend on it."
 
+# The replacement may not have created its gate at all yet.
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+duplicate() {
+  waiting
+  judged 1 BLOCKED auto false "$(job gate '"FAILURE"' true 5 COMPLETED 5)"
+  answer actions/runs/5 1 "{\"conclusion\":\"${1:-cancelled}\",\"head_sha\":\"$sha\"}"
+  answer actions/workflows/95/runs 1 "{\"total_count\":2,\"workflow_runs\":[{\"id\":5,\"head_sha\":\"$sha\",\"status\":\"completed\",\"conclusion\":\"cancelled\"},$2]}"
+}
+replacement() { printf '{"id":%s,"head_sha":"%s","status":"%s","conclusion":%s}' "$1" "${4:-$sha}" "$2" "$3"; }
+for state in queued in_progress waiting; do
+  duplicate cancelled "$(replacement 6 "$state" null)"
+  run o/r#1
+  is "a $state replacement hides the cancelled run's failed gate" 0 "merged"
+  duplicate cancelled "$(replacement 6 "$state" null)"
+  run o/r#1 --checks
+  is "--checks waits for a $state replacement too" 0 "merged"
+done
+for conclusion in success skipped neutral; do
+  duplicate cancelled "$(replacement 6 completed "\"$conclusion\"")"
+  judged 2 CLEAN auto false "$good"
+  run o/r#1
+  is "a $conclusion replacement hides the cancelled run's failed gate" 0 "merged"
+done
+
+duplicate cancelled "$(replacement 6 in_progress null)"
+judged 1 BLOCKED auto false "$(job gate '"FAILURE"' true 5 COMPLETED 5)" "$(job 'new failure' '"FAILURE"' true 6 IN_PROGRESS 5)"
+run o/r#1
+is "a failure in the replacement is still reported immediately" 1 "failed: new failure"
+duplicate cancelled "$(replacement 6 in_progress null)"
+judged 1 BLOCKED auto false "$(job gate '"FAILURE"' true 5 COMPLETED 5)" "$(job 'new failure' '"FAILURE"' true 6 IN_PROGRESS 5)"
+run o/r#1 --checks
+is "--checks reports a failure in the replacement immediately" 1 "failed: new failure"
+
+duplicate failure "$(replacement 6 queued null)"
+run o/r#1
+is "a real failure in an older run is not hidden" 1 "failed: gate"
+duplicate cancelled "$(replacement 6 queued null bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb)"
+run o/r#1
+is "a replacement for another commit does not hide a failure" 1 "failed: gate"
+duplicate cancelled "$(replacement 6 completed '"failure"')"
+run o/r#1
+is "a failed replacement does not hide the failure" 1 "failed: gate"
+duplicate cancelled "$(replacement 6 queued null)"
+echo refused >"$STUB_DIR/repos_o_r_actions_workflows_95_runs.1"
+run o/r#1
+is "an unreadable replacement does not hide the failure" 1 "failed: gate"
+
 fresh; pull 1 1 open false unstable; checks aaa 1 "$red" "$passing"; judged 1 UNSTABLE "" false "$spare" "$good"
 run o/r#1
 is "with nothing left running it says a failed check wasn't required" 1 "failed or cancelled, though not required: extra"

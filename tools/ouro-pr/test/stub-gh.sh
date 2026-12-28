@@ -86,7 +86,7 @@ case "$*" in
       exit
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
-    if [[ "$*" == *"baseRefOid,headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"baseRefOid,headRefOid,statusCheckRollup"* ]]; then
+    if [[ "$*" == *"headRefOid,changedFiles,statusCheckRollup"* || "$*" == *"headRefOid,statusCheckRollup"* ]]; then
       if [ -f "$STUB_DIR/late-check" ] || [ -f "$STUB_DIR/moved-base" ]; then
         n=$(($(cat "$STUB_DIR/workflow-reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/workflow-reads"
         if [ "$n" -ge 2 ]; then
@@ -107,14 +107,17 @@ case "$*" in
   "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
     if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
     cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md","status":"modified"}]]' ;;
-  "api repos/ourostack/example/contents/.github/workflows?ref=base1")
+  "api repos/ourostack/example/contents/.github/workflows?ref="*)
     if [ -f "$STUB_DIR/workflows-missing" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    if [[ "$*" == *"ref=base2" ]] && [ -f "$STUB_DIR/workflows-base2" ]; then cat "$STUB_DIR/workflows-base2"; exit; fi
+    if [[ "$*" == *"ref=head1" ]] && [ -f "$STUB_DIR/workflows-head" ]; then cat "$STUB_DIR/workflows-head"; exit; fi
     cat "$STUB_DIR/workflows" 2>/dev/null || echo '[]' ;;
-  "api repos/ourostack/example/contents?ref=base1")
+  "api repos/ourostack/example/contents?ref="*)
     cat "$STUB_DIR/root-contents" ;;
-  "api repos/ourostack/example/contents/.github?ref=base1")
+  "api repos/ourostack/example/contents/.github?ref="*)
     cat "$STUB_DIR/github-contents" ;;
   "api -H Accept: application/vnd.github.raw repos/ourostack/example/contents/.github/workflows/"*)
+    if [[ "$*" == *"ref=head1" ]]; then cat "$STUB_DIR/workflow-head"; exit; fi
     cat "$STUB_DIR/workflow" ;;
   "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
     [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
@@ -123,8 +126,13 @@ case "$*" in
   "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
   "api -i repos/ourostack/example/commits/head1/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
+  "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
   "api graphql "*isInMergeQueue*)
-    [ -f "$STUB_DIR/merge-status" ] || exit 1
+    if [ ! -f "$STUB_DIR/merge-status" ]; then
+      [[ "$*" == *"resource(url:"* ]] || exit 1
+      echo off; exit 0
+    fi
     jq -r "${@: -1}" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*mergeStateStatus*) # what watch.sh judges a pull request by
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi

@@ -18,10 +18,20 @@
 # On a checkless merge, a check nobody requires can still arrive after the merge.
 #
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
-#   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off and comments "Waiting on ..."
+#   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off, takes it out of the merge
+#                                                                    # queue and comments "Waiting on ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
 # It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
 # once they all have.
+#
+# Something to add to a pull request that is already in a merge queue, where GitHub refuses a push:
+#   The queued change is wrong or would hurt someone: take it out with gh ouro-pr wait, fix it, then end the wait.
+#   It is right, and this is extra (docs, a test, a next step): leave it queued and open a second pull request. Taking
+#   the first one out sends it to the back. If the extra needs the queued change or touches the same lines, commit it on a
+#   branch from the queued one's last commit, and publish it once that has merged:
+#     gh ouro-pr watch <the queued one>, then git fetch origin, then
+#     git rebase --onto origin/<target> <the queued one's last commit>, then gh ouro-pr
+#   gh ouro-pr status <number-or-url> says how long it has waited and how many are behind it.
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
 #   gh ouro-pr watch <number-or-url>... [--any]            # until all have merged or passed, or the first does with --any
@@ -649,14 +659,14 @@ say_description_wait() {
 }
 
 merge_status() {
-  local url repo number info state queue position enqueued auto held waits id text
+  local url repo number info state queue position enqueued auto held waits id text elapsed behind
   url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
   repo=${url#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   # Like watch.sh, a queue entry takes precedence over autoMergeRequest, which GitHub clears on enqueue.
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
     query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-      state isInMergeQueue mergeQueueEntry{position enqueuedAt} autoMergeRequest{enabledAt}
+      state isInMergeQueue mergeQueueEntry{position enqueuedAt mergeQueue{entries(first:1){totalCount}}} autoMergeRequest{enabledAt}
     }}}' --jq '.data.repository.pullRequest' 2>/dev/null); then
     say "could not read merge status for $url. Try again."
     return 1
@@ -678,6 +688,13 @@ merge_status() {
     position=$(jq -r '.mergeQueueEntry.position // "unknown"' <<<"$info")
     enqueued=$(jq -r '.mergeQueueEntry.enqueuedAt // "unknown"' <<<"$info")
     say "$url is in the merge queue: position $position, since $enqueued."
+    elapsed=$(jq -r --argjson now "$(now_epoch)" '(try (.mergeQueueEntry.enqueuedAt | fromdateiso8601) catch ($now + 1)) as $start |
+      if $start <= $now then (($now - $start) / 60 | floor) else "an unknown number of" end' <<<"$info")
+    behind=$(jq -r '((.mergeQueueEntry.mergeQueue.entries.totalCount // 0) - (.mergeQueueEntry.position // 1)) as $behind |
+      if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
+    say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
+    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, publish it once this has merged (gh ouro-pr --help says how)."
+    say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."
   elif [ -z "$waits" ]; then
@@ -705,8 +722,44 @@ do_wait() {
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
+# Takes $1 out of the merge queue if it is in one: turning auto-merge off leaves it there, and it would still merge.
+stop_merging() {
+  local url=$1 info id tried=0
+  # Auto-merge first: with it on, a pull request can join the queue right after the look below. This fails when it was off
+  # already, and GitHub ignores it for one that's queued.
+  run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
+  [ "$dry" = 0 ] || return 0
+  while :; do
+    # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+    info=$(gh api graphql -f url="$url" -f query='query($url:URI!){resource(url:$url){... on PullRequest{id state isInMergeQueue autoMergeRequest{enabledAt}}}}' \
+      --jq '.data.resource | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued \(.id)" elif .autoMergeRequest then "auto" elif .isInMergeQueue == false then "off" else "unknown" end' 2>/dev/null) || info=unknown
+    case $info in
+      off)
+        [ "$tried" = 0 ] || say "It is out of the merge queue."
+        return 0 ;;
+      merged)
+        say "$url HAS ALREADY MERGED, so it can't wait. If it's wrong, fix or revert it in a new pull request now."
+        return 2 ;;
+      auto)
+        say "AUTO-MERGE IS STILL ON, so it can merge: GitHub refused to turn it off. Run gh ouro-pr wait again, or choose Disable auto-merge on $url"
+        return 1 ;;
+      queued\ *)
+        if [ "$tried" = 1 ]; then
+          say "It is STILL IN THE MERGE QUEUE and can merge: GitHub refused to take it out. Run gh ouro-pr wait again, or choose Remove from queue on $url"
+          return 1
+        fi
+        id=${info#queued }
+        # shellcheck disable=SC2016
+        gh api graphql -f id="$id" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' >/dev/null || true
+        tried=1 ;;
+      *)
+        say "COULD NOT SEE whether it is set to merge or in a merge queue, so it may still merge. Look: gh ouro-pr status $url"
+        return 1 ;;
+    esac
+  done
+}
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -737,6 +790,9 @@ post_wait() {
   # shellcheck disable=SC2016 # the backticks are Markdown
   body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
     "$first" "$deadline" "$lines" "$rest" "${session:+ (it was $session)}" "$url" "$url")
+  # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
+  stop_merging "$url" || stopped=$?
+  [ "$stopped" != 2 ] || return 1
   if [ -n "$hold" ]; then
     repo=${url#https://github.com/}
     run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
@@ -745,9 +801,13 @@ post_wait() {
     printf '%s\n' "$posted"
     id=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
   fi
-  # Fails when auto-merge was off already, which is what is wanted.
-  run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
-  say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  if [ "$dry" = 1 ]; then
+    say "This was a dry run, so $url doesn't wait on anything yet."
+  elif [ "$stopped" = 0 ]; then
+    say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+  else
+    say "The wait on ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
+  fi
   if ! grep -qiE 'who (starts|runs)|(starts|runs) (it|the|this|that) |(starts|runs) (it|this|that)([.,;]|$)|will (start|run) |(started|run) by [^[:space:]]|runner:' <<<"$text"; then
     say "Say who starts it, so a later reader knows who will."
   fi
@@ -762,6 +822,7 @@ post_wait() {
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
+  [ "$stopped" = 0 ]
 }
 
 # Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
@@ -1069,7 +1130,9 @@ HELP
       ;;
     wait) cat <<'HELP'
 gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
-  Comments that it waits and turns auto-merge off. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
+  the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
+  It fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
@@ -1101,7 +1164,7 @@ gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--t
 HELP
       ;;
     watch) watch_them --help ;;
-    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset." ;;
+    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset. For a queued one, also how long it has waited, how many are behind it, and what to do when you have something to add." ;;
     *) return 1 ;;
   esac
 }
@@ -1344,28 +1407,8 @@ unheld() {
   say_holds "$1" "$waits"
   return 1
 }
-# Succeeds only when every workflow at the base is provably excluded by its path filters.
-no_workflows_for_pr() (
-  local pr=$1 repo number info base head count commits files listing parent error path encoded dir n=0
-  repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
-  command -v ruby >/dev/null || return 1
-  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,changedFiles,statusCheckRollup) || return 1
-  base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
-  head=$(jq -er '.headRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
-  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . <= 3000)' <<<"$info") || return 1
-  commits=$(gh api "repos/$repo/pulls/$number" --jq '.commits | select(type == "number" and . >= 0 and . <= 1000)') || return 1
-  # GitHub's path filters stop being authoritative beyond these documented diff limits.
-  [ -n "$commits" ] || return 1
-  jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
-  files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
-  files=$(jq -ce --argjson count "$count" '
-    select(type == "array" and all(.[]; type == "array"))
-    | add | select(type == "array" and length == $count)
-    | select(all(.[]; (.filename | type == "string") and
-        (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")) and
-        (if .status == "renamed" then .previous_filename | type == "string" else true end)))
-    | map([.filename, .previous_filename // empty]) | flatten
-    | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
+workflow_listing() {
+  local repo=$1 base=$2 listing parent error
   if listing=$(gh api "repos/$repo/contents/.github/workflows?ref=$base" 2>&1); then :
   else
     error=$listing
@@ -1380,17 +1423,69 @@ no_workflows_for_pr() (
     listing='[]'
   fi
   jq -e 'type == "array" and length < 1000 and all(.[]; .type == "file" and (.path | type == "string" and startswith(".github/workflows/") and (split("/") | all(.[]; . != "." and . != "..")) and (test("[\r\n]") | not)))' <<<"$listing" >/dev/null || return 1
+  printf '%s\n' "$listing"
+}
+# same_workflows <repo> <commit> <commit>: succeeds only when both commits hold the same workflow files.
+same_workflows() {
+  local repo=$1 commit listing seen=""
+  [ "$2" != "$3" ] || return 0
+  for commit in "$2" "$3"; do
+    listing=$(workflow_listing "$repo" "$commit") || return 1
+    listing=$(jq -ce 'select(all(.[]; .sha | type == "string" and test("^[0-9a-f]{40}$"))) | map([.path, .sha]) | sort | select(length == (unique_by(.[0]) | length))' <<<"$listing") || return 1
+    seen=${seen:-$listing}
+  done
+  [ "$seen" = "$listing" ] || { say "base workflows changed since checks were watched; not merging."; return 1; }
+}
+# Succeeds only when every workflow at the base is provably excluded, and every push workflow at the head: a push runs the
+# branch's own copy, which can be older than the base's.
+no_workflows_for_pr() (
+  local pr=$1 watched_base=$2 base_ref=$3 ref repo number info base head head_ref count commits files listing head_listing path encoded dir n=0
+  repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
+  command -v ruby >/dev/null || return 1
+  info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,changedFiles,statusCheckRollup) || return 1
+  jq -e --arg ref "$base_ref" '.baseRefName == $ref' <<<"$info" >/dev/null || return 1
+  base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  head=$(jq -er '.headRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
+  head_ref=$(jq -er '.headRefName | select(type == "string" and length > 0 and (test("[\r\n]") | not))' <<<"$info") || return 1
+  count=$(jq -er '.changedFiles | select(type == "number" and . > 0 and . <= 3000)' <<<"$info") || return 1
+  commits=$(gh api "repos/$repo/pulls/$number" --jq '.commits | select(type == "number" and . >= 0 and . <= 1000)') || return 1
+  # GitHub's path filters stop being authoritative beyond these documented diff limits.
+  [ -n "$commits" ] || return 1
+  jq -e '.statusCheckRollup | type == "array" and length == 0' <<<"$info" >/dev/null || return 1
+  files=$(gh api --paginate --slurp "repos/$repo/pulls/$number/files?per_page=100") || return 1
+  files=$(jq -ce --argjson count "$count" '
+    select(type == "array" and all(.[]; type == "array"))
+    | add | select(type == "array" and length == $count)
+    | select(all(.[]; (.filename | type == "string") and
+        (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged")) and
+        (if .status == "renamed" then .previous_filename | type == "string" else true end)))
+    | map([.filename, .previous_filename // empty]) | flatten
+    | select(all(.[]; startswith(".github/workflows/") | not))' <<<"$files") || return 1
+  listing=$(workflow_listing "$repo" "$base") || return 1
+  same_workflows "$repo" "$watched_base" "$base" || return 1
+  head_listing=$(workflow_listing "$repo" "$head") || return 1
+  listing=$(jq -cn --argjson base "$listing" --argjson head "$head_listing" --arg base_oid "$base" --arg head_oid "$head" '
+    [$base[] | {path, ref: $base_oid, push_only: false}]
+    + [$head[] | . as $file | select(any($base[]; .path == $file.path and .sha == $file.sha and .sha != null) | not) | {path, ref: $head_oid, push_only: true}]
+    | map(select(.path | test("\\.ya?ml$"; "i")))') || return 1
   dir=$(mktemp -d) || return 1
   trap 'rm -rf "$dir"' EXIT
   printf '%s' "$files" >"$dir/files"
-  while IFS= read -r path; do
+  printf '%s' "$listing" >"$dir/workflows"
+  while IFS=' ' read -r ref path; do
     [ -n "$path" ] || continue
     encoded=$(jq -rn --arg path "$path" '$path | split("/") | map(@uri) | join("/")') || return 1
     n=$((n + 1))
-    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$base" >"$dir/$n" || return 1
-  done < <(jq -r '.[] | select(.path | test("\\.ya?ml$"; "i")) | .path' <<<"$listing")
+    printf -v path '%06d' "$n"
+    gh api -H 'Accept: application/vnd.github.raw' "repos/$repo/contents/$encoded?ref=$ref" >"$dir/$path" || {
+      say "workflow $encoded, trigger unknown: could not read workflow."
+      return 1
+    }
+  done < <(jq -r '.[] | "\(.ref) \(.path)"' <<<"$listing")
   if [ "$n" -gt 0 ]; then ruby -rjson -rpsych -e '
     files = JSON.parse(File.read(ARGV.shift))
+    branch = ARGV.shift
+    workflows = JSON.parse(File.read(ARGV.shift))
     def match_path(pattern, path)
       regex = +"\\A"
       parts = pattern.chars
@@ -1412,43 +1507,68 @@ no_workflows_for_pr() (
       end
       !!Regexp.new(regex + "\\z").match(path)
     end
-    ARGV.each do |name|
+    def supported?(patterns)
+      patterns.is_a?(Array) && !patterns.empty? && patterns.all? { |pattern|
+        pattern.is_a?(String) && pattern.match?(/\A[[:alnum:]_.\/\-\*]+\z/) &&
+          pattern.split("/").all? { |part| !part.include?("**") || part == "**" }
+      }
+    end
+    ARGV.each_with_index do |name, i|
+      event = "unknown"
+      begin
       doc = Psych.safe_load_file(name, aliases: false)
       raise "invalid workflow" unless doc.is_a?(Hash)
       events = doc.fetch("on") { doc.fetch(true) }
       events = {events => nil} if events.is_a?(String)
       events = events.to_h { |e| [e, nil] } if events.is_a?(Array) && events.all? { |e| e.is_a?(String) }
       raise "invalid events" unless events.is_a?(Hash)
-      raise "other automatic checks possible" unless (events.keys - %w[pull_request pull_request_target schedule workflow_dispatch]).empty?
-      %w[pull_request pull_request_target].each do |event|
-        next unless events.key?(event)
-        options = events[event]
+      events.each do |trigger, options|
+        event = trigger.to_s
+        next if %w[pull_request pull_request_target schedule workflow_dispatch].include?(trigger)
+        if trigger == "push" && options.is_a?(Hash) && (options.keys - %w[branches branches-ignore paths paths-ignore]).empty?
+          branches = options["branches"]
+          ignored = options["branches-ignore"]
+          raise "unsupported branch filter" if (!!branches == !!ignored)
+          patterns = branches || ignored
+          patterns = [patterns] if patterns.is_a?(String)
+          raise "unsupported branch filter" unless supported?(patterns)
+          matches = patterns.any? { |pattern| match_path(pattern, branch) }
+          next if branches ? !matches : matches
+        end
+        raise "automatic checks may still run"
+      end
+      next if workflows[i]["push_only"]
+      %w[pull_request pull_request_target].each do |trigger|
+        next unless events.key?(trigger)
+        event = trigger
+        options = events[trigger]
         raise "unfiltered event" unless options.is_a?(Hash)
         paths = options["paths"]
         ignored = options["paths-ignore"]
         raise "unfiltered event" if (!!paths == !!ignored)
         patterns = paths || ignored
         raise "invalid paths" unless patterns.is_a?(Array) && !patterns.empty?
-        raise "unsupported pattern" unless patterns.all? { |pattern|
-          pattern.is_a?(String) && pattern.match?(/\A[[:alnum:]_.\/\-\*]+\z/) &&
-            pattern.split("/").all? { |part| !part.include?("**") || part == "**" }
-        }
+        raise "unsupported pattern" unless supported?(patterns)
         matches = files.map { |file| patterns.any? { |pattern| match_path(pattern, file) } }
         raise "workflow may run" if paths ? matches.any? : !matches.all?
       end
+      rescue StandardError => e
+        warn "ouro-pr: workflow #{workflows[i]["path"]}#{" on the pull request branch" if workflows[i]["push_only"]}, trigger #{event}: #{e.message}"
+        exit 1
+      end
     end
-  ' "$dir/files" "$dir"/[0-9]* 2>/dev/null || return 1; fi
+  ' "$dir/files" "$head_ref" "$dir/workflows" "$dir"/[0-9]* || return 1; fi
   # Recheck after reading workflow files so a check suite registered during that inspection isn't mistaken for none.
-  info=$(gh pr view "$pr" --json baseRefOid,headRefOid,statusCheckRollup) || return 1
-  jq -e --arg base "$base" --arg head "$head" '.baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
-  printf '%s %s\n' "$base" "$head"
+  info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup) || return 1
+  jq -e --arg ref "$base_ref" --arg head "$head" --arg branch "$head_ref" '.baseRefName == $ref and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' <<<"$info" >/dev/null || return 1
+  printf '%s %s %s\n' "$base" "$head" "$head_ref"
 )
 # merge_after_checks <pr url> <merge flags...>: wait for whatever checks the PR runs, and merge only if they pass. watch.sh does
 # the waiting: a refused look doesn't end it, as it ended `gh pr checks --watch` (#831).
 merge_after_checks() {
-  local pr=$1 code=0 head watched_base watched_head state repo base_ref base_oid info queue=unknown required=unknown command; shift
-  state=$(gh pr view "$pr" --json baseRefOid,headRefOid --jq '"\(.baseRefOid) \(.headRefOid)"' 2>/dev/null) || state=""
-  read -r watched_base watched_head <<<"$state"
+  local pr=$1 code=0 head head_ref watched_base watched_head watched_branch watched_ref state repo base_ref base_oid info queue=unknown required=unknown command attempt; shift
+  state=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid --jq '"\(.baseRefName) \(.baseRefOid) \(.headRefName) \(.headRefOid)"' 2>/dev/null) || state=""
+  read -r watched_ref watched_base watched_branch watched_head <<<"$state"
   watch_them --merge-checks "$pr" >&2 || code=$?
   case $code in
     0) unheld "$pr" && merge_with_message "$@" "$pr" ;;
@@ -1456,25 +1576,32 @@ merge_after_checks() {
       repo=${pr#https://github.com/}; repo=${repo%/pull/*}
       state=$(gh pr view "$pr" --json baseRefName,baseRefOid --jq '"\(.baseRefName) \(.baseRefOid)"' 2>/dev/null) || state=""
       read -r base_ref base_oid <<<"$state"
-      if [ -n "$base_ref" ] && state=$(no_workflows_for_pr "$pr") && read -r base_oid head <<<"$state" &&
-          [ -n "$watched_base" ] && [ "$base_oid" = "$watched_base" ] &&
-          [ -n "$watched_head" ] && [ "$head" = "$watched_head" ]; then
+      if [ -n "$base_ref" ] && [ "$base_ref" = "$watched_ref" ] && [ -n "$watched_base" ] &&
+          state=$(no_workflows_for_pr "$pr" "$watched_base" "$base_ref") && read -r base_oid head head_ref <<<"$state" &&
+          [ -n "$watched_head" ] && [ "$head" = "$watched_head" ] && [ "$head_ref" = "$watched_branch" ]; then
         unheld "$pr" || return 1
         if merge_message "$pr" && { [[ " $* " != *" --squash "* ]] || add_cloud_line "$pr"; }; then
           if info=$(how_it_merges "$repo" "$base_ref" complete); then
             read -r _ queue _ required <<<"$info"
             if [ "$queue" = false ] && [ "$required" = 0 ]; then
-              # The last rule read follows message preparation; the PR snapshot follows it immediately before the merge.
-              info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefOid,statusCheckRollup 2>/dev/null) || info=""
-              if jq -e --arg ref "$base_ref" --arg base "$base_oid" --arg head "$head" \
-                  '.baseRefName == $ref and .baseRefOid == $base and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
-                  <<<"$info" >/dev/null; then
-                say "no checks run on this pull request: its changed files are excluded from the base workflows."
-                # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
-                merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
-                return $?
-              fi
-              say "the check rollup or base changed while confirming no workflows run; not merged."
+              # The last rule read follows message preparation; a PR snapshot with a base known to hold the watched workflows
+              # follows it immediately before the merge. A busy base can move between the two, so compare again when it does.
+              for attempt in 1 2 3 4 5; do
+                info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,statusCheckRollup 2>/dev/null) || break
+                jq -e --arg ref "$base_ref" --arg head "$head" --arg branch "$head_ref" \
+                  '.baseRefName == $ref and (.baseRefOid | type == "string" and length > 0) and .headRefName == $branch and .headRefOid == $head and (.statusCheckRollup | type == "array" and length == 0)' \
+                  <<<"$info" >/dev/null || break
+                state=$(jq -r '.baseRefOid' <<<"$info")
+                if [ "$state" = "$base_oid" ]; then
+                  say "no checks run on this pull request: its changed files are excluded from the base workflows."
+                  # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
+                  merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
+                  return $?
+                fi
+                same_workflows "$repo" "$watched_base" "$state" || break
+                base_oid=$state
+              done
+              say "the pull request, its checks or the base workflows changed while confirming no workflows run (look $attempt)."
             fi
           fi
         fi

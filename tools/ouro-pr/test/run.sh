@@ -1368,7 +1368,7 @@ check "its writer is told how to record the wait" outputs 'This description seem
 new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
-waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefName: "feature", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
 stub ""; waiting_pr; : >"$work/stub/target-repo"
 for flag in -R --repo; do
   expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
@@ -1447,10 +1447,17 @@ expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
 check "the rejected watch option is named" outputs "-R"
 rm -f "$work/stub/target-repo"
 stub ""; waiting_pr
-echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2026-12-27T22:10:10Z"},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
-check "status says when it joined" outputs "2026-12-27T22:10:10Z"
+check "status says when it joined" outputs "2027-01-15T07:50:00Z"
+check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
+check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
+check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
+check "status changes nothing" lacks "dequeuePullRequest"
+echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
+expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
+check "status does not invent a wait or a count" outputs "It has waited an unknown number of minutes, and an unknown number are behind it"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":false,"mergeQueueEntry":null,"autoMergeRequest":{"enabledAt":"2026-12-27T22:00:00Z"}}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes auto-merge" ouro "$clone" s status 5
 check "status says it is set to merge" outputs "set to merge"
@@ -1487,6 +1494,40 @@ check "it asks who starts the run" outputs "who starts"
 check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+entry() { echo "{\"data\":{\"resource\":{\"state\":\"$1\",\"isInMergeQueue\":$2,\"autoMergeRequest\":${3:-null},\"id\":\"PR_5\"}}}"; }
+wait_wrong() { ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder" "$@"; }
+check "outside a queue, it takes nothing out of one" lacks "dequeuePullRequest"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry OPEN false >"$work/stub/after-dequeue"
+expect 0 "a wait on a queued pull request" wait_wrong
+check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
+check "and says so" outputs "It is out of the merge queue."
+order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
+check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
+expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
+check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
+check "and doesn't say auto-merge is off" lacks_out "Auto-merge is off"
+check "but the wait is written" logged "pr comment"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry MERGED false >"$work/stub/after-dequeue"
+expect 1 "one that merges before it can be taken out is an error" wait_wrong
+check "and says it merged" outputs "HAS ALREADY MERGED"
+check "and writes no wait" lacks "pr comment"
+stub ""; waiting_pr; entry OPEN false '{\"enabledAt\":\"2027-01-15T07:50:00Z\"}' | tr -d '\\' >"$work/stub/merge-status"
+expect 1 "one that is still set to merge is an error" wait_wrong
+check "and says so" outputs "AUTO-MERGE IS STILL ON"
+stub ""; waiting_pr; echo '{"data":{"resource":null}}' >"$work/stub/merge-status"
+expect 1 "an empty answer about the queue is an error" wait_wrong
+rm -f "$work/stub/merge-status"
+stub ""; waiting_pr; refuse 'isInMergeQueue'
+expect 1 "a wait that can't see the queue is an error" wait_wrong
+check "and says it may still merge" outputs "COULD NOT SEE"
+stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
+expect 0 "a dry run of a wait" wait_wrong --dry-run
+check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "or that it waits" lacks_out "now waits on"
+check "and takes nothing out" lacks "dequeuePullRequest"
+rm -f "$work/stub/merge-status"
+stub ""; waiting_pr
 touch "$clone/1800003600"
 expect 0 "a file named like the deadline does not change it" ouro "$clone" s wait 5 "a run, because it failed"
 check "the deadline comes from the clock, not the file" outputs "Look again by: 2027-01-15T09:00Z"
@@ -1702,7 +1743,7 @@ expect 0 "a proven absent .github directory permits a checkless merge" ouro "$cl
 refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
-echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows"
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
@@ -1766,13 +1807,26 @@ jq '.headRefOid = "head2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
 expect 1 "a new head after watching cannot use the old observation" ouro "$clone" s merge 5
 rm -f "$work/stub/pr-after-checks"; waiting_pr
 : >"$work/stub/moved-base"; : >"$work/stub/log"
-expect 1 "a base update during workflow inspection stops the merge" ouro "$clone" s merge 5
-check "it won't use stale workflow definitions" lacks "pr merge --squash"
+expect 0 "an unchanged workflow is rechecked after the base moves during inspection" ouro "$clone" s merge 5
+check "the new base is inspected" logged "contents/.github/workflows?ref=base2"
 rm -f "$work/stub/moved-base"; waiting_pr
+jq '.baseRefOid = "base2"' "$work/stub/pr" >"$work/stub/pr-after-checks"
+expect 0 "a base move while waiting permits an unchanged workflow" ouro "$clone" s merge 5
+check "it compares the watched base" logged "contents/.github/workflows?ref=base1"
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]' >"$work/stub/workflows-base2"
+waiting_pr; : >"$work/stub/log"
+expect 1 "a changed workflow on the new base prevents a checkless merge" ouro "$clone" s merge 5
+check "the workflow change is explained" outputs "base workflows changed"
+check "changed base workflows never merge" lacks "pr merge --squash"
+echo '[{"type":"file","path":".github/workflows/ci.yml"}]' >"$work/stub/workflows-base2"
+waiting_pr
+expect 1 "a base workflow without an identity cannot prove it unchanged" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-base2" "$work/stub/pr-after-checks"; waiting_pr
 printf 'on:\n  pull_request:\n    paths:\n      - "**/*.md"\n' >"$work/stub/workflow"
 : >"$work/stub/log"
 expect 1 "a workflow that could run leaves the merge to the person" ouro "$clone" s merge 5
 check "it explains the uncertainty" outputs "could not tell whether checks are still to come"
+check "it names the workflow and pull request trigger" outputs "workflow .github/workflows/ci.yml, trigger pull_request:"
 check "it names the command without waiting" outputs "to merge without waiting: gh pr merge"
 check "it does not merge" lacks "pr merge --squash"
 printf 'on:\n  pull_request:\n    paths-ignore:\n      - "**"\n      - "!README.md"\n' >"$work/stub/workflow"
@@ -1793,6 +1847,32 @@ expect 1 "a PR with more than 1000 commits conservatively declines the path-filt
 rm -f "$work/stub/files" "$work/stub/changed-files" "$work/stub/commit-count"
 printf 'on:\n  push:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 1 "a push workflow could still report a check" ouro "$clone" s merge 5
+check "an unfiltered push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 0 "a push limited to another branch does not hold a checkless merge" ouro "$clone" s merge 5
+printf 'on:\n  push:\n    branches: main\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 0 "one branch written without a list is still a branch limit" ouro "$clone" s merge 5
+echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"cccccccccccccccccccccccccccccccccccccccc"}]' >"$work/stub/workflows-head"
+printf 'on: push\n' >"$work/stub/workflow-head"; : >"$work/stub/log"
+expect 1 "an older copy on the head branch without the branch limit still holds the merge" ouro "$clone" s merge 5
+check "it names the head branch's copy" outputs "workflow .github/workflows/ci.yml on the pull request branch, trigger push:"
+check "the older copy never merges" lacks "pr merge --squash"
+printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n' >"$work/stub/workflow-head"
+expect 0 "only the pushes in the head branch's copy count" ouro "$clone" s merge 5
+rm -f "$work/stub/workflows-head" "$work/stub/workflow-head"
+printf 'on:\n  push:\n    branches: ["fea*"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "a push pattern matching the head branch can still report a check" ouro "$clone" s merge 5
+check "a matching push names the workflow and trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches-ignore: ["feat*"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 0 "a push ignoring the head branch does not hold a checkless merge" ouro "$clone" s merge 5
+printf 'on:\n  push:\n    branches: [main, "!feature"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "unsupported branch patterns remain uncertain" ouro "$clone" s merge 5
+check "an unsupported branch pattern names the trigger" outputs "workflow .github/workflows/ci.yml, trigger push:"
+printf 'on:\n  push:\n    branches: [main]\n    tags: ["**"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
+expect 1 "a tag push could still report a check on the head commit" ouro "$clone" s merge 5
+printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n    types: [completed]\n' >"$work/stub/workflow"
+expect 1 "other automatic triggers remain uncertain" ouro "$clone" s merge 5
+check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger workflow_run:"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
 expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
+import { failsItsOwnTests, removals, removeOwnFailures, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -960,4 +961,119 @@ test("the run fails on a real error whose command quotes a failure, and only war
   main(() => { throw ghFailed("gh: API rate limit exceeded"); }, (l) => lines.push(l));
   assert.match(lines[0], /^::warning title=infra::.*gh: HTTP 502/);
   assert.match(lines[1], /rate limit is exhausted/);
+});
+
+// A queue, front first, as GitHub answers: one [number, {job: conclusion}] a group, each built on the one before it, the first on main.
+const commit = (oid, jobs, startedAt = "2026-12-28T14:00:00Z") => ({ oid, statusCheckRollup: { contexts: { totalCount: Object.keys(jobs).length, nodes: Object.entries(jobs).map(([name, conclusion]) => ({
+  name, conclusion, startedAt, detailsUrl: `https://example.test/${oid}`, checkSuite: { workflowRun: { workflow: { name: "rust" } } },
+})) } } });
+const queueOf = (main, ...groups) => ({
+  defaultBranchRef: { target: commit("main", main) },
+  mergeQueue: { entries: { nodes: groups.map(([number, jobs], i) => ({
+    baseCommit: { oid: i ? `h${groups[i - 1][0]}` : "main" },
+    headCommit: commit(`h${number}`, jobs),
+    pullRequest: { id: `P${number}`, number, url: `https://github.com/ourostack/ouroboros/pull/${number}` },
+  })) } },
+});
+const pass = { sim: "SUCCESS" }, fail = { sim: "FAILURE" }, going = { sim: null }, skipped = { sim: "SKIPPED" };
+const culprit = (...groups) => failsItsOwnTests(queueOf(...groups), /^sim$/)?.pullRequest.number ?? null;
+
+test("a queued PR fails its own tests when the job passed just before it and fails in two builds on top (#954)", () => {
+  assert.equal(culprit(skipped, [1, pass], [2, fail], [3, fail], [4, fail]), 2);
+  assert.equal(culprit(pass, [2, fail], [3, fail], [4, fail]), 2, "built straight on main, which passed");
+  assert.equal(culprit(pass, [2, fail], [3, going], [4, fail], [5, fail]), 2, "a build on top still going doesn't clear it");
+  assert.equal(culprit(pass, [2, fail], [3, skipped], [4, fail], [5, fail]), 2, "#4315 was green on top only because it ran no tests");
+});
+
+test("a failure that may not be the PR's own keeps it in the queue (#954)", () => {
+  assert.equal(culprit(pass, [2, fail], [3, fail]), null, "one repeat can be chance");
+  assert.equal(culprit(pass, [2, fail], [3, fail], [4, pass], [5, fail]), null, "it passed with the change in it");
+  assert.equal(culprit(pass, [1, going], [2, fail], [3, fail], [4, fail]), null, "the build ahead hasn't said yet");
+  assert.equal(culprit(pass, [1, { sim: "CANCELLED" }], [2, fail], [3, fail], [4, fail]), null, "the build ahead was cancelled");
+  assert.equal(culprit(pass, [1, skipped], [2, fail], [3, fail], [4, fail]), null, "the build ahead skipped it, and may be what broke it");
+  assert.equal(culprit(fail, [2, fail], [3, fail], [4, fail]), null, "main fails it too");
+  assert.equal(culprit({}, [2, fail], [3, fail], [4, fail]), null, "main never ran it");
+  assert.equal(culprit({ gate: "SUCCESS" }, ...[2, 3, 4].map((n) => [n, { gate: "FAILURE" }])), null, "a job that isn't listed");
+});
+
+test("a job that starts failing for everybody takes out one PR, not one after another (#954)", () => {
+  const mark = { body: whyItLeft({ pullRequest: {}, again: [] }), createdAt: "2026-12-28T14:10:00Z" };
+  const pr = (updatedAt, ...nodes) => ({ updatedAt, timelineItems: { nodes } });
+  // The removed PR is on the second page, behind busier ones.
+  const pages = { first: [pr("2026-12-28T15:30:00Z")], second: [pr("2026-12-28T14:10:00Z", mark)], third: [pr("2026-12-28T13:00:00Z")] };
+  const next = { first: "second", second: "third", third: "none" };
+  const read = [];
+  const gql = (query, vars) => {
+    assert.ok(!("after" in vars) || vars.after, "gh sends a null cursor as text");
+    const { after } = vars;
+    read.push(after ?? "first");
+    return { repository: { pullRequests: { nodes: pages[after ?? "first"], pageInfo: { hasNextPage: true, endCursor: next[after ?? "first"] } } } };
+  };
+  const judge = (passedAt) => failsItsOwnTests({ ...queueOf(pass, [3, fail], [4, fail], [5, fail]), defaultBranchRef: { target: commit("main", pass, passedAt) } }, /^sim$/, removals(gql, "o", "r"));
+  assert.equal(judge("2026-12-28T14:00:00Z"), null);
+  assert.equal(judge("2026-12-28T14:20:00Z")?.pullRequest.number, 3, "a pass since then shows the job works again");
+  assert.deepEqual(read, ["first", "second", "third", "first", "second"], "it stops at PRs last updated before the pass");
+
+  read.length = 0;
+  const removed = removals(gql, "o", "r");
+  assert.deepEqual(["14:05", "14:00", "14:08", "14:20"].map((at) => removed(`2026-12-28T${at}:00Z`)), [true, true, true, false]);
+  assert.deepEqual(read, ["first", "second", "third"], "many failing jobs read the comments once");
+});
+
+test("main's push run doesn't hide what the queue build of the same commit said (#954)", () => {
+  const judge = (conclusion) => {
+    const repository = queueOf(pass, [2, fail], [3, fail], [4, fail]);
+    const { nodes } = repository.defaultBranchRef.target.statusCheckRollup.contexts;
+    nodes.push({ ...nodes[0], conclusion, startedAt: "2026-12-28T15:00:00Z" });
+    return failsItsOwnTests(repository, /^sim$/)?.pullRequest.number ?? null;
+  };
+  assert.equal(judge(null), 2, "still going");
+  assert.equal(judge("SKIPPED"), 2);
+  assert.equal(judge("FAILURE"), null, "a newer failure on main counts");
+});
+
+test("a rerun counts over the run it replaces, even before it starts (#954)", () => {
+  const repository = queueOf(pass, [2, fail], [3, fail], [4, fail]);
+  const { nodes } = repository.mergeQueue.entries.nodes[0].headCommit.statusCheckRollup.contexts;
+  nodes.unshift({ ...nodes[0], conclusion: null, startedAt: null });
+  assert.equal(failsItsOwnTests(repository, /^sim$/), null);
+});
+
+test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
+  let left = true, late = false, answer = () => ({});
+  // Main's pass is on its second page of checks.
+  const main = commit("main", pass).statusCheckRollup.contexts;
+  const writes = [];
+  const gql = (query, vars) => {
+    if (query.includes("{isInMergeQueue}")) return { node: { isInMergeQueue: !left } };
+    if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+    if (query.includes("object(oid")) return { repository: { object: { statusCheckRollup: { contexts: { nodes: main.nodes, pageInfo: { hasNextPage: false } } } } } };
+    if (!query.startsWith("mutation")) {
+      const repository = queueOf({}, [2, fail], [3, fail], [4, fail]);
+      repository.defaultBranchRef.target.statusCheckRollup.contexts.pageInfo = { hasNextPage: true, endCursor: "100" };
+      return { repository };
+    }
+    writes.push([/\{(\w+)\(input/.exec(query)[1], vars]);
+    return answer(query);
+  };
+  const logs = [];
+  const queues = { "ourostack/ouroboros": /^sim$/ };
+  assert.equal(removeOwnFailures(gql, { dryRun: true, log: (m) => logs.push(m), queues }), 0);
+  assert.deepEqual(writes, []);
+  assert.match(logs[0], /^would dequeue ourostack\/ouroboros#2: sim fails .* #3, #4$/);
+
+  const run = () => removeOwnFailures(gql, { log: () => {}, queues, sleep: () => { if (late) left = true; } });
+  assert.equal(run(), 1);
+  assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [["dequeuePullRequest", "P2"], ["addComment", "P2"]]);
+  assert.match(writes[1][1].b, /\[`sim`\]\(https:\/\/example\.test\/h2\).*#3, #4[^]*gh ouro-pr merge https:\/\/github\.com\/ourostack\/ouroboros\/pull\/2/);
+
+  answer = (query) => { if (query.includes("dequeue")) throw new Error("HTTP 502"); return {}; };
+  assert.equal(run(), 1, "it left although GitHub answered with an error, so it still gets its comment");
+  left = false;
+  answer = () => ({});
+  writes.length = 0;
+  assert.throws(run, /left ourostack\/ouroboros#2 in the queue/);
+  assert.deepEqual(writes.map(([op]) => op), ["dequeuePullRequest"], "no comment says it left when it didn't");
+  late = true;
+  assert.equal(run(), 1, "GitHub may take a moment to show that it left");
 });

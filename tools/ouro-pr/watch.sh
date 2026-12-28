@@ -386,6 +386,40 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
       (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
 }
+# A cancelled workflow can finish an always-running gate as a failure before its replacement has even made that gate.
+# Check the run itself and all newer runs of the same workflow and commit, not just checks with the same name.
+superseded() {
+  local repo=$1 got=$2 id workflow conclusion sha page total line newer state latest
+  while IFS=$'\t' read -r id workflow; do
+    [[ $id =~ ^[0-9]+$ && $workflow =~ ^[0-9]+$ ]] || continue
+    look "repos/$repo/actions/runs/$id" '[.conclusion // "", .head_sha // ""] | @tsv' || continue
+    IFS=$'\t' read -r conclusion sha <<<"$answer"
+    [[ $conclusion == cancelled && $sha =~ ^[a-fA-F0-9]{40}$ ]] || continue
+    page=1 latest=0 state=""
+    while :; do
+      look "repos/$repo/actions/workflows/$workflow/runs?head_sha=$sha&per_page=100&page=$page" \
+        '"total \(.total_count)", (.workflow_runs[] | [.id, .head_sha, .status, (.conclusion // "")] | @tsv)' || { latest=0; break; }
+      total=${answer%%$'\n'*}; total=${total#total }
+      [[ $total =~ ^[0-9]+$ ]] || { latest=0; break; }
+      while IFS=$'\t' read -r newer line conclusion; do
+        [[ $newer =~ ^[0-9]+$ && $line == "$sha" ]] || continue
+        if [ "$newer" -gt "$latest" ]; then latest=$newer; state=$conclusion; fi
+      done <<<"${answer#*$'\n'}"
+      [ $((page * 100)) -lt "$total" ] || break
+      page=$((page + 1))
+    done
+    [ "$latest" -gt "$id" ] || continue
+    case $state in
+      completed$'\t'success|completed$'\t'skipped|completed$'\t'neutral)
+        got=$(awk -F'\t' -v id="$id" '$1 != "check" || $7 != id' <<<"$got") ;;
+      queued|pending|requested|waiting|in_progress)
+        got=$(awk -F'\t' -v id="$id" '$1 != "check" || $7 != id' <<<"$got")
+        got+=$'\n'"check"$'\t'"9"$'\t'"replacement/$latest"$'\t'"PENDING"$'\t'"false"$'\t'"replacement"$'\t'"$latest"
+        ;;
+    esac
+  done < <(awk -F'\t' '$1 == "check" && $4 !~ /^(PENDING|EXPECTED|WAITING|SUCCESS|SKIPPED|NEUTRAL|STALE)$/ && $7 != "" && $10 != "" { print $7 "\t" $10 }' <<<"$got" | sort -u)
+  answer=$got
+}
 # after_all <repository>: a job has failed that no listed check depends on, but GitHub lists a job only once those it needs have
 # ended, so the required check that will fail with it may still be missing (#934). $answer is judge's "wait" and, under it, a
 # "run" line for each unfinished run with a failed job and a "not" line for each required check that isn't listed for it. When the
@@ -421,6 +455,7 @@ judge() {
     sign_in="" # renewed a moment ago, perhaps, so this time gh reads it itself
     got=$(question "$1" "$2" "") || { why=$(tail -n 1 <<<"$got"); return 1; }
   fi
+  superseded "$1" "$got"; got=$answer
   # A waiting check that needs nobody is still running, and moves on by itself.
   for id in $(awk -F'\t' '$1 == "check" && $4 == "WAITING" { print $7 }' <<<"$got" | sort -u); do
     approvers "repos/$1/actions/runs/$id" || return 1
