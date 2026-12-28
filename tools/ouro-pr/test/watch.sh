@@ -619,7 +619,7 @@ is "listening ends with the merge" 0 "pull/1 merged"
 long; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; run --hear o/r#1 --since "$since"
 is "and with an approval without words" 1 "ann wrote"
 # Its checks passed, and it's still open: what's said on it is heard while the other goes on.
-fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
 answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$new" "Wait")]"
 run o/r#1 o/r#2 --checks --since "$since"
 is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
