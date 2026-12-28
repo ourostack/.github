@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
-import { failsItsOwnTests, removedSince, removeOwnFailures, whyItLeft } from "./own-tests.mjs";
+import { failsItsOwnTests, removals, removeOwnFailures, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -1009,10 +1009,15 @@ test("a job that starts failing for everybody takes out one PR, not one after an
     read.push(after ?? "first");
     return { repository: { pullRequests: { nodes: pages[after ?? "first"], pageInfo: { hasNextPage: true, endCursor: next[after ?? "first"] } } } };
   };
-  const judge = (passedAt) => failsItsOwnTests({ ...queueOf(pass, [3, fail], [4, fail], [5, fail]), defaultBranchRef: { target: commit("main", pass, passedAt) } }, /^sim$/, (since) => removedSince(gql, "o", "r", since));
+  const judge = (passedAt) => failsItsOwnTests({ ...queueOf(pass, [3, fail], [4, fail], [5, fail]), defaultBranchRef: { target: commit("main", pass, passedAt) } }, /^sim$/, removals(gql, "o", "r"));
   assert.equal(judge("2026-12-28T14:00:00Z"), null);
   assert.equal(judge("2026-12-28T14:20:00Z")?.pullRequest.number, 3, "a pass since then shows the job works again");
-  assert.deepEqual(read, ["first", "second", "first", "second"], "it stops at PRs last updated before the pass");
+  assert.deepEqual(read, ["first", "second", "third", "first", "second"], "it stops at PRs last updated before the pass");
+
+  read.length = 0;
+  const removed = removals(gql, "o", "r");
+  assert.deepEqual(["14:05", "14:00", "14:08", "14:20"].map((at) => removed(`2026-12-28T${at}:00Z`)), [true, true, true, false]);
+  assert.deepEqual(read, ["first", "second", "third"], "many failing jobs read the comments once");
 });
 
 test("main's push run doesn't hide what the queue build of the same commit said (#954)", () => {

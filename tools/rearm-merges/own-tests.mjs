@@ -54,15 +54,26 @@ function readGroups(gql, owner, name) {
   return repository;
 }
 
-// Whether this took a PR out at or after that time. Its comment updates the PR, so PRs last updated before then can't hold one.
-export function removedSince(gql, owner, name, since) {
+// When this last took a PR out, looking back to that time, or "". Its comment updates the PR, so PRs last updated before then
+// can't hold a newer one.
+function lastRemoval(gql, owner, name, since) {
+  let newest = "";
   // No cursor on the first page: gh sends a null one as the word "null", which GitHub refuses.
   for (let cursor = {}; ;) {
     const { nodes, pageInfo } = gql(COMMENTS, { owner, name, since, ...cursor }).repository.pullRequests;
-    if (nodes.some((pr) => pr.timelineItems.nodes.some((c) => c.createdAt >= since && c.body.includes(MARKER)))) return true;
-    if (!pageInfo.hasNextPage || nodes.at(-1).updatedAt < since) return false;
+    for (const c of nodes.flatMap((pr) => pr.timelineItems.nodes)) if (c.body.includes(MARKER) && c.createdAt >= since && c.createdAt > newest) newest = c.createdAt;
+    if (!pageInfo.hasNextPage || nodes.at(-1).updatedAt < (newest || since)) return newest;
     cursor = { after: pageInfo.endCursor };
   }
+}
+
+// Answers whether this took a PR out at or after a time. A page takes seconds to read and many jobs can ask, so it remembers.
+export function removals(gql, owner, name) {
+  let from, newest = "";
+  return (since) => {
+    if (!newest && (from === undefined || since < from)) newest = lastRemoval(gql, owner, name, from = since);
+    return newest >= since;
+  };
 }
 
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
@@ -108,7 +119,7 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
   for (const [repo, counts] of Object.entries(queues)) {
     const [owner, name] = repo.split("/");
     const repository = readGroups(gql, owner, name);
-    const found = failsItsOwnTests(repository, counts, (since) => removedSince(gql, owner, name, since));
+    const found = failsItsOwnTests(repository, counts, removals(gql, owner, name));
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
