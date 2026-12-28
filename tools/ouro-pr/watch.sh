@@ -13,16 +13,17 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--for <minutes>] [--checks]
+gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
   Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
   Use it in place of a loop around gh pr view, gh pr checks or gh run view. Such a loop pays for every look, out of one
   allowance that all our agents share. This one's looks are free while nothing changes.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
+  --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
-  Exit codes: 0 all merged or passed; 1 one needs you, and the last lines say what, and which are still going;
+  Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
 HELP
 }
@@ -32,13 +33,14 @@ quiet_every=10 # looks between two of a pull request that's listened to and has 
                # while it reconnects, and GitHub sends nothing when one job of a suite fails or a queue drops a pull request.
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks=""
+items=() minutes="" only_checks="" any=""
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
     --checks) only_checks=1; shift ;;
+    --any) any=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs, --for <minutes> and --checks, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes> and --checks, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
@@ -377,7 +379,7 @@ run() {
 started=$SECONDS blind=""
 say "watching ${#items[@]}. Nothing more is printed until one ends or needs you."
 while :; do
-  need=0 left=0 unseen=""
+  need=0 left=0 success=0 unseen=""
   for i in "${!items[@]}"; do
     [ -z "${finished[$i]}" ] || continue
     news="" turns[i]=$((turns[i] + 1))
@@ -389,7 +391,7 @@ while :; do
       esac
     else looks[i]=$((looks[i] + 1)); fi
     case $news in
-      good*) finished[i]=1; say "$(link "$i") ${news#good }" ;;
+      good*) finished[i]=1; success=1; say "$(link "$i") ${news#good }" ;;
       you*) finished[i]=1; need=1; say "$(link "$i") ${news#you }" ;;
       *) left=$((left + 1)) ;;
     esac
@@ -400,6 +402,15 @@ while :; do
   if [ "$need" = 1 ]; then
     for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") still going"; done
     exit 1
+  fi
+  if [ "$any" = 1 ] && [ "$success" = 1 ]; then
+    rest=()
+    for i in "${!items[@]}"; do [ -n "${finished[$i]}" ] || rest+=("$(link "$i")"); done
+    if [ "${#rest[@]}" -gt 0 ]; then
+      printf -v rest_command '%s ' "${rest[@]}"
+      say "to watch the rest: gh ouro-pr watch ${rest_command% }"
+    fi
+    exit 0
   fi
   [ "$left" -gt 0 ] || exit 0
   if [ -n "$minutes" ] && [ $((SECONDS - started)) -ge $((minutes * 60)) ]; then
