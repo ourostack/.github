@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BODY, FIXES, PULLS, names, pin, run } from "./see-it-working.mjs";
+import { ALONE, BODY, FIXES, PULLS, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
@@ -10,12 +10,13 @@ const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", c
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
-function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], pins = {}, pullsFrom = at(0) }) {
+function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0) }) {
   const wrote = [], logged = [], asked = [];
   const call = (args) => {
     const all = args.join(" ");
     asked.push(all);
     if (args[0] !== "api") return wrote.push(args), "";
+    if (all.includes("search(")) return merged.map((p) => JSON.stringify(p)).join("\n");
     if (all.includes("/releases?")) return JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
     const way = Object.keys(out).find((k) => all.includes({ tags: "refs(", deployments: "deployments(", branch: "/commits/release ", runs: "/actions/workflows/deploy.yml/runs?" }[k]));
     if (way) return out[way].map((r) => JSON.stringify(r)).join("\n");
@@ -30,7 +31,7 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
   };
   run({ repo: "o/r", ships, from, pullsFrom, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
-  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- \S*#\d.*/gm) })) };
+  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request )?\S*#\d.*/gm) })) };
 }
 
 test("a release opens one list of the fixes it holds, however each issue was closed", () => {
@@ -179,6 +180,23 @@ test("an app's own files say which version of a shared package it has", () => {
   assert.equal(pin("o/kit", [null, resolved]).oid, "14100e0c");
   assert.equal(pin("o/kit", [null, null, '.package(url: "https://github.com/o/kit.git", revision: "e352be71")']).oid, "e352be71");
   assert.equal(pin("o/ki", [null, resolved]), undefined);
+});
+
+test("a released fix that no issue asked for is listed once, when its description says nobody tried it for real", () => {
+  const untried = pr(11, { body: "Sheets stay clear of the clock.\n\nNobody has tried it on a real phone." });
+  const more = { merged: [untried, pr(12, { body: "Update a dependency to v2.\n\nCaught by: CI" }), pr(13, { body: "Not tried by hand on a real phone." })], ships: "v src/", files: { 11: ["src/a.ts"], 12: ["src/b.ts"], 13: ["docs/a.md"] }, inside: { v2: ["c11", "c12", "c13"] } };
+  const r = repo(more);
+  assert.deepEqual(r.wrote, [{ what: "create", on: "-R", explained: false, fixes: ["- pull request #11 in v2"] }]);
+  assert.ok(r.asked.some((a) => a.includes(ALONE)));
+  assert.deepEqual(repo({ ...more, lists: [list(50, "- pull request #11 in v2", { state: "CLOSED" })] }).wrote, []);
+  assert.deepEqual(repo({ ...more, inside: {} }).wrote, []);
+});
+
+test("an untried fix with an issue is listed only for that issue", () => {
+  const fix = part(11, { body: "Fixes #9. Not tried on a real phone." }), more = { merged: [fix], inside: { v2: ["c11"] } };
+  assert.deepEqual(repo({ ...more, issues: [issue(9, [fix])] }).wrote[0].fixes, ["- #9 in v2"]);
+  assert.deepEqual(repo({ ...more, open: [running([fix])] }).wrote[0].fixes, ["- #11 for #9 in v2"]);
+  assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { state: "CLOSED" })] }).wrote, []);
 });
 
 test("what counts as naming an issue", () => {
