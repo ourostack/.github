@@ -390,7 +390,7 @@ check "the comment says it, and not what the folder has" logged "body=Released b
 check "the folder isn't mentioned then" lacks "The folder"
 check "its marker still has a line of its own" grep -qxF -- "<!-- ouro-claim-release: session-b -->" "$work/stub/log"
 check "release warns it makes the issue free" outputs 'Release makes #7 free.'
-check "release points to named handover" outputs 'gh ouro-pr release 7 --to <name> "<why>"'
+check "release points to named handover on the same repository" outputs 'gh ouro-pr release https://github.com/ourostack/example/issues/7 --to <name> "<why>"'
 stub "$(claim7 session-b)"
 expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
 check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"

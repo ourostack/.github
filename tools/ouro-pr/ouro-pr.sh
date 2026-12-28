@@ -935,7 +935,7 @@ do_release() {
     [ "$dry" = 1 ] || say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
     return 0
   fi
-  say "Release makes #$n free. To hand it to a named session instead, use: gh ouro-pr release $n --to <name> \"<why>\"."
+  say "Release makes #$n free. To hand it to a named session instead, use: gh ouro-pr release https://github.com/$name/issues/$n --to <name> \"<why>\"."
   if [ -z "$left" ] && git remote get-url origin >/dev/null 2>&1; then
     here=$(origin_repo 2>/dev/null) || here=""
     if [ "$(tr '[:upper:]' '[:lower:]' <<<"$here")" = "$(tr '[:upper:]' '[:lower:]' <<<"$name")" ]; then find_left_work "$here"; fi
