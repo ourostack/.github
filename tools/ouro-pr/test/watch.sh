@@ -354,6 +354,21 @@ run
 is "it needs something to watch" 2 "name a pull request or a run"
 run --help
 is "--help says what it's for" 0 "until each has merged or passed"
+is "--help explains --any" 0 "exits 0 when one has merged or passed"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run --any o/r#1 o/r#2
+is "--any ends when the first PR merges" 0 "https://github.com/o/r/pull/1 merged"
+is "--any prints the command to watch the rest" 0 "gh ouro-pr watch https://github.com/o/r/pull/2"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run o/r#1 o/r#2 --for 0
+is "without --any it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
+is "the default still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
+
+fresh; pull 1 1 closed true unknown; pull 2 1 closed false unknown
+run --any o/r#1 o/r#2
+is "a PR needing attention still takes priority over --any" 1 "https://github.com/o/r/pull/2 closed without merging"
 
 # Listening. The looks at a pull request that says nothing are few, and what GitHub says is looked at straight away. The next
 # usual look is 5 passes after the fifth, so an answer that comes sooner than that came from listening.

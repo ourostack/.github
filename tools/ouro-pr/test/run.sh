@@ -1078,6 +1078,7 @@ same "the writer's own file is left alone" "What it does." "$(cat "$work/read-bo
 merges_by() { echo "{\"data\":{\"repository\":{\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"mergeQueue\":$1}}}" >"$work/stub/queue"; }
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
+check "the post-open watch advice explains --any" outputs "If your next work waits for one of these, add --any, or watch that one by itself."
 check "with the message at the end" told_last
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
 check "with the message at the end" told_last
