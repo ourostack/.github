@@ -10,7 +10,7 @@ The twice-daily `slow-steps.yml` workflow scans public repositories from `watche
 
 Run `node tools/red-main/slow-steps-scan.mjs owner/repository --until 2026-12-29T00:00:00Z --cache /tmp/slow-steps.json` with `GH_TOKEN` set for a historical scan, or omit `--until` for now. Its JSON output lists events and read counts. The sample can miss a stall; it is not an exhaustive audit.
 
-The scheduled monitor stops at 3,000 reads or the shared rate-limit floor, saves completed attempts to an Actions cache, and reports incomplete scans without reconciling issues. Stable UTC-day run-list URLs use ETags between ticks; completed job attempts are reused from the cache. A partial run exits red for visibility; the next scheduled run resumes from the cache. Cache files contain job and step data and are written with private permissions.
+The scheduled monitor stops at 3,000 reads or the shared rate-limit floor, saves completed attempts to an Actions cache, and reports incomplete scans without reconciling issues. Stable UTC-day run-list URLs use ETags between ticks; completed job attempts are reused from the cache. A read-limited partial pass remains green so its cache can be saved, and the next scheduled run resumes from that cache; a repository read or issue-write failure makes the workflow red. Cache files contain job and step data and are written with private permissions.
 
 The measure reads the whole window, not just the API's newest 1,000 runs: it queries `created` ranges and halves any range that reports more than 1,000.
 

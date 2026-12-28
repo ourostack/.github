@@ -249,7 +249,7 @@ export async function main() {
   if (!result.partial) get.prune();
   persist();
   console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled`);
-  if (result.partial) process.exitCode = 1;
+  if (result.failed) process.exitCode = 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
