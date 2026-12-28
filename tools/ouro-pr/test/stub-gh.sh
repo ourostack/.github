@@ -32,7 +32,7 @@ case "$*" in
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
     else
       all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
-      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      case "$all" in *"Taken over by "*) kind=takeover; echo "by|${by%% *}|alice|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events" ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
     fi
     echo "https://example.test/7#issuecomment-2" ;;
@@ -59,6 +59,9 @@ case "$*" in
     echo "[]" ;;
   "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
     echo "" ;;
+  "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
+    [ -f "$STUB_DIR/published" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
