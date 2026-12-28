@@ -116,7 +116,7 @@ run_main_copy() {
 
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
-say_watch() { say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If your next work waits for one of these, add --any, or watch that one by itself."; }
+say_watch() { say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. If your next work waits for one of these, add --any, or watch that one by itself."; }
 # The title and first line of prose as GitHub now has them, once: two sessions that share a body file can publish each
 # other's text (ourostack/desk#3927). This only shows, and never refuses.
 say_published() {
@@ -1184,7 +1184,7 @@ while [ $# -gt 0 ]; do
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" [--from holder]] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
-      echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>]"
+      echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
       echo "       gh ouro-pr status <pr-or-url>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;

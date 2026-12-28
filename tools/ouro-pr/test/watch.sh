@@ -607,7 +607,32 @@ is "the next wait starts from GitHub's own time" 1 "--since 2026-12-28T08:09:10Z
 # One that failed can be mended, and words can come meanwhile.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"
 run o/r#1 --since "$since"
-is "a failed one still gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+is "a failed one is only listened to from then on" 1 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
+is "until it's changed" 1 "once you've changed one that has --hear, name it without that"
+run o/r#1 --since "$since" --hear o/r#1 --for 0
+is "its first look says it again" 1 "failed"
+run --hear o/r#1 --since "$since" --for 0
+is "listening to it doesn't" 4 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 0 --since 20"
+not "nor tell what's known" "failed"
+long; run --hear o/r#1 --since "$since"
+is "listening ends with the merge" 0 "pull/1 merged"
+long; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; run --hear o/r#1 --since "$since"
+is "and with an approval without words" 1 "ann wrote"
+# Its checks passed, and it's still open: what's said on it is heard while the other goes on.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$new" "Wait")]"
+run o/r#1 o/r#2 --checks --since "$since"
+is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
+is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --checks --since 20"
+# Runs have no comments.
+long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure"}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+is "a run that failed isn't in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+run https://github.com/o/r/actions/runs/5 --comments
+is "a run by itself has nothing to hear" 2 "only a pull request has comments to hear"
+run o/r#1 --hear https://github.com/o/r/actions/runs/5
+is "nor can it be listened to" 2 "--hear takes a pull request"
+long; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.3"; : >"$STUB_DIR/no-curl"; run o/r#1 --since "$since"
+is "signed out in the middle, it says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 fresh; pull 1 1 closed false unknown; run o/r#1 --since "$since"
 is "a closed one ends it" 1 "closed"
 not "and gives no command to wait for it" "to go on waiting"
