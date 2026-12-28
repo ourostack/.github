@@ -165,6 +165,37 @@ class Cache(unittest.TestCase):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))
         self.assertIn("args run rerun 5 pid", self.gh("run", "rerun", "5"))
 
+    def test_rerun_starts_first_then_shows_failure_and_closest_issues(self):
+        issues = {"items": [{"title": "Mirror trouble", "html_url": "https://github.com/o/r/issues/3", "repository_url": "https://api.github.com/repos/o/r"}]}
+        commands = (("run", "rerun", "5", "-R", "o/r"), ("run", "rerun", "--job", "8", "--repo=o/r"),
+                    ("api", "-X", "POST", "repos/o/r/actions/runs/5/rerun"),
+                    ("api", "repos/{owner}/{repo}/actions/runs/5/rerun-failed-jobs", "-X", "POST", "-R", "o/r"))
+        for command in commands:
+            with self.subTest(command=command):
+                path = self.home + "/rerun-calls"
+                if os.path.exists(path): os.unlink(path)
+                self.assertEqual(self.gh(*command, FAKE_RERUN="1", FAKE_FOUND=json.dumps(issues)), "rerun started\n")
+                self.assertEqual(self.code, 0)
+                self.assertIn("build / Install: mirror unavailable", self.err)
+                self.assertIn("Mirror trouble — https://github.com/o/r/issues/3", self.err)
+                self.assertIn("gh issue comment <issue-url>", self.err)
+                self.assertIn("gh issue create -R o/r", self.err)
+                self.assertIn("https://github.com/o/r/actions/runs/5", self.err)
+                calls = [json.loads(line) for line in open(path)]
+                self.assertEqual(calls[0], list(command))
+                self.assertTrue(any("/attempts/1/jobs" in " ".join(call) for call in calls))
+                self.assertTrue(any("q=build Install mirror unavailable" in " ".join(call) for call in calls))
+
+    def test_rerun_failure_and_lookup_trouble_are_silent(self):
+        for env in ({"FAKE_RERUN_EXIT": "7"}, {"FAKE_REFUSED": "1"}, {"FAKE_API_FAIL": "/logs"},
+                    {"FAKE_FOUND": "not json"}, {"GH_CACHE_OFF": "1"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", **env), "rerun started\n")
+                self.assertEqual(self.err, "")
+                self.assertEqual(self.code, 7 if "FAKE_RERUN_EXIT" in env else 0)
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1")
+        self.assertIn("None found.", self.err)
+
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()

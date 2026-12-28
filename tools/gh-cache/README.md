@@ -26,10 +26,10 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also [shows the closest open issues](#filing-an-issue-shows-the-closest-open-ones) when you file one. Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also [shows the closest open issues](#filing-an-issue-shows-the-closest-open-ones) when you file one or rerun a failed workflow. Every other command is the real `gh`, untouched.
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
-- **It never stops you.** It has no limit or budget, and the only wait is up to 15 seconds for the list when you file an issue. If it can't start, plain `gh` runs instead.
+- **It never stops you.** It has no limit or budget. Finding issues can take up to 15 seconds when you file; after a rerun, reading the previous attempt and searching may also take time. If it can't start, plain `gh` runs instead.
 - **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
@@ -45,6 +45,10 @@ Agents file issues that an open one already covers, because nothing shows them t
 - **It looks across all of ourostack.** When fewer than three of the five are from the repository you're filing in, the next closest from there follow, up to three in all. In any other organization it looks only in that repository.
 - **GitHub allows 10 of these searches a minute, and our agents share them.** When they're used up, or GitHub takes over 15 seconds, the issue is filed without a list.
 - **It doesn't see** an issue filed through `gh api`, in the browser, by a command without `--title`, or with a flag before `create`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
+
+## After a rerun
+
+After `gh run rerun` or an API request to rerun a workflow, the rerun starts first. When its previous attempt's failed steps and error lines can be read, the wrapper shows them and the closest open issues on stderr, with commands to add the run to an issue or file one. A refused or unavailable lookup says nothing; the rerun's output and exit status stay unchanged. `GH_CACHE_OFF=1` skips the notice. Interactive reruns without a run or job ID cannot be matched.
 
 ## What it saved
 

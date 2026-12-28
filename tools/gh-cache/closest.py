@@ -55,12 +55,14 @@ def query(title, repo):
     return words and "%s is:issue is:open %s" % (words, where)
 
 
-def closest(real, title, repo):
+def closest(real, title, repo, strict=False):
     q = query(title, repo)
     if not q:
         return []
     r = subprocess.run([real, "api", "-X", "GET", "search/issues", "-f", "search_type=hybrid", "-f", "per_page=30", "-f", "q=" + q],
                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=SECONDS)
+    if strict and r.returncode:
+        raise RuntimeError("search refused")
     found = json.loads(r.stdout)["items"] if r.returncode == 0 else []
     # GitHub often puts other repositories' issues above the one here that covers this, so a few from here follow its first five.
     own = [i for i in found if i["repository_url"].lower().endswith("/repos/" + repo.lower())][:OWN]
@@ -90,4 +92,5 @@ def main(real, args):
     os.execv(real, [real] + args)
 
 
-main(sys.argv[1], sys.argv[2:])
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2:])
