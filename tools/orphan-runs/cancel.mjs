@@ -19,7 +19,11 @@ export function gh(args) {
   return execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
-export function cancelRuns(runs, { repo, why, dryRun, call, log }) {
+const refusal = (err) => String(err.stderr ?? err.message).trim().split("\n")[0];
+const spent = (err) => /rate limit/i.test(refusal(err));
+
+// runsAgain: a later run does whatever this one leaves, so a spent API allowance ends it instead of failing each cancel.
+export function cancelRuns(runs, { repo, why, dryRun, call, log, runsAgain = false }) {
   let cancelled = 0;
   let failed = 0;
   for (const r of runs) {
@@ -33,7 +37,8 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log }) {
       cancelled++;
       log(`cancelled ${what}: ${why}`);
     } catch (err) {
-      const reason = String(err.stderr ?? err.message).trim().split("\n")[0];
+      if (runsAgain && spent(err)) throw err;
+      const reason = refusal(err);
       // It finished after it was listed, so there is nothing left to cancel.
       if (/run that is completed/.test(reason)) {
         log(`${what} had already finished`);
@@ -55,13 +60,25 @@ export function run({ repo, dryRun = false, call = gh, log = console.log }) {
   const q = JSON.parse(call(["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`]));
   const nodes = q.data?.repository?.mergeQueue?.entries?.nodes ?? [];
   const live = nodes.map((n) => n.headCommit?.oid);
-  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log });
+  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log, runsAgain: true });
   log(`${cancelled} orphaned merge-group run${cancelled === 1 ? "" : "s"} cancelled.`);
   return { cancelled, failed };
+}
+
+// The next scheduled run does the same work, so a spent API allowance skips this one: a red check here reads as the queued
+// pull request's own failure.
+export function runOrSkip(options) {
+  try {
+    return run(options);
+  } catch (err) {
+    if (!spent(err)) throw err;
+    (options.log ?? console.log)(`::warning title=stopped early::The next run will try again: ${refusal(err)}`);
+    return { cancelled: 0, failed: 0 };
+  }
 }
 
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo) throw new Error("GITHUB_REPOSITORY is not set");
-  if (run({ repo, dryRun: process.argv.includes("--dry-run") }).failed > 0) process.exitCode = 1;
+  if (runOrSkip({ repo, dryRun: process.argv.includes("--dry-run") }).failed > 0) process.exitCode = 1;
 }

@@ -32,7 +32,7 @@ case "$*" in
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
     else
       all=$*; by=${all##*<!-- ouro-claim: }; from=${all##* from }; kind=claim
-      case "$all" in *"Taken over by "*) kind=takeover ;; esac
+      case "$all" in *"Taken over by "*) kind=takeover; echo "by|${by%% *}|alice|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events" ;; esac
       echo "$kind|${by%% *}|${from%%:*}|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
     fi
     echo "https://example.test/7#issuecomment-2" ;;
@@ -47,6 +47,11 @@ case "$*" in
   "api --paginate repos/ourostack/example/pulls?"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     cat "$STUB_DIR/pushes" ;;
+  # 21 is an open pull request in every repository, and 22 a closed one.
+  "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    state=open; case "$*" in *"/issues/22 "*) state=closed ;; esac
+    jq -n --arg state "$state" '{pull_request: {}, state: $state}' | jq -r "${@: -1}" ;;
   "api "*"repos/ourostack/example/issues/"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
@@ -57,6 +62,9 @@ case "$*" in
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
+  "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
+    [ -f "$STUB_DIR/published" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
       echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
