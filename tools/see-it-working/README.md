@@ -32,6 +32,8 @@ Where every action must be pinned, use the commit of the newest `see-it-working/
 
 With nothing more, it reads GitHub Releases. A repository that ships another way, or ships several things, says so, a line each: how it reaches people, then the folders that go into it.
 
+On a run that reads Releases, it also compares stable three-part version tags (`v1.2.3` or `1.2.3`) with those Releases. If a tag is newer, it opens one issue labelled `see-it-working-source` asking someone to check what actually ships. It does not open another, even if that issue is closed. Prerelease and other tag names are ignored, as are things configured to ship by another route. A failed check is logged and does not stop the list. This check needs a run; it cannot start a workflow whose trigger never fires.
+
 ```yaml
     with:
       from: 2026-12-25T22:00Z
