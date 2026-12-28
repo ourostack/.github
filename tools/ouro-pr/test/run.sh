@@ -1198,6 +1198,8 @@ expect 2 "a missing session name cannot consume --dry-run" ouro "$clone" s claim
 stub ""
 expect 2 "status clearly refuses -R" ouro "$clone" s status 5 -R other/repo
 check "the rejected status option is named" outputs "-R"
+expect 2 "status refuses -R without a target" ouro "$clone" s status -R
+check "the rejected option is explained" outputs "-R/--repo is not supported"
 expect 2 "watch clearly refuses -R" ouro "$clone" s watch 5 -R other/repo
 check "the rejected watch option is named" outputs "-R"
 rm -f "$work/stub/target-repo"

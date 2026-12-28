@@ -1017,7 +1017,7 @@ case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = status ]; then
-  [ $# -eq 2 ] || { echo "ouro-pr: status takes one pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
+  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   merge_status "$2"; exit $?
 fi
 if [ "${1:-}" = merge ]; then
