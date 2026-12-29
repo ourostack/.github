@@ -30,7 +30,7 @@ Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for
 ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway; they hear of it on the issue.
 ```
 
-Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it. If the run stops before it gets that far, running it again tells them.
+Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it.
 
 This works without a session name too. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped.
 
