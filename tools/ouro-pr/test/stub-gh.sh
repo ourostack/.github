@@ -133,6 +133,14 @@ case "$*" in
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+  "api repos/ourostack/example/pulls/5")
+    cat "$STUB_DIR/stack-pr" ;;
+  "api repos/ourostack/example/stacks/"*)
+    cat "$STUB_DIR/stack" ;;
+  "api --method PUT repos/ourostack/example/pulls/5/merge-async "*)
+    cat "$STUB_DIR/async-result" ;;
+  "api repos/ourostack/example/pulls/5/merge-async/"*)
+    cat "$STUB_DIR/async-poll" ;;
   "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
     if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
     cat "$STUB_DIR/files" 2>/dev/null || echo '[[{"filename":"README.md","status":"modified"}]]' ;;
@@ -199,6 +207,7 @@ case "$*" in
   "api repos/ourostack/example/branches/main --jq .protection"*) echo 0 ;;
   "api repos/ourostack/example --jq "*) echo "true --squash" ;;
   "pr merge --auto "*)
+    if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: Auto-merge is not supported for stacked pull requests." >&2; exit 1; fi
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
   "pr create "*)

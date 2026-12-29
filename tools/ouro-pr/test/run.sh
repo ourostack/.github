@@ -1554,6 +1554,36 @@ check "the merge is sent to the resolved URL" logged "pr merge --auto --squash -
 check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
+stub ""; waiting_pr
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
+echo '{"number":5,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
+echo '{"pull_requests":[{"number":5,"state":"open"},{"number":6,"state":"open"}]}' >"$work/stub/stack"
+echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
+echo '{"status":"enqueued","details":{"message":"queued"}}' >"$work/stub/async-poll"
+expect 0 "a green stacked pull request enters the queue" ouro "$clone" s merge 5
+check "the stack merge pins the head and uses the queue" logged "api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=merge_queue"
+check "the asynchronous result is checked" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
+check "queueing is not reported as a completed merge" outputs "queued"
+check "the wait explains what happens after checks pass" outputs "waiting for its checks, then requesting a merge queue entry"
+echo '{"status":"failed","details":{"message":"rules blocked the request"}}' >"$work/stub/async-poll"
+expect 1 "an asynchronous rule failure is reported" ouro "$clone" s merge 5
+check "the failure is not called a queue entry" outputs "rules blocked the request"
+echo '{"status":"enqueued","details":{"message":"queued"}}' >"$work/stub/async-poll"
+touch "$work/stub/checks-fail"
+: >"$work/stub/log"
+expect 1 "failed checks stop a stacked merge" ouro "$clone" s merge 5
+check "failed checks never request a queue entry" lacks "merge-async -f"
+rm -f "$work/stub/checks-fail"
+echo '{"pull_requests":[{"number":3,"state":"open"},{"number":4,"state":"open"},{"number":5,"state":"open"}]}' >"$work/stub/stack"
+: >"$work/stub/log"
+expect 1 "a stack with open lower pull requests stops before merging" ouro "$clone" s merge 5
+check "the lower pull requests are named" outputs "#3 #4"
+check "no asynchronous merge is requested" lacks "merge-async -f"
+echo '{"pull_requests":[]}' >"$work/stub/stack"
+: >"$work/stub/log"
+expect 1 "an incomplete stack stops before merging" ouro "$clone" s merge 5
+check "an incomplete stack requests no merge" lacks "merge-async -f"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules"
 for command in merge wait claim release; do
   stub ""
   case $command in
