@@ -10,7 +10,7 @@ const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", c
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
-function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
+function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], history = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
   const wrote = [], logged = [], asked = [];
   const call = (args) => {
     const all = args.join(" ");
@@ -34,13 +34,25 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
+    if (all.includes(":issue(number:")) return [...all.matchAll(/i\d+:issue\(number:(\d+)\)/g)].map((m) => [...history, ...issues, ...open].find((i) => i.number === Number(m[1]))).filter(Boolean).map((i) => JSON.stringify(page(i, "timelineItems"))).join("\n");
+    if (all.includes("issue(number:$number)")) {
+      const number = Number(args.find((a) => a.startsWith("number=")).split("=")[1]);
+      const field = all.includes("timelineItems(") ? "timelineItems" : "comments";
+      const found = [...lists, ...history, ...issues, ...open].find((i) => i.number === number);
+      return found[field].nodes.slice(100).map((n) => JSON.stringify(n)).join("\n");
+    }
     // GitHub gives one page of lists unless every page is asked for.
     const everyPage = args.includes("--paginate") && all.includes("after:$endCursor") && all.includes("pageInfo{hasNextPage endCursor}");
-    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : everyPage ? lists : lists.slice(-50)).map((i) => JSON.stringify(i)).join("\n");
+    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : everyPage ? lists : lists.slice(-50)).map((i) => JSON.stringify(page(i, i.timelineItems ? "timelineItems" : "comments", all.includes("last:100")))).join("\n");
   };
   run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
   return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request )?\S*#\d.*/gm) })) };
+}
+
+function page(item, field, last = false) {
+  const nodes = item[field].nodes;
+  return { ...item, [field]: { nodes: last ? nodes.slice(-100) : nodes.slice(0, 100), pageInfo: { hasNextPage: nodes.length > 100, endCursor: "first100" } } };
 }
 
 test("stable version tags ahead of Releases open one actionable issue, never another on later runs", () => {
@@ -269,6 +281,46 @@ test("an untried fix with an issue is listed only for that issue", () => {
   assert.deepEqual(repo({ ...more, issues: [issue(9, [fix])] }).wrote[0].fixes, ["- #9 in v2"]);
   assert.deepEqual(repo({ ...more, open: [running([fix])] }).wrote[0].fixes, ["- #11 for #9 in v2"]);
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { state: "CLOSED" })] }).wrote, []);
+});
+
+test("a whole issue already listed covers its linked untried pull even when the issue is old", () => {
+  const fix = pr(11, { body: "Nobody has tried it on a real phone." });
+  const more = { merged: [fix], inside: { v2: ["c11"] }, history: [issue(9, [fix])], lists: [list(50, "- #9 in v2", { state: "CLOSED" })] };
+  assert.deepEqual(repo(more).wrote, []);
+  assert.deepEqual(repo({ ...more, history: [] }).wrote[0].fixes, ["- pull request #11 in v2"]);
+});
+
+test("a standalone pull is not listed again on closing or reopening its issue, but another fix is", () => {
+  const old = part(11), newer = part(12);
+  const more = { inside: { v2: ["c11", "c12"] }, lists: [list(50, "- pull request #11 in v2")], issues: [issue(9, [old, newer], { closedAt: at(11) })] };
+  assert.deepEqual(repo(more).wrote[0].fixes, ["- #12 for #9 in v2"]);
+  assert.deepEqual(repo({ ...more, issues: [], open: [running([old])], lists: [list(50, "- #9 in v1", { createdAt: at(7) }), ...more.lists] }).wrote, []);
+});
+
+test("every list comment counts but a tester's quotation does not", () => {
+  const comments = [{ createdAt: at(10), body: "More fixes are released:\n\n- #11 for #9 in v2" }, ...Array.from({ length: 101 }, () => ({ createdAt: at(11), body: "I tried it." }))];
+  const more = { open: [running([part(11)])], inside: { v2: ["c11"] }, lists: [list(50, "", { comments: { nodes: comments } })] };
+  assert.deepEqual(repo(more).wrote, []);
+  comments[0].body = "I saw:\n- #11 for #9 in v2";
+  assert.deepEqual(repo(more).wrote[0].fixes, ["- #11 for #9 in v2"]);
+});
+
+test("old links and prior per-pull entries prevent listing a closed issue whole", () => {
+  const nodes = [{ source: part(11) }, ...Array.from({ length: 101 }, () => ({})), { source: part(12) }];
+  const more = { issues: [issue(9, [], { closedAt: at(11), timelineItems: { nodes } })], inside: { v2: ["c11", "c12"] }, lists: [list(50, "- #11 for #9 in v1")] };
+  assert.deepEqual(repo(more).wrote[0].fixes, ["- #12 for #9 in v2"]);
+});
+
+test("a recorded second closure counts even without a mention, but a mere link or hand closure does not", () => {
+  const commit = { oid: "abc", committedDate: at(11), repository: { nameWithOwner: "o/r" } };
+  const fix = pr(12, { mergedAt: at(11) });
+  const previous = list(50, "- #9 in v1");
+  for (const [closer, ref] of [[commit, "abc"], [fix, "#12"]]) {
+    const more = { issues: [issue(9, [], { closedAt: at(12), timelineItems: { nodes: [{ closer, createdAt: at(12) }] } })], lists: [previous], inside: { v2: [closer.oid ?? closer.mergeCommit.oid] } };
+    assert.deepEqual(repo(more).wrote[0].fixes, [`- ${ref} for #9 in v2`]);
+    assert.deepEqual(repo({ ...more, lists: [previous, list(51, `- ${ref} for #9 in v2`, { createdAt: at(13) })] }).wrote, []);
+  }
+  assert.deepEqual(repo({ issues: [issue(9, [fix], { closedAt: at(12) })], lists: [previous], inside: { v2: ["c12"] } }).wrote, []);
 });
 
 test("what counts as naming an issue", () => {
