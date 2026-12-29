@@ -1565,10 +1565,23 @@ check "the stack merge pins the head and uses the queue" logged "api --method PU
 check "the asynchronous result is checked" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
 check "queueing is not reported as a completed merge" outputs "queued"
 check "the wait explains what happens after checks pass" outputs "waiting for its checks, then requesting a merge queue entry"
+touch "$work/stub/pending-check"
+rm -f "$work/stub/pending-reads"
+: >"$work/stub/log"
+expect 0 "a running check finishes before the stack is queued" ouro "$clone" s merge 5
+check "the running check is polled again" test "$(cat "$work/stub/pending-reads" 2>/dev/null || echo 0)" -gt 1
+check "the finished stack is sent to the queue" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/pending-check" "$work/stub/pending-reads"
 echo '{"status":"failed","details":{"message":"rules blocked the request"}}' >"$work/stub/async-poll"
 expect 1 "an asynchronous rule failure is reported" ouro "$clone" s merge 5
 check "the failure is not called a queue entry" outputs "rules blocked the request"
 echo '{"status":"enqueued","details":{"message":"queued"}}' >"$work/stub/async-poll"
+rm -f "$work/stub/rules"
+: >"$work/stub/log"
+expect 0 "a checkless stack is detected before a legacy merge" ouro "$clone" s merge 5
+check "the checkless stack uses the queue" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+check "the checkless stack never tries a legacy merge" lacks "pr merge --auto"
+echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
 touch "$work/stub/checks-fail"
 : >"$work/stub/log"
 expect 1 "failed checks stop a stacked merge" ouro "$clone" s merge 5

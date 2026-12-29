@@ -161,7 +161,12 @@ case "$*" in
     [ -f "$STUB_DIR/commits" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/commits" ;;
   "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
-  "api -i repos/ourostack/example/commits/head1/check-runs"*) printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
+  "api -i repos/ourostack/example/commits/head1/check-runs"*)
+    if [ -f "$STUB_DIR/pending-check" ]; then
+      n=$(($(cat "$STUB_DIR/pending-reads" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/pending-reads"
+      if [ "$n" -eq 1 ]; then printf 'HTTP/2.0 200 OK\r\n\r\ntotal 1\npending\n'; exit; fi
+    fi
+    printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;

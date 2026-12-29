@@ -1290,6 +1290,8 @@ command_help() {
 gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
   Merges it when its checks pass, with a clean message. A number uses -R, GH_REPO, or this folder's repository.
   On a checkless merge, a check nobody requires can still arrive after the merge.
+  Stacks wait for checks and use the merge queue, which sets the merge method and message.
+  Open pull requests below the target must be merged separately first.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
   Ends the wait on it first. --hold says which comment, when more than one holds it.
 HELP
@@ -1602,7 +1604,7 @@ merge_stacked() {
   current=$(stack_snapshot "$repo" "$number") || { say "could not safely confirm the stack; no asynchronous merge was requested."; return 1; }
   [ "$head" = "$current" ] || { say "the head changed while waiting; no asynchronous merge was requested."; return 1; }
   if ! result=$(gh api --method PUT "repos/$repo/pulls/$number/merge-async" -f "sha=$head" -f merge_action=merge_queue); then
-    say "the asynchronous merge request failed or its outcome is unknown; inspect $pr before retrying."
+    say "the asynchronous merge queue request failed or its outcome is unknown; inspect $pr before retrying. A merge queue is required for this stack."
     return 1
   fi
   for attempt in {1..12}; do
@@ -1886,8 +1888,13 @@ if [ "${merge_pr:-}" ]; then
   if [ "$dry" = 1 ]; then
     merge_with_message --auto "$method" "$pr_url"
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
-    say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
-    merge_after_checks "$pr_url" "$method" || exit 1
+    stack_info=$(gh api "repos/$pr_repo/pulls/${pr_url##*/}" 2>/dev/null) || stack_info=""
+    if jq -e '.stack.number | type == "number"' <<<"$stack_info" >/dev/null 2>&1; then
+      merge_stacked "$pr_url" || exit 1
+    else
+      say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
+      merge_after_checks "$pr_url" "$method" || exit 1
+    fi
   elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$pr_url"
