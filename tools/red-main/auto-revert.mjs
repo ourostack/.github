@@ -2929,11 +2929,9 @@ export const beforeTree = (order, parent, before) => (r) => {
   return r.event === "push" && ms(r.created_at) < ms(before);
 };
 
-// One read of a workflow's runs a tick (per API object `a`) serves every range. GitHub lists them newest first and cuts at
-// 100, and every range ends at the same `to`, so a range inside a list read is its runs from the range's `from` on, the same
-// as a read of its own; so is any range when the list read was cut (its newest 100 are the range's too). The first read
-// reaches `margin` further back, since a tick asks about its ranges newest first, each older than the last. A red main with
-// 15 ranges read its four workflows' lists 15 times a tick (2026-12-09).
+// One list of a workflow's runs a tick (per API object `a`) serves every range. Read up to 100 non-skipped runs: skipped
+// runs decide nothing but can fill GitHub's page. Every range ends at the same `to`, so a cut list holds any older range's
+// newest 100 too. The first read reaches `margin` further back for ranges older than the first.
 const tickLists = new WeakMap();
 async function runsFrom(a, path, from, to, margin) {
   const lists = tickLists.get(a) ?? tickLists.set(a, new Map()).get(a);
@@ -2944,7 +2942,19 @@ async function runsFrom(a, path, from, to, margin) {
     const start = from - margin;
     const range = encodeURIComponent(`${new Date(start).toISOString()}..${new Date(to).toISOString()}`);
     const [base, query] = path.split("?");
-    const entry = { from: start, list: a.get(`${base}?per_page=100&created=${range}&${query}`).then((b) => ({ runs: b.workflow_runs ?? [], cut: (b.workflow_runs ?? []).length >= 100 })) };
+    const entry = { from: start, list: (async () => {
+      const runs = [], seen = new Set();
+      for (let page = 1; ; page++) {
+        const p = `${base}?per_page=100&created=${range}&${query}${page === 1 ? "" : `&page=${page}`}`;
+        const batch = (await a.get(p)).workflow_runs ?? [];
+        for (const r of batch) {
+          if (seen.has(r.id)) throw new Error(`GET ${p}: repeated run ${r.id}`);
+          seen.add(r.id);
+          if (r.conclusion !== "skipped") runs.push(r);
+        }
+        if (runs.length >= 100 || batch.length < 100) return { runs: runs.slice(0, 100), cut: runs.length >= 100 };
+      }
+    })() };
     entry.list.catch(() => lists.get(key) === entry && lists.delete(key));
     lists.set(key, (kept = entry));
   }
@@ -2968,7 +2978,7 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
     const same = h.runs.filter((r) => r.workflow_id === run.workflow_id);
     const inRange = same.filter((r) => ms(r.created_at) <= to);
     const oldest = h.reach ?? same.at(-1)?.created_at;
-    const covers = h.complete || (oldest != null && ms(oldest) <= from) || inRange.length >= 100;
+    const covers = h.complete || (oldest != null && ms(oldest) <= from) || inRange.filter((r) => r.conclusion !== "skipped").length >= 100;
     return covers ? inRange.filter((r) => ms(r.created_at) >= from) : null;
   };
   const list = [
