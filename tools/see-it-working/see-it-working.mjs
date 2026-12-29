@@ -183,8 +183,9 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     const isOpen = issue.state === "OPEN";
     if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || listed(issue, Date.parse(issue.closedAt))))) continue;
     // Half of all fixes are closed by hand, so any pull request that names the issue counts, not only one that closed it.
-    // One merged before the issue was opened is more likely what broke it.
-    const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository)
+    // One merged before the issue was opened is more likely what broke it. A merge commit that closed the issue is also its pull request,
+    // which is the one that names the issue, so the pull request is kept.
+    const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository).sort((a, b) => (a.number ? 1 : 0) - (b.number ? 1 : 0))
       .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, ref: `${c.repository.nameWithOwner === repo ? "" : c.repository.nameWithOwner}#${c.number}`, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
       .filter((c) => c.date > Date.parse(issue.createdAt) && ((!isOpen && c.repo === repo) || (c.named && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)))).map((c) => [c.oid, c]));
     for (const c of all.values()) named.add(c.oid);
