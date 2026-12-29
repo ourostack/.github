@@ -25,16 +25,46 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: guard-tools
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e guard-tools ]; then mv guard-tools guard-tools-stalled; fi
+      - uses: actions/checkout@v4
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
         with:
           repository: ourostack/.github
           ref: main
           path: guard-tools
           sparse-checkout: tools
       - uses: actions/checkout@v4
+        id: repo
         if: github.event_name != 'schedule'
+        timeout-minutes: 2
+        continue-on-error: true
         with:
           path: repo
           fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: github.event_name != 'schedule' && steps.repo.outcome != 'success'
+        run: if [ -e repo ]; then mv repo repo-stalled; fi
+      - uses: actions/checkout@v4
+        if: github.event_name != 'schedule' && steps.repo.outcome != 'success'
+        timeout-minutes: 2
+        with:
+          path: repo
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: .github
       - name: Commits this push added
         if: github.event_name == 'push'
         working-directory: repo
