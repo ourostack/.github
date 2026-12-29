@@ -1241,6 +1241,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   if (red.length && !failed.length) return { infra: `only report-only jobs failed (${red.map((j) => j.name).join(", ")})` };
   const out = [];
   const infra = [];
+  // The failed jobs that ran, by name and failing step.
+  const stopped = [];
   const unread = [];
   // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
   const coded = new Set();
@@ -1251,6 +1253,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       infra.push(`job "${original.name}" not run: this main run had already failed`);
       continue;
     }
+    stopped.push({ job: jobKey(original.name), step: (original.steps ?? []).find((s) => s.conclusion === "failure")?.name });
     // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
     // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
     const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
@@ -1321,7 +1324,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     if (await jobOnly(next)) coded.add(next.j.name);
     left = left.filter((g) => g !== next);
   }
-  if (!out.length) return { infra: infra[0] ?? (failed.length ? "no failure of the code's" : "no failed job") };
+  if (!out.length) return { infra: infra[0] ?? (failed.length ? "no failure of the code's" : "no failed job"), stopped };
   // `dropped`: failed jobs it couldn't judge as the code's (infra, a log it couldn't read) beside the failures it found.
   return { failures: dedupe(out), ...(infra.length || unread.length ? { dropped: [...infra, ...unread] } : {}) };
 
@@ -1726,7 +1729,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     if (!open) break;
   }
   const reds = chain.filter((c) => c.failures);
-  if (!reds.length) return { infra: chain[0]?.infra ?? "no failure", newest: v.reds[0] };
+  if (!reds.length) return { infra: chain[0]?.infra ?? "no failure", stopped: chain[0]?.stopped ?? [], newest: v.reds[0] };
   const newest = reds[0];
   const vi = verifyScope(cfg, newest.run, heads(reds).map(({ f }) => f));
   const check = await verification(repo, newest.run, { a, files, cache, src, asOf, cfg, vi, history, now });
@@ -2875,20 +2878,23 @@ const unreproduced = (c) => {
   return again ? `not yet reproduced: ${again.html_url} is being run again at ${short(again.head_sha)}, and that attempt or the verify run at the same commit decides` : "not yet reproduced: the verify run at the same commit decides";
 };
 
-// Whether a failure of `run` failed in each of its last two finished tries, its job having run in both. While a newer try is
+// How a failure of `run` failed again: "same" when it failed in each of the run's last two finished tries, "other" when the try
+// before failed on something else, false when its job didn't run again or the try before didn't fail. While a newer try is
 // going, or was cancelled, those are the two before it (markPartial judges the run by them).
 export async function failedTwice(repo, run, { a, cache = null, files, read }) {
   const tries = run.run_attempt ?? 1;
-  const last = run.status === "completed" && (run.conclusion === "failure" || run.failedAgain) ? tries : tries - 1;
+  const last = run.status === "completed" && (["failure", "timed_out"].includes(run.conclusion) || run.failedAgain) ? tries : tries - 1;
   if (last < 2) return () => false;
   const jobs = await allJobs(a, cache, repo, run, { attempt: last - 1 });
+  if (!jobs.some((j) => ["failure", "timed_out"].includes(j.conclusion))) return () => false;
   const before = (await runFailures(repo, { ...run, jobs }, { a, files, cache, read })).failures ?? [];
   const now = run.jobs ?? (await allJobs(a, cache, repo, run));
   // Only some jobs run again in a re-run of failed jobs, and GitHub lists the rest again with their old start.
   const ranAgain = (name) => now.some((j) => jobKey(j.name) === name && j.conclusion !== "success" && !jobs.some((b) => b.name === j.name && b.started_at && b.started_at === j.started_at));
   return (f) => {
     const its = f.jobs ?? [f.job];
-    return its.some(ranAgain) && before.some((b) => b.key === f.key || ((b.unread || f.unread) && (b.jobs ?? [b.job]).some((j) => its.includes(j))));
+    if (!its.some(ranAgain)) return false;
+    return before.some((b) => b.key === f.key || ((b.unread || f.unread) && (b.jobs ?? [b.job]).some((j) => its.includes(j)))) ? "same" : "other";
   };
 }
 
@@ -3805,9 +3811,10 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   if (!apply) return null;
   const open = await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists);
   let had = open.find((i) => !i.pull_request && String(i.body ?? "").includes(REPORT_MARKER) && i.title.startsWith(`Main red: #${c.pr} broke `));
-  // Filed before its cause was known (unknownIssue): the pull request's comment names that issue, and no second one opens.
+  // Filed before its cause was known (unknownIssue): the pull request's comment names that issue, which
+  // gains the culprit's other failures, and no second one opens. A culprit with none of its failures there gets its own.
   const nameless = had ? null : openUnknown(open, run.name);
-  if (nameless && !unnamed(c.failures, await reportText(repo, nameless, a), run.name).length) had = nameless;
+  if (nameless && unnamed(c.failures, await reportText(repo, nameless, a), run.name).length < c.failures.length) had = nameless;
   const lines = reportLines(c);
   const broke = c.failures.every((x) => x.unproven) ? "is the likeliest cause" : "broke it";
   const fix = `Next: fix it forward in a pull request labelled \`fixes-main\` that links one of these runs`;
@@ -3828,7 +3835,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     if (late.length) {
       log(`  adding to ${had.html_url ?? `#${had.number}`}: ${late.map((x) => x.failure.key).join(", ")}`);
       const which = late.every((x) => x.unproven) ? "is the likeliest cause" : "broke it";
-      const body = [`Main's \`${run.name}\` is red with more than this issue listed ([run](${run.html_url})), and #${c.pr} ${which}.`, ...reportLines({ ...c, failures: late }), "", `${REPORT_MARKER}.`].join("\n");
+      const body = [`Main's \`${run.name}\` is red with more than this issue listed ([run](${run.html_url})), and #${c.pr} ${which}.`, ...reportLines({ ...c, failures: late }), "", `${REPORT_MARKER}.`, ...(had === nameless ? [recordOf(run, late)] : [])].join("\n");
       // Refused, it is said and kept as done, and one of unknown outcome is read for again, as the pull request's comment below.
       try {
         await a.post(`/repos/${repo}/issues/${had.number}/comments`, { body }, { made: commentSince(a, repo, had.number, Date.now(), REPORT_MARKER, run.html_url) });
@@ -3925,7 +3932,7 @@ export const unknownTitle = (workflow) => `Main red: main's ${workflow} keeps fa
 const RECORD = "red-main failures: ";
 const linksRun = (text, id) => new RegExp(`/actions/runs/${id}(?![0-9])`).test(text);
 const recordOf = (run, xs) => {
-  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step }));
+  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra }));
   const { id, head_sha, run_number, created_at, workflow_id, name, path } = run;
   // Escaped, so a test's name can't end the comment.
   return `<!-- ${RECORD}${JSON.stringify({ run: { id, head_sha, run_number, created_at, workflow_id, name, path }, more: Math.max(0, xs.length - REPORT_MAX), failures }).replace(/[<>]/g, (c) => (c === "<" ? "\\u003c" : "\\u003e"))} -->`;
@@ -3948,23 +3955,35 @@ function unknownLines(xs) {
   const out = [];
   for (const g of groups.values()) {
     const { first, base, prs = 0 } = g[0];
-    out.push("", base ? `First failed at ${at(first)}, after passing at ${at(base)}, with ${prs} pull request${prs === 1 ? "" : "s"} between:` : `First seen failing at ${at(first)}; no run was found where it passed before that:`, "");
+    out.push("", g[0].passedNow || g[0].failure.infra ? `Failed at ${at(first)}:` : base ? `First failed at ${at(first)}, after passing at ${at(base)}, with ${prs} pull request${prs === 1 ? "" : "s"} between:` : `First seen failing at ${at(first)}; no run was found where it passed before that:`, "");
     for (const x of g) {
       const f = x.failure;
       const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
-      out.push(`- ${failureName(f)}${f.test && jobs ? `, job ${jobs}` : ""}: ${x.twice ? "failed again when its jobs were re-run" : `failed in ${x.runs} main runs`}${f.unread ? UNREAD : ""}. No pull request is named because ${x.unnamed}.`);
+      out.push(`- ${failureName(f)}${f.test && jobs ? `, job ${jobs}` : ""}: ${x.twice === "same" || (x.twice && f.infra) ? "failed again when its jobs were re-run" : x.twice ? "failed when its jobs were re-run, after something else failed the try before" : `failed in ${x.runs} main runs`}${f.unread ? UNREAD : ""}. ${x.passedNow ? "It passed when it ran once more at the same commit" : f.infra ? x.unnamed[0].toUpperCase() + x.unnamed.slice(1) : `No pull request is named because ${x.unnamed}`}.`);
     }
   }
   if (xs.length > REPORT_MAX) out.push("", `<!-- left out: ${xs.slice(REPORT_MAX).map((x) => nameHash(x.failure)).join(" ")} -->`, "", `And ${xs.length - REPORT_MAX} more, in the runs above.`);
   return out;
 }
-// An issue somebody else filed covers failure `x` when it's labelled fixes-main and links one of `ids`, unless it names
-// another of that run's failures (`all`) and not this one.
-const names = (text, f) => [f.test, f.file, f.job, ...(f.jobs ?? [])].some((n) => n && text.includes(n));
+// Whether prose names job `job`: a one-word job (`tests`, `ci`) only in quotes or beside the word "job", since any sentence may
+// have that word in it.
+const namesJob = (text, job) => {
+  const j = job.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return (/^\w+$/.test(job) ? new RegExp(`[\`'"]${j}[\`'"]|\\bjobs?:?\\s+${j}\\b|\\b${j}\\s+jobs?\\b`, "i") : new RegExp(`(?<![\\w-])${j}(?![\\w-])`)).test(text);
+};
+// An issue somebody else filed covers failure `x` when it's labelled fixes-main and links one of `ids`, by the closest thing it
+// names of that run's failures (`all`): a test covers only itself, then a file its tests, then a job its failures; one that
+// names none of them is the whole run's.
 const byHand = (i, x, all, ids) => {
   const text = `${i.title}\n${i.body ?? ""}`;
   if (!(i.labels ?? []).some((l) => (l.name ?? l) === "fixes-main") || [REPORT_MARKER, UNKNOWN_MARKER].some((m) => text.includes(m)) || !ids.some((id) => linksRun(text, id))) return false;
-  return names(text, x.failure) || !all.some((y) => names(text, y.failure));
+  const test = (y) => Boolean(y.failure.test) && text.includes(y.failure.test);
+  const file = (y) => Boolean(y.failure.file) && text.includes(y.failure.file);
+  const job = (y) => (y.failure.jobs ?? [y.failure.job]).some((n) => n && namesJob(text, n));
+  if (test(x)) return true;
+  if (file(x)) return !all.some((y) => test(y) && y.failure.file === x.failure.file);
+  if (all.some((y) => test(y) || file(y))) return false;
+  return job(x) || !all.some(job);
 };
 // The open issue of this kind for `workflow`, and its text with what its own comments added.
 const openUnknown = (open, workflow) => open.find((i) => !i.pull_request && i.title === unknownTitle(workflow) && String(i.body ?? "").includes(UNKNOWN_MARKER));
@@ -3973,13 +3992,17 @@ const openUnknown = (open, workflow) => open.find((i) => !i.pull_request && i.ti
 // open report or a person's fixes-main issue already has, nor one whose issue was closed since this run began, by somebody who
 // had it or by a fix that landed after it: a red at that fix, or after it, is a fix that didn't work, and is filed again.
 const CLOSED_WITH_MS = 2 * 60_000;
-export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, log = console.log, src = null, lists = null, cache = null, now = Date.now() }) {
+// The issues a tick opened, by title under its `lists`: GitHub's list may not have one yet when the tick files again.
+const openedNow = new WeakMap();
+export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, log = console.log, src = null, lists = null, cache = null, order = null, now = Date.now() }) {
   const title = unknownTitle(run.name);
   if (!apply) return void log(`  would open or add to the issue "${title}": ${xs.map((x) => x.failure.key).join(", ")}`);
   const heldKey = (x) => `${repo}|unknown|${run.id}|${x.failure.key}`;
   let left = xs.filter((x) => !cache?.handled?.[heldKey(x)]);
   if (!left.length) return void log(`  its cause is unknown, and an issue already has it`);
   const open = (await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists)).filter((i) => !i.pull_request);
+  const ours = lists && openedNow.get(lists)?.[title];
+  if (ours && !open.some((i) => i.number === ours.number)) open.push(ours);
   const had = openUnknown(open, run.name);
   for (const i of open.filter((o) => o === had || String(o.body ?? "").includes(REPORT_MARKER))) {
     if (left.length) left = unnamed(left, String(i.body ?? ""), run.name);
@@ -3998,6 +4021,9 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
     // A merge closes its issue within moments of starting its own run on main, and that run judges the fix.
     if (ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS && !later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`))) continue;
     const mine = i.title === title && String(i.body ?? "").includes(UNKNOWN_MARKER);
+    // Closed here because a commit passed what it lists (closeUnknown): that says nothing of a newer commit that failed again.
+    const passed = mine ? await passedBefore(repo, i, a) : null;
+    if (passed && newestFirst(order)(run, passed) < 0) continue;
     left = mine ? unnamed(left, await reportText(repo, i, a), run.name) : left.filter((x) => !byHand(i, x, all, x.failedIn ?? [run.id]));
   }
   const done = (which) => cache && which.forEach((x) => ((cache.handled ??= {})[heldKey(x)] = now));
@@ -4014,48 +4040,87 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
     done(left);
     return had;
   }
-  const next = `Next: find the cause and fix it in a pull request labelled \`fixes-main\` that links the run and closes this issue (\`Fixes #<its number>\`). If it passes when it runs once more, it still has a cause: this issue stays open until that is fixed.`;
+  const next = `Next: find the cause and fix it in a pull request labelled \`fixes-main\` that links the run and closes this issue (\`Fixes #<its number>\`). ${left.every((x) => x.failure.infra) ? "It closes by itself once these jobs pass." : "If it passes when it runs once more, it still has a cause: this issue stays open until that is fixed."}`;
   const body = [`Main's \`${run.name}\` in ${repo} failed again ([run](${run.html_url})), and nobody knows why yet.`, ...said, next, "", ...end].join("\n");
   lists?.clear();
   const made = await a.post(`/repos/${repo}/issues`, { title, body, labels: ["fixes-main"] }, { made: openIssue(a, repo, title, UNKNOWN_MARKER) });
+  if (lists && made?.number) openedNow.set(lists, { ...openedNow.get(lists), [title]: { ...made, title, body } });
   done(left);
   log(`  opened ${made?.html_url ?? `the issue "${title}"`}`);
   return made;
 }
 
-// Closes a green workflow's issue for a red of unknown cause once a newer commit's run ran each failure it lists and passed it.
-// Never when the run it failed in later passed: the same code failing and passing is a failure that comes and goes, and it is
-// its fix that closes the issue. Tried once per green run (cache.unknownAt).
-export async function closeUnknown(repo, greens, { runs, order = null, apply, a = api, log = console.log, lists = null, cache = null }) {
+const PASSED = "red-main passed: ";
+// The run closeUnknown closed issue `i` for, or null when somebody else closed it.
+async function passedBefore(repo, i, a) {
+  const path = `/repos/${repo}/issues/${i.number}/comments?per_page=100`;
+  const said = await wholeList((p) => a.get(p), path, isComment);
+  if (!said) throw unlisted(`why #${i.number} was closed`, path);
+  try {
+    return JSON.parse(said.map((m) => new RegExp(`^<!-- ${PASSED}(.+) -->$`, "m").exec(m.body)?.[1]).filter(Boolean).at(-1) ?? "null");
+  } catch {
+    return null;
+  }
+}
+// The run in which a commit passed failure `f` that it also failed, since run `red` failed it, or null: one that passed in a
+// later try, or another run at the commit, a verify run included. The same code failing and passing is a failure that comes and
+// goes, and only its fix ends that.
+async function didBoth(repo, runs, red, f, { a, cache, order, now }) {
+  const failed = async (run) => ((await runFailures(repo, run, { a, files: new Set(), cache })).failures ?? []).some((g) => (f.test ? g.test === f.test : !g.test && g.job === f.job));
+  const passed = (run) => ranAndPassed(repo, run, f, { a, cache });
+  const wf = (r) => r.workflow_id ?? r.name;
+  const since = runs.filter((r) => r.status === "completed" && r.id !== red.id && wf(r) === wf(red) && r.conclusion !== "skipped" && newestFirst(order)(r, red) < 0).sort(newestFirst(order)).slice(0, PASS_LOOK);
+  for (const r of since) {
+    if ((r.run_attempt ?? 1) < 2 || !(await passed(r))) continue;
+    for (let attempt = 1; attempt < r.run_attempt; attempt++) if (await failed({ ...r, jobs: await allJobs(a, cache, repo, r, { attempt }) })) return r;
+  }
+  for (const r of [red, ...since.filter((x) => x.conclusion === "failure")]) {
+    if (r !== red && !(await failed({ ...r, jobs: await allJobs(a, cache, repo, r) }))) continue;
+    const probes = (await probeRuns(a, cache, repo, r.head_sha, 20, { now })).filter((x) => x.head_branch === verifyBranch(r.head_sha));
+    for (const other of [...runs, ...probes]) if (other.id !== r.id && other.head_sha === r.head_sha && other.status === "completed" && wf(other) === wf(r) && (await passed(other))) return other;
+  }
+  return null;
+}
+// Closes a green workflow's issue for a red of unknown cause once newer commits' runs ran each failure it lists and passed it,
+// and no commit since did both (didBoth). What infrastructure stopped is over once it passes anywhere. Tried once per green run
+// (cache.unknownAt).
+export async function closeUnknown(repo, greens, { runs, order = null, apply, a = api, log = console.log, lists = null, cache = null, now = Date.now() }) {
   for (const { workflow, green } of greens) {
     const key = `${repo}|${workflow}`;
     if (cache?.unknownAt?.[key] === green.id) continue;
     const i = openUnknown(await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists), workflow);
     const records = i ? recordsIn(await reportText(repo, i, a)) : [];
-    let pass = null;
+    const passes = new Map();
     let why = i && !records?.length ? "what it lists can't be read" : null;
     for (const { run: red, more, failures } of records ?? []) {
       const was = runs.find((r) => r.id === red.id) ?? (await a.get(`/repos/${repo}/actions/runs/${red.id}`).catch(unlessLimited(null)));
       if (more) why = "it lists more failures than can be checked";
       else if (was?.status !== "completed") why = `run ${red.id} can't be read, or is going again`;
       for (const f of why ? [] : failures) {
-        if (was.conclusion === "success" || (await ranAndPassed(repo, was, f, { a, cache }))) {
+        const itself = was.conclusion === "success" || (await ranAndPassed(repo, was, f, { a, cache }));
+        if (itself && !f.infra) {
           why = `run ${red.id} failed ${f.key} and later passed it, so the same code does both`;
           break;
         }
-        pass = await laterPass(repo, runs, red, f, { a, order, max: PASS_LOOK, cache });
+        const pass = itself ? was : await laterPass(repo, runs, red, f, { a, order, max: PASS_LOOK, cache });
         if (!pass || runs.some((r) => wfKey(r) === wfKey(red) && r.conclusion === "failure" && newestFirst(order)(r, pass) < 0)) why = `no newer run has passed ${f.key}`;
+        const both = why || f.infra ? null : await didBoth(repo, runs, red, f, { a, cache, order, now });
+        if (both) why = `run ${both.id} passed ${f.key} at a commit that also failed it, so the same code does both`;
         if (why) break;
+        passes.set(pass.id, pass);
       }
       if (why) break;
     }
     if (i && why) log(`  #${i.number} stays open: ${why}`);
     if (i && !why) {
-      log(`  ${apply ? "" : "would "}close #${i.number}: ${pass.html_url} ran what it lists and passed`);
+      const ran = [...passes.values()].sort(newestFirst(order));
+      const links = ran.map((r) => `${r.html_url} (${short(r.head_sha)})`).join(", ");
+      log(`  ${apply ? "" : "would "}close #${i.number}: what it lists ran and passed in ${links}`);
       if (apply) {
         lists?.clear();
+        const { id, head_sha, run_number, created_at } = ran[0];
         await a.patch(`/repos/${repo}/issues/${i.number}`, { state: "closed", state_reason: "completed" });
-        await a.post(`/repos/${repo}/issues/${i.number}/comments`, { body: `A newer commit ran everything listed here and passed it: ${pass.html_url} (${short(pass.head_sha)}).` }).catch((e) => log(`  closed #${i.number} without its comment: ${e.message.slice(0, 160)}`));
+        await a.post(`/repos/${repo}/issues/${i.number}/comments`, { body: `Everything listed here has since run and passed: ${links}.\n\n<!-- ${PASSED}${JSON.stringify({ id, head_sha, run_number, created_at })} -->` }).catch((e) => log(`  closed #${i.number} without its comment: ${e.message.slice(0, 160)}`));
       }
     }
     if (apply && cache) (cache.unknownAt ??= {})[key] = green.id;
@@ -4263,12 +4328,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       if (isRateLimit(e)) throw e;
       return held(e, "closing its green workflows' issues") || log(`  could not close its green workflows' issues: ${e.message}`);
     });
-    if (!asOf) await closeUnknown(repo, vs.filter((v) => v.state === "green"), { runs, order, apply, a, log, lists: issueLists, cache }).catch((e) => {
+    if (!asOf) await closeUnknown(repo, vs.filter((v) => v.state === "green"), { runs, order, apply, a, log, lists: issueLists, cache, now }).catch((e) => {
       if (isRateLimit(e)) throw e;
       return held(e, "closing an issue of unknown cause") || log(`  could not close an issue of unknown cause: ${e.message}`);
     });
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
+    await filePassed().catch((e) => {
+      if (isRateLimit(e)) throw e;
+      return held(e, "an issue for a run that passed its third try") || log(`  could not file a run that passed its third try: ${e.message}`);
+    });
   } finally {
     // Even when a later write failed.
     if (declined.length && cfg.flakeIssue) await flakeIssue(repo, cfg.flakeIssue, declined, { apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, "the flake issue") || log(`  could not update the flake issue: ${e.message}`));
@@ -4583,7 +4652,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       } catch (e) {
         const none = !e.sent && !e.held && !/outcome unknown/.test(e.message);
         const reporting = none && refusal(e) && q.refused;
-        log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); ${reporting ? "no run will check its cause, so it is reported as unproven" : "the next tick tries again"}`);
+        const filing = none && refusal(e) && !q.refused && q.unchecked;
+        log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); ${reporting ? "no run will check its cause, so it is reported as unproven" : filing ? "no run will check its cause, so what failed again is filed with none" : "the next tick tries again"}`);
         // Refused before any run went: nothing is in flight, so its place goes to the next check (#625's review). A branch
         // held, not deleted (dispatchCause), may carry a run on its way: its place stays taken.
         if (none) {
@@ -4591,11 +4661,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           took(q.redRun, -q.samples.length);
         }
         if (reporting) await q.refused();
+        if (filing) await q.unchecked().catch((err) => {
+          if (isRateLimit(err)) throw err;
+          if (held(err, `the issue for ${name}`)) return;
+          log(`::error::${repo}: ${name}: its failures could not be filed: ${err.stack ?? err.message}`);
+          judgeFailed = true;
+          process.exitCode = 1;
+        });
       }
     }
   }
   // The issue for those of `nobodys` (each with why no pull request is named) that failed again (unknownIssue). One that failed
-  // again when its jobs were re-run at the same commit is filed at once: its next try may pass, and then main reads green with
+  // again when its jobs were re-run at the same commit is filed at once, unless infrastructure stopped both: its next try may pass, and then main reads green with
   // nobody told (#1086). One red at two commits, never re-run, waits minRedMinutes, and so does any whose range is still being
   // bisected. A flake the repository's table lists, one a newer run passed, and one an open fix links or names is somebody's.
   async function fileUnknown(r, s, nobodys) {
@@ -4607,23 +4684,39 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       const twice = again(x.failure);
       if (!twice && !x.confirmed) continue;
       const age = Math.round((now - ms(x.first.failedAt ?? x.first.updated_at)) / 60000);
-      if ((!twice || bisects(r.newest)) && age < minRedMinutes) {
+      if ((!twice || x.failure.infra || (bisects(r.newest) && !x.passedNow)) && age < minRedMinutes) {
         log(`  no issue yet for ${x.failure.key}: red ${age}m of ${minRedMinutes}`);
         continue;
       }
       if (x.failure.file && known.has(x.failure.file)) continue;
-      if (await laterPass(repo, runs, r.newest, x.failure, { a, order, max: PASS_LOOK, asOf, cache })) continue;
+      if (!x.passedNow && (await laterPass(repo, runs, r.newest, x.failure, { a, order, max: PASS_LOOK, asOf, cache }))) continue;
       if (asOf) openPrs ??= [];
       else await openPrsNow();
-      const { file, job } = x.failure;
-      const fix = fixForRuns(openPrs, x.failedIn ?? []) ?? fixForFailure(openPrs, [file ? { file } : { job }]);
+      const { file, job, jobs = [job] } = x.failure;
+      const fix = fixForRuns(openPrs, x.failedIn ?? []) ?? (file ? fixForFailure(openPrs, [{ file }]) : openPrs.find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && jobs.some((n) => namesJob(`${o.title}\n${o.body ?? ""}`, n))));
       if (fix) {
         log(`  no issue for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
         continue;
       }
       due.push({ ...x, twice, unnamed: why });
     }
-    if (due.length) await unknownIssue(repo, due, { run: r.newest, all: r.results, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
+    if (due.length) await unknownIssue(repo, due, { run: r.newest, all: r.results, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, order, now });
+  }
+  // A run that failed twice and then passed before any tick saw it red reads as green (#1086: a consuming app's test did that
+  // at one commit), so main's recent runs that took a third try are read for what failed in the two before.
+  async function filePassed() {
+    if (asOf) return;
+    for (const run of runs.filter((r) => r.status === "completed" && r.conclusion === "success" && (r.run_attempt ?? 1) >= 3 && !r.bisect && now - ms(r.updated_at) < KNOWN_HOURS * 3600_000)) {
+      const seen = `${repo}|passed|${run.id}|${run.run_attempt}`;
+      if (cache?.handled?.[seen]) continue;
+      const attempt = run.run_attempt - 1;
+      const past = { ...run, conclusion: "failure", run_attempt: attempt, jobs: await allJobs(a, cache, repo, run, { attempt }) };
+      const s = await getSrc();
+      const { failures = [] } = await runFailures(repo, past, { a, files: await s.files(run.head_sha), cache, read: (p) => s.read(run.head_sha, p) });
+      const results = failures.map((failure) => ({ failure, first: past, base: null, runs: 1, failedIn: [run.id], passedNow: true }));
+      await fileUnknown({ newest: past, results }, s, new Map(results.map((x) => [x, "it passed when it ran again at the same commit"])));
+      if (apply && cache) (cache.handled ??= {})[seen] = now;
+    }
   }
   async function judge() {
     // Bisect runs go after every verify run and cause check (each nearer a verdict), the oldest red's first (scan).
@@ -4637,6 +4730,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
           // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
           if (!asOf && mayRerun(cfg, v.reds[0])) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache, cancelled: true });
+          // Stopped again when it ran again, it is a red main nobody has yet, whoever's infrastructure it is.
+          const results = (r.stopped ?? []).map((f) => ({ failure: { key: `job ${f.job} :: ${f.step ?? ""}`, test: null, file: null, jobs: [f.job], infra: true, ...f }, first: v.reds[0], base: null, runs: 1, failedIn: [v.reds[0].id] }));
+          await fileUnknown({ newest: v.reds[0], results }, s, new Map(results.map((x) => [x, `nothing in it points at the code (${r.infra})`])));
           continue;
         }
         const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
@@ -4848,6 +4944,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                 const line = flakeLine(c.pr, x, r.newest);
                 log(`  not in #${c.pr}'s report, a flake to fix: ${line}`);
                 declined.push(line);
+                clear(x, "it passed when its workflow ran again at the same commit");
               }
               for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
               if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
@@ -4864,6 +4961,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               return Boolean(x);
             };
             const queued = causeQueue.find((q) => q.c === culpritNow);
+            // No run can check whether it is this culprit's, so what failed again is filed with no cause rather than never.
+            if (queued) queued.unchecked = () => fileUnknown(r, s, new Map(queued.c.failures.map((x) => [x, `#${c.pr} is only the likeliest cause, and no run could be started to check it`])));
             if (queued?.lone) {
               queued.refused = async () => {
                 if (young()) return;
@@ -4872,7 +4971,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                   if (!left.length) return void log(`  not reporting #${c.pr}: main passed the failure since`);
                   culpritNow = { ...culpritNow, failures: left };
                   causeUnproven("no run could be started to check");
+                  const asked = new Set(nobodys.keys());
                   await publish(null);
+                  await fileUnknown(r, s, new Map([...nobodys].filter(([x]) => !asked.has(x))));
                 } catch (err) {
                   if (isRateLimit(err)) throw err;
                   if (held(err, `#${c.pr}'s report`)) return;
