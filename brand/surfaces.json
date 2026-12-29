@@ -15,6 +15,7 @@
     "hyperellipse": "Fork of mikhailmogilnikov/hyperellipse, the corner-shape polyfill Ouro UI's squircles use where a browser has no native corner-shape (ourostack/ouro-ui-core docs/decisions/2026-11-13-squircles-switch-avatars.md). Its main mirrors upstream exactly until we need to tweak it, so it keeps upstream's README; its About line (labs) says why we fork it.",
     "image-gen-mcp": "Archived.",
     "drain-claims-probe": "Throwaway repository for testing issue claims; it needs no README header or social preview.",
+    "npm-advisories-probe": "Throwaway repository for testing npm advisory repair; it needs no README header or social preview.",
     "credit-line-probe": "Throwaway repository for testing how a released Desk merges the credit line Copilot's cloud requires (ourostack/desk#4107); it needs no README header or social preview.",
     "npm:ouro.bot": "The ouro.bot npm wrapper ships no README; its page says so. If it ever ships one, add it here.",
     "my-agent": "The companion to the blog post \"Just give the model a keyboard\" (https://ouroboros.bot/blog/build-ai-agent-from-scratch/): a tiny agent a reader studies line by line. Its own AGENTS.md allows no extra files, so it has no README and no header; its social preview carries the brand (social:my-agent).",
@@ -293,6 +294,13 @@
       "id": "about:drain-claims-probe",
       "kind": "github-about",
       "repo": "ourostack/drain-claims-probe",
+      "family": "tools",
+      "held": "Confirm the tools family and set the repository's topic and family property, then remove this hold."
+    },
+    {
+      "id": "about:npm-advisories-probe",
+      "kind": "github-about",
+      "repo": "ourostack/npm-advisories-probe",
       "family": "tools",
       "held": "Confirm the tools family and set the repository's topic and family property, then remove this hold."
     },
