@@ -6898,3 +6898,70 @@ test("a cancelled first attempt that can't be run again is reported after its ho
   const none = await cut({ failed: "cancelled", refuse: /rerun-failed-jobs|dispatches|git\/refs/ });
   assert.equal(none.issues.length, 0, none.lines);
 });
+
+test("a release whose newest run on main failed is re-run once, only if its repository names it (#1009)", async () => {
+  // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
+  const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
+  const names = { rerunReleases: ["pages"] };
+  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, then = null, status = "queued", lost = false } = {}) => {
+    const sent = [], lines = [];
+    const gh = fakeGitHub([run({ conclusion: "success" })], {});
+    const get = gh.get;
+    gh.get = async (p) => {
+      if (p.includes("/workflows/pages.yml/runs")) {
+        if (sent.length && lost) throw new Error("HTTP 502: Bad Gateway");
+        const now = sent.length && then ? [then, ...runs] : runs;
+        return { total_count: now.length, workflow_runs: now };
+      }
+      const id = p.match(/\/runs\/(\d+)/)?.[1];
+      if (id && p.endsWith(`/runs/${id}`)) return { id: Number(id), status };
+      return get(p);
+    };
+    gh.post = async (p) => { if (refuse) throw new Error("HTTP 403: Resource not accessible by integration"); sent.push(p); };
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    CONFIG.repos["o/r"] = cfg;
+    try {
+      await main(["--self", "o/r", ...args], NOW, gh, { source: async () => src() });
+    } finally {
+      console.log = orig;
+      delete CONFIG.repos["o/r"];
+    }
+    return { sent, said: lines.join("\n") };
+  };
+  const failed = release();
+  const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
+  const newer = (conclusion, over = {}) => release({ conclusion, ...over });
+  assert.deepEqual((await tick([failed, newer("success", { id: 1 })])).sent, again);
+  assert.deepEqual((await tick([failed], { cfg: { enabled: true, ...names } })).sent, again, "while the central job still reports, too");
+  const byHour = release({ event: "schedule" });
+  assert.deepEqual((await tick([byHour])).sent, [`/repos/o/r/actions/runs/${byHour.id}/rerun-failed-jobs`], "started by its schedule");
+  for (const [why, n] of [["a skipped run", newer("skipped")], ["a pull request's run", newer("success", { event: "pull_request" })]])
+    assert.deepEqual((await tick([n, failed])).sent, again, why);
+  for (const [why, n] of [
+    ["a newer one passed, whether it released or found the failed one's change taken back", newer("success")],
+    ["a newer one was started by hand", newer("success", { event: "workflow_dispatch" })],
+    ["a newer one is going", newer(null, { status: "in_progress" })],
+    ["a newer one is waiting", newer(null, { status: "pending" })],
+    ["a newer one was cancelled", newer("cancelled")],
+    ["a newer one failed twice", newer("failure", { run_attempt: 2 })],
+  ]) assert.deepEqual((await tick([n, failed])).sent, [], why);
+  for (const [why, r] of [["it failed again", release({ run_attempt: 2 })], ["it was cancelled", release({ conclusion: "cancelled" })], ["it failed yesterday", release({ updated_at: at(24 * 60) })]])
+    assert.deepEqual((await tick([r])).sent, [], why);
+
+  // One that starts between the read and the re-run.
+  const late = release({ status: "in_progress", conclusion: null });
+  assert.deepEqual((await tick([failed], { then: late, status: "pending" })).sent, [...again, `/repos/o/r/actions/runs/${failed.id}/cancel`], "the older one would go after it");
+  assert.deepEqual((await tick([failed], { then: late, status: "in_progress" })).sent, again, "the older one is ahead of it");
+
+  const blind = await tick([failed], { lost: true });
+  assert.deepEqual(blind.sent, again);
+  assert.match(blind.said, /could not check that nothing newer started/);
+
+  assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
+  assert.deepEqual((await tick([failed], { cfg: { rerun: false, ...names } })).sent, [], "a repository that re-runs nothing");
+  const dry = await tick([failed], { args: [] });
+  assert.deepEqual(dry.sent, []);
+  assert.match(dry.said, /would re-run its failed jobs once/);
+  assert.match((await tick([failed], { refuse: true })).said, /could not re-run run/);
+});
