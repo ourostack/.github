@@ -21,7 +21,9 @@ permissions:
 
 jobs:
   protected:
-    runs-on: ubuntu-latest
+    # In a merge queue, the same image by its own name: runners are handed out in a separate line for each name, so this doesn't
+    # wait behind pull requests (ourostack/ouroboros#3074).
+    runs-on: ${{ github.event_name == 'merge_group' && 'ubuntu-26.04' || 'ubuntu-latest' }}
     timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4

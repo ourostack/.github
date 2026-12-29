@@ -1,0 +1,62 @@
+{
+  "$comment": "Read from GitHub on 2026-12-29 for #1071, newest first: event, conclusion, branch, created, run id.",
+  "ourostack/m365crawl": {
+    "id": 375938330, "path": ".github/workflows/dependabot-automerge.yml",
+    "runs": [
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T17:40:51Z", 52577293358],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T17:10:46Z", 52571745256],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T17:00:12Z", 52569747992],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T16:36:12Z", 52565357240],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T16:30:18Z", 52564242490],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T16:29:34Z", 52564108734],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T16:23:07Z", 52562916862],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T16:14:49Z", 52561340955],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T15:58:40Z", 52558258152],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T15:46:41Z", 52556028232],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T15:35:49Z", 52553999417],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T15:20:46Z", 52551145533],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T15:12:14Z", 52549512003],
+      ["pull_request_target", "startup_failure", "lockfile-public-registry", "2026-12-29T14:55:43Z", 52546433458],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T14:31:52Z", 52542083007],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T14:20:01Z", 52539914926],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T14:19:24Z", 52539803659],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T14:03:30Z", 52536910091],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-7c98eb31-205b-4ab2-a62c-9179ce4500ef", "2026-12-29T13:53:15Z", 52535092589],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:52:04Z", 52534885872],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:49:38Z", 52534466216],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:47:39Z", 52534125404],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:44:27Z", 52533562309],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:42:57Z", 52533303124],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1398714394-c4551897-759a-4d94-b807-f67b8004040f", "2026-12-29T13:35:50Z", 52532076108],
+      ["pull_request_target", "startup_failure", "rerun-main-failures", "2026-12-29T09:47:49Z", 52494450936],
+      ["pull_request_target", "startup_failure", "slugger/no-sign-up", "2026-12-28T11:09:54Z", 52282467443],
+      ["pull_request_target", "startup_failure", "go-version", "2026-12-28T08:35:42Z", 52257984014],
+      ["pull_request_target", "startup_failure", "pin-shellcheck", "2026-12-23T12:06:38Z", 51328105953],
+      ["pull_request_target", "startup_failure", "shellcheck-0-12", "2026-12-23T10:32:52Z", 51310418790],
+      ["pull_request_target", "startup_failure", "release-v1.7.2", "2026-12-23T09:24:25Z", 51297291326],
+      ["pull_request_target", "startup_failure", "ci-ok-stops-a-red-job", "2026-12-23T08:42:53Z", 51289433784],
+      ["pull_request_target", "startup_failure", "signing-certificate-expiry", "2026-12-23T08:11:56Z", 51283752029],
+      ["pull_request_target", "startup_failure", "fix/auto-revert-issues-write", "2026-12-05T11:14:27Z", 47513445096],
+      ["pull_request_target", "success", "dependabot/go_modules/go-modules-796ad3f7e3", "2026-12-01T10:04:08Z", 46622835118],
+      ["pull_request_target", "skipped", "arimendelow/m365crawl-maintenance-tease", "2026-11-27T04:53:13Z", 45942516878],
+      ["pull_request_target", "success", "dependabot/github_actions/actions-dd39455b1f", "2026-11-26T21:49:48Z", 45900771871],
+      ["pull_request_target", "skipped", "maintenance-mode", "2026-11-26T21:41:31Z", 45899863268],
+      ["pull_request_target", "skipped", "ouro-current/update", "2026-11-26T20:15:39Z", 45889736603],
+      ["pull_request_target", "skipped", "ouro-current/update", "2026-11-26T19:38:25Z", 45885139125]
+    ]
+  },
+  "ourostack/ouro-ui-apple": {
+    "id": 472217289, "path": ".github/workflows/copilot-branch-ci.yml",
+    "runs": [
+      ["pull_request_target", "startup_failure", "copilot/probe-746-swift", "2026-12-29T17:01:51Z", 52570074928],
+      ["pull_request", "success", "copilot/probe-746-swift", "2026-12-29T17:01:51Z", 52570074366],
+      ["pull_request", "success", "copilot/ci-when-ready-trigger", "2026-12-29T16:59:44Z", 52569658414],
+      ["pull_request_target", "startup_failure", "copilot/ci-when-ready-trigger", "2026-12-29T16:59:44Z", 52569658705],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1444794200-240cfdcb-9bae-451e-833a-95621ee3f27a", "2026-12-29T16:22:20Z", 52562769362],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1444794200-44a1b6b7-13d1-49a7-9823-bae173387cc5", "2026-12-29T14:17:51Z", 52539524608],
+      ["pull_request_target", "startup_failure", "arimendelow/feel-skips-the-keyboards-edges", "2026-12-29T09:51:11Z", 52494997062],
+      ["pull_request_target", "startup_failure", "copilot/fix-265728804-1444794200-5834f67a-5168-48db-8319-9cb06ec64334", "2026-12-29T09:13:08Z", 52488793478],
+      ["pull_request_target", "startup_failure", "arimendelow/ouro-ui-apple-732-r2013", "2026-12-29T07:53:10Z", 52476565374]
+    ]
+  }
+}

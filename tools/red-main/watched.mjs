@@ -98,8 +98,18 @@ export async function updateIssue(found, repo, { get, send }, { title, marker, n
   return `kept ${had.html_url}`;
 }
 
-export async function call(method, path, data) {
-  const res = await fetch(`https://api.github.com${path}`, { method, headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }, body: data && JSON.stringify(data) });
+/** A read is tried three times when the connection drops or GitHub's server fails. A write isn't: it may have been done. */
+export async function call(method, path, data, { waitMs = 2000 } = {}) {
+  let res;
+  for (let tries = method === "GET" ? 3 : 1; ; tries--) {
+    try {
+      res = await fetch(`https://api.github.com${path}`, { method, headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" }, body: data && JSON.stringify(data) });
+      if (res.status < 500 || tries === 1) break;
+    } catch (e) {
+      if (tries === 1) throw e;
+    }
+    await new Promise((done) => setTimeout(done, waitMs));
+  }
   if (!res.ok) throw new Error(`${method} ${path}: HTTP ${res.status} ${(await res.text()).slice(0, 200)}`);
   return res.json();
 }

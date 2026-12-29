@@ -188,16 +188,20 @@ esac
 });
 
 test("a fix whose issue links a run that failed in the queue goes first without a label", async () => {
-  const at = (minutes) => ({ nodes: minutes.map((m) => ({ completedAt: new Date(NOW + m * 60_000).toISOString() })) });
-  const run = (event, conclusion, failed = [], stopped = []) => ({ event, checkSuite: { conclusion, failed: at(failed), stopped: at(stopped) } });
+  const at = (minutes, message) => minutes.map((m) => ({ completedAt: new Date(NOW + m * 60_000).toISOString(), annotations: { nodes: [{ message: "Node.js 20 is deprecated." }, { message }] } }));
+  const run = (event, conclusion, failed = [], stopped = [], hung = []) => ({ event, checkSuite: { conclusion, failed: { nodes: at(failed) },
+    stopped: { nodes: [...at(stopped, "The run was canceled by @github-actions[bot]."), ...at(hung, "The job has exceeded the maximum execution time of 45m0s")] } } });
   const ran = { [`${RUN}1`]: run("merge_group", "FAILURE"), [`${RUN}2`]: run("merge_group", "SUCCESS"), [`${RUN}3`]: run("pull_request", "FAILURE"),
     [`${RUN}4`]: run("merge_group", "CANCELLED", [1], [3, 2]), [`${RUN}5`]: run("merge_group", "CANCELLED", [], [2]),
-    [`${RUN}6`]: run("merge_group", "CANCELLED", [3], [2, 4]), [`${RUN}7`]: run("merge_group", "SUCCESS", [1]) };
+    [`${RUN}6`]: run("merge_group", "CANCELLED", [3], [2, 4]), [`${RUN}7`]: run("merge_group", "SUCCESS", [1]),
+    [`${RUN}8`]: run("merge_group", "CANCELLED", [3], [4], [2]), [`${RUN}10`]: run("merge_group", "CANCELLED", [5], [3], [4]) };
   const cases = {
     "a failed queue run": [closes(7, `It failed ([job](${RUN}1/job/5)).`), ["out pr7", "front pr7"]],
     "a queue run GitHub stopped after a job failed": [closes(7, `${RUN}4/job/5`), ["out pr7", "front pr7"]],
     "a queue run stopped with nothing failed": [closes(7, `${RUN}5`), []],
     "a stopped queue run whose last job only failed because of that": [closes(7, `${RUN}6`), []],
+    "a queue run with a job that hung until its time limit (ouroboros#4802)": [closes(7, `${RUN}8`), ["out pr7", "front pr7"]],
+    "a queue run stopped before one of its jobs reached its time limit": [closes(7, `${RUN}10`), []],
     "a queue run that passed with an optional job failed": [closes(7, `${RUN}7`), []],
     "one among others": [closes(7, `${RUN}3 and ${RUN}1`), ["out pr7", "front pr7"]],
     "a queue run that passed": [closes(7, `${RUN}2`), []],
@@ -211,6 +215,18 @@ test("a fix whose issue links a run that failed in the queue goes first without 
     await main([], g.deps);
     assert.deepEqual(g.calls, moved, name);
   }
+});
+
+test("a linked run that has ended is read once, and one still running is read again", async () => {
+  const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "merge_group", checkSuite: { conclusion: null } } };
+  const read = [];
+  const g = github({ fixes: [fix(7, 56)], labelled: [], queued: [closes(7, `${RUN}1 ${RUN}2`)], ran, builds: (looks) => [build(1, looks < 3 ? 30 * 60_000 : 0)] });
+  await main(nine, { ...g.deps, gql: (query, vars) => {
+    if (query.startsWith("query{r0:")) read.push([...query.matchAll(/runs\/(\d+)/g)].map((m) => m[1]).join());
+    return g.deps.gql(query, vars);
+  } });
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+  assert.deepEqual([read[0], ...new Set(read.slice(1))], ["1,2", "2"]);
 });
 
 test("while any build is older than a restart's, nothing moves", async () => {

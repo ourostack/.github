@@ -252,7 +252,9 @@ jobs:
             .github
             tools
       - name: Test red-main, its owner routing and the auto-revert guards
-        run: node --test tools/red-main/red-main.test.mjs tools/red-main/auto-revert.test.mjs tools/red-main/release-runs.test.mjs tools/red-main/callers.test.mjs tools/red-main/watched.test.mjs
+        run: node --test tools/red-main/red-main.test.mjs tools/red-main/auto-revert.test.mjs tools/red-main/release-runs.test.mjs tools/red-main/callers.test.mjs tools/red-main/watched.test.mjs tools/red-main/never-starts.test.mjs
+      - name: Test which repositories pin an older version of a shared tool
+        run: node --test tools/pins/*.test.mjs
       - name: Test the read-only slow-step scanner
         run: node --test tools/red-main/slow-steps.test.mjs tools/red-main/slow-steps-read.test.mjs tools/red-main/slow-steps-scan.test.mjs tools/red-main/slow-steps-report.test.mjs
       - name: Check every auto-revert caller grants what the shared job asks for

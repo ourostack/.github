@@ -23,7 +23,8 @@
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
 // newest completed run dispatched on a release tag of a commit on main; for one in "bisectRuns", its runs dispatched on an
 // `auto-revert/bisect-<sha>` branch inside a red range count too, by commit order): a pending or running run says nothing, a run
-// cancelled or replaced by concurrency says nothing, and one whose every failure is infrastructure says nothing. A first
+// cancelled or replaced by concurrency says nothing, and one whose every failure is infrastructure says nothing. A job that
+// ran out of time has failed, though GitHub calls it and its run cancelled (uncoveredHangs). A first
 // attempt still running is red for each job it has already failed (markPartial), so a red is judged without waiting for the run. Main is red
 // while that verdict is a code failure; a newer completed green run clears it. "Newer" is commit order on main (first parent),
 // never finish time: when each push has a run of its own (no shared concurrency group), an older commit's run can finish
@@ -452,6 +453,7 @@ function groupBy(xs, key) {
 // A job that stands for its whole workflow: it passes only when every required job of the run passed, an in-run retry of a
 // cancelled shard included (gatefold#557, #563). GitHub still ends such a run `cancelled`, because one job it retried was.
 const GATE_JOB = /^(Real unfold$|Full suite passed on tree )/;
+const gatePassed = (jobs) => jobs.some((j) => GATE_JOB.test(j.name) && j.conclusion === "success");
 const NO_VERDICT = new Set(["cancelled", "skipped", "stale", "neutral", "action_required", "startup_failure"]);
 // A run cancelled after it started (by hand, or by a lane making room) still judged the jobs it finished: when one of them
 // failed it is a red verdict for those jobs (`partial`). Only cancelled runs newer than their workflow's newest green, that
@@ -674,6 +676,8 @@ export async function firstTry(reader, cache, repo, run) {
 // minutes behind a job that waits on a Mac pass, and its verify run waited for all of it). A job still running says nothing.
 export async function markPartial(repo, runs, reader, order = null, cache = null, asOf = null) {
   const groups = [...groupBy(runs, wfKey).values()].map((rs) => [...rs].sort(newestFirst(order)));
+  const a = typeof reader === "function" ? { get: reader } : reader;
+  const ranOut = (r, jobs, gates) => uncoveredHangs(a, cache, repo, r, jobs, gates);
   // The runs read below (each workflow's down to its newest green, at their latest attempt), in as few reads as GraphQL takes.
   const latest = (r) => (r.run_attempt ?? 1) === 1 && (r.bisect || r.status !== "completed" || (r.conclusion === "cancelled" && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) >= 3 * 60000));
   const green = (r) => isGreen(r) && !r.bisect;
@@ -696,18 +700,20 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       // A bisect run judges only the jobs it ran: dispatched with the red run's failed jobs (verifyInput), it skips the rest,
       // and says nothing of their failures (unjudged), so one that passed is never the workflow's green (verdicts).
       if (r.bisect) {
-        r.judged = new Set((r.jobs = await allJobs(reader, cache, repo, r)).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
+        r.judged = new Set((r.jobs = await ranOut(r, await allJobs(reader, cache, repo, r))).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
         r.judgedFiles = branchFiles(r.head_branch);
       }
       if (green(r)) break;
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
       if ((r.status !== "completed" || r.conclusion === "cancelled") && !(await firstTry(reader, cache, repo, r))) {
-        r.jobs = await allJobs(reader, cache, repo, r, { attempt: r.run_attempt - 1 });
+        const rerun = r.status === "completed" ? await allJobs(reader, cache, repo, r) : [];
+        const prior = await allJobs(reader, cache, repo, r, { attempt: r.run_attempt - 1 });
+        r.jobs = await ranOut(r, prior, [...prior, ...rerun]);
         // Re-running one job of a cancelled run leaves the run cancelled, whatever that job does (rerunFailed): what a job did
         // in the new attempt stands over what it did before. GitHub lists a job it didn't run again with its old start.
         if (r.status === "completed") {
-          const now = new Map((await allJobs(reader, cache, repo, r)).filter((j) => ["success", "failure"].includes(j.conclusion)).map((j) => [j.name, j]));
+          const now = new Map((await ranOut(r, rerun)).filter((j) => ["success", "failure"].includes(j.conclusion)).map((j) => [j.name, j]));
           const ranAgain = (j) => now.has(j.name) && now.get(j.name).started_at !== j.started_at;
           const before = r.jobs;
           // One that only the new attempt has (it needs the job that ran again) counts too.
@@ -729,16 +735,16 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
         continue;
       }
       // One cancelled within minutes is read only where no newer run will judge what it failed: it is the newest, or a newer
-      // one was cancelled too and none has a verdict (#1027).
-      const over = sorted.slice(0, sorted.indexOf(r));
+      // one was cancelled too and none has a verdict (#1027). One GitHub skipped whole changes nothing here (newerPush).
+      const over = sorted.slice(0, sorted.indexOf(r)).filter((x) => x.conclusion !== "skipped");
       const last = !over.length || (over.some((x) => x.status === "completed") && over.every((x) => !x.partial && (x.status !== "completed" || x.conclusion === "cancelled")));
       const quick = ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000;
       if (r.conclusion !== "cancelled" || (!last && quick)) continue;
-      r.jobs = await allJobs(reader, cache, repo, r);
+      r.jobs = await ranOut(r, await allJobs(reader, cache, repo, r));
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
       if (quick && r.partial) brief.push(r);
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
-      r.recovered = !r.partial && r.jobs.some((j) => GATE_JOB.test(j.name) && j.conclusion === "success");
+      r.recovered = !r.partial && gatePassed(r.jobs);
     }
     // Main already red before it: the older red stays the one judged, as the newest red run is the only one judged in full.
     const older = upToGreen(sorted).filter((r) => !brief.includes(r) && (r.partial || (r.status === "completed" && !r.bisect && !r.recovered && !NO_VERDICT.has(r.conclusion))));
@@ -789,8 +795,8 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const PATHISH = /(?:[A-Za-z]:)?[\w@.+~\-\/\\]*[\w\-]\.(?:[cm]?[jt]sx?|json|swift|cs|ps1|psm1|sh|ya?ml|css|html|md|py|go|rs|kt|java|c|cc|cpp|h|m|mm|xml|plist|txt|toml|sql)\b/g;
 const BLOCK_LINES = 400;
 
-/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives). */
-export const PARSE_VERSION = 3;
+/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives; 4: cancelled timeouts' logs). */
+export const PARSE_VERSION = 4;
 
 // One job's log lines -> { tests: [{ name, location, text }], errors: [line] }: node:test's TAP `not ok` blocks with their
 // YAML (location, error), and, for jobs without them, the error lines near the end.
@@ -1156,6 +1162,75 @@ export function softJobs(yml) {
 export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
+// Each is how an annotation itself begins (readNotes): a failed test's may quote either further on.
+const STOPPED = /^Not run: this main run had already failed/;
+const OUT_OF_TIME = /^The job\b.* has exceeded the maximum execution time/;
+const hitLimit = (j, notes) => j.conclusion === "cancelled" && Boolean(notes.outOfTime);
+const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
+// GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or
+// cause run that hangs as main did has its verdict: it's returned as a failed run with those jobs failed, and any other run
+// as it is. Read as one somebody stopped, a real hang was never confirmed, and its verify run was dispatched on every tick.
+async function timedOutRun(a, repo, run, cache) {
+  if (run.status !== "completed" || run.conclusion !== "cancelled") return run;
+  const jobs = await hungAsFailed(a, cache, repo, await allJobs(a, cache, repo, run));
+  return jobs.some((j) => j.timedOut) ? { ...run, conclusion: "failure", jobs } : run;
+}
+// `jobs` with each one that ran out of time, and that `counts` accepts, as a failed job (asFailed).
+async function hungAsFailed(a, cache, repo, jobs, counts = () => true) {
+  const out = [];
+  for (const j of jobs) {
+    // A job cancelled while it waited has no cancelled step, so its annotations aren't read.
+    const ran = j.conclusion === "cancelled" && j.steps?.some((s) => s.conclusion === "cancelled");
+    const notes = ran ? await readNotes(a, repo, j, cache) : null;
+    out.push(notes && hitLimit(j, notes) && (await counts(j, notes)) ? asFailed(j) : j);
+  }
+  return out;
+}
+// A repository file's text at a commit, or null where it has none: read once a tick (per API object `a`), as a hung job's
+// every shard asks for the same workflow.
+const tickFiles = new WeakMap();
+function fileAt(a, repo, sha, path) {
+  const files = tickFiles.get(a) ?? tickFiles.set(a, new Map()).get(a);
+  const at = `/repos/${repo}/contents/${path}?ref=${sha}`;
+  if (!files.has(at)) {
+    const text = a.get(at).then(
+      (f) => (typeof f?.content === "string" ? Buffer.from(f.content, "base64").toString("utf8") : null),
+      (e) => {
+        if (/HTTP 404/.test(e.message)) return null;
+        files.delete(at);
+        throw e;
+      },
+    );
+    files.set(at, text);
+  }
+  return files.get(at);
+}
+// The same for a main run's jobs (#1077), except where a gate job passed (in `gates`): an in-run retry covered the hang. Only
+// a hang that is a failure of the code's (runFailures) counts. A report-only job's, or one in a checkout, would make its run
+// red with nothing to judge: that hid the real failure of a run cancelled within minutes, and lost the jobs its own run
+// passed, so a pull request from before them was blamed. The answer is kept with the job's notes.
+async function uncoveredHangs(a, cache, repo, run, jobs, gates = jobs) {
+  if (gatePassed(gates)) return jobs;
+  return hungAsFailed(a, cache, repo, jobs, async (j, notes) => {
+    if (notes.hangCounts !== undefined) return notes.hangCounts;
+    // A workflow that couldn't be read may say the job is report-only: the hang waits for a tick that can tell.
+    let whole = true;
+    const read = async (path) => {
+      try {
+        return await fileAt(a, repo, run.head_sha, path);
+      } catch (e) {
+        if (isRateLimit(e)) throw e;
+        whole = false;
+        return null;
+      }
+    };
+    const { failures } = await runFailures(repo, { ...run, jobs: [asFailed(j)] }, { a, files: new Set(), cache, read });
+    if (!whole) return false;
+    if (!failures?.some((f) => f.unread)) notes.hangCounts = Boolean(failures);
+    return Boolean(failures);
+  });
+}
+
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs(a, cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
@@ -1169,7 +1244,16 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
   const coded = new Set();
   const gates = [];
-  for (const j of failed) {
+  for (const original of failed) {
+    const notes = await readNotes(a, repo, original, cache);
+    if (notes.stopped) {
+      infra.push(`job "${original.name}" not run: this main run had already failed`);
+      continue;
+    }
+    // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
+    // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
+    const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
+    const j = timedOut ? asFailed(original) : original;
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
     // One kept before #644 from a log that couldn't be read is read again too.
@@ -1201,7 +1285,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
         out.push({ key: `${file ?? "?"} :: ${t.name}`, test: t.name, file, roots, job: jobName, text: t.text.slice(0, 4000) });
       }
       coded.add(j.name);
-      continue;
+      // One that then ran out of time failed at that as well: the hang may come back where the test passes.
+      if (!timedOut) continue;
     }
     const step = (j.steps ?? []).find((s) => s.conclusion === "failure")?.name ?? "";
     const wf = step && read && run.path ? run.path.split("@")[0] : null;
@@ -1215,10 +1300,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
     const needs = yml && isGate(yml, j.name, step) ? jobNeeds(yml, j.name) : [];
     if (needs.length) {
-      gates.push({ j, parsed, needs, jobName, step, block, own });
+      gates.push({ j, parsed, needs, jobName, step, block, own, notes, timedOut });
       continue;
     }
-    if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
+    if (await jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut })) coded.add(j.name);
   }
   // Gates in order of their needs: one whose need failed on the code, or was a gate dropped for that, is dropped; one with no
   // need left to judge is judged as any job is (a gate over gates: each in turn).
@@ -1240,9 +1325,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   return { failures: dedupe(out), ...(infra.length || unread.length ? { dropped: [...infra, ...unread] } : {}) };
 
   // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
-  async function jobOnly({ j, parsed, jobName, step, block, own }) {
-    const notes = await readNotes(a, repo, j, cache);
-    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
+  async function jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut }) {
+    // A timeout cancels its step too; that generic cancellation is not runner loss when GitHub says it hit the limit.
+    const text = (s) => timedOut ? s.replace(/the operation was canceled/gi, "") : s;
+    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, notes: text(notes.notes ?? ""), name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: text(parsed.errors.join("\n")) }]);
     if (verdict.infra) {
       infra.push(verdict.reason);
       return false;
@@ -1274,18 +1360,18 @@ function dedupe(fs) {
 
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
-// A kept read from before `paths` is read again.
+// A kept read from before `paths`, or before `stopped` and `outOfTime`, is read again.
 async function readNotes(a, repo, j, cache = null) {
   const id = j.id;
   const kept = cache?.notes?.[id];
-  if (kept && Array.isArray(kept.paths)) return kept;
+  if (kept && Array.isArray(kept.paths) && "outOfTime" in kept) return kept;
   try {
     // A job read with GraphQL carries its annotations (queryJobs).
     const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
     const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths, stopped: notes.some((x) => STOPPED.test(x.message ?? "")), outOfTime: notes.some((x) => OUT_OF_TIME.test(x.message ?? "")) };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {
@@ -1977,11 +2063,14 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   const onMain = dispatched
     .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
     .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }));
-  const ours = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
+  const listed = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha));
+  await prefetchJobs(a, cache, listed.filter((r) => r.status === "completed" && r.conclusion === "cancelled"));
+  const ours = [];
+  for (const r of listed) ours.push(await timedOutRun(a, repo, r, cache));
   const mine = ours.filter((r) => !["cancelled", "skipped", "stale"].includes(r.conclusion)).sort((x, y) => ms(y.created_at) - ms(x.created_at));
-  // `dropped`: verify runs at the commit that ended with no verdict (cancelled, skipped or stale).
+  // `dropped`: verify runs at the commit that ended with no verdict (cancelled but for timedOutRun's, skipped or stale).
   // `tries`: every attempt of every verify run at the commit, those with no verdict too.
   const n = { count: mine.length, dropped: ours.length - mine.length, tries: ours.reduce((t, r) => t + (r.run_attempt ?? 1), 0) };
   // A verify run whose every job was skipped (a workflow with only push jobs) has run, and tried nothing: `done` with no run
@@ -2008,7 +2097,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const done = [];
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed"));
   for (const vr of mine.filter((r) => r.status === "completed")) {
-    const jobs = await allJobs(a, cache, repo, vr);
+    const jobs = vr.jobs ?? (await allJobs(a, cache, repo, vr));
     done.push({ ...vr, jobs });
     const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
     for (const j of did) ran.add(sameJob(vi, j));
@@ -2210,8 +2299,8 @@ const ranAs = (run, wf) => {
 };
 
 // One side of a cause check: the red run's workflow's runs dispatched on culprit `pr`'s cause branches at `sha`, each
-// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
-// failed on infrastructure only, judged nothing.
+// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run (but one that ran
+// out of time: timedOutRun), or one that failed on infrastructure only, judged nothing.
 async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red), history = null, sinceMs = null, now = Date.now() }) {
   const fromHist = !asOf ? probesFromHistory(history, red, sha, sinceMs) : null;
   const list = fromHist ?? (await probeRuns(a, cache, repo, sha, 100, { asOf, now }));
@@ -2222,8 +2311,9 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   // Every listed run's branch, judged or not (a cancelled one too): the branches a next run must not take; and when each was made.
   out.branches = mine.map((r) => r.head_branch);
   out.made = mine.map((r) => r.created_at);
-  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
-  for (const r of mine) {
+  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && ["failure", "cancelled"].includes(r.conclusion)));
+  for (const listed of mine) {
+    const r = await timedOutRun(a, repo, listed, cache);
     if (r.status !== "completed") out.push({ run: r, running: true });
     // Skipped whole (every job runs only on a push): it would be again, so it is a run, one that tried nothing (byCause).
     else if (r.conclusion === "success" || r.conclusion === "skipped") out.push({ run: r, keys: new Set() });
@@ -2372,14 +2462,16 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
 
 // First red on a push run: re-run its failed jobs once. A run already re-run (firstTry) never is again; a 403 is logged and the tick goes on.
 // A newer push of `run`'s workflow at another commit (`runs`, any status), or undefined: once one exists it gives main its
-// verdict, so neither re-running nor verifying the older run tells main anything.
+// verdict, so neither re-running nor verifying the older run tells main anything. One GitHub skipped whole gives none: desk's
+// Main tests skips every push's first attempt, so its failed runs were never re-run (run 52528722128, 2026-12-29). Once such a
+// run is started again, it is no longer skipped, and decides.
 export const newerPush = (run, runs = []) =>
-  runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
+  runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.conclusion !== "skipped" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
 
 // The push run of `run`'s workflow at its branch's head, when the head is another commit, or null. GitHub's run list can miss
 // newer runs for minutes; the branch's ref can't. gatefold's App run 46915450757 was re-run at 17:07Z on 2026-12-02 while
 // its list for main's pushes still named it the newest, though run 46930154067 had been running since 17:02; the re-run
-// never started. Null when the head is the run's own commit, when the workflow has no run there (a push its paths skip),
+// never started. Null when the head is the run's own commit, when the workflow has no run there (a push its paths skip) or a skipped one,
 // or when either can't be read.
 export async function headRun(repo, run, a = api) {
   const branch = run.head_branch;
@@ -2389,7 +2481,7 @@ export async function headRun(repo, run, a = api) {
     const head = (await a.get(`/repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`))?.object?.sha;
     if (!head || head === run.head_sha) return null;
     const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${head}&per_page=5`);
-    return (body.workflow_runs ?? []).find((r) => r.head_sha === head && r.event === "push" && r.id !== run.id) ?? null;
+    return (body.workflow_runs ?? []).find((r) => r.head_sha === head && r.event === "push" && r.conclusion !== "skipped" && r.id !== run.id) ?? null;
   } catch (e) {
     if (isRateLimit(e)) throw e;
     return null;
@@ -2417,7 +2509,7 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
   let path = `/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`;
   let what = "the failed jobs";
   if (run.conclusion === "cancelled") {
-    const failed = (await allJobs(a, cache, repo, run)).filter((j) => j.conclusion === "failure");
+    const failed = (await uncoveredHangs(a, cache, repo, run, await allJobs(a, cache, repo, run))).filter((j) => j.conclusion === "failure");
     if (failed.length !== 1) {
       log(`  not re-running run ${run.id}: it was cancelled with ${failed.length} failed jobs, and re-running them would run its cancelled jobs too`);
       return { refused: "more than one failed job in a cancelled run" };
@@ -2565,10 +2657,11 @@ export function culprits(results) {
 // order), that ran the failure and passed it: its job passed whole (skipped shards aside, one at least green) and, for a
 // test, a log of that job shows the test passing (passedIn). A skipped or cancelled job, or a run that didn't run the test,
 // counts as nothing. Reads up to `max` newer runs, newest first, running or done: a run still going counts for its finished jobs.
+// One GitHub skipped whole takes none of those places: desk's Main tests has one for every push.
 export async function laterPass(repo, runs, red, f, { a, order = null, contains = null, max = 3, asOf = null, cache = null, also = [] }) {
   const pos = (sha) => order?.get(sha);
   const newer = runs
-    .filter((r) => wfKey(r) === wfKey(red) && r.id !== red.id && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0)
+    .filter((r) => wfKey(r) === wfKey(red) && r.conclusion !== "skipped" && r.id !== red.id && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0)
     .filter((r) => !order?.size || !contains || pos(r.head_sha) >= pos(contains))
     .sort(newestFirst(order))
     .slice(0, max);
@@ -2892,11 +2985,10 @@ export const beforeTree = (order, parent, before) => (r) => {
   return r.event === "push" && ms(r.created_at) < ms(before);
 };
 
-// One read of a workflow's runs a tick (per API object `a`) serves every range. GitHub lists them newest first and cuts at
-// 100, and every range ends at the same `to`, so a range inside a list read is its runs from the range's `from` on, the same
-// as a read of its own; so is any range when the list read was cut (its newest 100 are the range's too). The first read
-// reaches `margin` further back, since a tick asks about its ranges newest first, each older than the last. A red main with
-// 15 ranges read its four workflows' lists 15 times a tick (2026-12-09).
+// One read of a workflow's runs a tick (per API object `a`) serves every range. It takes the newest 100 that GitHub didn't
+// skip whole, over as many pages as they fill: skipped runs decide nothing, and 99 of them hid an earlier failure (#1076).
+// Every range ends at the same `to`, so a list cut at 100 holds the newest 100 of any older range too, and a list that isn't
+// cut holds every run since its start. The first read reaches `margin` further back, for the ranges older than the first.
 const tickLists = new WeakMap();
 async function runsFrom(a, path, from, to, margin) {
   const lists = tickLists.get(a) ?? tickLists.set(a, new Map()).get(a);
@@ -2907,7 +2999,20 @@ async function runsFrom(a, path, from, to, margin) {
     const start = from - margin;
     const range = encodeURIComponent(`${new Date(start).toISOString()}..${new Date(to).toISOString()}`);
     const [base, query] = path.split("?");
-    const entry = { from: start, list: a.get(`${base}?per_page=100&created=${range}&${query}`).then((b) => ({ runs: b.workflow_runs ?? [], cut: (b.workflow_runs ?? []).length >= 100 })) };
+    const entry = { from: start, list: (async () => {
+      const runs = [], seen = new Set();
+      for (let page = 1; ; page++) {
+        const p = `${base}?per_page=100&created=${range}&${query}${page === 1 ? "" : `&page=${page}`}`;
+        const batch = (await a.get(p)).workflow_runs ?? [];
+        // A run listed late moves one already read onto the next page: it's counted once.
+        const fresh = batch.filter((r) => !seen.has(r.id));
+        for (const r of fresh) {
+          seen.add(r.id);
+          if (r.conclusion !== "skipped") runs.push(r);
+        }
+        if (runs.length >= 100 || batch.length < 100 || !fresh.length) return { runs: runs.slice(0, 100), cut: runs.length >= 100 };
+      }
+    })() };
     entry.list.catch(() => lists.get(key) === entry && lists.delete(key));
     lists.set(key, (kept = entry));
   }
@@ -2931,7 +3036,7 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
     const same = h.runs.filter((r) => r.workflow_id === run.workflow_id);
     const inRange = same.filter((r) => ms(r.created_at) <= to);
     const oldest = h.reach ?? same.at(-1)?.created_at;
-    const covers = h.complete || (oldest != null && ms(oldest) <= from) || inRange.length >= 100;
+    const covers = h.complete || (oldest != null && ms(oldest) <= from) || inRange.filter((r) => r.conclusion !== "skipped").length >= 100;
     return covers ? inRange.filter((r) => ms(r.created_at) >= from) : null;
   };
   const list = [

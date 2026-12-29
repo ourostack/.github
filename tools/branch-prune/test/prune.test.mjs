@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decide, exclusionReason, loadExcluded, parseArgs, run, screen } from "../prune.mjs";
+import { MAX_WAIT_MS, runWithQuotaRetry } from "../quota-retry.mjs";
 
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-18T12:00:00Z");
@@ -358,4 +359,95 @@ test("run stops with an error when GitHub cannot be read", () => {
 
 test("run refuses to start without a repository", () => {
   assert.throws(() => run({ repo: "", gh: () => assert.fail("gh must not run") }), /REPO is not set/);
+});
+
+const QUOTA = { status: 1, stdout: "", stderr: "gh: API rate limit exceeded for installation (HTTP 403)" };
+
+test("quota on the first read reports an incomplete pass and retries without claiming nothing needed deleting", () => {
+  const { gh, calls } = fakeGithub({ branches: [topic("old", "a", { aheadBy: 0 })] });
+  const { lines, log } = logger();
+  const errors = [];
+  let first = true;
+  const code = runWithQuotaRetry(run, {
+    repo: REPO, now: NOW, log, err: (line) => errors.push(line),
+    gh: (args) => { if (first) { first = false; return QUOTA; } return gh(args); },
+  }, { sleep: () => {
+    assert.deepEqual(lines, []);
+    assert.match(errors[0], /pass is incomplete/);
+  } });
+  assert.equal(code, 0);
+  assert.deepEqual(deletes(calls), [`repos/${REPO}/git/refs/heads/old`]);
+});
+
+test("quota during deletes starts a fresh pass and respects a newly opened target PR", () => {
+  const branches = [topic("first", "a", { aheadBy: 0 }), topic("second", "b", { aheadBy: 0 })];
+  const pulls = [];
+  const { gh, calls } = fakeGithub({ branches, pulls });
+  const { lines, log } = logger();
+  let refused = false;
+  const code = runWithQuotaRetry(run, {
+    repo: REPO, now: NOW, log, err: () => {},
+    gh: (args) => {
+      if (!refused && args.includes("DELETE") && args.at(-1).endsWith("/second")) { refused = true; return QUOTA; }
+      return gh(args);
+    },
+  }, { sleep: () => pulls.push(rawPull({ number: 12, ref: "child", headSha: sha("c"), state: "open", base: "second" })) });
+  assert.equal(code, 0);
+  assert.deepEqual(deletes(calls), [`repos/${REPO}/git/refs/heads/first`]);
+  assert.ok(lines.includes("  open PR targets it: 1"));
+});
+
+test("a forbidden delete remains a failure after a later quota refusal and successful retry", () => {
+  const branches = [topic("forbidden", "a", { aheadBy: 0, deleteError: "gh: Forbidden (HTTP 403)" }), topic("second", "b", { aheadBy: 0 })];
+  const { gh } = fakeGithub({ branches });
+  let refused = false;
+  assert.equal(runWithQuotaRetry(run, {
+    repo: REPO, now: NOW, log: () => {}, err: () => {},
+    gh: (args) => {
+      if (!refused && args.includes("DELETE") && args.at(-1).endsWith("/second")) { refused = true; return QUOTA; }
+      return gh(args);
+    },
+  }, { sleep: () => { branches[0].deleteError = null; } }), 1);
+});
+
+/** A GitHub whose allowance resets hourly and is used up again until `back`; `reset` is what rate_limit answers. */
+function outUntil(back, { reset = (at) => `0\t${(Math.floor(at / 3_600_000) + 1) * 3600}\n` } = {}) {
+  const { gh, calls } = fakeGithub({ branches: [topic("old", "a", { aheadBy: 0 })] });
+  let at = NOW.getTime() + 20 * 60_000;
+  const start = at;
+  const waits = [];
+  const errors = [];
+  const go = () => runWithQuotaRetry(run, {
+    repo: REPO, now: NOW, log: () => {}, err: (line) => errors.push(line),
+    gh: (args) => {
+      if (args[1] === "rate_limit") return reset ? { status: 0, stdout: reset(at), stderr: "" } : QUOTA;
+      return at - start < back ? QUOTA : gh(args);
+    },
+  }, { now: () => at, sleep: (ms) => { waits.push(ms); at += ms; } });
+  return { go, calls, waits, errors };
+}
+
+test("a refused pass tries again just after each reset, however often the allowance is used up again first", () => {
+  const { go, calls, waits, errors } = outUntil(120 * 60_000);
+  assert.equal(go(), 0);
+  assert.deepEqual(waits, [40 * 60_000 + 10_000, 60 * 60_000, 60 * 60_000]);
+  assert.equal(errors.length, 3);
+  assert.deepEqual(deletes(calls), [`repos/${REPO}/git/refs/heads/old`]);
+});
+
+test("a refused pass tries again in 10 minutes when the reset is unreadable or the allowance is already back", () => {
+  for (const reset of [null, () => "900\t9999999999\n", () => "0\t1\n", () => ""]) {
+    const { go, waits } = outUntil(1, { reset });
+    assert.equal(go(), 0);
+    assert.deepEqual(waits, [10 * 60_000]);
+  }
+});
+
+test("an allowance that never returns fails within the time the job allows, and other read errors fail at once", () => {
+  const { go, waits, calls } = outUntil(Infinity);
+  assert.throws(go, /API rate limit exceeded/);
+  assert.ok(waits.length >= 3);
+  assert.ok(waits.reduce((sum, ms) => sum + ms, 0) <= MAX_WAIT_MS);
+  assert.deepEqual(deletes(calls), []);
+  assert.throws(() => runWithQuotaRetry(run, { repo: REPO, now: NOW, log: () => {}, err: () => {}, gh: () => NOT_FOUND }, { sleep: () => assert.fail("must not wait") }), /Not Found/);
 });
