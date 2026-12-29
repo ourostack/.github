@@ -34,7 +34,9 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
-    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : lists).map((i) => JSON.stringify(i)).join("\n");
+    // GitHub gives one page of lists unless every page is asked for.
+    const everyPage = args.includes("--paginate") && all.includes("after:$endCursor") && all.includes("pageInfo{hasNextPage endCursor}");
+    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : everyPage ? lists : lists.slice(-50)).map((i) => JSON.stringify(i)).join("\n");
   };
   run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
@@ -124,6 +126,12 @@ test("a second run lists nothing twice, and a fix that was reopened and fixed ag
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7), ...tried })] }).wrote.length, 1);
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
   for (const other of ["- #12 in v2", "This looks the same as #1."]) assert.equal(repo({ ...more, lists: [list(50, other)] }).wrote.length, 1);
+});
+
+test("a fix on an old list isn't listed again once more than 50 newer lists exist", () => {
+  const newer = Array.from({ length: 51 }, (_, i) => list(51 + i, "- #9 in v2", { state: "CLOSED" }));
+  const r = repo({ issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] }, lists: [list(50, "- #1 in v2", { state: "CLOSED" }), ...newer] });
+  assert.deepEqual(r.wrote, []);
 });
 
 test("a repository that ships two things: each fix waits for the one it's in", () => {
@@ -234,6 +242,12 @@ test("a released fix that no issue asked for is listed once, when its descriptio
   assert.ok(r.asked.some((a) => a.includes(ALONE)));
   assert.deepEqual(repo({ ...more, lists: [list(50, "- pull request #11 in v2", { state: "CLOSED" })] }).wrote, []);
   assert.deepEqual(repo({ ...more, inside: {} }).wrote, []);
+});
+
+test("an untried fix isn't passed over for naming an issue on a list made before it merged", () => {
+  const later = { merged: [pr(15, { body: "Relates to #1. Nobody has tried it on a real phone." })], inside: { v2: ["c15"] } };
+  assert.deepEqual(repo({ ...later, lists: [list(50, "- #1 in v1", { state: "CLOSED", createdAt: at(7) })] }).wrote[0].fixes, ["- pull request #15 in v2"]);
+  assert.deepEqual(repo({ ...later, lists: [list(50, "- #1 in v2", { state: "CLOSED" })] }).wrote, []);
 });
 
 test("an untried fix with an issue is listed only for that issue", () => {
