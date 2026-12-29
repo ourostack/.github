@@ -961,6 +961,15 @@ stub "$(claim7 session-a "$early" "$early_iso")"
 claim7 session-a "$early" "$early_iso" >"$work/stub/after-comment"
 expect 1 "an early renewal not read back is not reported as made" ouro "$work/c1/clone" session-a claim 7 --renew
 check "the unread renewal is reported" outputs "could not read it back"
+stub "$(claim7 session-a "$early" "$early_iso")"
+{ claim7 session-a "$early" "$early_iso"; ev note "" alice "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a renewal comment that is not accepted as a claim is not reported as made" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the rejected renewal is reported" outputs "could not read it back"
+stub ""; said7 90 "$a_claims" | said
+expect 0 "a renewal works with GitHub-shaped comments" ouro "$work/c1/clone" session-a claim 7 --renew
+expect 0 "status reads the renewed GitHub-shaped comment" ouro "$work/c1/clone" "" status 7
+check "status reports the actual later time" outputs "claimed session-a since 2027-01-15T08:00:00Z comment https://example.test/7#issuecomment-2 last-activity 2027-01-15T08:00:00Z"
+rm "$work/stub/comments"
 
 # Claiming again renews this session's own claim once it has lapsed (#828).
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"

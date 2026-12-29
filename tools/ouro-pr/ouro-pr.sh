@@ -543,9 +543,10 @@ confirm_claim() {
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     # An early renewal needs its new comment, not just the old live claim, to have appeared.
     if [ "$claim_state|$who" = "live|$session" ]; then
-      if [ "${renew_claim:-0}" != 1 ] || [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then return 0; fi
+      if [ "${renew_claim:-0}" != 1 ] || awk -F'|' -v session="$session" -v url="$posted" \
+        '$1 == "claim" && $2 == session && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then return 0; fi
     fi
-    if [ "$claim_state" = live ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
+    if [ "$claim_state" = live ] && [ "$who" != "$session" ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
       # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
       holder=$(claimant_user "$who" "$events")
       if [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$before," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
