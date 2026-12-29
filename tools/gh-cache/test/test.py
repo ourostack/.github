@@ -1,7 +1,7 @@
 import glob, gzip, json, os, plistlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
-asked = []; heads = []; lines = []; thing = {"value": "first", "size": 0}
+asked = []; heads = []; lines = []; answers = {}; thing = {"value": "first", "size": 0}
 
 
 class GitHub(BaseHTTPRequestHandler):
@@ -15,6 +15,10 @@ class GitHub(BaseHTTPRequestHandler):
                 if not n: break
         else: got = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         asked.append((self.command, self.path, self.headers.get("If-None-Match"), got)); heads.append(self.headers); lines.append(self.client_address)
+        if answers:
+            said = answers.get(self.path.split("?")[0]); body = said if isinstance(said, bytes) else json.dumps(said).encode()
+            if isinstance(said, str): self.send_response(302); self.send_header("Location", said); self.send_header("Content-Length", "0"); self.end_headers(); return
+            self.send_response(200 if said is not None else 403); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
         if self.path == "/drops" and len(lines) > 1 and lines[-2] == lines[-1]: self.close_connection = True; return # as when a connection had just timed out
         if self.path == "/cut-head": self.wfile.write(b'HTTP/1.1 200 OK\r\nETag: "first"\r\n'); self.close_connection = True; return
         used = str(len(asked)); tag = '"%s"' % (thing["value"] + str(thing["size"] or "")); body = thing["value"].encode() + b"x" * thing["size"]
@@ -35,7 +39,7 @@ class GitHub(BaseHTTPRequestHandler):
 
 class Cache(unittest.TestCase):
     def setUp(self):
-        asked.clear(); heads.clear(); lines.clear(); thing.update(value="first", size=0)
+        asked.clear(); heads.clear(); lines.clear(); answers.clear(); thing.update(value="first", size=0)
         self.home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.home, True)
         for d in (".local/bin", ".local/share/gh-cache/bin", ".local/share/gh-cache/releases/test", ".config/gh", "real"): os.makedirs(os.path.join(self.home, d))
         shutil.copytree(TOOL, self.home + "/.local/share/gh-cache/releases/test", dirs_exist_ok=True)
@@ -165,6 +169,90 @@ class Cache(unittest.TestCase):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))
         self.assertIn("args run rerun 5 pid", self.gh("run", "rerun", "5"))
 
+    def run5(self, *jobs, status="queued", attempt=2):
+        """GitHub's answers about run 5 of o/r, whose first attempt had these jobs. A job is (name, conclusion, start, [(step, conclusion, seconds)])."""
+        when = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + t))
+        def job(number, name, conclusion, start, steps):
+            at, said = start, []
+            for step, how, took in steps: said.append({"name": step, "conclusion": how, "started_at": when(at), "completed_at": when(at + took)}); at += took
+            return {"id": number, "name": name, "conclusion": conclusion, "started_at": when(start), "completed_at": when(at), "steps": said}
+        self.job = job; a = "/repos/o/r/actions/"
+        answers.update({a + "runs/5": {"run_attempt": attempt, "status": status, "workflow_id": 7, "created_at": "2023-11-14T00:00:00Z", "html_url": "https://github.com/o/r/actions/runs/5"},
+            a + "runs/5/attempts/1/jobs": {"jobs": [job(n, *j) for n, j in enumerate(jobs, 1)]}, a + "workflows/7/runs": {"workflow_runs": [{"id": 4}]},
+            a + "jobs/1/logs": "http://127.0.0.1:%d/storage" % server.server_port, "/storage": b"2026-01-01T00:00:00Z \x1b[31m##[error]mirror \x1b[1munavailable\x1b[0m\n2026-01-01T00:00:00Z ##[error]Process completed with exit code 1.\n",
+            "/search/issues": {"items": [{"title": "Mirror trouble", "html_url": "https://github.com/o/r/issues/3", "repository_url": "https://api.github.com/repos/o/r"}]}})
+        return a
+
+    FAILED = ("build", "failure", 0, [("Install", "failure", 5)])
+
+    def test_a_rerun_starts_then_shows_what_failed_and_the_closest_issues(self):
+        for command in (("run", "rerun", "5", "-R", "o/r"), ("run", "rerun", "--failed", "--repo", "o/r", "5"), ("run", "rerun", "--job", "8", "--repo=o/r"), ("run", "rerun", "-j8", "-Ro/r"),
+                        ("api", "-X", "POST", "repos/o/r/actions/runs/5/rerun"), ("api", "repos/{owner}/{repo}/actions/runs/5/rerun-failed-jobs", "-X", "POST")):
+            with self.subTest(command=command):
+                asked.clear(); heads.clear(); a = self.run5(self.FAILED); answers[a + "jobs/8"] = {"run_id": 5}
+                self.assertEqual(self.gh(*command, FAKE_RERUN="1", GH_REPO="o/r"), "rerun started %s\n" % " ".join(command)); self.assertEqual(self.code, 0)
+                for said in ('build failed in "Install": mirror unavailable\n', "Mirror trouble\n    https://github.com/o/r/issues/3", "gh issue comment ISSUE-LINK", "gh issue create -R o/r", "actions/runs/5/attempts/1'"): self.assertIn(said, self.err)
+                self.assertIn("q=Install+mirror+unavailable+", asked[-1][1])
+                sent = {path: h.get("Authorization") for (_, path, _, _), h in zip(asked, heads)}; self.assertEqual((sent[a + "runs/5"], sent["/storage"]), ("token a", None))
+
+    def test_a_rerun_github_has_not_counted_yet_still_shows_the_newest_attempt(self):
+        a = self.run5(status="completed"); answers[a + "runs/5/attempts/2/jobs"] = {"jobs": [self.job(1, *self.FAILED)]}
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("runs/5/attempts/2", self.err)
+
+    def test_a_job_out_of_time_blames_the_step_that_used_it_up(self):
+        late = [{"annotation_level": "failure", "message": "The job has exceeded the maximum execution time of 15m0s"}]; gate = ("gate", "failure", 900, [("Stop when a shard failed", "failure", 1)])
+        for took, tests, passed, blamed in ((810, 90, 200, '"Checkout" took 13 min 30 s, and 6 s in the last run that passed before it'),
+                                            (500, 1200, 700, '"Checkout" took 8 min 20 s, and 6 s in the last run that passed before it'), # the tests lost more time, and were still only what got cut off
+                                            (85, 815, 60, '"Test" took 13 min 35 s, and 1 min in the last run that passed before it'),
+                                            (7, 893, 200, '"Test" took 14 min 53 s, and 3 min 20 s in the last run that passed before it')):
+            with self.subTest(took=took):
+                a = self.run5(("shard", "cancelled", 0, [("Checkout", "success", took), ("Test", "cancelled", tests)]), ("other", "cancelled", 0, [("Test", "cancelled", 9)]), (gate[0], gate[1], took + tests, gate[3]))
+                answers.update({a + "runs/4/jobs": {"jobs": [self.job(1, "shard", "success", 0, [("Checkout", "success", 6), ("Test", "success", passed)])]}, "/repos/o/r/check-runs/1/annotations": late, "/repos/o/r/check-runs/2/annotations": []})
+                self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("shard ran out of time. " + blamed, self.err)
+                for other in ("gate", "other"): self.assertNotIn("  %s " % other, self.err)
+                self.assertIn("q=" + blamed.split('"')[1] + "+hung+", asked[-1][1])
+                self.assertTrue(any("created=%3C2023-11-14T00%3A00%3A00Z" in x[1] for x in asked)) # later runs can skip the job, or run other steps
+
+    def test_a_refused_rerun_and_a_failed_lookup_say_nothing(self):
+        for broken, env in ((None, {"FAKE_RERUN_EXIT": "7"}), (None, {"GH_CACHE_OFF": "1"}), (None, {"GH_HOST": "github.example.com"}), ("/search/issues", {}), ("/repos/o/r/actions/runs/5", {})):
+            with self.subTest(broken=broken, env=env):
+                self.run5(self.FAILED); answers.pop(broken, None)
+                self.assertEqual(self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", **env), "rerun started run rerun 5 -R o/r\n")
+                self.assertEqual((self.err, self.code), ("", int(env.get("FAKE_RERUN_EXIT", 0))))
+
+    def test_a_rerun_gets_its_signals_and_ends_as_gh_does(self):
+        p = subprocess.Popen(["gh", "run", "rerun", "5", "-R", "o/r"], executable=self.cache_gh, env={**self.env, "FAKE_RERUN": "1", "FAKE_SLEEP": "30"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertTrue(p.stdout.readline().startswith("rerun started")); time.sleep(1); self.assertEqual(asked, []); p.send_signal(signal.SIGTERM) # nothing is asked while the rerun is still starting
+        self.assertEqual(p.stdout.read(), "got 15\n"); self.assertEqual(p.wait(20), -signal.SIGTERM); self.assertEqual(p.stderr.read(), ""); p.stdout.close(); p.stderr.close()
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", FAKE_KILL="1"); self.assertEqual((self.code, self.err), (-signal.SIGKILL, ""))
+
+    def test_a_rerun_keeps_its_open_files_and_its_output(self):
+        self.run5(self.FAILED); go = lambda line: subprocess.run(["bash", "-c", line], env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        r = go("gh api repos/o/r/actions/runs/5/rerun --input <(echo debug)"); self.assertIn("debug\n", r.stdout); self.assertIn("mirror unavailable", r.stderr)
+        self.assertEqual(go("gh run rerun 5 -R o/r 2>&-").stdout, "rerun started run rerun 5 -R o/r\n")
+
+    def test_a_rerun_needs_nothing_the_lookup_loads(self):
+        lookup = self.home + "/.local/share/gh-cache/current/last_failure.py"; self.run5(self.FAILED); os.unlink(lookup)
+        self.assertEqual(self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"), "rerun started run rerun 5 -R o/r\n"); self.assertEqual((self.err, self.code), ("", 0))
+
+    def test_a_lost_machine_is_shown_and_never_the_job_that_waits_for_it(self):
+        a = self.run5(("shard", "failure", 0, [("Test", "cancelled", 300)]), ("gate", "failure", 300, [("Stop when a shard failed", "failure", 1)]))
+        answers["/repos/o/r/check-runs/1/annotations"] = [{"annotation_level": "warning", "message": "Node.js 20 is deprecated."}, {"annotation_level": "failure", "message": "The runner lost communication with the server."}]
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("  shard failed: The runner lost communication with the server.\n", self.err); self.assertNotIn("gate", self.err)
+        answers[a + "runs/5/attempts/1/jobs"]["jobs"][0]["conclusion"] = "cancelled"; self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertEqual(self.err, "") # somebody stopped it
+
+    def test_the_error_is_the_failed_steps_own(self):
+        a = self.run5(("build", "failure", 0, [("Test", "failure", 5), ("Upload", "failure", 5)])); at = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S.5Z ", time.gmtime(1700000000 + t)).encode()
+        answers["/storage"] = at(2) + b"##[error]2 is not 3\n" + at(8) + b"##[error]no such folder\n"
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn('build failed in "Test, Upload": 2 is not 3\n', self.err)
+        answers["/storage"] = at(5) + b"##[error]2 is not 3\n" + at(5) + b"##[error]Process completed with exit code 1.\n" + at(5) + b"##[error]no such folder\n" # within one second
+        self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1"); self.assertIn("2 is not 3\n", self.err)
+
+    def test_a_rerun_of_one_job_shows_that_job(self):
+        for command in (("run", "rerun", "--job", "2", "-R", "o/r"), ("api", "-X", "POST", "repos/o/r/actions/jobs/2/rerun")):
+            a = self.run5(self.FAILED, ("lint", "failure", 10, [("Lint", "failure", 9)])); answers.update({a + "jobs/2": {"run_id": 5}, a + "jobs/2/logs": b"##[error]unused name"})
+            self.gh(*command, FAKE_RERUN="1"); self.assertIn('  lint failed in "Lint": unused name\n', self.err); self.assertNotIn("build", self.err)
+
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()
@@ -176,7 +264,7 @@ class Cache(unittest.TestCase):
         items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
         self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
         r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=60, executable=self.cache_gh)
-        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
+        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr; self.code = r.returncode
         return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
 
     def searched(self):
@@ -187,6 +275,31 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.file("-R", "o/r", "--title", "a thing"), ["o/x/issues/1", "o/r/issues/2", "o/x/issues/3", "o/r/issues/4", "o/x/issues/5", "o/r/issues/6"])
         self.assertIn("  about  o/r/2\n", self.err); self.assertEqual(self.file("-R", "o/r", "-t", "a thing", found=()), []); self.assertEqual(self.err, "")
         self.assertEqual(len(self.file("-R", "o/r", "-t", "the graphql allowance", "-b", "a graphql call", HTTPS_PROXY="http://127.0.0.1:1")), 6)
+
+    def test_an_issue_github_gave_no_link_for_is_not_filed(self):
+        for body in (("-b", "words"), ("--body-file=-",)):
+            self.file("-R", "o/r", "-t", "x", *body, found=()); self.assertEqual((self.err, self.code), ("", 0))
+            self.file("-R", "o/r", "-t", "x", *body, found=(), FAKE_NO_LINK="1"); self.assertIn("NOT FILED", self.err); self.assertEqual(self.code, 1)
+        self.file("-R", "o/r", "-t", "x", "-b", "words", found=(), FAKE_EXIT="4", FAKE_NO_LINK="1"); self.assertEqual((self.err, self.code), ("", 4))
+        run = {"env": {**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_NO_LINK": "1"}, "executable": self.cache_gh}
+        for before in (("-R", "o/r", "issue", "create"), ("issue", "--repo", "o/r", "new"), ("--repo=o/r", "issue", "create")):
+            r = subprocess.run(["gh", *before, "-t", "x", "-b", "words"], capture_output=True, text=True, **run); self.assertEqual((r.returncode, "NOT FILED" in r.stderr), (1, True), before)
+        near, far = os.openpty(); self.addCleanup(os.close, near); self.addCleanup(os.close, far)
+        r = subprocess.run(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], stdin=far, stdout=far, stderr=subprocess.PIPE, text=True, **run); self.assertEqual((r.returncode, r.stderr), (0, "")) # a person's terminal
+        r = subprocess.run(["bash", "-c", "gh issue create -R o/r -t x -F <(echo words)"], env={**self.env, "FAKE_FOUND": '{"items": []}'}, capture_output=True, text=True); self.assertEqual((r.returncode, "words" in r.stdout), (0, True))
+
+    def test_killing_a_filing_stops_gh_too(self):
+        p = subprocess.Popen(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], env={**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, executable=self.cache_gh)
+        started = self.home + "/filing"
+        for _ in range(300):
+            if os.path.exists(started) and open(started).read(): break
+            time.sleep(0.1)
+        time.sleep(1); p.kill(); p.wait(); p.stdout.close(); gh = int(open(started).read())
+        for _ in range(100):
+            try: os.kill(gh, 0)
+            except ProcessLookupError: return
+            time.sleep(0.1)
+        os.kill(gh, signal.SIGKILL); self.fail("gh went on after its caller was killed")
 
     def test_the_title_is_searched_as_words(self):
         for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)

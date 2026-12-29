@@ -1,0 +1,99 @@
+#!/usr/bin/env node
+// Detect unusually slow steps and failures which passed on a later attempt.
+const DAY = 86400000;
+const time = (s) => Date.parse(s);
+const endTime = (record, step) => {
+  const ended = time(step.completed_at);
+  if (Number.isFinite(ended)) return ended;
+  return step.status === "in_progress" && record.job.conclusion === "timed_out" ? time(record.job.completed_at) : NaN;
+};
+const duration = (record, step) => (endTime(record, step) - time(step.started_at)) / 1000;
+const key = (record, step) => JSON.stringify([record.run.path, record.job.name, step.name]);
+const median = (a) => {
+  const sorted = [...a].sort((x, y) => x - y);
+  const m = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[m] : (sorted[m - 1] + sorted[m]) / 2;
+};
+
+// Each record is one job of one attempt, with its run and attempt number.
+export function detect(records, now = Date.now()) {
+  const samples = new Map();
+  for (const record of records) {
+    for (const step of record.job.steps ?? []) {
+      const seconds = duration(record, step);
+      const at = endTime(record, step);
+      if (step.conclusion === "skipped" || step.status === "in_progress" || !Number.isFinite(at) || !Number.isFinite(seconds) || seconds < 0) continue;
+      const k = key(record, step);
+      if (!samples.has(k)) samples.set(k, []);
+      samples.get(k).push({ at, seconds, run: record.run.id, attempt: record.attempt });
+    }
+  }
+  const incidents = new Map();
+  function add(record, step, kind, extra = {}) {
+    const at = time(step.started_at) || time(record.run.created_at);
+    if (!Number.isFinite(at) || at < now - 7 * DAY || at > now) return;
+    const k = JSON.stringify([record.run.id, record.job.name, step.name]);
+    const previous = incidents.get(k);
+    const event = previous ?? {
+      step: step.name, job: record.job.name, run: record.run.id, url: record.run.html_url,
+      at: new Date(at).toISOString(), timeout: false, kinds: [],
+    };
+    event.timeout ||= record.job.conclusion === "timed_out";
+    if (!event.kinds.includes(kind)) event.kinds.push(kind);
+    Object.assign(event, extra);
+    incidents.set(k, event);
+  }
+
+  for (const record of records) {
+    for (const step of record.job.steps ?? []) {
+      const at = time(step.started_at);
+      const finished = endTime(record, step);
+      const seconds = duration(record, step);
+      if (!Number.isFinite(at) || at < now - 7 * DAY || finished > now || !Number.isFinite(seconds) || seconds < 0) continue;
+      const byRun = new Map();
+      for (const sample of samples.get(key(record, step)) ?? []) {
+        if (sample.at < at - 4 * DAY || sample.at >= at || sample.run === record.run.id) continue;
+        const previous = byRun.get(sample.run);
+        if (!previous || sample.attempt > previous.attempt) byRun.set(sample.run, sample);
+      }
+      const values = [...byRun.values()].map((s) => s.seconds).sort((a, b) => a - b);
+      if (values.length < 10) continue;
+      const typical = median(values);
+      const p90 = values[Math.ceil(values.length * 0.9) - 1];
+      if (p90 > 2 * typical || (typical < 30 && p90 > 60)) continue;
+      if (seconds >= typical * 5 && seconds - typical >= 180) {
+        add(record, step, "stall", { seconds, median: typical });
+      }
+    }
+  }
+
+  const jobs = new Map();
+  for (const record of records) {
+    const k = JSON.stringify([record.run.id, record.job.name]);
+    if (!jobs.has(k)) jobs.set(k, []);
+    jobs.get(k).push(record);
+  }
+  for (const attempts of jobs.values()) {
+    attempts.sort((a, b) => a.attempt - b.attempt);
+    for (const record of attempts) {
+      if (!["failure", "timed_out"].includes(record.job.conclusion)) continue;
+      if (!attempts.some((later) => {
+        const ended = time(later.job.completed_at) || Math.max(...(later.job.steps ?? []).map((s) => time(s.completed_at)).filter(Number.isFinite));
+        return later.attempt > record.attempt && later.job.conclusion === "success" && Number.isFinite(ended) && ended <= now;
+      })) continue;
+      if (record.job.conclusion === "timed_out") {
+        const stalled = [...incidents.values()].filter((event) => event.run === record.run.id && event.job === record.job.name && event.kinds.includes("stall"));
+        if (stalled.length) {
+          for (const event of stalled) if (!event.kinds.includes("recovered")) event.kinds.push("recovered");
+        } else {
+          add(record, { name: `(unknown step in ${record.job.name})` }, "recovered");
+        }
+        continue;
+      }
+      for (const step of record.job.steps ?? []) {
+        if (step.conclusion === "failure") add(record, step, "recovered");
+      }
+    }
+  }
+  return [...incidents.values()].sort((a, b) => a.at.localeCompare(b.at));
+}

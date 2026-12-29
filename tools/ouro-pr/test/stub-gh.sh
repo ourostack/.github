@@ -59,7 +59,10 @@ case "$*" in
   "api "*"repos/ourostack/example/issues/"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
-      *"/comments"*) cat "$STUB_DIR/events" ;;
+      *"/comments"*)
+        cat "$STUB_DIR/events"
+        # What the comments become once they've been read: another run posted in between.
+        if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
       *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)" ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;

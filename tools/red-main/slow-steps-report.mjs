@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+// Reconcile reports for completed slow-step scans. A failed or partial scan never closes anything.
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { makeGet, QuotaFloor } from "./red-main.mjs";
+import { readRecords } from "./slow-steps-read.mjs";
+import { detect } from "./slow-steps.mjs";
+import { saveCache } from "./slow-steps-scan.mjs";
+import { ORGS, watched } from "./watched.mjs";
+
+const DAY = 86400000;
+const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+const markerFor = (repo, step) => sha(`${repo}\n${step}`);
+const titleFor = (step) => `CI step needs attention: ${step.replace(/[\u0000-\u001f\u007f]/g, " ").trim()}`.slice(0, 256);
+
+export function groupIncidents(repo, events) {
+  const groups = new Map();
+  for (const event of events) {
+    if (!groups.has(event.step)) groups.set(event.step, []);
+    groups.get(event.step).push(event);
+  }
+  return [...groups].map(([step, incidents]) => ({
+    repo, step, incidents: incidents.sort((a, b) => a.at.localeCompare(b.at)),
+    qualifies: new Set(incidents.map((x) => x.run)).size >= 2 || incidents.some((x) => x.timeout),
+  }));
+}
+
+function sectionId(repo, step) {
+  return markerFor(repo, step);
+}
+
+export function updateSection(body, repo, step, events, related, now = Date.now()) {
+  const id = sectionId(repo, step);
+  const start = `<!-- red-main-slow:${id}:start -->`;
+  const end = `<!-- red-main-slow:${id}:end -->`;
+  const lastSeen = events.reduce((latest, e) => Math.max(latest, Date.parse(e.at)), 0);
+  const rows = [
+    start,
+    `Last seen: ${new Date(lastSeen).toISOString()}`,
+    `Checked: ${new Date(now).toISOString()}`,
+    ...events.slice(-30).map((e) => `- ${e.kinds.join(", ")} in [${e.job} / ${e.step}](${e.url})${e.seconds ? `; ${Math.round(e.seconds)}s vs ${Math.round(e.median)}s median` : ""}${e.timeout ? "; job timed out" : ""}`),
+    ...(related.length ? ["", "Related reports for this step in other repositories:", ...related.map((i) => `- [${i.title}](${i.html_url})`)] : []),
+    end,
+  ];
+  const text = rows.join("\n");
+  const startAt = body.indexOf(start);
+  const endAt = startAt < 0 ? -1 : body.indexOf(end, startAt + start.length);
+  const prefix = body.trimEnd();
+  return endAt < 0 ? `${prefix ? `${prefix}\n\n` : ""}${text}\n` : `${body.slice(0, startAt)}${text}${body.slice(endAt + end.length)}`;
+}
+
+function sectionInfos(body) {
+  return [...(body ?? "").matchAll(/<!-- red-main-slow:([a-f0-9]{16}):start -->\nLast seen: ([^\n]+)/g)]
+    .map((m) => ({ id: m[1], lastSeen: Date.parse(m[2]) }));
+}
+
+export async function wholeIssues(get, repo, state = "open") {
+  const all = [];
+  const seen = new Set();
+  for (let page = 1; ; page++) {
+    const result = await get(`/repos/${repo}/issues?state=${state}&per_page=100&page=${page}`);
+    if (!Array.isArray(result) || result.some((item) => !Number.isSafeInteger(item.number))) {
+      throw new Error(`Issue list for ${repo} is incomplete`);
+    }
+    for (const issue of result) {
+      if (seen.has(issue.number)) throw new Error(`Issue list for ${repo} changed during pagination`);
+      seen.add(issue.number);
+      all.push(issue);
+    }
+    if (result.length < 100) break;
+  }
+  return all.filter((i) => !i.pull_request).map((i) => ({ ...i, body: String(i.body ?? "") }));
+}
+
+export async function searchRelated(step, currentRepo, search, publicRepos) {
+  const found = new Map();
+  const phrase = step.replace(/"/g, "").trim();
+  for (const org of ORGS) {
+    const q = `org:${org} is:issue "${phrase}"`;
+    let expected;
+    let count = 0;
+    const seen = new Set();
+    for (let page = 1; ; page++) {
+      const result = await search(`/search/issues?q=${encodeURIComponent(q)}&per_page=100&page=${page}`);
+      if (!Array.isArray(result.items) || !Number.isInteger(result.total_count) || (expected !== undefined && result.total_count !== expected)) {
+        throw new Error("Related issue search is incomplete");
+      }
+      expected = result.total_count;
+      if (expected > 1000) throw new Error("Related issue search exceeds GitHub's complete result limit");
+      for (const item of result.items) {
+        if (!Number.isSafeInteger(item.id) || seen.has(item.id)) throw new Error("Related issue search changed during pagination");
+        seen.add(item.id);
+        const repo = item.repository_url?.split("/").slice(-2).join("/");
+        const text = `${item.title ?? ""}\n${item.body ?? ""}`.toLowerCase();
+        if (repo !== currentRepo && publicRepos.has(repo) && text.includes(phrase.toLowerCase())) {
+          found.set(item.html_url, { title: item.title, html_url: item.html_url });
+        }
+      }
+      count += result.items.length;
+      if (count >= expected) break;
+      if (result.items.length < 100) throw new Error("Related issue search is incomplete");
+    }
+  }
+  return [...found.values()]
+    .sort((a, b) => a.title.localeCompare(b.title) || a.html_url.localeCompare(b.html_url));
+}
+
+export async function reconcile(repo, events, { get, send, search, publicRepos = new Set(), now = Date.now() }) {
+  const issues = await wholeIssues(get, repo, "open");
+  const groups = groupIncidents(repo, events);
+  const updates = new Map();
+  const relatedCache = new Map();
+
+  for (const group of groups) {
+    const id = sectionId(repo, group.step);
+    const has = (issue) => String(issue.body).includes(`<!-- red-main-slow:${id}:start -->`);
+    const linked = (issue) => group.incidents.some((event) => String(issue.body).includes(event.url));
+    const existing = issues.find(has) ?? issues.find(linked);
+    if (!group.qualifies && !existing) continue;
+    let related = relatedCache.get(group.step);
+    if (!related) {
+      related = await searchRelated(group.step, repo, search, publicRepos);
+      relatedCache.set(group.step, related);
+    }
+    if (existing) {
+      const previous = updates.get(existing.number);
+      updates.set(existing.number, {
+        issue: existing,
+        body: updateSection(previous?.body ?? existing.body, repo, group.step, group.incidents, related, now),
+      });
+    } else {
+      const title = titleFor(group.step);
+      const body = updateSection("", repo, group.step, group.incidents, related, now);
+      const created = await send("POST", `/repos/${repo}/issues`, { title, body });
+      if (!Number.isSafeInteger(created.number) || typeof created.body !== "string") throw new Error(`Issue creation in ${repo} returned an incomplete record`);
+      issues.push(created);
+      updates.set(created.number, { issue: created, body });
+    }
+  }
+
+  for (const { issue, body } of updates.values()) {
+    if (issue.body !== body) {
+      const updated = await send("PATCH", `/repos/${repo}/issues/${issue.number}`, { body });
+      issue.body = updated.body ?? body;
+    }
+  }
+
+  const currentIds = new Set(groups.map((g) => sectionId(repo, g.step)));
+  const closed = [];
+  for (const issue of issues) {
+    const infos = sectionInfos(issue.body);
+    const lastSeen = infos.reduce((latest, info) => Math.max(latest, info.lastSeen), 0);
+    if (!infos.length || infos.some((info) => currentIds.has(info.id)) || now - lastSeen < 7 * DAY) continue;
+    const result = await send("PATCH", `/repos/${repo}/issues/${issue.number}`, { state: "closed", state_reason: "completed" });
+    closed.push(result.html_url ?? issue.html_url);
+  }
+  return { openedOrUpdated: [...updates.values()].map((x) => x.issue.html_url), closed };
+}
+
+async function listPublicRepos(get) {
+  const publicRepos = new Set();
+  const watchedRepos = new Set();
+  for (const org of ORGS) {
+    for (let page = 1; ; page++) {
+      const result = await get(`/orgs/${org}/repos?type=public&per_page=100&page=${page}`);
+      if (!Array.isArray(result)) throw new Error(`Public repository list for ${org} is malformed`);
+      for (const repo of result) {
+        if (repo.private === false && typeof repo.full_name === "string") {
+          publicRepos.add(repo.full_name);
+          if (repo.archived === false && repo.fork === false && watched.has(repo.full_name)) {
+            watchedRepos.add(repo.full_name);
+          }
+        }
+      }
+      if (result.length < 100) break;
+    }
+  }
+  return { publicRepos, watchedRepos: [...watchedRepos].sort() };
+}
+
+export async function runMonitor({ get, send, search, cache = {}, now = Date.now(), maxReads = 3000, onCache = () => {}, log = console.log }) {
+  const { publicRepos, watchedRepos: repos } = await listPublicRepos(get);
+  let failed = 0;
+  let completed = 0;
+  for (const repo of repos) {
+    if (get.calls?.total >= maxReads) {
+      log(`PARTIAL: read cap reached after ${completed}/${repos.length} repositories; no incomplete repository was reconciled`);
+      return { partial: true, completed, failed, repos: repos.length };
+    }
+    try {
+      const records = await readRecords(repo, now, get, cache, onCache);
+      const events = detect(records, now);
+      const result = await reconcile(repo, events, { get, send, search, publicRepos, now });
+      completed++;
+      log(`${repo}: ${events.length} finding(s); ${result.openedOrUpdated.length} issue(s) updated; ${result.closed.length} closed`);
+    } catch (error) {
+      if (error instanceof QuotaFloor || /Stopped at/.test(error.message)) {
+        log(`PARTIAL: ${error.message}; no issue reconciliation for incomplete repository ${repo}`);
+        return { partial: true, completed, failed, repos: repos.length };
+      }
+      failed++;
+      log(`${repo}: not reconciled (${error.message})`);
+    }
+  }
+  return { partial: failed > 0, completed, failed, repos: repos.length };
+}
+
+async function issueRequest(method, path, data) {
+  const repo = /^\/repos\/([^/]+)\//.exec(path)?.[1];
+  const token = process.env[`WRITE_TOKEN_${repo?.toUpperCase()}`];
+  if (!token) throw new Error(`No issue-write token is configured for ${repo ?? "this repository"}`);
+  const response = await fetch(`https://api.github.com${path}`, {
+    method,
+    headers: {
+      authorization: "Bearer " + token,
+      accept: "application/vnd.github+json",
+      "content-type": "application/json",
+    },
+    body: data ? JSON.stringify(data) : undefined,
+  });
+  if (!response.ok) throw new Error(`${method} ${path}: HTTP ${response.status}`);
+  return response.json();
+}
+
+export async function main() {
+  const cacheDir = process.env.SLOW_STEPS_CACHE ?? ".slow-steps-cache";
+  const cacheFile = join(cacheDir, "jobs.json");
+  mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+  let cache = {};
+  try { cache = JSON.parse(readFileSync(cacheFile, "utf8")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
+  const persist = () => saveCache(cacheFile, cache);
+  const read = makeGet(cache);
+  const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 3000;
+  const get = async (path) => {
+    if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads}); no incomplete repository was reconciled`);
+    return read(path);
+  };
+  get.calls = read.calls;
+  get.prune = read.prune;
+  const search = async (path) => get(path);
+  const result = await runMonitor({
+    get, search, cache, send: issueRequest,
+    maxReads, onCache: persist,
+    log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
+  });
+  if (!result.partial) get.prune();
+  persist();
+  console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled`);
+  if (result.failed) process.exitCode = 1;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  main().catch((error) => { console.error(error.message); process.exitCode = 1; });
+}
