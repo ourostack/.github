@@ -40,6 +40,8 @@ test("a caller that can't report is named with why, and one that works or that t
     off: { text, state: "disabled_inactivity", passed: 0 },
     quiet: { text, state: "active", passed: 0 },
     half: { text: `${text}    with:\n      rerun-only: true\n`, state: "active", passed: 40 },
+    dry: { text: `${text}    with:\n      apply: false\n`, state: "active", passed: 40 },
+    other: { text: "jobs:\n  report:\n    runs-on: ubuntu-latest # auto-revert-reusable.yml\n", state: "active", passed: 40 },
     covered: { text: `${text}    with:\n      rerun-only: true\n`, state: "active", passed: 0 },
   };
   const asked = [];
@@ -51,11 +53,13 @@ test("a caller that can't report is named with why, and one that works or that t
     return path.includes("/runs?") ? { total_count: w.passed } : { state: w.state };
   };
   const found = await brokenCallers(get, NOW, [...Object.keys(world), "gone"].map(file), (r) => r === "ourostack/covered");
-  assert.deepEqual(found.map((f) => f.repo.split("/")[1]), ["off", "quiet", "half", "gone"]);
+  assert.deepEqual(found.map((f) => f.repo.split("/")[1]), ["off", "quiet", "half", "dry", "other", "gone"]);
   assert.match(found[0].why, /disabled_inactivity/);
   assert.match(found[1].why, /passed in the last day/);
   assert.match(found[2].why, /rerun-only/);
-  assert.match(found[3].why, /isn't there/);
+  assert.match(found[3].why, /dry run/);
+  assert.match(found[4].why, /doesn't call/);
+  assert.match(found[5].why, /isn't there/);
   assert.ok(asked.some((p) => p.includes(`created=${encodeURIComponent(">=2026-12-26T05:00:00Z")}`)));
   await assert.rejects(brokenCallers(async () => { throw new Error("HTTP 502"); }, NOW, [file("works")], () => false), /502/, "a fault is no finding");
 });

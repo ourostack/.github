@@ -41,6 +41,8 @@ export async function brokenCallers(get, now = Date.now(), callers = CALLERS, co
       if (!workflow) return `\`${path}\` isn't there any more`;
       if (workflow.state !== "active") return `GitHub has turned \`${file}\` off (${workflow.state}); turn it on again on its Actions page`;
       const text = Buffer.from(source.content, "base64").toString("utf8");
+      if (!/^\s*uses:\s*\S*\/auto-revert-reusable\.yml(@|\s|$)/m.test(text)) return `\`${file}\` doesn't call the shared reporter`;
+      if (/^\s*apply:\s*["']?false\b/m.test(text)) return `\`${file}\` is a dry run (\`apply: false\`) and reports nothing`;
       if (/^\s*rerun-only:\s*true\b/m.test(text)) return `\`${file}\` only re-runs failed jobs (\`rerun-only: true\`) and reports nothing`;
       const since = new Date(now - CALLER_QUIET_MS).toISOString().replace(/\.\d+Z$/, "Z");
       const passed = await get(`/repos/${repo}/actions/workflows/${file}/runs?status=success&created=${encodeURIComponent(`>=${since}`)}&per_page=1`);
