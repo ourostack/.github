@@ -1254,7 +1254,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // GatefoldTests/RecoveredWordTests.swift line 62, its log only "Expectation failed: ... (text withheld)"). The
     // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
     const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], setup, job: jobName, step });
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -4271,7 +4271,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const seen = async (x) => {
           const again = (r.newest.conclusion === "failure" || r.newest.failedAgain) && !(await firstTry(a, cache, repo, r.newest));
           if (again) before ??= (await runFailures(repo, { ...r.newest, jobs: await allJobs(a, cache, repo, r.newest, { attempt: r.newest.run_attempt - 1 }) }, { a, files: await s.files(r.newest.head_sha), cache, read: (p) => s.read(r.newest.head_sha, p) })).failures ?? [];
-          const twice = again && before.some((f) => f.key === x.failure.key);
+          // A job whose log there can't be read failed there, with a test nobody can name: taken as this one.
+          const twice = again && before.some((f) => f.key === x.failure.key || (f.unread && (x.failure.jobs ?? [x.failure.job]).includes(f.job)));
           x.once = !twice;
           return twice ? "failed again when its jobs were re-run" : again ? "failed once, when other jobs were re-run" : "failed once, its re-run was cancelled";
         };

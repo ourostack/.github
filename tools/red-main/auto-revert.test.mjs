@@ -6771,13 +6771,15 @@ async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish
   const ns = [newer ?? []].flat().map((o, i) => [run({ head_sha: sha("nopqr"[i]), created_at: at(minutes - 2 - 2 * i), run_started_at: at(minutes - 2 - 2 * i), updated_at: at(minutes - 3 - 2 * i), ...o }), o.publish ?? "cancelled"]).reverse();
   const jobsOf = { ...Object.fromEntries(ns.map(([n, ended]) => [n.id, [PUSHED(n, 1, "build", "cancelled"), PUSHED(n, 2, "publish", ended)]])), [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: latest, [`${b.id}/1`]: first.map((j) => (before[j.name] ? { ...j, ...PUSHED(b, j.id % 10, j.name, before[j.name]) } : j)), [v.id]: [PUSHED(v, 1, "build", build), { ...PUSHED(v, 2, "publish", publish), ...(bare ? { steps: [], runner_id: 0 } : {}) }] };
   const logs = Object.fromEntries([b.id * 10 + 1, b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
-  // `tests`: publish's log in the first attempt, and in the second.
+  // `tests`: publish's log in the first attempt (null: it can't be read), and in the second.
   if (tests) {
     logs[`job:${b.id * 10 + 2}`] = tests[1];
     logs[`job:${b.id * 10 + 7}`] = tests[0];
     jobsOf[`${b.id}/1`] = jobsOf[`${b.id}/1`].map((j) => (j.name === "publish" ? { ...j, id: b.id * 10 + 7 } : j));
   }
   const gh = fakeGitHub([...ns.map(([n]) => n), b, g], logs, { jobsOf, dispatched: verify === false ? [] : [v] });
+  const read = gh.lines;
+  if (tests && !tests[0]) gh.lines = (p) => (p.includes(`/jobs/${b.id * 10 + 7}/`) ? (async function* () { throw new Error("HTTP 503"); })() : read(p));
   const post = gh.post;
   gh.post = async (p, body) => {
     if (refuse.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
@@ -6995,9 +6997,9 @@ test("a job that first failed when another was re-run was seen once, and waits a
 
 test("a job that fails another test when it is re-run has failed each once (#1027)", async () => {
   const [z, x] = ["z", "x"].map((n) => TAP(`${n} works`, `${n}.test.ts`));
-  for (const [first, said] of [[z, /failed once, when other jobs were re-run/], [x, /failed again when its jobs were re-run/]]) {
+  for (const [first, said] of [[z, /failed once, when other jobs were re-run/], [x, /failed again when its jobs were re-run/], [null, /failed again when its jobs were re-run/]]) {
     const at5 = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, minutes: 5, cfg: { minRedMinutes: 0 } });
-    assert.equal(at5.issues.length, first === x ? 1 : 0, at5.lines);
+    assert.equal(at5.issues.length, first === z ? 0 : 1, at5.lines);
     const late = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, cfg: { minRedMinutes: 0 } });
     assert.equal(late.issues.length, 1, late.lines);
     assert.match(late.issues[0].body, said);
