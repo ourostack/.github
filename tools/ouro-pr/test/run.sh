@@ -918,6 +918,50 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "a lapsed claim can still be released by its session" ouro "$work/c1/clone" session-a release 7
 check "the release is posted" logged "<!-- ouro-claim-release: session-a -->"
 
+# A checked worker can renew its own claim in the last hour, without repeated comments.
+early=$((NOW-5400)); early_iso=2027-01-15T06:30:00Z
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "a live claim can be explicitly renewed early" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the renewal is posted" logged "Claim renewed by session-a: still working on this."
+expect 0 "status shows the renewal" ouro "$work/c1/clone" "" status 7
+check "the later activity is shown" outputs "claimed session-a since now comment https://example.test/7#issuecomment-2 last-activity now"
+: >"$work/stub/log"
+expect 0 "repeating early renewal is harmless" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the repeat posts no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+NOW=$((NOW+7201))
+expect 0 "a stopped worker's claim still lapses" ouro "$work/c1/clone" "" status 7
+check "status reports the lapse" outputs "lapsed session-a since now"
+NOW=$((NOW-7201))
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "ordinary claiming leaves a live claim alone" ouro "$work/c1/clone" session-a claim 7
+check "ordinary claiming posts no renewal" lacks "POST repos/ourostack/example/issues/7/comments"
+expect 1 "another session cannot renew the live claim" ouro "$work/c1/clone" session-b claim 7 --renew
+check "the other session posts no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a)"
+expect 0 "a fresh claim needs no renewal" ouro "$work/c1/clone" session-a claim 7 --renew
+check "a fresh claim gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$early" "$early_iso")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "a recent PR push makes renewal unnecessary" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the push prevents an extra comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "a dry early renewal posts nothing" ouro "$work/c1/clone" session-a claim 7 --renew --dry-run
+check "the dry run shows the renewal" outputs "Claim renewed by session-a: still working on this."
+check "the dry run makes no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 1 "renewal cannot replace another session's lapsed claim" ouro "$work/c1/clone" session-b claim 7 --renew
+check "the lapsed claim gets no comment from another session" lacks "POST repos/ourostack/example/issues/7/comments"
+expect 0 "the holder can explicitly renew after lapse" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the lapsed renewal is posted" logged "Claim renewed by session-a: still working on this."
+expect 2 "renewal and takeover cannot be combined" ouro "$work/c1/clone" session-b claim 7 --renew --take-over stopped --from session-a
+stub ""
+expect 1 "renewal does not create a new claim" ouro "$work/c1/clone" session-a claim 7 --renew
+check "a free issue gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$early" "$early_iso")"
+claim7 session-a "$early" "$early_iso" >"$work/stub/after-comment"
+expect 1 "an early renewal not read back is not reported as made" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the unread renewal is reported" outputs "could not read it back"
+
 # Claiming again renews this session's own claim once it has lapsed (#828).
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/clone" session-a claim 7
