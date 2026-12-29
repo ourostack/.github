@@ -653,9 +653,10 @@ run() {
 # An edit isn't new words. A line comment drafted before then is new when its review was sent since, so the reviews are read first: every
 # line comment belongs to one. A review without words is an approval or the envelope of line comments. The drain's status notes and the
 # merge keeper's restarts, each marked on a line of its own, ask nothing of anyone; a quoted marker is somebody's answer.
-# "hear opening" is the read before the first look. What it finds from the second the wait began in was there already, such as what
-# whoever waits has just posted, so it's named and doesn't end the wait. One that turns up later does, though it's from that second too.
-told_of="" deaf="" next_from=$heard_until unread=() apps="" ahead="" there=" "
+# "hear opening" is the read before the first look. What the first whole read finds up to $there_until may have been there already, such as
+# what whoever waits has just posted, so it's named and doesn't end the wait. One that turns up later does, though it's from that time too.
+# The opening read tells of nothing else, so the next wait still starts from where this one did.
+told_of="" deaf="" next_from=$heard_until unread=() apps="" ahead="" there=" " there_until="" opened=()
 hear() {
   local i now="" kind page count at who what whole new approval bot review sent when older
   told_of="" deaf="" unread=()
@@ -682,12 +683,12 @@ hear() {
             if [[ $sent == *" $review@"* ]]; then when=${sent#*" $review@"} when=${when%% *}; elif [ -n "$older" ]; then continue; else when=$now; fi
           fi
           [[ $there != *" $what "* ]] || continue
-          if [ "${1:-}" = opening ]; then
-            [ "$when" = "$heard_until" ] || continue
+          if [ -z "${opened[$i]:-}" ] && [[ ! $when > $there_until ]]; then
             there+="$what " skips+=" --skip $what"
             say "$(link "$i") $who wrote at $at, just as this began, so it doesn't end the wait: $what"
             continue
           fi
+          [ "${1:-}" != opening ] || continue
           told_of=1; [ -z "$bot" ] || [[ $apps == *" $who "* ]] || apps+=" $who "
           # One written since this pass began would end the next wait too, which starts from there.
           [[ $when < $now ]] || ahead+=" --skip $what"
@@ -697,8 +698,10 @@ hear() {
         page=$((page + 1))
       done
     done
-    if [ -z "$whole" ]; then unread+=("$i"); elif [ -n "${gone[$i]}" ]; then left_out[i]=1; fi
+    if [ -z "$whole" ]; then unread+=("$i"); continue; fi
+    opened[i]=1; [ -z "${gone[$i]}" ] || left_out[i]=1
   done
+  [ "${1:-}" != opening ] || return 0
   if [ -n "$deaf" ] && [ -z "$told_of" ]; then next_from=$heard_until; else next_from=${now:-$heard_until}; fi
 }
 # github_time: GitHub's own clock at the last look, in $at, or this machine's where the answer didn't say.
@@ -709,15 +712,30 @@ github_time() {
   printf -v at '%s-%02d-%sT%sZ' "$year" $((${#before} / 3 + 1)) "$day" "$time"
   [[ $at =~ $a_time ]] || at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 }
-# GitHub's time is asked for before anything is looked at, since a first look can take a while. That address isn't counted.
-# After a slow answer, the time it was asked at counts.
+# seconds <time>: a time as GitHub writes it, in seconds since 1970, in $since_1970. written <those>: the other way round, in $at.
+seconds() {
+  local year=$((10#${1:0:4})) month=$((10#${1:5:2}))
+  [ "$month" -gt 2 ] || { year=$((year - 1)); month=$((month + 12)); }
+  since_1970=$((((365 * year + year / 4 - year / 100 + year / 400 + (153 * month - 457) / 5 + 10#${1:8:2} - 719469) * 24 + 10#${1:11:2}) * 3600 + 10#${1:14:2} * 60 + 10#${1:17:2}))
+}
+written() { at=$(date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ); }
+# The wait listens from before it began, so that it misses nothing, and GitHub's clock, which dates the words, says when that was. It's asked for
+# before anything is looked at, since a first look can take a while. That address isn't counted. After a slow answer, GitHub's clock at the
+# start isn't known, only between which times it was, so this machine's says it, give or take a second, unless that can't be right.
 start_hearing() {
-  local asked=$SECONDS
+  local asked=$SECONDS took answered earliest until
   look rate_limit empty || dated=""
-  github_time
-  if [ $((SECONDS - asked)) -gt 1 ] && [[ $from < $at ]]; then at=$from; fi
-  heard_until=$at next_from=$at from_now=""
-  [[ ! $at < $from ]] || say "GitHub's clock is behind this one: give the next one --since $at instead"
+  took=$((SECONDS - asked)); github_time; seconds "$at"
+  answered=$since_1970 until=$since_1970 earliest=$((since_1970 - took - 1))
+  if [ "$from" -ge $((earliest - 2)) ] && [ "$from" -le $((answered + 1)) ]; then
+    if [ "$took" -gt 1 ]; then
+      until=$((from + 1)); [ "$from" -ge "$earliest" ] || until=$((earliest + 1))
+      [ "$until" -le "$answered" ] || until=$answered
+    fi
+    earliest=$((from - 2))
+  else written "$earliest"; say "this machine's clock differs from GitHub's: give the next one --since $at instead"; fi
+  from_now=""; written "$until"; there_until=$at
+  written "$earliest"; heard_until=$at next_from=$at
   hear opening
 }
 # go_on [all]: what's left unread, and the command for the next wait, which misses nothing said in between. One that's still open though
@@ -782,9 +800,9 @@ renew() {
 
 started=$SECONDS blind="" turn=0 need=0 from=""
 # Said before anything is asked, so that one that's stopped at any moment has said from when to listen again.
-[ -z "$from_now" ] || from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+[ -z "$from_now" ] || { from=$(date +%s); written $((from - 2)); }
 case ${OURO_WATCH_SO_FAR:-} in
-  ''|*[!0-9]*) say "watching ${#kinds[@]}${from:+, and listening from $from}. Nothing more is printed until one ends or needs you.${from:+ If this is stopped before it says how to go on, give the next one --since $from}" ;;
+  ''|*[!0-9]*) say "watching ${#kinds[@]}${from:+, and listening from $at}. Nothing more is printed until one ends or needs you.${from:+ If this is stopped before it says how to go on, give the next one --since $at}" ;;
   *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
 esac
 unset OURO_WATCH_SO_FAR

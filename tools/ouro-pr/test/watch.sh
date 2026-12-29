@@ -789,11 +789,11 @@ is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://g
 # When it began to listen.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
 is "a wait says from when it listens, for one that's killed" 0 "Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 20"
-is "and an earlier time when GitHub's clock is behind" 0 "GitHub's clock is behind this one: give the next one --since 2026-12-28T08:09:10Z instead"
+is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:09:0"
 long; run o/r#1 --since "$since"
 not "but not when it was told" "listening from"
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
-printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked"),$(remark ann 2026-12-28T08:09:09Z "Before it")]" >"$STUB_DIR/after-curl"
+printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked"),$(remark ann 2026-12-28T08:09:05Z "Before it")]" >"$STUB_DIR/after-curl"
 run o/r#1 --comments --for 0
 is "words written during its first look are heard" 1 "robin wrote"
 not "and those from before it aren't" "ann wrote"
@@ -802,7 +802,7 @@ printf 'echo ": >\\"\\$STUB_DIR/looking\\"; /bin/sleep 3" >"$STUB_DIR/after-curl
 bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
 until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
 kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
-is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:09:10Z"
+is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:09:0"
 long; echo ': >"$STUB_DIR/looking"; /bin/sleep 3' >"$STUB_DIR/after-curl"
 bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
 until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
@@ -818,6 +818,48 @@ mine=$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's
 answer issues/1/comments 1 "[$mine]"; answer issues/1/comments 2 "[$mine,$(remark robin 2026-12-28T08:09:10Z "Straight after")]"; run o/r#1 --comments
 is "words that came after it began, in the same second, do" 1 "robin wrote"
 is "and the next wait leaves out the first ones" 1 "--skip https://github.com/o/r/pull/1#issuecomment-1"
+# However quick GitHub's first answer is, and with this machine's clock a second or three behind or ahead of it. The wait begins at 08:09:10
+# by GitHub's clock, just after a post, which 08:09:09 and 08:09:10 may both date.
+cat >"$STUB_DIR/bin/date" <<'DATE'
+#!/usr/bin/env bash
+if [ "$*" = +%s ] && [ -f "$STUB_DIR/here" ]; then cat "$STUB_DIR/here"; else exec /bin/date "$@"; fi
+DATE
+chmod +x "$STUB_DIR/bin/date"
+begins() { # <seconds the first answer takes> <seconds this machine's clock is ahead>
+  long; echo "Mon, 28 Dec 2026 08:09:$((10 + $1)) GMT" >"$STUB_DIR/clock"; echo $((1798445350 + $2)) >"$STUB_DIR/here"
+  [ "$1" = 0 ] || echo "/bin/sleep $1" >"$STUB_DIR/after-curl"
+}
+listens_from() { sed -nE 's/.*(listening from|give the next one --since) (2026-[^ ]*Z)( instead)?.*/\2/p' <<<"$out" | tail -1; }
+for slow in 0 4; do
+  for ahead in -1 0 1; do
+    how="a first answer after $slow seconds, this clock $ahead ahead"
+    for second in 09 10; do
+      begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark mine "2026-12-28T08:09:${second}Z" "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+      is "one's own post of :$second doesn't end the wait ($how)" 0 "mine wrote at 2026-12-28T08:09:${second}Z, just as this began"
+      not "and the time it gave was right" "differs from GitHub"
+    done
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:12Z "After it began")]"; run o/r#1 --comments
+    if grep -q "robin wrote" <<<"$out"; then echo "ok   what's written two seconds later is told ($how)"; else echo "FAIL what's written two seconds later isn't told ($how): $out"; fails=1; fi
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:14Z "After it began")]"; run o/r#1 --comments
+    is "and four seconds later ends the wait ($how)" 1 "robin wrote"
+    if [[ ! $(listens_from) > 2026-12-28T08:09:09Z ]] && [ -n "$(listens_from)" ]; then echo "ok   it listened from before it began"; else echo "FAIL it listened from $(listens_from) ($how): $out"; fails=1; fi
+  done
+  for ahead in -3600 3600; do
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark mine 2026-12-28T08:09:09Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+    is "with a clock $ahead seconds off, one's own post doesn't end it either (after $slow)" 0 "just as this began"
+    is "and the right time is given" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:09:0"
+  done
+done
+rm "$STUB_DIR/bin/date"
+# What the first read found and didn't tell of is found by the next wait, however this one ends.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked")]" >"$STUB_DIR/after-curl"
+run o/r#1 --comments
+is "signed out after its first read, the next wait still finds what was there" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 2026-12-28T08:09:0"
+# A first read that was refused.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"
+answer issues/1/comments 2 "[$(remark mine 2026-12-28T08:09:10Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+is "one's own post doesn't end the wait when the first read was refused" 0 "just as this began"
 long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --comments
 is "refused at its first look, it still says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # Apps whose name has no [bot], and links as GitHub gives them.
