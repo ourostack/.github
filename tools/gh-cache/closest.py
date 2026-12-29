@@ -87,9 +87,12 @@ def file(real, args):
     """Runs gh, passes its output on, and gives its exit code, or 1 when it says it worked and gives no link."""
     gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE, close_fds=False)  # --body-file <(...) is an open file this process was given
     # A caller's timeout can kill this outright. Without the guard gh would go on, and file what the caller takes for failed.
-    ours, theirs = os.pipe()
-    guard = os.fork()
-    if not guard:
+    try:
+        ours, theirs = os.pipe()
+        guard = os.fork()
+    except OSError:  # no room for one, and gh is already filing
+        guard = None
+    if guard == 0:
         os.close(theirs)
         os.read(ours, 1)  # returns once this process has gone
         os.kill(gh.pid, signal.SIGKILL)
@@ -97,8 +100,9 @@ def file(real, args):
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda number, _: gh.send_signal(number))
     out = gh.stdout.read()
-    os.kill(guard, signal.SIGKILL)
-    os.waitpid(guard, 0)
+    if guard:
+        os.kill(guard, signal.SIGKILL)
+        os.waitpid(guard, 0)
     code = gh.wait()
     try:
         sys.stdout.buffer.write(out)
