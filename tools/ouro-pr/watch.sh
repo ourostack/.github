@@ -628,7 +628,7 @@ judge() {
       for (k in how) {
         any = 1
         if (how[k] ~ /^(PENDING|EXPECTED)$/) running++
-        else if (how[k] == "WAITING") held = add(held, name[k])
+        else if (how[k] == "WAITING") { held = add(held, name[k]); if (required[k] == "true") gate = add(gate, name[k]) }
         else if (how[k] == "CANCELLED") { if (required[k] == "true") off = add(off, name[k]); else spare = add(spare, name[k]) }
         else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true" || only_checks) bad = add(bad, name[k]); else { spare = add(spare, name[k]); if (run[k] != "") { lost[run[k]] = add(lost[run[k]], name[k]); of[run[k]] = k } } }
         if (required[k] == "true" && run[k] != "" && how[k] ~ /^(PENDING|EXPECTED|WAITING)$/) due[run[k]] = add(due[run[k]], name[k])
@@ -657,7 +657,7 @@ judge() {
       # The keeper updates one at a time, the one that lands next. Updating this one early only restarts its checks (ourostack/ouro-md#433).
       else if (merge == "BEHIND" && itself == "auto" && hand != "by hand" && tolower(repo) ~ /^ourostack\//) {
         if (hand != "") print "idle behind its base branch, and others land first until its review and comments are answered"
-        else if (spare != "") print "idle behind its base branch, and others land first while a check that is not required has failed or was cancelled: " spare
+        else if (gate != "") print "idle behind its base branch, and others land first until somebody approves its deployment: " gate
         else print "wait"
       }
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"

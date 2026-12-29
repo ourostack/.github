@@ -256,9 +256,9 @@ fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 
 sed -i.bak 's|"isDraft"|"reviewThreads":{"nodes":[{"isResolved":false}]},&|' "$STUB_DIR/graphql.1"
 run ourostack/r#1
 is "one with a comment to answer, which the keeper leaves till last, needs you" 1 "until its review and comments are answered"
-fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good" "$spare"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good" '{"name":"deploy","status":"WAITING","conclusion":null,"isRequired":true,"startedAt":null}'
 run ourostack/r#1
-is "so does one with an optional check that failed" 1 "a check that is not required has failed or was cancelled: extra"
+is "so does one whose deployment waits for approval" 1 "until somebody approves its deployment: deploy"
 
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
 run o/r#1

@@ -381,12 +381,14 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   let refused;
   const writes = [];
   const comments = [];
+  const checks = {};
   setTransport((query, { id, b }) => {
     if (query.includes("addComment")) comments.push(b);
     if (query.includes("updatePullRequestBranch")) {
       if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
       writes.push(id);
     }
+    if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: checks[id] } }] } } };
     return { node: { comments: { nodes: [] } } };
   });
   t.after(() => setTransport(null));
@@ -421,6 +423,19 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "an urgent fix whose checks failed goes last too");
   assert.deepEqual(updated(pr(3, urgent, "FAILURE"), running(2)), [], "and doesn't interrupt one that is landing");
   assert.deepEqual(updated(pr(2), pr(1, { closingIssuesReferences: { nodes: [null] } })), ["P1"], "an issue the app may not read stops nothing");
+
+  const only = (state, required, optional) => ({ state, contexts: { nodes: [
+    { name: "Swift tests", isRequired: true, conclusion: required }, { name: "Pictures", isRequired: false, conclusion: optional },
+  ] } });
+  checks.P3 = only("FAILURE", "SUCCESS", "FAILURE");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P3"], "a failed optional check costs a fix for a red main nothing");
+  checks.P3 = only("FAILURE", null, "FAILURE");
+  assert.deepEqual(updated(pr(1), pr(3, { mergeStateStatus: "BLOCKED" }, "FAILURE", at("17"))), [], "nor one whose required checks still run");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(3, {}, "FAILURE", at("14"))), ["P1"], "until they have run too long");
+  checks.P3 = only("PENDING", "SUCCESS", null);
+  assert.deepEqual(updated(pr(3, {}, "PENDING"), pr(4)), ["P3"], "an optional check that never ends costs nothing either");
+  checks.P3 = only("FAILURE", "FAILURE", "SUCCESS");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "a failed required one does");
 
   refused = "P1";
   assert.deepEqual(updated(pr(1), pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
