@@ -116,6 +116,8 @@ def note(charged, method, path, *counter):
     counter that ran out and when it's full again. Readings, not a limit."""
     try:
         log = os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", time.gmtime()))
+        if os.path.exists(log) and not os.path.isfile(log):
+            return  # writing to a pipe could wait for ever
         with open(log, "a", encoding="utf-8", errors="replace") as f:
             f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), charged, method, path[:400], os.getcwd(), *counter]) + "\n")
     except Exception:
@@ -330,6 +332,7 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 def main(real, args):
     global TIP, TRUST
     folder = None
+    noted = os.environ.pop("GH_CACHE_NOTED", None)  # one of these in front of an account picker has written this command down
     try:
         # Where gh was started with its input or output closed, nothing of ours may take that place. These close again for gh.
         while os.open(os.devnull, os.O_RDWR) < 2:
@@ -349,7 +352,7 @@ def main(real, args):
     except Exception:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
-        if not os.environ.get("GH_CONFIG_DIR", "").startswith("/tmp/gh-cache-"):  # inside another one of these, that one notes it
+        if not noted:
             note("invoked", "GH", "gh " + ("api" if args[0] == "api" else " ".join(args[:2])))
         os.execv(real, [real] + args)
     if child:

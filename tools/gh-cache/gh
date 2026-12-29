@@ -13,20 +13,20 @@ note_command() {
     if [ -n "$skip" ]; then skip=""; continue; fi
     case $first:$arg in
       api:-H|api:--header|api:-X|api:--method|api:-F|api:--field|api:-f|api:--raw-field|api:--hostname|api:--cache|api:--input) skip=1 ;;
-      api:-q|api:--jq|api:-t|api:--template|api:-p|api:--preview|*:-R|*:--repo) skip=1 ;;
+      api:-q|api:--jq|api:-t|api:--template|api:-p|api:--preview|api:-i[XHFfqtp]|*:-R|*:--repo) skip=1 ;;
       *:-*) ;;
       :*) first=$arg ;;
       *) second=$arg; break ;;
     esac
   done
-  known=" accessibility agent-task alias api attestation auth browse cache co codespace completion config copilot discussion event extension
+  known=" accessibility agent-task alias api attestation auth browse cache co codespace completion config cs copilot discussion event ext extension extensions
     gist gpg-key help issue label licenses org ouro-pr pr preview project release repo ruleset run search secret skill ssh-key status
     variable workflow "
   case $first in ""|*[!a-z-]*) first=${first:+other} ;; *) [[ $known == *[[:space:]]"$first"[[:space:]]* ]] || first=other ;; esac
-  known=" add add-key archive cancel check checkout checks claim clone close code comment commits copy cp create delete delete-asset
-    deploy-key develop diff disable download edit enable field-create field-delete field-list fork get git-credential import init install
-    issues item-add item-archive item-create item-delete item-edit item-list link list listen lock login logout logs mark-template merge
-    new pin ports preview prs publish ready rebuild refresh release remove rename reopen repos rerun restore revert review run search set
+  known=" add add-key archive artifact autolink cancel check checkout checks claim clone close code comment commits copy cp create delete delete-asset
+    deploy-key develop diff disable download edit enable exec field-create field-delete field-list fork get git-credential import init install
+    issues item-add item-archive item-create item-delete item-edit item-list link list listen lock login logout logs ls mark-template merge
+    new pin ports preview prs publish read-dir read-file ready rebuild refresh release remove rename reopen repos rerun restore revert review run search set
     set-default setup-git ssh status stop switch sync token transfer unarchive unlink unlock unpin update update-branch upgrade upload
     verify verify-asset view wait watch "
   if [ "$first" = api ]; then
@@ -44,7 +44,7 @@ note_command() {
   log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache
   # shellcheck disable=SC2174 # only this folder is ours
   [ -d "$log" ] || mkdir -p -m 700 "$log" 2>/dev/null || return 0
-  now=$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || return 0 # macOS's Bash 3.2 can't tell the time itself
+  { now=$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ); } 2>/dev/null || return 0 # macOS's Bash 3.2 can't tell the time itself
   log=$log/calls-${now%T*}.tsv
   [ ! -e "$log" ] || [ -f "$log" ] || return 0 # writing to a pipe could wait for ever
   folder=${PWD//[$'\t\n\r']/?}
@@ -133,7 +133,7 @@ if [ -n "${GH_CACHE_OFF:-}$proxy" ] || [ ! -f "$helper" ]; then note_command "$@
 for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
   [ -x "$python" ] || continue
   [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
-  case ${words# } in "issue create"|"issue new") note_command "$@" ;; esac
+  case ${words# } in "issue create"|"issue new") note_command "$@" ;; *) [ "$passed" = : ] || export GH_CACHE_NOTED=1 ;; esac
   exec "$python" -I -S "$helper" "$real" "$@"
 done
 note_command "$@"; exec "$real" "$@"
