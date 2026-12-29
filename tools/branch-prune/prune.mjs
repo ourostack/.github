@@ -18,6 +18,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { runWithQuotaRetry } from "./quota-retry.mjs";
 
 /** The repositories branch-prune stays out of, as { "owner/name": reason }, read from excluded-repos.json. */
 export function loadExcluded(path = new URL("./excluded-repos.json", import.meta.url)) {
@@ -277,7 +278,7 @@ export function parseArgs(argv) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = run({ repo: process.env.REPO, ...parseArgs(process.argv.slice(2)) });
+    process.exitCode = runWithQuotaRetry(run, { repo: process.env.REPO, gh: ghCall, ...parseArgs(process.argv.slice(2)) });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;

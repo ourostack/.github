@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { familyOf, run, toDelete } from "../prune.mjs";
+import { runWithQuotaRetry } from "../../branch-prune/quota-retry.mjs";
 
 const hash = (digit) => digit.repeat(64);
 const DEFAULT = "main";
@@ -150,4 +151,32 @@ test("run passes the caller's skip prefixes through", () => {
 
 test("run refuses to start without a repository", () => {
   assert.throws(() => run({ repo: "", gh: () => assert.fail("gh must not run") }), /REPO is not set/);
+});
+
+test("quota on the first read and during a delete retries the incomplete pass", () => {
+  const first = cache("first", pull);
+  const second = cache("second", pull);
+  const { gh, live } = fakeGh([first, second]);
+  const quota = { status: 1, stdout: "", stderr: "gh: API rate limit exceeded for installation (HTTP 403)" };
+  const lines = [];
+  const errors = [];
+  let readRefused = false;
+  let deleteRefused = false;
+  let waits = 0;
+  const code = runWithQuotaRetry(run, {
+    repo: "owner/name", log: (line) => lines.push(line), err: (line) => errors.push(line),
+    gh: (args) => {
+      if (!readRefused) { readRefused = true; return quota; }
+      if (!deleteRefused && args.includes("DELETE") && args.at(-1).endsWith(`/${second.id}`)) { deleteRefused = true; return quota; }
+      return gh(args);
+    },
+  }, { delays: [1, 1], sleep: () => {
+    waits += 1;
+    if (waits === 1) assert.deepEqual(lines, []);
+    assert.match(errors.at(-1), /pass is incomplete/);
+  } });
+  assert.equal(code, 0);
+  assert.equal(waits, 2);
+  assert.equal(live.size, 0);
+  assert.ok(lines.some((line) => line.startsWith("after: 0 caches")));
 });
