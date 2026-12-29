@@ -22,17 +22,10 @@ test("a claim lapses two hours after its last push", () => {
 test("a claim is released by its own session, and taken over only by name or after it lapses", () => {
   const a = claim("a", "2026-12-27T03:00:00Z"), b = claim("b", "2026-12-27T03:01:00Z");
   assert.equal(claimOn([a, b]).session, "a");
-  assert.equal(claimOn([a, said("Released by b.\n\n<!-- ouro-claim-release: b -->", "2026-12-27T03:02:00Z")]).session, "a");
-  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-27T03:02:00Z")]), null);
+  assert.equal(claimOn([a, said("Released by b.\n\n<!-- ouro-claim-release: b -->")]).session, "a");
+  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->")]), null);
   assert.equal(claimOn([a, said("Taken over by b from a: stopped\n\n<!-- ouro-claim: b -->", "2026-12-27T03:02:00Z")]).session, "b");
   assert.equal(claimOn([a, claim("b", "2026-12-27T05:30:00Z")]).session, "b");
-});
-
-test("a claim renewed by an edit counts from its renewal, and never from later than the edit", () => {
-  const renewed = (said, updatedAt) => ({ ...claim("a", "2026-12-26T20:00:00Z"), updatedAt, body: `Claimed by a: building this now.\n\nClaimed at: ${said}, still working on this.\n\n<!-- ouro-claim: a -->` });
-  assert.equal(claimOn([renewed("2026-12-27T03:00:00Z", "2026-12-27T03:00:01Z")]).at, Date.parse("2026-12-27T03:00:00Z"));
-  assert.equal(claimOn([renewed("2029-01-01T00:00:00Z", "2026-12-27T03:00:01Z")]).at, Date.parse("2026-12-27T03:00:01Z"));
-  assert.equal(claimOn([renewed("2026-12-27T03:00:00Z", "2026-12-27T03:00:01Z"), claim("b", "2026-12-27T02:30:00Z")]).session, "b");
 });
 
 test("a current wait says until when, what for and who looks", () => {

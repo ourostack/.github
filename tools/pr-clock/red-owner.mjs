@@ -17,15 +17,11 @@ const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn m
 export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it, a takeover names it, or another claim comes after the lapse. A claim renewed or handed on by an edit says when.
+// session releases it, a takeover names it, or another claim comes after the lapse.
 export function claimOn(comments) {
   let held = null;
-  const dated = comments.map(({ body, createdAt, updatedAt }) => {
-    const made = Date.parse(createdAt);
-    const said = Date.parse(/^Claimed at: (\S+Z)/m.exec(body)?.[1] ?? createdAt) || made;
-    return { body, at: Math.max(made, Math.min(said, Date.parse(updatedAt ?? createdAt))) };
-  });
-  for (const { body, at } of dated.sort((a, b) => a.at - b.at)) {
+  for (const { body, createdAt } of comments) {
+    const at = Date.parse(createdAt);
     const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
     for (const [, release, session] of body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)) {
       if (release) { if (held?.session === session) held = null; }
@@ -73,7 +69,7 @@ export function whoHas(issues, now, pushedAt = () => null) {
   return waits[0] ?? `${NOBODY}${left}`;
 }
 
-const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
+const TEXT = "body createdAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
 
 // Reads the issues about each public red main, and leaves the answer on it as `who`. `rest` reads a REST path. A main
 // whose issues can't be read says so: that isn't the same as nobody.

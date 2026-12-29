@@ -100,17 +100,6 @@ same "the account the agents write from counts whatever GitHub calls it" "b" \
 same "an edited release dates its handoff by the edit, not the release" "$((1800000000-600)) $((1800000000-10800)) " \
   "$(ready_comment MEMBER 'Released by a: newer instructions.\n\n<!-- ouro-claim-release: a -->' | events_of | cut -d'|' -f4 | tr '\n' ' ')"
 
-# A claim that is renewed or handed on by an edit says when, and counts from then (#963).
-claimed_at() { # claimed_at <"Claimed at" time> [last edit]: a claim made at 05:00
-  printf '[{"body":"Claimed by a: building this now.\\n\\nClaimed at: %s, still working on this.\\n\\n<!-- ouro-claim: a -->","created_at":"2027-01-15T05:00:00Z","updated_at":"%s","html_url":"u","author_association":"MEMBER","user":{"login":"alice"}}]' "$1" "${2:-2027-01-15T07:50:01Z}"
-}
-same "a renewed claim counts from its renewal" "claim|a|alice|$((1800000000-600))|2027-01-15T07:50:00Z|u" "$(claimed_at 2027-01-15T07:50:00Z | events_of)"
-same "never from later than its last edit" "claim|a|alice|$((1800000000-600))|2027-01-15T07:50:00Z|u" "$(claimed_at 2029-01-01T00:00:00Z 2027-01-15T07:50:00Z | events_of)"
-same "nor from before it was made" "claim|a|alice|$((1800000000-10800))|2027-01-15T05:00:00Z|u" "$(claimed_at 2020-01-01T00:00:00Z | events_of)"
-same "nor from a time that isn't one" "claim|a|alice|$((1800000000-10800))|2027-01-15T05:00:00Z|u" "$(claimed_at 2027-99-99T99:99:99Z | events_of)"
-same "a claim made before a lapsed one was renewed comes first" "b" \
-  "$({ claimed_at 2027-01-15T07:50:00Z; printf '%s' "[$(comment 'Claimed by b.\n\n<!-- ouro-claim: b -->' | sed 's/07:50:00/07:40:00/')]"; } | stands)"
-
 # The stub gh and the script in a clone.
 # new_repo <dir>: a bare origin with main, and a clone on branch feature with one commit that is not pushed.
 new_repo() {
@@ -133,7 +122,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/body" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -782,69 +771,6 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 claim7 session-a "$OLD" "$OLD_ISO" >"$work/stub/after-comment"
 expect 1 "a renewal that can't be read back is not reported as made" ouro "$work/c1/clone" session-a claim 7
 check "it says to claim again" outputs "could not read it back. Claim it again before you build."
-
-# Renewing, releasing and handing on change the claim's own comment, so they post nothing (#963).
-# own7 <session> [epoch created_at] [text]: a claim whose comment, number 1, can be changed.
-own7() {
-  stub "$(ev claim "$1" alice "${2:-$RECENT}" "${3:-$RECENT_ISO}" "https://example.test/7#issuecomment-1")"
-  printf '%s\n\n<!-- ouro-claim: %s -->\n' "${4:-Claimed by $1: building this now.}" "$1" >"$work/stub/body"
-}
-posts_none() { lacks "--method POST repos/ourostack/example/issues/7/comments"; }
-holds() { status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f1,2; }
-text_is() { same "$1" "$2" "$(cat "$work/stub/body")"; }
-NOW_ISO=2027-01-15T08:00:00Z
-own7 session-a "$OLD" "$OLD_ISO" $'Claimed by session-a: building this now.\n\nThe parser is done.'
-expect 0 "a lapsed claim is renewed where it is" ouro "$work/c1/clone" session-a claim 7
-check "it posts nothing" posts_none
-text_is "it keeps its notes and says when" $'Claimed by session-a: building this now.\n\nThe parser is done.\n\nClaimed at: '"$NOW_ISO"$', still working on this.\n\n<!-- ouro-claim: session-a -->'
-same "it is live again" "live|session-a" "$(holds)"
-check "and assigned" logged "--method POST repos/ourostack/example/issues/7/assignees"
-ev claim session-a alice "$OLD" "$OLD_ISO" "https://example.test/7#issuecomment-1" >"$work/stub/events"
-expect 0 "a claim is renewed a second time" ouro "$work/c1/clone" session-a claim 7
-same "and says one time" 1 "$(grep -c 'Claimed at:' "$work/stub/body")"
-own7 session-a
-expect 0 "a release changes the claim" ouro "$work/c1/clone" session-a release 7 "nothing was started"
-check "it posts nothing" posts_none
-text_is "it says what is left" $'Released by session-a: nothing was started\n\n<!-- ouro-claim-release: session-a -->'
-same "the issue is free" "" "$(holds)"
-own7 session-a
-expect 0 "a claim is handed on where it is" ouro "$work/c1/clone" session-a release 7 --to session-b "the work is theirs"
-check "it posts nothing" posts_none
-text_is "it says who had it" $'Taken over by session-b from session-a: the work is theirs\n\nClaimed at: '"$NOW_ISO"$'\n\n<!-- ouro-claim: session-b -->'
-same "the recipient has it" "live|session-b" "$(holds)"
-own7 session-a
-expect 0 "a takeover that names the holder changes the claim" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
-check "it posts nothing" posts_none
-same "the taker has it" "live|session-b" "$(holds)"
-own7 session-a
-expect 0 "a dry run of a release that changes the claim" ouro "$work/c1/clone" session-a release 7 --dry-run
-check "it shows the change" outputs "[dry-run] gh api --method PATCH repos/ourostack/example/issues/comments/1"
-check "and makes none" lacks "--method"
-
-# What an edit can't do safely is still a new comment.
-own7 session-a
-expect 0 "a takeover that names nobody" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
-check "is posted, because two can do it at once" lacks "--method PATCH"
-own7 session-a "" "" $'Claimed by session-a: building this now.\n\nThe parser is done.'
-expect 0 "a release of a claim that has notes" ouro "$work/c1/clone" session-a release 7
-check "keeps them" lacks "--method PATCH"
-check "and is posted" logged "body=Released by session-a."
-own7 session-b
-{ ev claim session-a alice "$RECENT" "$RECENT_ISO" u1; ev by session-b alice "$RECENT" "$RECENT_ISO" "https://example.test/7#issuecomment-1"; ev takeover session-b session-a "$RECENT" "$RECENT_ISO" "https://example.test/7#issuecomment-1"; } >"$work/stub/events"
-expect 0 "a release of a claim that took another over" ouro "$work/c1/clone" session-b release 7
-check "is posted, or the first claim would stand again" lacks "--method PATCH"
-same "the issue is free" "" "$(holds)"
-own7 session-a
-ev claim session-a bob "$RECENT" "$RECENT_ISO" "https://example.test/7#issuecomment-1" >"$work/stub/events"
-expect 0 "a release of a claim another account posted" ouro "$work/c1/clone" session-a release 7
-check "is posted" lacks "--method PATCH"
-own7 session-a
-printf 'Taken over by session-c from session-a: mine\n\n<!-- ouro-claim: session-c -->\n' >"$work/stub/body"
-expect 0 "a claim somebody has changed since it was read" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
-check "is not written over" lacks "--method PATCH"
-own7 session-a; refuse '--method PATCH'
-expect 0 "a change GitHub refuses" ouro "$work/c1/clone" session-a release 7
-check "is posted instead" logged "body=Released by session-a."
 
 # An issue whose fix is saved as a commit says so to whoever claims it (ourostack/desk#3843).
 saved="https://github.com/ourostack/example/commit/$sha"
