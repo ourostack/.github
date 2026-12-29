@@ -204,11 +204,13 @@ class Reader:
                 return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
             while time.time() < self.quiet_until and not self.over:
                 time.sleep(min(1, max(0, self.quiet_until - time.time())))
+            if log and "storage" in self.down:
+                raise Unread(self.down["storage"])
             until, why = self.refused.get(kind) or (kind not in self.answered and self.refused.get("others")) or (0, "")
             if time.time() < until:
                 raise Unread(why)
             tag = [("If-None-Match", {k.lower(): v for k, v in old[1]}["etag"])] if old else []
-            answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, kind, *(["storage"] if log else []))
+            answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, kind)
             got = {k.lower(): v for k, v in answer.getheaders()}
             if answer.status == 304 and old:
                 self.answered.add(kind)
