@@ -105,3 +105,17 @@ test("does not name a job that only repeats another job's failure", () => {
   };
   assert.deepEqual(detect([...attempt(1, "failure"), ...attempt(2, "success")], now).map((e) => e.step), ["Run the tests"]);
 });
+
+test("still names a job that only failed late, or a step that hangs every time", () => {
+  const attempt = (n, result) => {
+    const lint = record(50, -2000 + n * 700, 5, { attempt: n, job: result, step: result, name: "Lint" });
+    const other = record(50, -1900 + n * 700, 480, { attempt: n, name: "Run the tests", job: result });
+    other.job.name = "other";
+    other.job.steps.push(record(50, -1420 + n * 700, 2, { name: "Upload", step: result }).job.steps[0]);
+    for (const r of [lint, other]) r.job.completed_at = r.job.steps.at(-1).completed_at;
+    return [lint, other];
+  };
+  assert.deepEqual(detect([...attempt(1, "failure"), ...attempt(2, "success")], now).map((e) => e.step), ["Lint", "Upload"]);
+  const hung = Array.from({ length: 12 }, (_, i) => record(60 + i, -20000 + i * 1000, 600, { job: "timed_out", step: "cancelled" }));
+  assert.equal(detect([...baseline(), ...hung], now).length, 12);
+});

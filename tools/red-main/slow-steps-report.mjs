@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Reconcile reports for completed slow-step scans. A failed or partial scan never closes anything.
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { makeGet, QuotaFloor } from "./red-main.mjs";
@@ -62,12 +62,12 @@ export async function wholeIssues(get, repo, state = "open") {
   const all = [];
   const seen = new Set();
   for (let page = 1; ; page++) {
-    const result = await get(`/repos/${repo}/issues?state=${state}&per_page=100&page=${page}`);
+    const result = await get(`/repos/${repo}/issues?state=${state}&sort=created&direction=asc&per_page=100&page=${page}`);
     if (!Array.isArray(result) || result.some((item) => !Number.isSafeInteger(item.number))) {
       throw new Error(`Issue list for ${repo} is incomplete`);
     }
     for (const issue of result) {
-      if (seen.has(issue.number)) throw new Error(`Issue list for ${repo} changed during pagination`);
+      if (seen.has(issue.number)) continue;
       seen.add(issue.number);
       all.push(issue);
     }
@@ -285,7 +285,7 @@ export async function main() {
     log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
   });
   persist();
-  console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled`);
+  console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled, cache ${Math.round(statSync(cacheFile).size / 1e6)} MB${cache.next ? `, next scan starts with ${cache.next}` : ""}`);
   if (result.failed) process.exitCode = 1;
 }
 

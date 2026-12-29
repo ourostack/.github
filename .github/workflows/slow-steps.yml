@@ -3,6 +3,7 @@ name: Notice stalled and recovered CI steps
 on:
   schedule:
     - cron: "11 6,18 * * *"
+  workflow_dispatch:
 
 permissions:
   actions: read
