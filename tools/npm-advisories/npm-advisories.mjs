@@ -139,17 +139,19 @@ export function fixedIn(open, after) {
     && !after.some((other) => other.name === item.name && other.url === item.url && !known.has(label(other))))
 }
 
-export function pullRequestText(fixed, left, moved, replaced = [], { words } = npm, changes = []) {
-  const packages = moved.join(", ")
+/** `installs` and `drops` are what fixed the advisories, and `changes` every version that changed, where the ecosystem lists them. */
+export function pullRequestText(fixed, left, { installs, drops = [], changes = [] }, replaced = [], { words } = npm) {
+  const packages = new Set(fixed.map(({ name }) => name)).size
+  const did = (install, drop) => [[install, installs], [drop, drops]].filter(([, each]) => each.length > 0).map(([verb, each]) => `${verb} ${each.join(", ")}`)
   return {
-    title: moved.length > 3 ? `Fix ${words.advisories} in ${moved.length} packages` : `Fix ${words.advisories}: install ${packages}`,
-    note: `${words.note(packages)}\n`,
+    title: packages > 3 ? `Fix ${words.advisories} in ${packages} packages` : `Fix ${words.advisories}: ${did("install", "drop").join("; ")}`,
+    note: `${words.note(installs.join(", "), drops.join(", "))}\n`,
     body: [
       words.why,
       listed(fixed),
       ...(left.length > 0 ? ["This leaves these open:", listed(left)] : []),
       ...(changes.length > 0 ? [`Every version it changes:\n\n${changes.map((each) => `- ${each}`).join("\n")}`] : []),
-      `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: ${words.accept}.`,
+      `${did("Installs", "Drops").join(". ")}. If a check fails, push the fix to this branch. Closing this opens another within the hour: ${words.accept}.`,
       ...(replaced.length > 0 ? [`This replaces ${replaced.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
       `Opened by [${words.job}](https://github.com/ourostack/.github/blob/main/${words.script}).`,
       `Read by: nobody; a job wrote this from the ${words.audit} of \`main\`.\nCaught by: the hourly ${words.audit} of \`main\``,
@@ -332,7 +334,7 @@ const npm = {
     return unaccepted(await audit(dir), existsSync(file) ? readJson(file).items ?? [] : [], new Date().toISOString().slice(0, 10))
   },
   fix,
-  moved: (fixed, dir) => movedPackages(fixed, readJson(lockOf(dir))),
+  moved: (fixed, _left, dir) => ({ installs: movedPackages(fixed, readJson(lockOf(dir))) }),
   words: {
     advisories: "npm advisories",
     found: (count) => `moderate or higher npm ${count === 1 ? "advisory" : "advisories"}`,
@@ -380,10 +382,10 @@ export async function main(argv, ecosystem = npm) {
   if (apply && !fixed.some((advisory) => rest.includes(advisory))) return keepOurs()
   if (fixed.length === 0) return
 
-  const moved = ecosystem.moved(fixed, dir)
-  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)), ecosystem, ecosystem.changes?.(dir))
+  const moved = ecosystem.moved(fixed, left, dir)
+  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)), ecosystem)
   // Named for the fix and for main's commit, so a replacement never writes over a branch somebody has pushed to.
-  const branch = `${ecosystem.branchPrefix}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
+  const branch = `${ecosystem.branchPrefix}${createHash("sha256").update([...moved.installs, ...(moved.drops ?? []).map((each) => `drop ${each}`)].join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
   if (existsSync(join(dir, "changes", "README.md"))) writeFileSync(join(dir, "changes", `${branch.replaceAll("/", "-")}.md`), text.note)
   console.log(`${text.title}\n${git("diff", "--stat")}\n${git("diff", "--", ...ecosystem.files(dir).slice(0, 1))}`)
   if (!apply) return

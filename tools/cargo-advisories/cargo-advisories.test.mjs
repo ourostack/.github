@@ -4,14 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fixedIn, mergedFile, pullRequestText, willMerge } from "../npm-advisories/npm-advisories.mjs";
-import { cargo, changes, fix, lockedCrates, order, usesOlder, vulnerableIn } from "./cargo-advisories.mjs";
+import { cargo, changes, fix, fixedBy, lockedCrates, order, usesOlder, vulnerableIn } from "./cargo-advisories.mjs";
 import { indexPath } from "./registry.mjs";
 
 const CHECKSUM = "0".repeat(64);
 const open = (name, version, id = "RUSTSEC-1") => ({ name, version, title: "Header injection", url: `https://rustsec.org/advisories/${id}` });
 
 /** Runs the real cargo on made-up crates. `crates` gives each release's dependencies, and `advisories` the releases each covers. */
-async function fixed({ asks, locked, crates, advisories, yanked = [] }) {
+async function fixed({ asks, locked, crates, advisories, yanked = [], lastFirst = false }) {
   const dir = mkdtempSync(join(tmpdir(), "advisories-test-"));
   try {
     mkdirSync(join(dir, "engine", "src"), { recursive: true });
@@ -25,11 +25,12 @@ async function fixed({ asks, locked, crates, advisories, yanked = [] }) {
     writeFileSync(join(dir, "engine", "Cargo.lock"), `version = 4\n${entry("app", "1.0.0", lines(asks), "")}${locked.map((each) => { const [name, version] = each.split("@"); return entry(name, version, lines(crates[name][version]), registry); }).join("")}`);
     const index = async (path) => {
       const name = Object.keys(crates).find((each) => indexPath(each) === path);
-      return name ? Object.entries(crates[name]).map(([vers, deps]) => JSON.stringify({ name, vers, deps: Object.entries(deps).map(([dep, range]) => ({ name: dep, req: `^${range}`, features: [], optional: false, default_features: true, target: null, kind: "normal" })), cksum: CHECKSUM, features: {}, yanked: yanked.includes(`${name}@${vers}`) })).join("\n") : null;
+      return name ? Object.entries(crates[name]).map(([vers, deps]) => JSON.stringify({ name, vers, deps: Object.entries(deps).map(([dep, range]) => ({ name: dep, req: /^\d/.test(range) ? `^${range}` : range, features: [], optional: false, default_features: true, target: null, kind: "normal" })), cksum: CHECKSUM, features: {}, yanked: yanked.includes(`${name}@${vers}`) })).join("\n") : null;
     };
-    const audit = async (folder) => lockedCrates(readFileSync(join(folder, "engine", "Cargo.lock"), "utf8")).flatMap((crate) => (
+    const found = (folder) => lockedCrates(readFileSync(join(folder, "engine", "Cargo.lock"), "utf8")).flatMap((crate) => (
       Object.entries(advisories).filter(([, covered]) => covered.includes(crate)).map(([id]) => open(...crate.split("@"), id))
     ));
+    const audit = async (folder) => (lastFirst ? found(folder).reverse() : found(folder));
     const left = await fix(dir, { audit, index });
     return { left: left.map(({ name, version, url }) => `${name}@${version} ${url.split("/").pop()}`), locked: lockedCrates(readFileSync(join(dir, "engine", "Cargo.lock"), "utf8")) };
   } finally {
@@ -132,6 +133,24 @@ test("no crate ends up using an older version of something, whether it moved or 
     asks: { x: "1.0", r: "0.9" }, locked: ["r@0.9.0", "x@1.0.0"], advisories: { A: ["x@1.0.0"] },
     crates: { x: { "1.0.0": {}, "1.0.1": { r: "0.6" } }, r: { "0.6.0": {}, "0.9.0": {} } },
   }), { left: [], locked: ["r@0.6.0", "r@0.9.0", "x@1.0.1"] });
+  // That copy usually brings older copies of what it uses itself.
+  const rand = { "0.8.0": { core: "0.6" }, "0.9.0": { core: "0.9" } };
+  const start = { asks: { x: "1.0", rand: "0.9" }, advisories: { A: ["x@1.0.0"] } };
+  const core = { "0.6.0": {}, "0.9.0": {} };
+  assert.deepEqual(await fixed({ ...start, locked: ["core@0.9.0", "rand@0.9.0", "x@1.0.0"], crates: { x: { "1.0.0": {}, "1.0.1": { rand: "0.8" } }, rand, core } }), { left: [], locked: ["core@0.6.0", "core@0.9.0", "rand@0.8.0", "rand@0.9.0", "x@1.0.1"] });
+  const back = ["core@0.9.0", "rand@0.9.0", "x@1.0.0"];
+  assert.deepEqual(await fixed({ ...start, locked: back, crates: { x: { "1.0.0": { rand: "0.9" }, "1.0.1": { rand: "0.8" } }, rand, core } }), { left: ["x@1.0.0 A"], locked: back });
+});
+
+test("two fixes together send nothing back that either alone wouldn't", async () => {
+  const start = {
+    asks: { x: "1.0", z: "1.0" }, locked: ["r@0.9.0", "x@1.0.0", "z@1.0.0"],
+    crates: { x: { "1.0.0": { r: "0.9" }, "1.0.1": {}, "1.0.2": { r: "0.6" } }, z: { "1.0.0": { x: ">=1.0.0, <1.0.2" }, "1.0.1": { x: ">=1.0.2, <2" } }, r: { "0.6.0": {}, "0.9.0": {} } },
+  };
+  const done = { left: ["z@1.0.0 B"], locked: ["x@1.0.1", "z@1.0.0"] };
+  assert.deepEqual(await fixed({ ...start, advisories: { A: ["x@1.0.0"], B: ["z@1.0.0"] } }), done);
+  assert.deepEqual(await fixed({ ...start, advisories: { B: ["z@1.0.0"], A: ["x@1.0.0"] }, lastFirst: true }), done);
+  assert.deepEqual(await fixed({ ...start, advisories: { B: ["z@1.0.0"] } }), { left: ["z@1.0.0 B"], locked: start.locked });
 });
 
 test("a fix never goes back to an older release", async () => {
@@ -177,11 +196,28 @@ test("a failed fetch is not a clean audit", () => {
 
 test("the pull request and its branches are the cargo job's own", () => {
   const lock = (...crates) => crates.map((crate) => `[[package]]\nname = "${crate.split("@")[0]}"\nversion = "${crate.split("@")[1]}"\nsource = "registry+x"\n`).join("\n");
-  const { title, body } = pullRequestText([open("http", "0.12.0")], [], ["http 0.12.2"], [], cargo, changes(lock("ascii@1.0.0", "http@0.12.0"), lock("http@0.12.2", "log@1.0.0")));
+  const text = (was, is, fixes, left = []) => {
+    const [before, after] = [lock(...was), lock(...is)];
+    return pullRequestText(fixes, left, { ...fixedBy(fixes, left, before, after), changes: changes(before, after) }, [], cargo);
+  };
+  const { title, body, note } = text(["ascii@1.0.0", "http@0.12.0"], ["http@0.12.2", "log@1.0.0"], [open("http", "0.12.0")]);
+  assert.equal(note, "Ouroboros now builds with http 0.12.2, which fixes published security advisories.\n");
   assert.match(body, /- `ascii` 1\.0\.0 is no longer used\n- `http` 0\.12\.0 → 0\.12\.2\n- `log` 1\.0\.0 is new\n/);
   assert.equal(title, "Fix RustSec advisories: install http 0.12.2");
   assert.match(body, /- `http` 0\.12\.0: \[Header injection\]/);
   assert.match(body, /engine\/\.cargo\/audit\.toml/);
+
+  const unused = text(["ring@0.16.20", "ring@0.17.5", "x@1.0.0"], ["ring@0.16.20", "x@1.0.1"], [open("ring", "0.17.5")]);
+  assert.equal(unused.title, "Fix RustSec advisories: drop ring 0.17.5");
+  assert.equal(unused.note, "Ouroboros no longer builds with ring 0.17.5, which has published security advisories.\n");
+  assert.match(unused.body, /\nDrops ring 0\.17\.5\. If/);
+  assert.equal(text(["ring@0.16.20"], [], [open("ring", "0.16.20")]).title, unused.title.replace("0.17.5", "0.16.20"));
+  assert.equal(text(["a@1.0.0", "ring@0.16.20"], ["a@1.0.1", "ring@0.17.5"], [open("ring", "0.16.20")], [open("ring", "0.17.5")]).title, unused.title.replace("0.17.5", "0.16.20"));
+  const copy = text(["r@0.9.0", "x@1.0.0"], ["r@0.6.0", "x@1.0.1"], [open("x", "1.0.0"), open("r", "0.9.0", "RUSTSEC-2")]);
+  assert.equal(copy.title, "Fix RustSec advisories: install x 1.0.1; drop r 0.9.0");
+  assert.equal(copy.note, "Ouroboros now builds with x 1.0.1, which fixes published security advisories, and no longer with r 0.9.0, which has published security advisories.\n");
+  assert.match(copy.body, /- `r` 0\.6\.0 is new\n- `r` 0\.9\.0 is no longer used\n- `x` 1\.0\.0 → 1\.0\.1\n/);
+
   const failed = { mergeable: "MERGEABLE", commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
   assert.equal(willMerge({ ...failed, headRefName: "cargo-advisories/1-2" }, cargo), true);
   assert.equal(willMerge({ ...failed, headRefName: "npm-advisories/1-2" }, cargo), false);

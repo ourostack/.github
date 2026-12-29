@@ -65,7 +65,7 @@ test("only the vulnerable copies leave the lockfile, with what was nested in the
 test("a pull request names what it installs, and what stays open", () => {
   const moved = movedPackages([forge, { ...forge, name: "gone" }], { packages: { "": {}, "node_modules/x/node_modules/node-forge": { version: "1.5.0" } } });
   assert.deepEqual(moved, ["no gone", "node-forge 1.5.0"]);
-  const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], ["node-forge 1.5.0"]);
+  const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], { installs: ["node-forge 1.5.0"] });
   assert.match(body, /This leaves these open:\n\n- `stuck`/);
 });
 
