@@ -2376,6 +2376,18 @@ test("main: a caller only re-runs while the central cron still reports for its r
   }
 });
 
+test("the shared workflow starts a machine for every ending that can change a verdict, and none for a green push run (#997)", () => {
+  const text = readFileSync(new URL("../../.github/workflows/auto-revert-reusable.yml", import.meta.url), "utf8");
+  const runs = new Function("github", "contains", "fromJSON", `return ${/^    if: (.+)$/m.exec(text)[1]}`);
+  const after = (event, conclusion) => runs({ event_name: "workflow_run", event: { workflow_run: { event, conclusion } } }, (list, x) => list.includes(x), JSON.parse);
+  assert.equal(after("push", "success"), false);
+  assert.equal(after("push", "skipped"), false);
+  assert.equal(after("push", "failure"), true);
+  assert.equal(after("push", "cancelled"), true, "a job may have failed before it was cancelled");
+  assert.equal(after("workflow_dispatch", "success"), true, "a verify run on main that passes shows a flake");
+  assert.equal(runs({ event_name: "schedule", event: {} }, () => assert.fail(), JSON.parse), true);
+});
+
 test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-commit gates, acts at once and runs as its own caller; ourostack repos keep the hour", () => {
   const t = CONFIG.repos["teams-microsoft/tandem"];
   assert.equal(t.enabled, false);
