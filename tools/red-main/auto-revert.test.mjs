@@ -6756,21 +6756,21 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
 });
 
-test("the last release another workflow started that failed on main is re-run once, only if its repository names it (#1009)", async () => {
+test("a release whose newest run on main failed is re-run once, only if its repository names it (#1009)", async () => {
   // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
   const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
-  const names = { rerunReleases: { pages: "deploy" } };
-  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, jobs = {}, then = null, status = "queued" } = {}) => {
+  const names = { rerunReleases: ["pages"] };
+  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, then = null, status = "queued", lost = false } = {}) => {
     const sent = [], lines = [];
     const gh = fakeGitHub([run({ conclusion: "success" })], {});
     const get = gh.get;
     gh.get = async (p) => {
       if (p.includes("/workflows/pages.yml/runs")) {
+        if (sent.length && lost) throw new Error("HTTP 502: Bad Gateway");
         const now = sent.length && then ? [then, ...runs] : runs;
         return { total_count: now.length, workflow_runs: now };
       }
       const id = p.match(/\/runs\/(\d+)/)?.[1];
-      if (id && p.includes("/jobs") && jobs[id]) return { total_count: jobs[id].length, jobs: jobs[id] };
       if (id && p.endsWith(`/runs/${id}`)) return { id: Number(id), status };
       return get(p);
     };
@@ -6789,30 +6789,20 @@ test("the last release another workflow started that failed on main is re-run on
   const failed = release();
   const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
   const newer = (conclusion, over = {}) => release({ conclusion, ...over });
-  const deploy = (conclusion, steps = [{ name: "Deploy to GitHub Pages", conclusion }]) => [{ id: 1, name: "build", conclusion: "success", steps: [] }, { id: 2, name: "deploy", conclusion, steps }];
-  const after = (n, jobs, opts) => tick([n, failed], { jobs: { [n.id]: jobs }, ...opts });
-
   assert.deepEqual((await tick([failed, newer("success", { id: 1 })])).sent, again);
   assert.deepEqual((await tick([failed], { cfg: { enabled: true, ...names } })).sent, again, "while the central job still reports, too");
   const byHour = release({ event: "schedule" });
   assert.deepEqual((await tick([byHour])).sent, [`/repos/o/r/actions/runs/${byHour.id}/rerun-failed-jobs`], "started by its schedule");
-  for (const [why, n, jobs] of [
-    ["a skipped run", newer("skipped"), []],
-    ["a pull request's run", newer("success", { event: "pull_request" }), deploy("success")],
-    ["a newer one that had nothing to release", newer("success"), deploy("skipped", [])],
-    ["a newer one cancelled before it released", newer("cancelled"), deploy("cancelled", [])],
-  ]) assert.deepEqual((await after(n, jobs)).sent, again, why);
-  assert.deepEqual((await after(newer("success"), [{ id: 3, name: "all", conclusion: "success", steps: [{ name: "deploy", conclusion: "skipped" }] }])).sent, again, "a step that was skipped");
-
-  for (const [why, n, jobs] of [
-    ["a newer one released", newer("success"), deploy("success")],
-    ["a newer one released by hand", newer("success", { event: "workflow_dispatch" }), deploy("success")],
-    ["a newer one is going", newer(null, { status: "in_progress" }), []],
-    ["a newer one is waiting", newer(null, { status: "pending" }), []],
-    ["a newer one was cancelled while it released", newer("cancelled"), deploy("cancelled")],
-    ["a newer one failed twice", newer("failure", { run_attempt: 2 }), deploy("failure")],
-    ["its step ran in a newer one", newer("success"), [{ id: 3, name: "all", conclusion: "success", steps: [{ name: "deploy", conclusion: "success" }] }]],
-  ]) assert.deepEqual((await after(n, jobs)).sent, [], why);
+  for (const [why, n] of [["a skipped run", newer("skipped")], ["a pull request's run", newer("success", { event: "pull_request" })]])
+    assert.deepEqual((await tick([n, failed])).sent, again, why);
+  for (const [why, n] of [
+    ["a newer one passed, whether it released or found the failed one's change taken back", newer("success")],
+    ["a newer one was started by hand", newer("success", { event: "workflow_dispatch" })],
+    ["a newer one is going", newer(null, { status: "in_progress" })],
+    ["a newer one is waiting", newer(null, { status: "pending" })],
+    ["a newer one was cancelled", newer("cancelled")],
+    ["a newer one failed twice", newer("failure", { run_attempt: 2 })],
+  ]) assert.deepEqual((await tick([n, failed])).sent, [], why);
   for (const [why, r] of [["it failed again", release({ run_attempt: 2 })], ["it was cancelled", release({ conclusion: "cancelled" })], ["it failed yesterday", release({ updated_at: at(24 * 60) })]])
     assert.deepEqual((await tick([r])).sent, [], why);
 
@@ -6820,6 +6810,10 @@ test("the last release another workflow started that failed on main is re-run on
   const late = release({ status: "in_progress", conclusion: null });
   assert.deepEqual((await tick([failed], { then: late, status: "pending" })).sent, [...again, `/repos/o/r/actions/runs/${failed.id}/cancel`], "the older one would go after it");
   assert.deepEqual((await tick([failed], { then: late, status: "in_progress" })).sent, again, "the older one is ahead of it");
+
+  const blind = await tick([failed], { lost: true });
+  assert.deepEqual(blind.sent, again);
+  assert.match(blind.said, /could not check that nothing newer started/);
 
   assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
   assert.deepEqual((await tick([failed], { cfg: { rerun: false, ...names } })).sent, [], "a repository that re-runs nothing");

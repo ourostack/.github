@@ -2362,48 +2362,43 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
 
 const RELEASE_FRESH_MS = 6 * 3600_000;
 // Releases that another workflow starts (`workflow_run`) aren't push runs, so nothing above sees them (#1009). Those a
-// repository names in "rerunReleases" ({ file stem: the job or step that releases }) have their failed jobs re-run once when
-// the last release tried on main failed.
+// repository names in "rerunReleases", by file stem, have their failed jobs re-run once when the newest run on main failed,
+// whatever started it.
 // Named, never found: most releases that fail stopped on purpose (desk's and ouro-ui's say main is red, or that a release is
 // going), and each one named has been read for what a second try does after the first stopped halfway.
-// A newer run decides instead when it is still going, failed itself, or reached the releasing job or step, so nothing older is
-// published over it. One that passed or was cancelled before that (nothing was due, main had moved) left the failure standing.
-// A failure from before `RELEASE_FRESH_MS` is left alone. Each names its own failure in an issue, so a second one is told there.
+// Any newer run decides instead, even one that found nothing to release: that may be because the failed one's change was
+// taken back, and its saved jobs would publish it all the same. One GitHub skipped decided nothing.
+// A failure from before `RELEASE_FRESH_MS` is left alone. Nothing here reports one: each release named opens its own issue.
 export async function rerunReleases(repo, cfg, { apply, a = api, now = Date.now(), log = console.log, cache = null } = {}) {
   if (cfg.rerun === false) return;
-  const listed = async (name) => {
+  const newest = async (name) => {
     const path = `/repos/${repo}/actions/workflows/${name}.yml/runs?branch=main&per_page=50`;
-    return runList(await a.get(path), path, { page: 1, perPage: 50 }).filter((r) => !/^pull_request/.test(r.event) && r.conclusion !== "skipped").sort((x, y) => y.id - x.id);
+    return runList(await a.get(path), path, { page: 1, perPage: 50 }).filter((r) => !/^pull_request/.test(r.event) && r.conclusion !== "skipped").sort((x, y) => y.id - x.id)[0];
   };
-  const released = async (run, part) => {
-    const jobs = await everyJob(a, cache, repo, run, {});
-    // A job cancelled while it waited has no steps. A step cancelled before it began can't be told from one stopped halfway.
-    return jobs.some((j) => (j.name === part && j.conclusion !== "skipped" && j.steps?.length) || (j.steps ?? []).some((x) => x.name === part && x.conclusion !== "skipped"));
-  };
-  for (const [name, part] of Object.entries(cfg.rerunReleases ?? {})) {
-    const runs = await listed(name);
-    const run = runs.find((r) => r.status !== "completed" || r.conclusion === "failure");
-    if (!run || run.status !== "completed" || now - ms(run.updated_at) > RELEASE_FRESH_MS || !(await firstTry(a, cache, repo, run))) continue;
-    let decided = false;
-    for (const newer of runs.slice(0, runs.indexOf(run))) if ((decided = await released(newer, part))) break;
-    if (decided) continue;
-    log(`${repo}: ${run.name} failed at ${hhmm(run.updated_at)} (run ${run.id}): ${apply ? "" : "would "}re-run its failed jobs once`);
-    if (!apply) continue;
+  const attempt = async (what, run) => {
     try {
-      await a.post(`/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`, {});
-      // A release that started since the list was read may go first, and this older one would then publish over it. It is
-      // stopped while it still waits; once going, it is ahead of the newer one, which publishes last.
-      const seen = runs[0].id;
-      const since = (await listed(name)).find((r) => r.id > seen);
-      if (!since) continue;
-      const { status } = await a.get(`/repos/${repo}/actions/runs/${run.id}`);
-      if (status === "in_progress" || status === "completed") continue;
-      await a.post(`/repos/${repo}/actions/runs/${run.id}/cancel`, {});
-      log(`  run ${since.id} started meanwhile and decides instead, so the re-run was stopped`);
+      return (await run()) ?? true;
     } catch (e) {
       if (isRateLimit(e)) throw e;
-      log(`  could not re-run run ${run.id} (${e.message.slice(0, 120)})`);
+      log(`  could not ${what} (${e.message.slice(0, 120)})`);
+      return null;
     }
+  };
+  for (const name of cfg.rerunReleases ?? []) {
+    const run = await newest(name);
+    if (run?.status !== "completed" || run.conclusion !== "failure" || now - ms(run.updated_at) > RELEASE_FRESH_MS || !(await firstTry(a, cache, repo, run))) continue;
+    log(`${repo}: ${run.name} failed at ${hhmm(run.updated_at)} (run ${run.id}): ${apply ? "" : "would "}re-run its failed jobs once`);
+    if (!apply || !(await attempt(`re-run run ${run.id}`, () => a.post(`/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`, {})))) continue;
+    // One that started since the list was read may go first, and this older one would then publish over it. So this one is
+    // stopped while it still waits; once going, it is ahead of the newer one, which publishes last.
+    await attempt(`check that nothing newer started before run ${run.id}`, async () => {
+      const since = await newest(name);
+      if (!(since?.id > run.id)) return;
+      const { status } = await a.get(`/repos/${repo}/actions/runs/${run.id}`);
+      if (status === "in_progress" || status === "completed") return;
+      await a.post(`/repos/${repo}/actions/runs/${run.id}/cancel`, {});
+      log(`  run ${since.id} started meanwhile and decides instead, so the re-run was stopped`);
+    });
   }
 }
 
