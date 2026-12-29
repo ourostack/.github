@@ -2344,6 +2344,54 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
+test("main: a caller only re-runs while the central cron still reports for its repository, and reports once its row is gone (#997)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const rerun = `/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`;
+  const tick = async () => {
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") });
+    const lines = [];
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    let cloned = false;
+    try {
+      await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => { cloned = true; return src(); } });
+    } finally {
+      console.log = orig;
+    }
+    return { writes: gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), cloned, lines };
+  };
+  CONFIG.repos["o/r"] = { enabled: true, workflows: ["ci"] };
+  try {
+    const both = await tick();
+    assert.deepEqual(both.writes, [rerun]);
+    assert.equal(both.cloned, false, "it judges nothing");
+    assert.match(both.lines.join("\n"), /the central cron still reports here/);
+    CONFIG.repos["o/r"] = { workflows: ["ci"] };
+    const alone = await tick();
+    assert.ok(alone.writes.includes(rerun));
+    assert.equal(alone.cloned, true, "it judges main itself");
+  } finally {
+    delete CONFIG.repos["o/r"];
+  }
+});
+
+test("the shared workflow starts a machine only for an ending that can change a verdict (#997)", () => {
+  const text = readFileSync(new URL("../../.github/workflows/auto-revert-reusable.yml", import.meta.url), "utf8");
+  const condition = /^    if: >-\n((?:      .+\n)+)/m.exec(text)[1];
+  const starts = new Function("github", "contains", "fromJSON", "startsWith", `return (${condition})`);
+  const ask = (github) => starts(github, (list, x) => list.includes(x), JSON.parse, (x, y) => x.startsWith(y));
+  const after = (event, conclusion, display_title = "CI") => ask({ event_name: "workflow_run", event: { workflow_run: { event, conclusion, display_title } } });
+  assert.equal(after("push", "failure"), true);
+  assert.equal(after("push", "cancelled"), true, "a job may have failed before it was cancelled");
+  assert.equal(after("workflow_dispatch", "success", `Verify ${sha("n")}`), true, "a verify run on main that passes shows a flake");
+  for (const [event, conclusion] of [["push", "success"], ["push", "skipped"], ["schedule", "success"], ["schedule", "failure"], ["workflow_dispatch", "success"]]) assert.equal(after(event, conclusion), false, `${event} ${conclusion}`);
+  assert.equal(ask({ event_name: "schedule", event: {} }), true);
+  const central = readFileSync(new URL("../../.github/workflows/auto-revert.yml", import.meta.url), "utf8");
+  const restores = (y) => /restore-keys: (\S+)/.exec(y)[1];
+  assert.ok(!restores(text).startsWith(restores(central)) && !restores(central).startsWith(restores(text)), "neither restores the other's records");
+});
+
 test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-commit gates, acts at once and runs as its own caller; ourostack repos keep the hour", () => {
   const t = CONFIG.repos["teams-microsoft/tandem"];
   assert.equal(t.enabled, false);
@@ -2773,7 +2821,7 @@ test("laterPass: a log that couldn't be read counts as nothing and is read again
 test("main: a red job's log that can't be read on one tick is read again on the next, and its failing test is found", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-"));
   try {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
     const cache = join(dir, "c.json");
     const redLogs = new Set(w.ci.filter((r) => r.conclusion === "failure").map((r) => String(r.id * 10 + 2)));
     w.before = (m, p) => {
@@ -5863,7 +5911,7 @@ const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
 const TICK_WORLDS = {
   green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
   tandem: ["teams-microsoft/tandem", twoCulprits],
-  plain: ["ourostack/desk", twoCulprits],
+  plain: ["ourostack/flow-review", twoCulprits],
 };
 // `between(w, world)` changes the world after the first tick; `second` is the second tick's options.
 const ticked = async (name, { between = () => {}, second = {} } = {}) => {
@@ -5956,7 +6004,7 @@ test("main: a report GitHub made without its labels is opened once; a green run 
   await inTmp(async (dir) => {
     const world = tandemMain();
     const suspect = (number, wf) => ({ number, title: `Main red: #7 is one suspect of several for main's ${wf}`, body: `x ${SUSPECT_MARKER}`, labels: [] });
-    const w = tickWorld({ ...world, repo: "ourostack/desk", issues: [suspect(1, "ci"), suspect(2, "other ci"), { ...suspect(3, "ci"), body: "a person's" }] });
+    const w = tickWorld({ ...world, repo: "ourostack/flow-review", issues: [suspect(1, "ci"), suspect(2, "other ci"), { ...suspect(3, "ci"), body: "a person's" }] });
     w.after = () => w.issues.forEach((i) => (i.labels = []));
     const cache = join(dir, "c.json");
     await tickOf(w, cache);
@@ -5999,7 +6047,7 @@ test("tick spend (#583): a green main reads its verify branches until a read fin
     assert.equal(green.calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
     assert.deepEqual(t.writes.at(-1), ["DELETE", "/git/refs/heads/auto-revert/verify-nnnnnnnnnnnn", null]);
     // Kept by repository: another repository in the same cache (the central cron's) still reads its own.
-    const other = tickWorld({ ...world(), repo: "ourostack/desk" });
+    const other = tickWorld({ ...world(), repo: "ourostack/flow-review" });
     assert.equal((await tickOf(other, join(dir, "c.json"), { now: NOW + 6 * 60000 })).calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -6046,7 +6094,7 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
     for (const unread of [null, {}, "a malformed list"]) {
       const dir = mkdtempSync(join(tmpdir(), "tick-"));
       try {
-        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
         const cache = join(dir, "c.json");
         stop(w);
         await tickOf(w, cache);
@@ -6077,7 +6125,7 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
 test("main: a report's comment GitHub refuses on reconciling is logged and kept, not sent every tick nor failing it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-"));
   try {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
     const cache = join(dir, "c.json");
     let tried = 0;
     w.before = (m, p) => {
@@ -6104,11 +6152,11 @@ test("main: a malformed run list is no green: the tick can't check, and no verif
     const dir = mkdtempSync(join(tmpdir(), "tick-"));
     try {
       const ref = { ref: `refs/heads/auto-revert/verify-${"n".repeat(12)}`, object: { sha: sha("n") } };
-      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [ref] });
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review", refs: [ref] });
       w.before = (m, p) => (m === "GET" && /\/actions\/runs\?branch=main&event=push/.test(p) ? body : undefined);
       const t = await tickOf(w, join(dir, "c.json"));
       assert.ok(!t.lines.some((l) => /main is not red/.test(l)), `${why}: not green\n${t.lines.join("\n")}`);
-      assert.ok(t.lines.some((l) => /ourostack\/desk: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
+      assert.ok(t.lines.some((l) => /ourostack\/flow-review: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
       assert.deepEqual(w.writes.filter(([m]) => m === "DELETE"), [], `${why}: nothing pruned`);
       assert.deepEqual(w.refs, [ref]);
     } finally {
@@ -6141,7 +6189,7 @@ const STRAY = { ref: "refs/heads/auto-revert/verify-zzzzzzzzzzzz" };
 
 test("main: after a report issue's lost answer, a next tick's null or malformed open-issues list opens no second issue and prunes nothing", async () => {
   await inTmp(async (dir) => {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [STRAY] });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review", refs: [STRAY] });
     const cache = join(dir, "c.json");
     // The issue lands, its answer is lost, and the lookup for it fails: its outcome is unknown.
     lostOnce(w, (m, p) => m === "POST" && p.endsWith("/issues"));
@@ -6176,7 +6224,7 @@ test("main: a reported culprit read with a cold comment cache gets no second com
   };
   for (const [why, shape] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
       await tickOf(w, join(dir, "c.json"));
       assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 1]);
       w.before = (m, p) => (m === "GET" && /\/issues\/11\/comments\?/.test(p) ? shape(Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1), structuredClone(w.comments["11"])) : undefined);
@@ -6216,7 +6264,7 @@ test("main: a lost dispatch whose confirmation lists a total_count without its r
   };
   for (const [why, [shape, sends]] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk" });
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/flow-review" });
       lostOnce(w, (m, p) => m === "POST" && p.endsWith("/dispatches"));
       w.before = (m, p) => (m === "GET" && p.includes(`/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}`) ? shape() : undefined);
       const t = await tickOf(w, join(dir, "c.json"));
@@ -6234,11 +6282,11 @@ test("main: a lost report issue or comment whose confirmation lists records with
   ]) {
     for (const [why, shape] of Object.entries(shapes)) {
       await inTmp(async (dir) => {
-        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
         lostOnce(w, write);
         w.before = (m, p) => (m === "GET" && lookup.test(p) && w.writes.length ? shape() : undefined);
         const t = await tickOf(w, join(dir, "c.json"));
-        const sent = w.writes.filter(([m, p]) => write(m, `/repos/ourostack/desk${p}`)).length;
+        const sent = w.writes.filter(([m, p]) => write(m, `/repos/${w.repo}${p}`)).length;
         assert.equal(sent, 1, `${what}, ${why}: one effect\n${t.lines.join("\n")}`);
         assert.ok(t.lines.some((l) => /outcome unknown/.test(l)), t.lines.join("\n"));
       });
@@ -6280,7 +6328,7 @@ test("main: a verify run listed without its head_branch or workflow_id holds the
   };
   for (const [why, [listed, sends, unsure]] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk", refs: [STRAY], lists: { verify: listed } });
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/flow-review", refs: [STRAY], lists: { verify: listed } });
       w.before = (m, p) => {
         if (m === "POST" && p.endsWith("/git/refs") && listed.length) throw new Error(`POST ${p}: HTTP 422: Reference already exists`);
       };

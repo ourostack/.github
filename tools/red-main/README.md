@@ -3,14 +3,14 @@
 - `red-main.mjs`: red-minutes measure and owner routing, for every repository `owners.json`, `auto-revert.json`, `callers.mjs` or `watched.mjs`'s `LEFT_OUT` names. One without a row in `owners.json` goes to its `fallback`. `owners.json` maps each repository to the coordinator that owns it, and optionally to `fixers`, such as its issue drain: a red main wakes the fixers first, telling them to clear it before other work, then the owner.
   - **A red that's known and has to wait,** such as a token that's still missing, can stay quiet until a date. Add it to the repository's row: `"knownReds": [{ "workflow": "Deploy", "step": "Publish", "issue": "owner/repo#12", "until": "2027-01-05T00:00:00Z" }]`. Only that step of that workflow is quiet. Any other failure still wakes the owner, and so does this one after the date. This is for the watchdog's wakes; the red-minutes measure still counts it.
 - `auto-revert.mjs`: finds the pull request that turned main's ci red and reports it to its lane, never reverting it (design, guards and options in the file header, opt-in list in `auto-revert.json`, tests in `auto-revert.test.mjs`). Below, [How auto-revert finds the culprit](#how-auto-revert-finds-the-culprit).
-- `slow-steps-report.mjs`: scans watched public repositories and reconciles issues for a step that stalled twice in a week, or once before its job timed out. It reuses an open issue that links a finding, retains human-written text outside its managed section, includes related issues in public repositories, and closes a report only after a week without a finding. Incomplete scans do not update or close reports.
+- `slow-steps-report.mjs`: scans watched public repositories and reconciles issues for a step that stalled twice in a week, or once before its job timed out. It reuses an open issue that links a finding, retains human-written text outside its managed section, lists up to 15 issues that mention the step in our other public repositories, and closes a report only after a week without a finding. Incomplete scans do not update or close reports.
 - `slow-steps-scan.mjs`: a read-only scan for historical investigation without issue writes.
 
-The twice-daily `slow-steps.yml` workflow scans public repositories from `watched.mjs`; only repositories listed there are considered. It reads all event types over eleven days, samples at most 50 successful first attempts per workflow per day, and keeps failures and reruns. It compares each completed step to the preceding four days of the same job and workflow (at least ten distinct runs), and considers findings from the last seven days. A step is excluded if its sample's 90th percentile exceeds twice its median, or exceeds a minute when its median is under 30 seconds. An unknown timed-out step is reported as unknown, not blamed on the step marked when the job timed out.
+The twice-daily `slow-steps.yml` workflow scans public repositories from `watched.mjs`; only repositories listed there are considered. It reads all event types over eleven days, samples at most 50 successful first attempts per workflow per day, and keeps every rerun and every failed or cancelled run of three minutes or more; a shorter one can't hold a stall (a skipped run isn't read unless it was rerun). A day that ended over a day ago is listed once, so a rerun started later than that is missed. GitHub reports a job that ran out of time as cancelled, so a cancelled job's annotations are read to tell. It compares each completed step to the preceding four days of the same job and workflow (at least ten distinct runs), and considers findings from the last seven days. A step is excluded if its sample's 90th percentile exceeds twice its median, or exceeds a minute when its median is under 30 seconds, or if it stayed that slow in the runs after it without running out of time. A job that failed within 30 seconds of starting, after another job in its attempt had failed or been cancelled, is taken to be repeating that, and isn't reported. An unknown timed-out step is reported as unknown, not blamed on the step marked when the job timed out.
 
 Run `node tools/red-main/slow-steps-scan.mjs owner/repository --until 2026-12-29T00:00:00Z --cache /tmp/slow-steps.json` with `GH_TOKEN` set for a historical scan, or omit `--until` for now. Its JSON output lists events and read counts. The sample can miss a stall; it is not an exhaustive audit.
 
-The scheduled monitor stops at 3,000 reads or the shared rate-limit floor, saves completed attempts to an Actions cache, and reports incomplete scans without reconciling issues. Stable UTC-day run-list URLs use ETags between ticks; completed job attempts are reused from the cache. A read-limited partial pass remains green so its cache can be saved, and the next scheduled run resumes from that cache; a repository read or issue-write failure makes the workflow red. Cache files contain job and step data and are written with private permissions.
+The scheduled monitor stops at 6,000 reads, 18 minutes or the shared rate-limit floor. It then leaves the repository it was reading unreconciled and stays green, and the next scan starts with that repository. With an empty cache the first pass over every repository takes several scans; `gh workflow run slow-steps.yml` starts one early, at most one an hour, because its reads share this repository's hourly allowance with auto-revert. It doesn't read an organization where the issue reporter's app isn't installed, and names what it left out. What a scan read is kept in an Actions cache, also after a failure. A repository read or issue-write failure makes the workflow red. Cache files contain job and step data and are written with private permissions.
 
 The measure reads the whole window, not just the API's newest 1,000 runs: it queries `created` ranges and halves any range that reports more than 1,000.
 
@@ -81,12 +81,12 @@ Add `.github/workflows/auto-revert.yml` to the repository:
 ```yaml
 name: Report what broke main
 on:
-  schedule:
-    - cron: "4-59/10 * * * *"
   workflow_run:
-    workflows: [ci]            # your required workflow's name; cron alone can be delayed or dropped
+    workflows: [CI, Release]   # every workflow that runs on a push to main, by name; one that's missing waits for the schedule
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "13,43 * * * *"    # GitHub can delay or drop either trigger; pick your own two minutes
   workflow_dispatch:
 permissions:
   contents: write
@@ -95,11 +95,17 @@ permissions:
   checks: read
   issues: write
 jobs:
-  auto-revert:
+  report:
     uses: ourostack/.github/.github/workflows/auto-revert-reusable.yml@main
-    secrets:
-      token: ${{ secrets.AUTO_REVERT_TOKEN }}   # optional, see below
+    # Optional: another token for the writes. What it needs is under "The repository must be able to use" below.
+    # secrets: { token: "${{ secrets.AUTO_REVERT_TOKEN }}" }
 ```
+
+A push run that passed starts no machine, and neither does a scheduled run, so naming every workflow costs nothing on a green main; an open report closes at the next scheduled run. Runs in one repository take turns. (A caller that pins an older commit of the shared workflow, as spoonjoy-v2's does, gets neither until it moves its pin.)
+
+**Only push runs on main count.** A release that starts when another workflow finishes is a `workflow_run` run: nothing here re-runs it, whatever the caller names. It's reported only where the repository has added a `release-report-reusable.yml` caller, below. Re-running them is #1009.
+
+**Moving a repository off the central cron** (#997) takes two changes, in this order, so that something always reports and never two things at once. First merge the caller there: while the repository's row in `auto-revert.json` says `"enabled": true`, its caller only re-runs failed jobs, and the central cron keeps making the reports. Then, here, add the caller to `CALLERS` and take the row out (or set `"enabled": false` if it has other settings). The caller reads this repository's `main` on each run, so it makes the reports from its next one, and it finds a report the central cron left open by its title. A caller that passes `rerun-only: true` or has no `schedule` can't take over: change that in the first step.
 
 The repository must be able to use the public `ourostack/.github` workflow (Settings > Actions > General, for private repositories in other orgs). The workflow reads everything, check runs, `title=infra` annotations and the repository's history (a blobless git clone) included, with the caller's `GITHUB_TOKEN` (so the caller must grant `contents: read`, `checks: read`, `actions: read` and `pull-requests: read`, the last for `commits/{sha}/pulls` without which a caller that keeps its own read-only permissions fails every run with `Resource not accessible by integration`; a fine-grained `AUTO_REVERT_TOKEN` cannot read Checks), and uses `AUTO_REVERT_TOKEN` only for the writes: the comments on pull requests, and the verify, cause and bisect branches and their dispatches (contents, pull-requests, issues and actions write; the report issue is opened with `ISSUE_TOKEN`, the caller's `GITHUB_TOKEN`, which the shared workflow's job asks `issues: write` for; the workflow must have a `workflow_dispatch` trigger, or two red runs in a row confirm instead). If annotations cannot be read, auto-revert treats the failure as "can't tell" and does not judge it. Without the token, `GITHUB_TOKEN` does the writes too (contents, pull-requests and actions write). To make auto-revert ignore a workflow whose red says nothing about the commit before it (a gate that checks only the newest commit), add its file name without `.yml` (or its workflow name) to that repository's `"ignoreWorkflows"` list in `auto-revert.json`; its runs are not read, so they neither start nor extend a red stretch. The list applies to caller workflows too (`--self` reads the repository's row), so a caller adds nothing to its own file. A repository that keeps the central PAT for its reports can still get the early re-run: its caller passes `with: { rerun-only: true }` and grants the permissions above (the shared workflow's job declares them, and a caller can't grant less), uses only `actions: write` for the re-run, and reports nothing. Add `"enabled": false` rows to `auto-revert.json` only for repositories the central cron should cover.
 

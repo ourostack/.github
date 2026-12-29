@@ -1,0 +1,24 @@
+name: Report what broke this main
+
+# This repository's own caller. When a check fails on main, it re-runs it once with this repository's own token, which the
+# central job (auto-revert.yml) can't (#997). While this repository's row in tools/red-main/auto-revert.json is on, the
+# central job makes the reports; once the row is gone, this does. How it decides: tools/red-main/README.md.
+on:
+  workflow_run:
+    workflows: [art prompts, brand audit, No AI trailer on main, PR clock, Fixes for the queue or a red main go first, Re-arm merges with a clean message, Waiting too long, Weekly use]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "5,35 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+  checks: read
+  issues: write
+
+jobs:
+  report:
+    uses: ./.github/workflows/auto-revert-reusable.yml
