@@ -2,7 +2,7 @@
 # gh and Claude keep working while the login keychain is locked: setup/gh-signin-to-file.py, laptop/claude-from-file, claude-signin-to-file.py.
 # Needs a Mac with gh, claude and cswap. Everything is made up and in a throwaway home with its own keychain; nothing real is read.
 set -u
-[ -n "${CI:-}" ] || { echo "Run it on a hosted Mac: it makes and locks keychains" >&2; exit 2; }
+[ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] || { echo "Run it on a hosted Mac: it makes and locks keychains" >&2; exit 2; }
 KIT=$(cd "$(dirname "$0")/../laptop" && pwd)
 REALHOME=$HOME; before=$(security default-keychain -d user)
 T=$(mktemp -d); export HOME=$T/h USER=probe575 LOGNAME=probe575
@@ -96,8 +96,8 @@ cswap switch 1 >/dev/null 2>&1; ask
 ok "the first start makes the file ($used, ${took}s)" '[ -s "$C" ] && [ "$(stat -f %Lp "$C")" = 600 ] && [ "$used" = anna ]'; [ "$used" = anna ] || echo "$out" | head -5
 lock; ask
 ok "locked: Claude starts ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
-P=$PATH PATH=${PATH#"$HOME/.local/share/claude-signin/bin:"}; ask "$HOME/.local/bin/claude-headless"; PATH=$P
-ok "locked: claude-headless answers from a shell without the new PATH ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
+real=$(PATH=${PATH#"$HOME/.local/share/claude-signin/bin:"} command -v claude); ln -sf "$real" "$HOME/.local/bin/claude"; P=$PATH PATH=/usr/bin:/bin:$(dirname "$(command -v node)"); ask "$HOME/.local/bin/claude-headless"; PATH=$P
+ok "locked: claude-headless answers with a daemon's PATH ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
 open_it; CLAUDE_SECURESTORAGE_CONFIG_DIR=$HOME/.claude cswap switch 2 >/dev/null 2>&1; ask
 ok "a switch from inside Claude reaches the file and the keychain ($used)" '[ "$used" = bert ] && security find-generic-password -s "Claude Code-credentials" -a "$USER" -w "$KC" | grep -q bert'
 MCP_CLIENT_SECRET=hush claude mcp add --scope user --transport http --client-id c1 --client-secret made-up http://127.0.0.1:9/mcp </dev/null 2>&1 | tail -1

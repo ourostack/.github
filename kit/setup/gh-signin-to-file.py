@@ -97,6 +97,12 @@ def soon(record):
     return not at.endswith("Z") or calendar.timegm(time.strptime(at[:19], "%Y-%m-%dT%H:%M:%S")) < time.time() + 1800
 
 
+def undo(before, wrote):
+    if read() != wrote:  # gh has renewed another account in it since
+        stop("the sign-in is in both places: the file changed during the move, so it wasn't put back. Run this again")
+    write(before)
+
+
 def works(user):
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
     env["GH_CACHE_OFF"] = "1"
@@ -157,14 +163,15 @@ def main():
         if record and soon(record):
             stop(f"gh is about to renew {user}'s sign-in, which mustn't happen during the move. Run this again in half an hour")
         before = read()
-        write(with_signin(before, user, user == active, plain, record))
+        wrote = with_signin(before, user, user == active, plain, record)
+        write(wrote)
         # One that never ends is read from the file before the keychain, so try it there before the keychain's copy goes.
         if user == active and plain and not works(user):
-            write(before)
+            undo(before, wrote)
             stop(f"gh didn't work with {user}'s sign-in in the file, so nothing was moved")
         gone = security("delete-generic-password", "-s", PLAIN if plain else RENEWS, "-a", user)
         if gone.returncode:
-            write(before)
+            undo(before, wrote)
             stop(f"couldn't take {user}'s sign-in out of the keychain (security said {gone.returncode}), so nothing was moved")
         print(f"{user}: moved to {HOSTS}")
     if stored(PLAIN, "") is not None:  # gh's second copy, for the account in use

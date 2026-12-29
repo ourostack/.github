@@ -62,6 +62,8 @@ with open(os.path.join(HOME, ".signin-to-file.lock"), "a") as lock:
         try:
             main()
         except (RuntimeError, ValueError, subprocess.TimeoutExpired) as e:
+            if os.path.exists(FILE):  # written before a switch to an account that can't be in it
+                os.unlink(FILE)
             why = "it didn't answer in 30 seconds. Is it locked?" if isinstance(e, subprocess.TimeoutExpired) else "a sign-in there can't be read" if isinstance(e, ValueError) else e
             print(f"Claude's sign-in isn't in its file, and couldn't be taken from the keychain: {why}", file=sys.stderr)
             sys.exit(1)

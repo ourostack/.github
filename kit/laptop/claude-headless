@@ -4,7 +4,7 @@
 # of limits on tools (`--available-tools`). `python3 ~/AgentBundles/slugger.ouro/habits/lane_agent.py which <repo>` says which has room.
 # claude-signin.sh puts it here (arimendelow/desk, agent-capacity/mac-mini-work-machine-setup/laptop), so change it there. This folder's
 # claude reads the sign-in from its file, so it also works from a daemon and while the login keychain is locked.
-PATH=$HOME/.local/share/claude-signin/bin:$PATH
+PATH=$HOME/.local/share/claude-signin/bin:$PATH:$HOME/.local/bin
 # `--tools ""` switches off only Claude's own tools: MCP servers stayed on, and on 2026-12-29 a trial with made-up people messaged Slugger
 # for real. No tools now means none, unless you name servers with --mcp-config.
 none=; mcp=; prev=; for a in "$@"; do [ "$prev" = --tools ] && [ -z "$a" ] && none=1; case "$a" in --tools=) none=1;; --mcp-config*|--strict-mcp-config) mcp=1;; esac; prev=$a; done
