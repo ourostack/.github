@@ -366,6 +366,58 @@ test("behind PRs: never merge the base or toggle auto-merge on a REBASE or unrea
   assert.ok(!logs.some((m) => /would (update|re-arm).*#[1-5]\b/.test(m)));
 });
 
+test("where PRs must be up to date and there is no queue, only the PR that lands next is updated", (t) => {
+  const now = Date.parse("2026-12-29T18:00:00Z");
+  const at = (hour) => `2026-12-29T${hour}:00:00Z`;
+  const pr = (number, over = {}, state = "SUCCESS", committed = at("12")) => ({
+    ...racing, number, id: `P${number}`, isInMergeQueue: false, mergeQueue: null, baseRefName: "main", mergeable: "MERGEABLE",
+    mergeStateStatus: "BEHIND", createdAt: at(String(number).padStart(2, "0")), reviewThreads: { nodes: [] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+    commits: { nodes: [{ commit: { statusCheckRollup: state && { state }, committedDate: committed } }] }, ...over,
+  });
+  const running = (number, over) => pr(number, { mergeStateStatus: "BLOCKED", ...over }, "PENDING", at("17"));
+  const urgent = { labels: { nodes: [{ name: "priority" }] } };
+  const redMain = { closingIssuesReferences: { nodes: [{ title: "main is red: Swift tests", labels: { nodes: [] } }] } };
+  let refused;
+  const writes = [];
+  setTransport((query, { id }) => {
+    if (query.includes("updatePullRequestBranch")) {
+      if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
+      writes.push(id);
+    }
+    return { node: { comments: { nodes: [] } } };
+  });
+  t.after(() => setTransport(null));
+  const updated = (...prs) => {
+    writes.length = 0;
+    assert.equal(processPrs(prs, new Set(), { now, log: () => {} }).failed, 0);
+    return [...writes];
+  };
+
+  assert.deepEqual(updated(pr(3), pr(1), pr(2)), ["P1"], "the oldest goes first");
+  assert.deepEqual(updated(pr(1), running(2)), [], "one is already landing");
+  assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED" }, null, at("17"))), [], "its checks haven't started yet");
+  assert.deepEqual(updated(pr(1), pr(2), pr(3, redMain)), ["P3"], "a fix for a red main goes first");
+  assert.deepEqual(updated(pr(1), pr(3, urgent), running(2)), ["P3"], "an urgent fix doesn't wait for an ordinary one");
+  assert.deepEqual(updated(pr(1, urgent), running(2, urgent)), [], "it waits for another urgent one");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(2)), ["P2"], "one whose checks failed goes last");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE")), ["P1"], "but isn't left out");
+  assert.deepEqual(updated(pr(1, { baseRefName: "release" }), pr(2)), ["P1", "P2"], "each base branch has its own turn");
+  assert.deepEqual(updated(pr(1, { repository: { nameWithOwner: "o/other" } }), pr(2)), ["P1", "P2"], "so does each repository");
+  for (const [why, over, state, committed] of [
+    ["it waits for a review", { reviewDecision: "REVIEW_REQUIRED" }, "PENDING", at("17")],
+    ["it has an open conversation", { reviewThreads: { nodes: [{ isResolved: false }] } }, "PENDING", at("17")],
+    ["a check failed", {}, "FAILURE", at("17")],
+    ["it is green and still not merged", {}, "SUCCESS", at("17")],
+    ["its checks have run too long", {}, "PENDING", at("14")],
+    ["it is a conflict", { mergeable: "CONFLICTING" }, "PENDING", at("17")],
+    ["auto-merge is off", { autoMergeRequest: null }, "PENDING", at("17")],
+  ]) assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED", ...over }, state, committed)), ["P1"], why);
+
+  refused = "P1";
+  assert.deepEqual(updated(pr(1), pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
+});
+
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
   const nodes = ["denied", "ordinary"].map((id) => ({ ...racing, id, mergeStateStatus: "BEHIND", mergeQueue: null, isInMergeQueue: false }));
   const errors = [{ type: "FORBIDDEN", path: ["search", "nodes", 0, "mergeQueue"] }];

@@ -517,7 +517,7 @@ question() {
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-  state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
+  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} autoMergeRequest{enabledAt} mergeQueueEntry{state}
   baseRef{refUpdateRule{requiredStatusCheckContexts} rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
@@ -526,7 +526,9 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
-        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
+        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // ""),
+        # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file.
+        (if .isCrossRepository or (.files.totalCount // 0) > 100 or any(.files.nodes[]?; .path | startswith(".github/workflows/")) then "by hand" else "" end)] | @tsv),
       # The checks rulesets require, and those of a branch protected the older way.
       (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
@@ -613,7 +615,7 @@ judge() {
   # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
   answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' -v only_checks="$only_checks" -v repo="$1" '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
-    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
+    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7; hand = $8 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
     # Nothing but this stands between --checks and a merge, so a run for a push never stands in for one for the pull request.
     only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
@@ -651,6 +653,8 @@ judge() {
       else if (off != "") print "idle cancelled, and nothing is running again: " off
       else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
       else if (draft == "true") print "idle a draft, and nothing is running"
+      # The keeper updates one at a time, the one that lands next. Updating this one early only restarts its checks (ourostack/ouro-md#433).
+      else if (merge == "BEHIND" && itself == "auto" && hand == "" && tolower(repo) ~ /^ourostack\//) print "wait"
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
       else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
       else if (merge == "UNKNOWN") print "unsure"

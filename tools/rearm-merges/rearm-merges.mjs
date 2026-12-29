@@ -7,6 +7,7 @@
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
+// Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
 //   node tools/rearm-merges/rearm-merges.mjs --dry-run   # only say what it would do
@@ -18,6 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 
@@ -69,6 +71,32 @@ export function needsUpdate(pr) {
 }
 
 // Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
+// Every merge puts all the other PRs behind, and only one of them can land next. Updating them all restarted every one's
+// checks after each merge, and all but one of those runs were thrown away (ourostack/ouro-md#433). So one PR at a time
+// has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
+// A PR whose checks take longer than this no longer keeps the others waiting.
+export const TURN_MS = 3 * 60 * 60 * 1000;
+const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
+const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
+const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l.name));
+// The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
+const isUrgent = (pr) => labelled(pr, URGENT)
+  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => aboutRedMain(issue) || labelled(issue, ["priority"]));
+// Green checks alone won't land it: a check failed, or somebody has to answer a review first.
+const isStopped = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state)
+  || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
+  || (pr.reviewThreads?.nodes ?? []).some((thread) => !thread.isResolved);
+
+// It's up to date, and merges as soon as the checks that are running pass.
+export function isLanding(pr, now = Date.now()) {
+  const commit = pr.commits?.nodes?.[0]?.commit;
+  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr)
+    && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
+}
+
+// Who gets the turn first: an urgent fix, then the oldest, and one that is stopped only when nobody else is waiting.
+export const byTurn = (a, b) => isUrgent(b) - isUrgent(a) || isStopped(a) - isStopped(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
+
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
@@ -176,9 +204,11 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
+  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
+    closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
+    reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path}}
     comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
@@ -411,7 +441,9 @@ export function processPrs(prs, args, opts = {}) {
   let failed = 0;
   const unmergeable = [];
   const skipped = [];
-  for (const pr of prs) {
+  const turns = new Map();
+  for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, opts.now)) turns.set(lane(pr), pr);
+  for (const pr of [...prs].sort(byTurn)) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
@@ -425,10 +457,18 @@ export function processPrs(prs, args, opts = {}) {
       } else if (blocker && pr.isInMergeQueue) {
         // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
         continue;
+      } else if (needsUpdate(pr) && pr.mergeQueue === null && turns.has(lane(pr)) && (!isUrgent(pr) || isUrgent(turns.get(lane(pr))))) {
+        log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} behind until its turn: ${label(turns.get(lane(pr)))} lands first`);
+        if (needsRearm(pr)) {
+          acted++;
+          rearm(pr, opts);
+        }
       } else if (needsUpdate(pr)) {
         acted++;
         if (opts.dryRun) log(`would update the branch of ${label(pr)}`);
         else if (updateBranch(pr, log)) log(`updated the branch of ${label(pr)} so its checks run on the current main`);
+        // Only now: one GitHub refuses to update, such as a PR that changes a workflow file, doesn't use up the turn.
+        turns.set(lane(pr), pr);
         if (needsRearm(pr)) rearm(pr, opts);
       } else if (needsChecksRestart(pr, opts.now) && restartChecks(pr, opts)) {
         acted++;
