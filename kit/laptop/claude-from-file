@@ -1,0 +1,17 @@
+#!/bin/bash
+# In front of claude and cswap, as both names, in ~/.local/share/claude-signin/bin. Claude looks in the keychain first, and a locked one
+# puts a password box on the screen. With this variable it uses the file claude-signin-to-file.py keeps. cswap mustn't see the variable,
+# which Claude passes on to what it runs: it would take the file for a second store and switch only that.
+name=${0##*/} real=
+set -f; IFS=:
+for d in $PATH; do [ -x "$d/$name" ] && [ ! -d "$d/$name" ] && ! [ "$d/$name" -ef "$0" ] && { real=$d/$name; break; }; done
+unset IFS; set +f
+[ -n "$real" ] || { echo "$name: only what goes in front of it is installed ($0)" >&2; exit 127; }
+mine=$HOME/.claude file=$HOME/.claude/.credentials.json
+[ "${CLAUDE_SECURESTORAGE_CONFIG_DIR-}" != "$mine" ] || unset CLAUDE_SECURESTORAGE_CONFIG_DIR
+# A cswap run account has a folder of its own, and its own file there.
+if [ "$name" = claude ] && [ -z "${CLAUDE_CONFIG_DIR-}" ] && [ -z "${CLAUDE_SECURESTORAGE_CONFIG_DIR+x}" ]; then
+  [ -s "$file" ] || /usr/bin/python3 "$(dirname "$0")/../claude-signin-to-file.py"
+  [ ! -s "$file" ] || export CLAUDE_SECURESTORAGE_CONFIG_DIR=$mine
+fi
+exec "$real" "$@"

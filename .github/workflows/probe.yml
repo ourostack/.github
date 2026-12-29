@@ -4,12 +4,12 @@ permissions: {contents: read}
 jobs:
   probe:
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
       - run: |
           curl -fsSL https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip -o g.zip && unzip -q g.zip && echo "$PWD/gh_2.108.0_macOS_arm64/bin" >> $GITHUB_PATH
           npm i -g @anthropic-ai/claude-code@2.1.358
-      - run: bash probe.sh
-        env: {TOK: '${{ github.token }}'}
+          curl -LsSf https://astral.sh/uv/install.sh | sh && "$HOME/.local/bin/uv" tool install claude-swap==1.7.0 && echo "$HOME/.local/bin" >> $GITHUB_PATH
+      - run: bash kit/tests/signins-outside-keychain.test.sh
