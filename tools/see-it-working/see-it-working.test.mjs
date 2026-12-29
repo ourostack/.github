@@ -426,6 +426,10 @@ test("another repository's change that GitHub records as closing an issue again 
     listsOnce(ref, { ...more, inside: { "1.2.0": ["k1"], "v1.2.0": ["k1"] } }, [`- ${ref} for #9 in v2`]);
     listsOnce(`${ref}, not in what's out`, { ...more, inside: {} }, []);
     assert.match(repo({ ...more, pins: {} }).logged.join("\n"), new RegExp(`Fixed in another repository.*${ref} for #9`));
+    const alone = { ...more, lists: [list(50, "- pull request #11 in v1")] };
+    listsOnce(`${ref}, after #11 alone`, { ...alone, inside: { "1.2.0": ["k1"], "v1.2.0": ["k1"] } }, [`- ${ref} for #9 in v2`]);
+    listsOnce(`${ref}, after #11 alone, not in what's out`, { ...alone, inside: {} }, []);
+    assert.match(repo({ ...alone, pins: {} }).logged.join("\n"), new RegExp(`Fixed in another repository.*${ref} for #9`));
     // The fix made here doesn't wait for a version of the kit that may never come.
     listsOnce(`${ref}, on an issue never listed`, { ...more, lists: [], inside: { v2: ["c11"] }, issues: [nine([linked(pr(11), 8), closed(change, 12)], { closedAt: at(12) })] }, ["- #9 in v2"]);
     listsOnce(`${ref}, only linked`, { ...more, inside: { "1.2.0": ["k1"], "v1.2.0": ["k1"] }, issues: [nine([linked(pr(11), 8), linked(change, 11)], { closedAt: at(12) })] }, []);
