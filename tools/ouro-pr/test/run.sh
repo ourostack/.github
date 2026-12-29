@@ -2515,8 +2515,8 @@ GH
   mkdir scripts
   # The repositories' own check, cut down to its answer: over prints a line and fails.
   cat >scripts/agents-md-budget.mjs <<'JS'
-import { statSync } from "node:fs"
-const over = statSync("AGENTS.md").size - 10
+import { existsSync, statSync } from "node:fs"
+const over = existsSync("CLAUDE.md") ? 99 : statSync("AGENTS.md").size - 10
 console.log(over > 0 ? `AGENTS.md: ${over} B over its 10 B budget.` : "AGENTS.md: at its budget.")
 process.exitCode = over > 0 ? 1 : 0
 JS
@@ -2527,15 +2527,16 @@ JS
   git checkout -q -b long main; echo "a much longer line" >AGENTS.md; git commit -qam "Add a line"
   publish
   grep -qF "AGENTS.md: 9 B over its 10 B budget." "$tmp/out" || fail "it doesn't say the file is too long"
-  tail -n 3 "$tmp/out" | grep -q "will be red" || fail "it isn't among the last lines"
+  tail -n 3 "$tmp/out" | grep -q "will probably be red" || fail "it isn't among the last lines"
   tail -n 1 "$tmp/out" | grep -q "pull/9$" || fail "the address isn't last"
-  git checkout -q -b fits main; echo tiny >AGENTS.md; git commit -qam "Shorten it"
+  git checkout -q -b fits main; echo tiny >AGENTS.md; git commit -qam "Shorten it"; echo loose >CLAUDE.md
   publish
-  if grep -q "will be red" "$tmp/out"; then fail "one that fits was told"; fi
+  if grep -q "will probably be red" "$tmp/out"; then fail "one that fits was told, over a file that isn't in it"; fi
+  rm CLAUDE.md
   git checkout -q main; echo "a much longer line" >AGENTS.md; git commit -qam long; git push -q origin main
   git checkout -q -b other; echo x >x; git add x; git commit -qm "Something else"
   publish
-  if grep -q "will be red" "$tmp/out"; then fail "one that doesn't touch the file was told"; fi
+  if grep -q "will probably be red" "$tmp/out"; then fail "one that doesn't touch the file was told"; fi
   echo "ok   instruction size: a pull request over its repository's own limit is told as it opens, and still opens"
 )
 size_tests || fails=1

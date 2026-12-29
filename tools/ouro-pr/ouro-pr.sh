@@ -170,10 +170,15 @@ say_unread() {
 say_too_long() {
   [ "$dry" != 1 ] && [ -z "${too_long_said:-}" ] && [ -f "$top/scripts/agents-md-budget.mjs" ] || return 0
   too_long_said=1
-  local lines
+  local lines f at
   lines=$(git -C "$top" diff --name-only "$base_oid...HEAD" -- AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md 2>/dev/null) && [ -n "$lines" ] || return 0
-  ! lines=$(cd "$top" && node scripts/agents-md-budget.mjs 2>/dev/null) && [ -n "$lines" ] || return 0
-  say "this will be red, and a rerun won't clear it: $lines"
+  # What was committed, because a loose file in the folder isn't in the pull request.
+  at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-size.XXXXXX") && mkdir "$at/.github" || return 0
+  for f in AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md .github/agents-md-budget.json; do
+    git -C "$top" show "HEAD:$f" >"$at/$f" 2>/dev/null || rm -f "$at/$f"
+  done
+  ! lines=$(cd "$at" && node "$top/scripts/agents-md-budget.mjs" 2>/dev/null) && [ -n "$lines" ] || return 0
+  say "a check here will probably be red, and a rerun won't clear it: $lines"
   say "put that right and push before you go."
 }
 # The earlier open pull requests that change mostly the same files as this new one, closest first. It reads them after this
