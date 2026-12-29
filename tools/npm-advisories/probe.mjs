@@ -1,0 +1,16 @@
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { fix, advisoriesIn, lockedVersions } from "./npm-advisories.mjs"
+const all = (advisories) => advisories
+for (const [label, dependencies] of [["new override", {}], ["two versions", { "node-forge": "^1.5.0" }]]) {
+  const dir = mkdtempSync("/tmp/fixture-")
+  writeFileSync(`${dir}/package.json`, JSON.stringify({ name: "t", version: "1.0.0", dependencies: { "@bitwarden/cli": "2026.9.1", ...dependencies } }))
+  execFileSync("npm", ["install", "--package-lock-only", "--ignore-scripts"], { cwd: dir })
+  const lock = () => JSON.parse(readFileSync(`${dir}/package-lock.json`, "utf8"))
+  console.log(label, "before", lockedVersions(lock(), "node-forge"))
+  const left = await fix(dir, [], all)
+  console.log(label, "after", lockedVersions(lock(), "node-forge"), "left", left.map(({ name, url }) => `${name} ${url}`))
+  console.log(readFileSync(`${dir}/package.json`, "utf8"))
+  execFileSync("npm", ["ci", "--ignore-scripts"], { cwd: dir })
+  console.log(label, "npm ci passed")
+}

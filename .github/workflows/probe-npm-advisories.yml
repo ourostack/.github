@@ -23,5 +23,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
+          node tools/npm-advisories/probe.mjs
           node tools/npm-advisories/npm-advisories.mjs --repo ourostack/ouroboros --dir ouroboros
           cd ouroboros && git status --short && git diff | head -300 && cmp npm-shrinkwrap.json package-lock.json && npm ci --ignore-scripts --no-audit --no-fund | tail -5 && npm audit --audit-level=moderate | tail -20
