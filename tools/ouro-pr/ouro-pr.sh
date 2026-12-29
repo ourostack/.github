@@ -552,9 +552,9 @@ confirm_claim() {
         [ "$holder" != "$session" ] || return 0
         if gh api --method DELETE "repos/$name/issues/comments/${posted##*#issuecomment-}" >/dev/null; then
           [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
-          say "$session released #$n just before your renewal was posted, so the renewal was deleted. Nobody holds it now."
+          say "#$n was released just before your renewal was posted, so the renewal was deleted. Nobody holds it now."
         else
-          say "$session released #$n just before your renewal was posted, and the renewal ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
+          say "#$n was released just before your renewal was posted, and the renewal ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
         fi
         exit 1
       fi
