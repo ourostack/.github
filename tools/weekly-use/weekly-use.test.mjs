@@ -7,15 +7,16 @@ const T0 = Date.parse("2026-12-28T15:00:00Z");
 const day = (n) => T0 + n * DAY;
 
 /** GitHub with made-up repositories, and this one's own issues. */
-function github(repos, { items = [], passed = [], errors, perPage = 25 } = {}) {
+function github(repos, { items = [], homes = {}, passed = [], errors, perPage = 25 } = {}) {
   let now = T0;
-  const node = ({ name, ...more }) => ({ nameWithOwner: name, homepageUrl: null, defaultBranchRef: { name: "main" }, releases: { nodes: [] }, testflight: { nodes: [] }, environments: { nodes: [] }, workflows: null, ...more });
+  const node = ({ name, ...more }) => ({ nameWithOwner: name, isPrivate: false, homepageUrl: null, defaultBranchRef: { name: "main" }, releases: { nodes: [] }, testflight: { nodes: [] }, environments: { nodes: [] }, workflows: null, ...more });
   const read = async (path, { method = "GET", body } = {}) => {
     if (path === "/graphql") {
-      const all = repos.filter((r) => r.name.startsWith(`${body.variables.owner}/`)).map(node);
+      const all = repos.filter((r) => r.name.startsWith(`${body.variables.owner}/`)).map(node).filter((r) => !body.variables.privacy || r.isPrivate === (body.variables.privacy === "PRIVATE"));
       const from = Number(body.variables.after ?? 0), to = from + perPage;
-      return { errors, data: { organization: { repositories: { pageInfo: { hasNextPage: to < all.length, endCursor: String(to) }, nodes: all.slice(from, to) } } } };
+      return { errors, data: { repositoryOwner: { repositories: { pageInfo: { hasNextPage: to < all.length, endCursor: String(to) }, nodes: all.slice(from, to) } } } };
     }
+    if (/^\/repos\/[^/]+\/[^/]+$/.test(path)) return { private: homes[path.slice(7)] };
     if (method === "POST") {
       const item = { number: items.length + 1, state: "open", state_reason: null, created_at: new Date(now).toISOString(), html_url: `https://example.com/${items.length + 1}`, ...body };
       items.push(item);
@@ -105,4 +106,39 @@ test("a dry run opens nothing", async () => {
 test("a list GitHub only partly gave is a failure, not a repository that ships nothing", async () => {
   const g = github([{ name: "ourostack/site", environments: { nodes: [{ name: "production", latestCompletedDeployment: null }] } }], { errors: [{ type: "FORBIDDEN" }] });
   await assert.rejects(g.at(day(0)), /could not read all of ourostack/);
+});
+
+const HOME = "arimendelow/kitchen";
+const everywhere = () => [release("ourostack/bakery"), { ...release("ourostack/back-room"), isPrivate: true }, release("arimendelow/stall"), { ...release("arimendelow/pantry"), isPrivate: true }];
+
+test("the two jobs ask for every app between them, and none twice", async () => {
+  const open = github(everywhere()), rest = github(everywhere(), { homes: { [HOME]: true } });
+  for (let n = 0; n < 7; n++) {
+    await open.at(day(n));
+    await rest.at(day(n), { theRest: true, home: HOME });
+  }
+  assert.deepEqual(asked(open), ["ourostack/bakery"]);
+  assert.deepEqual(asked(rest).sort(), ["arimendelow/pantry", "arimendelow/stall", "ourostack/back-room"]);
+});
+
+test("a private app is never asked for where anybody can read it", async () => {
+  for (const homes of [{ [HOME]: false }, {}]) {
+    const g = github(everywhere(), { homes }), said = [];
+    await assert.rejects(g.at(day(0), { theRest: true, home: HOME, log: (line) => said.push(line) }), /isn't private/);
+    assert.deepEqual([g.items, said], [[], []]);
+  }
+});
+
+test("the agent on a private app is sent nowhere public, and one on a public app is", async () => {
+  const g = github(everywhere(), { homes: { [HOME]: true } });
+  for (let n = 0; n < 7; n++) await g.at(day(n), { theRest: true, home: HOME });
+  for (const { title, body } of g.items) {
+    const hidden = /back-room|pantry/.test(title);
+    assert.equal(/`probe\/` branch/.test(body), !hidden);
+    assert.equal(/nowhere public/.test(body), hidden);
+    assert.doesNotMatch(body, /undefined/);
+  }
+  g.items.forEach((i) => close(i));
+  await g.at(day(8), { theRest: true, home: HOME });
+  assert.match(g.items.at(-1).body, /arimendelow\/kitchen\/issues\/\d+,/);
 });
