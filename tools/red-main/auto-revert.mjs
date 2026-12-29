@@ -74,8 +74,8 @@
 //      the repository's flake issue ("flakeIssue" in auto-revert.json: one open issue, by title, a line added per flake). Verify branches are deleted once main has moved past them.
 //      Where no run can confirm or judge a failure, it is still reported after minRedMinutes, as unproven (#770, #1027): no
 //      re-run and no verify run may start; no verify run ran the failed job and step (a job that runs only on push); two
-//      red runs confirm it and the cause check its culprit needs is refused, or its runs skip the job too; or each newer
-//      run on main was cancelled without a verdict. A first attempt cancelled after one job failed has
+//      red runs confirm it and the cause check its culprit needs is refused, or its runs skip the job too; or a newer
+//      run on main was cancelled without a verdict and none passed it. A first attempt cancelled after one job failed has
 //      that job alone re-run once when no verify run can say, never the jobs that were cancelled. A failure seen only once waits
 //      UNPROVEN_MINUTES even where minRedMinutes is less.
 //   5. Guards: skip a culprit already reverted or fixed on main since the red run (a later commit names #N, or links a run only it failed), whose every failure
@@ -727,8 +727,10 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
         r.failedAt = failed.map((j) => j.completed_at).filter(Boolean).sort()[0];
         continue;
       }
-      // One cancelled within minutes is read only as the newest, where no newer run will judge what it failed (#1027).
-      if (r.conclusion !== "cancelled" || (r !== sorted[0] && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000)) continue;
+      // One cancelled within minutes is read only where no newer run will judge what it failed: it is the newest, or each newer
+      // one was cancelled too, with no failed job (#1027).
+      const last = sorted.slice(0, sorted.indexOf(r)).every((x) => x.status === "completed" && x.conclusion === "cancelled" && !x.partial);
+      if (r.conclusion !== "cancelled" || (!last && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000)) continue;
       r.jobs = await allJobs(reader, cache, repo, r);
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
@@ -2748,6 +2750,8 @@ export function reproducedNow(c) {
 // The least time a failure seen once, and never run again, keeps main red before it is reported: a repository with
 // "minRedMinutes": 0 acts at once on what is confirmed, and this isn't.
 const UNPROVEN_MINUTES = 60;
+// How many newer runs are read for a pass before a failure no run judged is reported: a busy main cancels several in a row.
+const PASS_LOOK = 20;
 const unreproduced = (c) => {
   const again = (c.failures ?? []).find((x) => x.rerunning)?.rerunning;
   return again ? `not yet reproduced: ${again.html_url} is being run again at ${short(again.head_sha)}, and that attempt or the verify run at the same commit decides` : "not yet reproduced: the verify run at the same commit decides";
@@ -3990,9 +3994,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       }
     }
     // Whether main passed one of its failures since: then it isn't reported without a cause check.
-    const passedSince = async () => {
-      for (const x of c.failures) {
-        if (await laterPass(repo, runs, redRun, x.failure, { a, order, contains: c.sha, asOf, cache, also: c.failures.map((y) => y.failure) })) return true;
+    const passedSince = async (failures = c.failures) => {
+      for (const x of failures) {
+        if (await laterPass(repo, runs, redRun, x.failure, { a, order, contains: c.sha, max: PASS_LOOK, asOf, cache, also: c.failures.map((y) => y.failure) })) return true;
       }
       return false;
     };
@@ -4149,15 +4153,21 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       own();
       return { action: "wait", reason: `${why}; ${names ? "its cause check is running" : "its cause check waits: its branches can't be read, so a run there may be in flight"}` };
     }
-    // A run at each side, and none ran what failed (a job that runs only on a push): no more of them can say who caused it.
+    // The failures no cause run tried (a job that runs only on a push). Once a run at each side failed nothing and still tried
+    // none of them, no more runs can say who caused them; a run that failed something may have skipped them for that.
+    const untried = [];
+    const unproven = "no run started to check ran what failed";
     if (lone && !flaky && !picked && judged.every((side) => side.length)) {
       const vi = verifyOf(cfg, redRun);
       const same = vi?.same ? (j) => sameJob(vi, j) : undefined;
-      let tried = false;
-      for (const x of judged.flat()) for (const f of c.failures) tried ||= x.keys.size > 0 || (await triedThere(repo, x.run, f.failure, redRun, { a, cache, same }));
-      if (!tried) {
+      for (const f of c.failures) {
+        let tried = false;
+        for (const x of judged.flat()) tried ||= x.keys.has(f.failure.key) || (await triedThere(repo, x.run, f.failure, redRun, { a, cache, same }));
+        if (!tried) untried.push(f);
+      }
+      if (untried.length === c.failures.length && judged.every((side) => side.some((x) => !x.keys.size))) {
         if (await passedSince()) return { action: "inconclusive", reason: `${why}; no cause check run ran what failed, and main passed it since` };
-        return { action: "report", reason: `${why}; no cause check run ran what failed, so its cause isn't proven`, unproven: "no run started to check ran what failed" };
+        return { action: "report", reason: `${why}; no cause check run ran what failed, so its cause isn't proven`, unproven };
       }
     }
     // One pair at a time (#625): one run at each side that still needs one, sent once every culprit is judged (issueCauses).
@@ -4174,7 +4184,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         : `its cause check ${at} has ${judged[0].length} of ${expected[0]} runs at #${c.pr}'s parent and ${judged[1].length} of ${expected[1]} at #${c.pr}: one more ${samples.length > 1 ? "pair" : `run at ${need[0] ? "its parent" : `#${c.pr}`}`} ${asOf ? "would go" : "goes"}`;
       if (asOf) return { action: "wait", reason: `${why}; ${said}` };
       if (!(await fits(redRun, samples.length))) return { action: "wait", reason: `${why}; ${said} when there is room: ${atCap(redRun)}` };
-      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache, gen: causeGen(now) }, lone: lone && !flaky && !picked ? passedSince : null });
+      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache, gen: causeGen(now) }, lone: lone && !flaky && !picked ? () => passedSince() : null });
       return { action: "wait", reason: `${why}; ${said}` };
     }
     // Every run it needs has finished, or a side has had its share: the parent's runs are read for each key a culprit run
@@ -4185,7 +4195,10 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     // Every cause run listed ended without judging (each cancelled, or failed on infrastructure only). It has no key, and
     // reading one threw on every check for six hours (2026-12-03).
     if (v.state === "none") return { action: "inconclusive", reason: `${why}; its cause check ${at} judged nothing in ${sides[0].listed} and ${sides[1].listed} runs (each cancelled or failed on infrastructure only)` };
-    return found(v);
+    const d = found(v);
+    // The check cleared, or couldn't judge, what its runs tried: what none of them tried is still nobody's.
+    if (untried.length && d.action !== "report" && !(await passedSince(untried))) return { action: "report", reason: `${d.reason}; no cause check run ran ${untried.map((x) => what(x.failure)).join(", ")}, so its cause isn't proven`, unproven, only: untried };
+    return d;
   }
   // The cause checks' next runs (byCause's causeQueue), once every culprit is judged: none while `causePairs` checks (1 by
   // default) are in flight in the repository, so ten red workflows' checks never go out at once (#625). A check already
@@ -4242,18 +4255,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
         const reran = pending && !asOf && mayRerun(cfg, r.newest) ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
         let unproven = null;
-        // A failure seen once and never run again is reported no sooner than UNPROVEN_MINUTES, whatever minRedMinutes says.
+        // A failure seen only once is reported no sooner than UNPROVEN_MINUTES, whatever minRedMinutes says.
         let once = false;
         const failedTwice = r.newest.conclusion === "failure" || r.newest.failedAgain;
         // A first attempt cancelled after a job had failed is not re-run above (the next push usually replaces it). Once no
         // verify run can say (refused, or finished without running what failed), it gets that one re-run here (#1027).
         const cut = r.newest.status === "completed" && r.newest.conclusion === "cancelled" && r.newest.partial;
         const rerunCut = async () => (mayRerun(cfg, r.newest) ? rerunFailed(repo, r.newest, { apply, a, log, runs, cache, cancelled: true }) : { refused: "this repository re-runs it itself, or never" });
-        // A run is left to a newer push's. Where each newer one ended without a verdict (cancelled), none will decide it: what
-        // none of them passed is reported (#1027).
+        // A run is left to a newer push's. Once one of those ended without a verdict (cancelled), what none of them passed is
+        // reported (#1027): a busy main always has another run going, and each may be cancelled in turn.
         const newer = r.newest.status === "completed" ? runs.filter((x) => newerPush(r.newest, [x])) : [];
-        const overtaken = newer.length > 0 && newer.every((x) => x.status === "completed");
-        const passedSince = async (x) => newer.length > 0 && Boolean(await laterPass(repo, runs, r.newest, x.failure, { a, order, asOf, cache }));
+        const overtaken = newer.some((x) => x.status === "completed");
+        const passedSince = async (x) => newer.length > 0 && Boolean(await laterPass(repo, runs, r.newest, x.failure, { a, order, max: PASS_LOOK, asOf, cache }));
         // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
         // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
         const vi = r.vi;
@@ -4273,9 +4286,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             const sent = await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest), cache });
             if (sent === true) took(r.newest, 1);
             // Neither way to run it again is open (#770), or its re-run has failed too: nothing more will confirm it.
-            else if (sent?.refused && r.newest.status === "completed" && !(await firstTry(a, cache, repo, r.newest))) unproven = failedTwice ? "failed again when its jobs were re-run" : "failed once, its re-run was cancelled and GitHub refused another, so it could be a flake";
-            else if (sent?.refused && reran?.refused) unproven = "failed once, and GitHub refused to run it again, so it could be a flake";
-            else if (sent?.refused && cut && !asOf && (await rerunCut()).refused) {
+            else if (sent?.refused && r.newest.status === "completed" && !(await firstTry(a, cache, repo, r.newest))) {
+              once = !failedTwice;
+              unproven = failedTwice ? "failed again when its jobs were re-run" : "failed once, its re-run was cancelled and GitHub refused another, so it could be a flake";
+            } else if (sent?.refused && reran?.refused) {
+              once = true;
+              unproven = "failed once, and GitHub refused to run it again, so it could be a flake";
+            } else if (sent?.refused && cut && !asOf && (await rerunCut()).refused) {
               unproven = "failed once, its run was cancelled and it could not be run again, so it could be a flake";
               once = true;
             } else if (sent?.refused && !cut && r.newest.status === "completed" && !mayRerun(cfg, r.newest)) {
@@ -4287,7 +4304,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               const first = await firstTry(a, cache, repo, r.newest);
               const seen = first ? "failed once" : failedTwice ? "failed again when its jobs were re-run" : "failed once, its re-run was cancelled";
               for (const x of unverified) if (!(await passedSince(x))) x.untried = `${seen}, and no newer run judged it${first || !failedTwice ? ", so it could be a flake" : ""}`;
-              once = first;
+              once = first || !failedTwice;
             }
           }
         }
@@ -4306,7 +4323,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             const none = "no verify run at the same commit ran what failed";
             const why = first ? `failed once, and ${none}, so it could be a flake` : failedTwice ? `failed again when its jobs were re-run, and ${none}` : `failed once, its re-run was cancelled and ${none}, so it could be a flake`;
             for (const x of missed) x.untried = why;
-            once ||= first;
+            once ||= first || !failedTwice;
           }
         }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
@@ -4423,9 +4440,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             const causeUnproven = (none) => {
               for (const x of culpritNow.failures) if (x.confirmed) x.unproven = `${x.runs >= 2 ? `failed in ${x.runs} main runs` : "failed again at the same commit"}, but nothing #${c.pr} changed reaches it and ${none}, so its cause isn't proven`;
             };
+            // Its hour is its own, not an older failure's of the same workflow.
+            const young = () => {
+              const x = culpritNow.failures.find((y) => age(y) < minRedMinutes);
+              if (x) log(`  report pending: ${x.failure.key} has been red ${age(x)}m of ${minRedMinutes}`);
+              return Boolean(x);
+            };
             const queued = causeQueue.find((q) => q.c === culpritNow);
             if (queued?.lone) {
               queued.refused = async () => {
+                if (young()) return;
                 causeUnproven("no run could be started to check");
                 try {
                   if (await queued.lone()) return void log(`  not reporting #${c.pr}: main passed the failure since`);
@@ -4439,6 +4463,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
                 }
               };
             }
+            if (d.only) culpritNow = { ...culpritNow, failures: d.only };
+            if (d.unproven && young()) continue;
             if (d.unproven) causeUnproven(d.unproven);
             if (d.action === "report") await publish(d.unproven ? null : d.caused);
           } catch (err) {
