@@ -23,11 +23,12 @@ test("a claim is released by its own session, and taken over only by name or aft
   const a = claim("a", "2026-12-27T03:00:00Z"), b = claim("b", "2026-12-27T03:01:00Z");
   assert.equal(claimOn([a, b]).session, "a");
   assert.equal(claimOn([a, said("Released by b.\n\n<!-- ouro-claim-release: b -->")]).session, "a");
-  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->")]), null);
+  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-27T03:05:00Z")]), null);
   assert.equal(claimOn([a, said("Taken over by b from a: stopped\n\n<!-- ouro-claim: b -->", "2026-12-27T03:02:00Z")]).session, "b");
   assert.equal(claimOn([a, claim("b", "2026-12-27T05:30:00Z")]).session, "b");
   const handedOn = said("Claimed by c: building this now.\n\nHanded on by a at 2026-12-27T03:50:00Z: it has room\n\n<!-- ouro-claim: c -->", "2026-12-27T03:00:00Z");
   assert.equal(claimOn([handedOn, claim("b", "2026-12-27T05:30:00Z")]).session, "c", "its two hours count from the hand-on");
+  assert.equal(claimOn([handedOn, said("Taken over by d from a: stopped\n\n<!-- ouro-claim: d -->", "2026-12-27T03:40:00Z")]).session, "d", "a takeover before the hand-on stands");
 });
 
 test("a current wait says until when, what for and who looks", () => {

@@ -16,19 +16,25 @@ const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn m
 
 export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
+// What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
+// claim, and then a hand-on at each time it names.
+function claimsIn({ body, createdAt }) {
+  const at = Date.parse(createdAt);
+  const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
+  const marks = [...body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)].map(([, release, session]) => ({ release, session, from, at }));
+  const handed = [...body.matchAll(/^Handed on by ([\w.-]+) at ([\dT:-]+Z): /gm)].filter(([, , when]) => Date.parse(when));
+  if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
+  return [{ session: handed[0][1], from, at }, ...handed.map(([, by, when], i) => ({ session: handed[i + 1]?.[1] ?? marks[0].session, by, at: Math.max(at, Date.parse(when)) }))];
+}
+
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it, a takeover names it, or another claim comes after the lapse.
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse.
 export function claimOn(comments) {
   let held = null;
-  for (const { body, createdAt } of comments) {
-    // A claim its holder handed on by editing it counts from then.
-    const handed = [...body.matchAll(/^Handed on by [\w.-]+ at ([\dT:-]+Z): /gm)].at(-1)?.[1];
-    const at = Math.max(Date.parse(createdAt), Date.parse(handed) || 0);
-    const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
-    for (const [, release, session] of body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)) {
-      if (release) { if (held?.session === session) held = null; }
-      else if (!held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at };
-    }
+  const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
+  for (const { release, session, from, by, at } of all) {
+    if (release) { if (held?.session === session) held = null; }
+    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at };
   }
   return held;
 }

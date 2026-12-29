@@ -337,8 +337,9 @@ claim_lapse_seconds=7200
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
-# worker to it. A claim that was handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:", and counts from
-# the last of those, but never from after its last edit. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# worker to it. A claim handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:" for each time. It
+# makes the first holder's claim, dated by the comment, and a "handed" line each time, with who handed it on in place of the login, dated by that
+# line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -349,8 +350,8 @@ claim_events() {
         elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
         else . end) | .out;
     .[] | . as $c | ($c.user.login // "") as $who | (($c.body // "") | unfenced) as $lines
-    | ([$lines[] | capture("^Handed on by [A-Za-z0-9._-]+ at (?<t>[0-9T:-]+Z): ").t | select(try fromdateiso8601 catch null)] | last // $c.created_at) as $handed
-    | ([$c.created_at, ([$handed, ($c.updated_at // $c.created_at)] | min)] | max) as $iso | ($iso | fromdateiso8601) as $t
+    | [$lines[] | capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null)] as $handed
+    | $c.created_at as $iso | ($iso | fromdateiso8601) as $t
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
@@ -359,10 +360,15 @@ claim_events() {
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $iso, $c.html_url] | join("|")
+      elif ($handed | length) > 0 and ($ms | length) == 1 and ($ms[0].r | not) then
+        ($handed[0].s | (if $from then ["by", ., $who, $t, $iso, $c.html_url], ["takeover", ., $from, $t, $iso, $c.html_url] else ["claim", ., $who, $t, $iso, $c.html_url] end) | join("|")),
+        (range($handed | length) as $i | ($handed[$i + 1].s // $ms[0].s) as $to | ([$iso, ([$handed[$i].t, ($c.updated_at // $iso)] | min)] | max) as $at
+          | ["by", $to, $who], ["handed", $to, $handed[$i].s] | . + [($at | fromdateiso8601), $at, $c.html_url] | join("|"))
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
-        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end'
+        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end' \
+    | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
@@ -400,7 +406,7 @@ issue_events() {
 
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
 # claim stands until a release from its own session, a takeover that names it, or a claim made more than the lapse after
-# it. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
+# it. A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
 # decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
 # the latest of: the claim and a push after it. Comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
@@ -417,6 +423,7 @@ claim_status() {
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
+      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; fi ;;
       release)
         if [ "$sess" = "$hs" ]; then hs=""; fi
         if [ "$sess" = "$second" ]; then lost=""; fi ;;
@@ -641,59 +648,63 @@ take_over_issue() {
 # Hands session $3's claim on issue $2 on to session $4, for reason $5, by editing the claim's own comment. Most claims are handed on
 # minutes after they're made, and GitHub stops our whole account from posting past a number of comments an hour, but not from editing
 # (#963). Given the issue's events ($6). Returns 1, having changed nothing, when a comment of its own is needed: the claim is over an
-# hour old, so people may have answered it; it was posted from another account; another program keeps writing in it; or the edited
-# claim wouldn't give $4 the issue. Only the holder may do this: two sessions that take a claim over must each leave a comment, or both could think they have it.
+# hour old, so people may have answered it; it was posted from another account; another program keeps writing in it; or it says where
+# finished work is, which find_saved_work dates by the comment's last edit. Only the holder may do this: two sessions that take a claim
+# over must each leave a comment, or both could think they have it.
 hand_on_claim() {
-  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id got old body edited try other who
+  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body at line edited="" try who
   now=$(now_epoch)
   IFS='|' read -r _ _ _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")"
   id=${url##*#issuecomment-}
   [[ $id =~ ^[0-9]+$ ]] || return 1
-  who=$(awk -F'|' -v OFS='|' -v url="$url" -v to="$to" '$6 == url && $1 ~ /^(claim|takeover|by)$/ { $2 = to } 1' <<<"$events" | claim_status "$now" "$claim_lapse_seconds")
-  [[ $who == "live|$to|"*"|$url|"* ]] || return 1
   read_user
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  got=$(gh api "repos/$name/issues/comments/$id" --jq '
+  body=$(gh api "repos/$name/issues/comments/$id" --jq '
     "<!-- ouro-claim: '"$session"' -->" as $mark | "Claimed by '"$session"': " as $claimed | "Taken over by '"$session"' from " as $taken
     | (.body | gsub("\r"; "")) as $b | ($b | split("\n")) as $lines
     | select(.user.login == "'"$user_login"'" and '"$now"' - (.created_at | fromdateiso8601) <= 3600)
-    | select(($b | test("`{3}|~{3}") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
+    | select(($b | test("`{3}|~{3}|Ready for review:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
     | (if $b | startswith($claimed) then "Claimed by '"$to"': " + ($b | ltrimstr($claimed))
-       elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end) as $new
-    | $b + "\u001f" + ($new | split("\n") | map(select(. != $mark)) | join("\n"))' 2>/dev/null) || return 1
-  [[ $got == *$'\037'* ]] || return 1
-  old=${got%%$'\037'*}
-  body=$(printf '%s' "${got#*$'\037'}")
-  body=$(printf '%s\n\nHanded on by %s at %s: %s\n\n<!-- ouro-claim: %s -->' "$body" "$session" "$(utc_time "$now" %Y-%m-%dT%H:%M:%SZ)" "$why" "$to")
-  # An edit whose answer got lost may have gone through. The takeover that follows reads the issue again first, so it posts nothing then.
-  edited=$(run gh api --method PATCH "repos/$name/issues/comments/$id" --jq '.updated_at | fromdateiso8601' -f body="$body") || return 1
+       elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
+    | split("\n") | map(select(. != $mark)) | join("\n")' 2>/dev/null) || return 1
+  [ -n "$body" ] || return 1
+  at=$(utc_time "$(now_epoch)" %Y-%m-%dT%H:%M:%SZ)
+  line="Handed on by $session at $at: "
+  body=$(printf '%s\n\n%s%s\n\n<!-- ouro-claim: %s -->' "$body" "$line" "$why" "$to")
+  # GitHub may have made an edit whose answer got lost, so what the issue says decides.
+  edited=$(run gh api --method PATCH "repos/$name/issues/comments/$id" --jq .updated_at -f body="$body") || edited=""
   if [ "$dry" = 1 ]; then say "dry run: #$n would be handed on to $to."; return 0; fi
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
-    # A session that took the claim over just before the edit has read that it has the issue, so the claim goes back to what it took.
-    # shellcheck disable=SC2016 # awk fields, not shell ones
-    other=$(awk -F'|' -v url="$url" -v from="$session" -v to="$to" -v at="${edited:-$now}" '$6 == url { seen = 1; next } seen && $1 == "takeover" && $3 == from && $2 != to && $4 <= at { print $2 " took #'"$n"' over (" $6 ")"; exit }' <<<"$events")
-    if [ -n "$other" ]; then
-      if gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="$old"; then say "$other just before you handed it on, so it was not handed to $to."
-      else say "$other just before you handed it on, but $url already names $to and could not be put back. Tell both."; fi
-      exit 1
+    if ! awk -F'|' -v url="$url" -v to="$to" -v from="$session" '$1 == "handed" && $2 == to && $3 == from && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then
+      [ -n "$edited" ] || return 1
+      continue
     fi
-    who=$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")
-    if [[ $who == "live|$to|"* ]]; then
+    [ -n "$edited" ] || edited=$(utc_time "$(now_epoch)" %Y-%m-%dT%H:%M:%SZ)
+    # An edit can take a while on a busy machine, and a session that took the claim over meanwhile has read that it has the issue. The
+    # hand-on then counts from when GitHub made the edit, so that takeover comes first.
+    if awk -F'|' -v from="$session" -v to="$to" -v at="$at" -v edited="$edited" '$1 == "takeover" && $3 == from && $2 != to && $5 > at && $5 <= edited { found = 1 } END { exit !found }' <<<"$events"; then
+      at="Handed on by $session at $edited: "
+      body=${body/"$line"/$at}
+      line=$at; at=$edited
+      gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="$body" || true
+      continue
+    fi
+    IFS='|' read -r _ who _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+    if [ "$who" = "$to" ]; then
       assign_user "$name" "$n"
       say "handed #$n on to $to ($url)."
       return 0
+    elif [ -n "$who" ]; then
+      say "$who took #$n over just before you handed it on ($url), so it is theirs and not $to's."
+      exit 1
     fi
   done
   say "edited $url to hand #$n on to $to, but could not read it back. Check who holds it before anybody builds."
   exit 1
 }
 
-# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
-# A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
-# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. The PR clock's standingWaits reads them the same
-# way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
   local found
   # shellcheck disable=SC2016 # jq variables, not shell ones
