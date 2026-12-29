@@ -669,6 +669,11 @@ fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLO
 shared 1 "$again"; shared 2 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:2)"; shared 3 "$again"
 glimpse; OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=${FAR:-45} run o/r#1 --for 1 # too short for the judgement that comes every so often anyway
 is "and a failure after a rerun that brings the same counts back" 1 "failed: lint"
+# Checks that just run are judged once at most, also where it left the queue before the last push, and where REST refuses.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; OUT=$left judged 1 BLOCKED auto false "$(context test null true 2026-01-01T06:00:00Z)"; shared 1 "$(OUT=$left is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; for _ in 1 2 3; do short o/r#1; done; atmost "short waits don't judge an old queue drop again and again" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; judged 1 BLOCKED auto false "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; answer pulls/1 1 refused; for _ in 1 2 3; do short o/r#1; done; atmost "nor checks that run while REST refuses" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
 quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
 answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
 OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
