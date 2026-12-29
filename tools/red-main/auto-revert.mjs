@@ -1821,7 +1821,9 @@ async function ranThere(repo, run, f, { a, cache = null, also = [], same = (n) =
 // Whether the verify run `run` tried `f`: its job ran to an end there, and so did a step that failed (the failure's own, or
 // for a test's, those its job failed in the red run `red`). A job that runs only on a push is skipped in a verify run, which
 // then passes without it (#1027). A job whose steps can't be read counts as tried; one that failed before any step did not.
-async function triedThere(repo, run, f, red, { a, cache = null, same = (n) => n }) {
+const triedThere = async (...args) => (await stepsThere(...args)).length > 0;
+// How each job of `f`'s that tried it in `run` ended the step that failed: [{ job, passed }], empty when none did.
+async function stepsThere(repo, run, f, red, { a, cache = null, same = (n) => n }) {
   const names = new Set((f.jobs ?? [f.job]).map(same));
   const named = async (r) => {
     const js = (r.jobs ?? (await allJobs(a, cache, repo, r))).filter((j) => names.has(same(jobKey(j.name))));
@@ -1830,7 +1832,21 @@ async function triedThere(repo, run, f, red, { a, cache = null, same = (n) => n 
   };
   const steps = new Set(f.step ? [f.step] : (await named(red)).flatMap((j) => (j.steps ?? []).filter((s) => s.conclusion === "failure").map((s) => s.name)));
   const ended = ["success", "failure", "timed_out"];
-  return (await named(run)).some((j) => j.status === "completed" && ended.includes(j.conclusion) && (j.steps?.length || j.conclusion !== "failure" || !j.steps) && (!steps.size || !j.steps?.length || j.steps.some((s) => steps.has(s.name) && ended.includes(s.conclusion))));
+  const own = (j) => (j.steps ?? []).filter((s) => steps.has(s.name) && ended.includes(s.conclusion));
+  return (await named(run))
+    .filter((j) => j.status === "completed" && ended.includes(j.conclusion) && (j.steps?.length || j.conclusion !== "failure" || !j.steps) && (!steps.size || !j.steps?.length || own(j).length))
+    .map((job) => ({ job, passed: own(job).length ? own(job).every((s) => s.conclusion === "success") : job.conclusion === "success" }));
+}
+// Whether the verify runs `done` tried test `f`, passed its step in every job that did, and no log shows the test ran
+// (#1040). A log that can't be read may show it: the next tick reads it again. A file that failed as a whole stays pending:
+// node:test prints no row for a file that loads, so its log can't show it passing, and a flake would be blamed.
+async function passedUnseen(repo, done, f, red, { a, cache = null, same }) {
+  if (!f.test || /^\S+\.[cm]?[jt]sx?$/.test(f.test)) return false;
+  const tried = [];
+  for (const vr of done) tried.push(...(await stepsThere(repo, vr, f, red, { a, cache, same })));
+  if (!tried.length || !tried.every((t) => t.passed)) return false;
+  const unread = [];
+  return !(await logShowsPass(repo, tried.map((t) => t.job), f, { a, cache, quota: true, unread })) && !unread.length;
 }
 // Each failure with the newest red that judged its job: a running run's failures, and an older red's in the jobs it is
 // still running. [{ f, from }]
@@ -2592,7 +2608,7 @@ const passKey = (job, f) => `${job}/rule ${PASS_RULE}: ${f.key}`;
 // Whether a log of one of `jobs` shows `f`'s test passing (passedInAll), kept per job in cache.passes. `also`: other failures
 // of those jobs, answered from the same read. A log that can't be read shows nothing; with `quota`, a refusal for the quota
 // ends the tick instead, so a range isn't left unbounded for a tick only because the budget ran out.
-async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota = false }) {
+async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota = false, unread = [] }) {
   for (const j of jobs) {
     let ran = cache?.passes?.[passKey(j.id, f)];
     if (ran === undefined) {
@@ -2603,6 +2619,7 @@ async function logShowsPass(repo, jobs, f, { a, cache = null, also = [], quota =
         if (cache) asked.forEach((x, i) => ((cache.passes ??= {})[passKey(j.id, x)] = got[i]));
       } catch (e) {
         if (quota && isRateLimit(e)) throw e;
+        unread.push(j.id);
         ran = false;
       }
     }
@@ -3543,7 +3560,8 @@ export function parseLog1e(out) {
 // A confirmed culprit is reported, never reverted: one fixes-main issue labelled with its pull request's lane labels and
 // assigned to its author (unassigned when GitHub won't assign them: HTTP 422), and one comment on it linking the issue. The
 // lane labels go on either way: agents' pull requests can share one author, so the lane is what says whose it is. An open
-// report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again.
+// report issue for the culprit, whatever workflow it broke, means it was reported, and neither is said again: a failure it
+// doesn't list yet is added to it, once (#1041).
 export const REPORT_MARKER = "Reported by tools/red-main/auto-revert.mjs in ourostack/.github";
 const LANE = /^lane[:/]/i;
 export const reportTitle = (pr, run) => `Main red: #${pr} broke main's ${run.name}`;
@@ -3561,10 +3579,14 @@ export function earnedOf(failures, caused = null) {
 // A file that failed as a whole (it never loaded, say on Windows) reports its own path, with backslashes, as its test.
 const failureName = (f) =>
   f.test && f.file && f.test.replace(/\\+/g, "/") === f.file ? `\`${f.file}\` as a whole` : f.test ? `\`${f.test}\`${f.file ? ` in \`${f.file}\`` : ""}` : `job \`${f.job}\`${f.step ? `, step "${f.step}"` : ""}`;
+const UNREAD = "; its log couldn't be read";
+// What a report past REPORT_MAX leaves out, kept in it unseen, so a later tick knows a new failure from one left out (#1041).
+const nameHash = (f) => createHash("sha256").update(failureName(f)).digest("hex").slice(0, 10);
 export function reportLines(c) {
   const at = (r) => `[${short(r.head_sha)}](${r.html_url})`;
   const groups = new Map();
-  for (const r of [...c.failures].sort((x, y) => Number(Boolean(y.confirmed)) - Number(Boolean(x.confirmed))).slice(0, REPORT_MAX)) {
+  const sorted = [...c.failures].sort((x, y) => Number(Boolean(y.confirmed)) - Number(Boolean(x.confirmed)));
+  for (const r of sorted.slice(0, REPORT_MAX)) {
     const k = `${r.first.id}|${r.base?.id ?? ""}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
@@ -3579,11 +3601,38 @@ export function reportLines(c) {
       const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
       const what = `${failureName(f)}${f.test && jobs ? `, job ${jobs}` : ""}`;
       const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.unproven ? r.unproven : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
-      out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
+      out.push(`- ${what}: ${seen}${f.unread ? UNREAD : ""}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
     }
   }
-  if (c.failures.length > REPORT_MAX) out.push("", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
+  if (c.failures.length > REPORT_MAX) out.push("", `<!-- left out: ${sorted.slice(REPORT_MAX).map((r) => nameHash(r.failure)).join(" ")} -->`, "", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
   return out;
+}
+// Those of `failures`, red in `workflow`, that the text of a report (its issue's body, then its comments) doesn't name. A
+// test is the same failure in any workflow; a job is only its own workflow's. While a job's log can't be read, its failure
+// goes by the job's name instead of its tests' names, so either one listed covers the other.
+function unnamed(failures, text, workflow) {
+  const parts = text.split(/^(?=Main's `)/m).map((t) => ({ of: /^Main's `([^`]+)`/.exec(t)?.[1], lines: t.split("\n"), left: new Set(/^<!-- left out: ([0-9a-f ]+) -->$/m.exec(t)?.[1].split(" ")), more: Number(/^And (\d+) more, in the runs above\.$/m.exec(t)?.[1] ?? 0) }));
+  const here = parts.filter((p) => !p.of || p.of === workflow);
+  const jobIn = (l, f) => {
+    const jobs = /^- (?:.*, )?job (`[^`]+`(?:, `[^`]+`)*)[,:]/.exec(l)?.[1] ?? "";
+    return (f.jobs ?? [f.job]).some((j) => jobs.includes(`\`${j}\``));
+  };
+  const named = (f) => {
+    const name = `- ${failureName(f)}`;
+    if ((f.test ? parts : here).some((p) => p.left.has(nameHash(f)) || p.lines.some((l) => l.startsWith(name) && /^[,:]/.test(l.slice(name.length))))) return true;
+    return here.some((p) => p.lines.some((l) => ((f.unread && !l.startsWith("- job ")) || (f.test && l.includes(`${UNREAD}. #`))) && jobIn(l, f)));
+  };
+  const left = failures.filter((x) => !named(x.failure));
+  // A report from before `left out` says only how many it left out.
+  const more = parts.reduce((n, p) => n + (p.left.size ? 0 : p.more), 0);
+  return left.length > more ? left : [];
+}
+// A report issue's body and the failures its own comments added to it (#1041).
+async function reportText(repo, issue, a) {
+  const path = `/repos/${repo}/issues/${issue.number}/comments?per_page=100`;
+  const said = await wholeList((p) => a.get(p), path, isComment);
+  if (!said) throw unlisted(`what #${issue.number} already lists`, path);
+  return [String(issue.body ?? ""), ...said.map((m) => m.body).filter((b) => b.includes(REPORT_MARKER))].join("\n");
 }
 // #N's closed report of this workflow that names each of `c`'s failures and still covers this red, or null, found by the
 // comment each report leaves on its pull request ("Tracked in ..."). It covers the run it was made for, which somebody has
@@ -3604,11 +3653,9 @@ async function closedReport(repo, c, run, { a, src }) {
       return null;
     });
     if (i?.state !== "closed" || i.title !== reportTitle(c.pr, run)) continue;
-    const body = String(i.body ?? "");
-    const lines = body.split("\n");
-    const named = (f) => lines.some((l) => l.startsWith(`- ${failureName(f)}`) && /^[,:]/.test(l.slice(2 + failureName(f).length)));
-    // One of more than REPORT_MAX says only how many it left out.
-    if (c.failures.filter((x) => !named(x.failure)).length > Number(/^And (\d+) more, in the runs above\.$/m.exec(body)?.[1] ?? 0)) continue;
+    let body = String(i.body ?? "");
+    if (unnamed(c.failures, body, run.name).length) body = await reportText(repo, i, a);
+    if (unnamed(c.failures, body, run.name).length) continue;
     const fixes = new RegExp(`\\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https://github\\.com/${name}/issues/|(?:${name})?#)${n}(?![0-9])`, "i");
     if (body.includes(`([run](${run.html_url}))`) || later.some((m) => fixes.test(`${m.subject}\n${m.body ?? ""}`))) return i;
   }
@@ -3640,7 +3687,29 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
     await a.post(`/repos/${repo}/issues/${c.pr}/comments`, { body: [`Main's \`${run.name}\` is red ([run](${run.html_url})), and this pull request ${broke}.`, ...lines, "", `${fix}${issue?.number ? ` and says \`Fixes #${issue.number}\`` : ""}. Nothing is reverted. Tracked in ${issue?.html_url ?? "its issue"}.`, "", `${REPORT_MARKER}.`].join("\n") }, { made: commentSince(a, repo, c.pr, Date.now(), REPORT_MARKER, run.html_url) });
     commented(issue);
   };
+  // A failure that became due after the issue was opened is added to it once, as a comment (#1041).
+  const add = async () => {
+    const key = (x) => `${repo}#${had.number}|${x.failure.test ? "" : `${run.name}|`}${x.failure.key}`;
+    const listed = (text) => unnamed(c.failures, text, run.name).filter((x) => !cache?.commented?.[key(x)]);
+    if (!listed(String(had.body ?? "")).length) return;
+    const late = listed(await reportText(repo, had, a));
+    if (late.length) {
+      log(`  adding to ${had.html_url ?? `#${had.number}`}: ${late.map((x) => x.failure.key).join(", ")}`);
+      const which = late.every((x) => x.unproven) ? "is the likeliest cause" : "broke it";
+      const body = [`Main's \`${run.name}\` is red with more than this issue listed ([run](${run.html_url})), and #${c.pr} ${which}.`, ...reportLines({ ...c, failures: late }), "", `${REPORT_MARKER}.`].join("\n");
+      // Refused, it is said and kept as done, and one of unknown outcome is read for again, as the pull request's comment below.
+      try {
+        await a.post(`/repos/${repo}/issues/${had.number}/comments`, { body }, { made: commentSince(a, repo, had.number, Date.now(), REPORT_MARKER, run.html_url) });
+      } catch (e) {
+        if (isRateLimit(e)) throw e;
+        log(`  could not add to #${had.number}: ${e.message.slice(0, 160)}`);
+        if (/outcome unknown/.test(e.message)) return;
+      }
+    }
+    if (cache) for (const x of c.failures) if (!x.failure.unread || late.includes(x)) (cache.commented ??= {})[key(x)] = now;
+  };
   if (had) {
+    await add();
     const said = `  #${c.pr} is already reported: ${had.html_url ?? `#${had.number}`}`;
     if (cache?.commented?.[`${repo}#${had.number}`]) return log(said);
     const since = had.created_at ? `&since=${new Date(ms(had.created_at) - SLACK_MS).toISOString()}` : "";
@@ -4327,20 +4396,21 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             }
           }
         }
-        // A finished verify run that never ran the failed job and step says nothing of it (triedThere). Once the re-run has
-        // failed too, or none is to come, no run will confirm it: reported after its hour all the same, as unproven (#1027).
+        // A finished verify run that never ran the failed job and step says nothing of it (triedThere), and nor does one whose
+        // step passed with no sign that the test ran (passedUnseen). Once the re-run has failed too, or none is to come, no run will confirm it: reported after its hour all the same, as unproven (#1027).
         if (r.check.state === "done" && !again && r.newest.status === "completed") {
           const missed = [];
           for (const x of unverified) {
             let tried = Boolean(x.rerunning);
             for (const vr of r.check.done) tried ||= await triedThere(repo, vr, x.failure, r.newest, { a, cache, same: r.check.same });
-            if (!tried && !(await passedSince(x))) missed.push(x);
+            const unseen = tried && !x.rerunning && (await passedUnseen(repo, r.check.done, x.failure, r.newest, { a, cache, same: r.check.same }));
+            if ((!tried || unseen) && !(await passedSince(x))) missed.push({ x, unseen });
           }
           const first = missed.length ? await firstTry(a, cache, repo, r.newest) : false;
           const spent = reran?.refused || overtaken || (missed.length && first && cut && !asOf && (await rerunCut()).refused);
           if (missed.length && (!first || !mayRerun(cfg, r.newest) || spent)) {
-            const none = "no verify run at the same commit ran what failed";
-            for (const x of missed) {
+            for (const { x, unseen } of missed) {
+              const none = unseen ? "a verify run at the same commit passed without showing that this test ran" : "no verify run at the same commit ran what failed";
               const how = first ? "failed once" : await seen(x);
               x.once ||= first;
               x.untried = `${how}${!first && x.once ? " and" : ", and"} ${none}${x.once ? ", so it could be a flake" : ""}`;
