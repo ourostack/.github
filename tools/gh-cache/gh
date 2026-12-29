@@ -91,6 +91,23 @@ case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; 
 case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
 helper=$helper/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
+# On a Mac a LaunchAgent brings new versions, and if it stops being loaded nothing of its own can say so. So when its last attempt
+# is over two hours old, it's loaded again in the background, holding none of gh's streams. If that fails, only a terminal is told,
+# so that nothing a script reads changes.
+plist=${HOME:-}/Library/LaunchAgents/bot.ouro.gh-cache.update.plist
+if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command -v launchctl >/dev/null 2>&1; then
+  state=$HOME/.local/share/gh-cache/state
+  if [ -t 2 ] && [ "$state/stopped" -nt "$state/attempt" ]; then
+    echo "gh-cache: its updater has stopped and couldn't be loaded again, so this Mac gets no new versions. To see why: launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" >&2
+  fi
+  (
+    [ -n "$(/usr/bin/find "$state/attempt" -mmin +120)" ] || exit 0
+    domain=gui/$(/usr/bin/id -u)
+    job=$domain/bot.ouro.gh-cache.update
+    # The second look is for when another gh loaded it in between.
+    launchctl print "$job" || launchctl bootstrap "$domain" "$plist" || launchctl print "$job" || echo >"$state/stopped"
+  ) </dev/null >/dev/null 2>&1 &
+fi
 after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in
   "run rerun") after=rerun.py ;;

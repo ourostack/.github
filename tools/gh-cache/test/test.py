@@ -442,6 +442,89 @@ class Cache(unittest.TestCase):
         ps = [threading.Thread(target=lambda: out.append(subprocess.run(["gh", "api", "/thing"], executable=self.cache_gh, env=self.env, capture_output=True, text=True).stdout)) for _ in range(12)]; out = []
         [p.start() for p in ps]; [p.join() for p in ps]; self.assertEqual(sum("5 first" in o for o in out), 12)
 
+    def updater(self, script="", age=10800):
+        """An installed updater whose last attempt is this old, and a stand-in launchctl that writes down what it's asked."""
+        agents, state, stubs = self.home + "/Library/LaunchAgents", self.home + "/.local/share/gh-cache/state", self.home + "/stubs"
+        for d in (agents, state, stubs): os.makedirs(d, exist_ok=True)
+        open(agents + "/bot.ouro.gh-cache.update.plist", "w").close()
+        open(state + "/attempt", "w").close(); os.utime(state + "/attempt", (time.time() - age,) * 2)
+        open(stubs + "/launchctl", "w").write('#!/bin/bash\necho "$*" >>"$HOME/launchctl.log"\n' + script + "\n"); os.chmod(stubs + "/launchctl", 0o755)
+        self.env["PATH"] = stubs + ":" + self.env["PATH"]
+        return state
+
+    def launchctl(self, times=0, wait=10):
+        """What launchctl was asked, once it has been asked this often. With 0, what it was asked after a while."""
+        end = time.time() + (wait if times else 1)
+        while True:
+            try: asked_ = open(self.home + "/launchctl.log").read().splitlines()
+            except FileNotFoundError: asked_ = []
+            if time.time() > end or (times and len(asked_) >= times): return [a.split()[0] for a in asked_]
+            time.sleep(0.05)
+
+    def on_a_terminal(self, *args):
+        ours, theirs = os.openpty()
+        try:
+            r = subprocess.run([self.cache_gh, *args], env=self.env, stdout=subprocess.PIPE, stderr=theirs, text=True, timeout=60)
+            os.write(theirs, b"end"); said = b""
+            while not said.endswith(b"end"): said += os.read(ours, 4096)
+            return said[:-3].decode()
+        finally:
+            os.close(ours); os.close(theirs)
+
+    def test_a_stopped_updater_is_loaded_again_and_gh_says_nothing_new(self):
+        for args in (["pr", "list"], ["api", "/thing"]):
+            shutil.rmtree(self.home + "/stubs", ignore_errors=True); path = self.env["PATH"]
+            if os.path.exists(self.home + "/launchctl.log"): os.remove(self.home + "/launchctl.log")
+            self.updater('[ "$1" = bootstrap ] || exit 113')
+            out = self.gh(*args); self.assertEqual((self.code, self.err), (0, "")); self.assertIn("args " if args[0] == "pr" else "5 first", out)
+            self.assertEqual(self.launchctl(2), ["print", "bootstrap"]); self.env["PATH"] = path
+        asked_ = open(self.home + "/launchctl.log").read().splitlines()
+        self.assertEqual(asked_[1], "bootstrap gui/%d %s/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" % (os.getuid(), self.home))
+
+    def test_an_updater_thats_loaded_or_ran_lately_is_left_alone(self):
+        state = self.updater(age=3600); self.gh("pr", "list"); self.assertEqual(self.launchctl(), [])
+        os.utime(state + "/attempt", (time.time() - 10800,) * 2); self.gh("pr", "list")
+        self.assertEqual(self.launchctl(1), ["print"]); self.assertEqual(self.launchctl(), ["print"]); self.assertFalse(os.path.exists(state + "/stopped"))
+
+    def test_loading_the_updater_never_holds_gh_up(self):
+        self.updater("sleep 5; exit 1"); start = time.time(); self.gh("pr", "list")
+        self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
+
+    def test_an_updater_that_cant_be_loaded_is_told_to_a_terminal_only(self):
+        state = self.updater("exit 5")
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list")); self.assertEqual(self.launchctl(3), ["print", "bootstrap", "print"])
+        for _ in range(100):
+            if os.path.exists(state + "/stopped"): break
+            time.sleep(0.05)
+        self.assertIn("its updater has stopped", self.on_a_terminal("pr", "list"))
+        self.gh("pr", "list"); self.assertEqual(self.err, "")
+        os.utime(state + "/attempt", (time.time() + 5,) * 2) # it ran again
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
+        state = self.updater("exit 5"); plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        open(state + "/stopped", "w").close()
+        os.rename(plist, plist + ".not") # never installed
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list")); self.assertEqual(self.launchctl(), [])
+        os.rename(plist + ".not", plist) # and not a Mac, where install.sh writes the file too: no launchctl, which macOS has in /bin
+        self.env["PATH"] = ":".join([os.path.dirname(self.cache_gh), self.home + "/real", os.path.dirname(sys.executable)])
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def load(self, script):
+        """install.sh --set-up --load with this stand-in for launchctl, and no waiting."""
+        self.updater(script); open(self.home + "/stubs/sleep", "w").write("#!/bin/sh\n"); os.chmod(self.home + "/stubs/sleep", 0o755)
+        return subprocess.run(["bash", TOOL + "/install.sh", "--set-up", "--load"], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def test_loading_waits_as_long_as_launchd_gives_a_running_updater(self):
+        r = self.load('[ "$1" != bootstrap ] || [ "$(grep -c ^bootstrap "$HOME/launchctl.log")" -gt 20 ]')
+        self.assertEqual((r.returncode, r.stderr), (0, "")); self.assertEqual(self.launchctl(22).count("bootstrap"), 21)
+
+    def test_an_interrupted_load_still_loads(self):
+        for name in ("HUP", "INT", "TERM"):
+            r = self.load('[ "$1" != bootout ] || kill -%s $PPID' % name)
+            self.assertEqual((r.returncode, self.launchctl(2)[-1]), (0, "bootstrap"), name)
+            os.remove(self.home + "/launchctl.log"); self.env["PATH"] = self.env["PATH"].split(":", 1)[1]
+
     def remote_repo(self, temp):
         source = os.path.join(temp, "source"); os.makedirs(os.path.dirname(source + "/tools/gh-cache"))
         shutil.copytree(TOOL, source + "/tools/gh-cache")

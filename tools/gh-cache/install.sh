@@ -145,12 +145,16 @@ cat >"$plist" <<EOF
 </plist>
 EOF
 if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
+  # Stopped between these two, the updater would stay unloaded, so Control-C and the like wait.
+  trap '' HUP INT TERM
   launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
-  # bootout can still be finishing when it returns, and bootstrap fails until it has.
-  for try in 1 2 3 4 5; do
+  # bootout can still be finishing when it returns, and bootstrap fails until it has. launchd gives a running job 20 seconds to end.
+  for try in {1..30}; do
     if launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; then try=; break; fi
     sleep 1
   done
-  [ -z "$try" ] || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
+  trap - HUP INT TERM
+  # A bootout that failed leaves it loaded.
+  [ -z "$try" ] || launchctl print "gui/$(id -u)/bot.ouro.gh-cache.update" >/dev/null 2>&1 || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
 fi
 [ "${2:-}" != --load ] || echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."
