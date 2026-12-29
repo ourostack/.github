@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { every, groupIncidents, limited, reconcile, runMonitor, searchRelated, updateSection } from "./slow-steps-report.mjs";
+import { makeGet } from "./red-main.mjs";
+import { every, groupIncidents, limited, reconcile, runMonitor, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -125,7 +126,7 @@ test("related issue search includes older closed public matches, never private r
     ] };
   }, new Set(["ourostack/example", "ourostack/other", "spoonjoy/other"]));
   assert.ok(requested.includes("Install%20dependencies"));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.deepEqual(related.map((item) => item.html_url), [
     "https://github.com/spoonjoy/other/issues/6", "https://github.com/ourostack/other/issues/4",
   ]);
@@ -190,6 +191,51 @@ test("a scan that runs out of time ends as partial, not failed, and reconciles n
   const result = await runMonitor({ get, send, search: noSearch, now: NOW, log: (line) => lines.push(line) });
   assert.deepEqual(result, { partial: true, completed: 0, failed: 0, repos: 1 });
   assert.match(lines.join("\n"), /PARTIAL: Stopped at the time budget/);
+});
+
+test("a scan starts with the repository where the last one stopped", async () => {
+  const cache = { next: "ourostack/ouroboros" };
+  const listed = [];
+  const get = async (path) => {
+    if (path.startsWith("/orgs/ourostack/")) return ["desk", "ouroboros"].map((name) => ({ full_name: `ourostack/${name}`, private: false, archived: false, fork: false }));
+    if (path.startsWith("/orgs/") || path.includes("/issues?")) return [];
+    const repo = path.split("/")[3];
+    if (repo === "desk") throw new Error("Stopped at the time budget");
+    if (!listed.includes(repo)) listed.push(repo);
+    return { total_count: 0, workflow_runs: [] };
+  };
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, cache, now: NOW, log: () => {} });
+  assert.deepEqual(listed, ["ouroboros"]);
+  assert.equal(result.completed, 1);
+  assert.equal(cache.next, "ourostack/desk");
+});
+
+// The real reader took the search limit's "29 left" for the shared allowance and stopped every scan before its first report.
+test("a search's own limit doesn't stop the scan, and a search GitHub refuses doesn't stop the report", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const searching = url.includes("/search/");
+    return new Response(JSON.stringify(searching ? { message: "secondary rate limit" } : []), {
+      status: searching ? 403 : 200, headers: { "x-ratelimit-remaining": searching ? "29" : "9000", "x-ratelimit-reset": "1798526163" },
+    });
+  });
+  process.env.GH_TOKEN ??= "test";
+  const get = limited(makeGet(), { maxReads: 100, until: Infinity });
+  const written = [];
+  const send = async (method, path, data) => { written.push(data); return { number: 9, html_url: "https://github.com/ourostack/example/issues/9", ...data }; };
+  await reconcile("ourostack/example", [event(1), event(2)], { get, send, search: searcher(fetch, async () => {}), now: NOW });
+  assert.match(written[0].body, /search didn't answer/);
+  assert.equal((await get("/repos/ourostack/example/issues?page=2")).length, 0);
+});
+
+test("asks for the same step once, and reads again after a server error", async () => {
+  let asked = 0;
+  const search = searcher(async () => { asked++; return new Response("{}"); }, async () => {});
+  await search("/a");
+  await search("/a");
+  assert.equal(asked, 1);
+  const read = async () => { if (++read.calls.total < 3) throw new Error("502 Bad Gateway"); return "ok"; };
+  read.calls = { total: 0 };
+  assert.equal(await limited(read, { maxReads: 9, until: Infinity }, Date.now, async () => {})(""), "ok");
 });
 
 test("the cache is saved at most once per interval", () => {

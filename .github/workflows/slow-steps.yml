@@ -47,7 +47,7 @@ jobs:
           WRITE_TOKEN_OUROSTACK: ${{ steps.app.outputs.token }}
           WRITE_TOKEN_SPOONJOY: ${{ steps.spoonjoy-app.outputs.token }}
           SLOW_STEPS_CACHE: ${{ runner.temp }}/slow-steps
-          SLOW_STEPS_READ_LIMIT: "3000"
+          SLOW_STEPS_READ_LIMIT: "6000"
           SLOW_STEPS_MINUTES: "18"
         run: node tools/red-main/slow-steps-report.mjs
       # Also after a failure: one unreadable repository must not make the next scan start from nothing.

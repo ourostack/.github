@@ -11,6 +11,7 @@ import { saveCache } from "./slow-steps-scan.mjs";
 import { ORGS, watched } from "./watched.mjs";
 
 const DAY = 86400000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 const markerFor = (repo, step) => sha(`${repo}\n${step}`);
 const titleFor = (step) => `CI step needs attention: ${step.replace(/[\u0000-\u001f\u007f]/g, " ").trim()}`.slice(0, 256);
@@ -41,7 +42,8 @@ export function updateSection(body, repo, step, events, related, now = Date.now(
     `Last seen: ${new Date(lastSeen).toISOString()}`,
     `Checked: ${new Date(now).toISOString()}`,
     ...events.slice(-30).map((e) => `- ${e.kinds.join(", ")} in [${e.job} / ${e.step}](${e.url})${e.seconds ? `; ${Math.round(e.seconds)}s vs ${Math.round(e.median)}s median` : ""}${e.timeout ? "; job timed out" : ""}`),
-    ...(related.length ? ["", "Related reports for this step in other repositories:", ...related.map((i) => `- [${i.title}](${i.html_url})`)] : []),
+    ...(related === null ? ["", "GitHub's search didn't answer this time, so reports from other repositories aren't listed."] : []),
+    ...(related?.length ? ["", "Related reports for this step in other repositories:", ...related.map((i) => `- [${i.title}](${i.html_url})`)] : []),
     end,
   ];
   const text = rows.join("\n");
@@ -74,36 +76,18 @@ export async function wholeIssues(get, repo, state = "open") {
   return all.filter((i) => !i.pull_request).map((i) => ({ ...i, body: String(i.body ?? "") }));
 }
 
+// The other reports of this step, or null when GitHub couldn't be asked. They help whoever fixes it, so they never hold up a report.
 export async function searchRelated(step, currentRepo, search, publicRepos) {
-  const found = new Map();
-  const phrase = step.replace(/"/g, "").trim();
-  for (const org of ORGS) {
-    const q = `org:${org} is:issue "${phrase}"`;
-    let expected;
-    let count = 0;
-    const seen = new Set();
-    for (let page = 1; ; page++) {
-      const result = await search(`/search/issues?q=${encodeURIComponent(q)}&per_page=100&page=${page}`);
-      if (!Array.isArray(result.items) || !Number.isInteger(result.total_count) || (expected !== undefined && result.total_count !== expected)) {
-        throw new Error("Related issue search is incomplete");
-      }
-      expected = result.total_count;
-      if (expected > 1000) throw new Error("Related issue search exceeds GitHub's complete result limit");
-      for (const item of result.items) {
-        if (!Number.isSafeInteger(item.id) || seen.has(item.id)) throw new Error("Related issue search changed during pagination");
-        seen.add(item.id);
-        const repo = item.repository_url?.split("/").slice(-2).join("/");
-        const text = `${item.title ?? ""}\n${item.body ?? ""}`.toLowerCase();
-        if (repo !== currentRepo && publicRepos.has(repo) && text.includes(phrase.toLowerCase())) {
-          found.set(item.html_url, { title: item.title, html_url: item.html_url });
-        }
-      }
-      count += result.items.length;
-      if (count >= expected) break;
-      if (result.items.length < 100) throw new Error("Related issue search is incomplete");
-    }
-  }
-  return [...found.values()]
+  const phrase = step.replace(/"/g, "").trim().slice(0, 120);
+  const q = `${ORGS.map((org) => `org:${org}`).join(" ")} is:issue "${phrase}"`;
+  const result = await search(`/search/issues?q=${encodeURIComponent(q)}&per_page=100`);
+  if (!Array.isArray(result?.items) || !Number.isInteger(result.total_count)) return null;
+  if (result.total_count > 1000) return []; // a name like "Test" is in everything, so its matches say nothing
+  return result.items
+    .map((item) => ({ ...item, repo: item.repository_url?.split("/").slice(-2).join("/") }))
+    .filter((item) => item.repo !== currentRepo && publicRepos.has(item.repo) && `${item.title ?? ""}\n${item.body ?? ""}`.toLowerCase().includes(phrase.toLowerCase()))
+    .slice(0, 15)
+    .map(({ title, html_url }) => ({ title, html_url }))
     .sort((a, b) => a.title.localeCompare(b.title) || a.html_url.localeCompare(b.html_url));
 }
 
@@ -120,7 +104,7 @@ export async function reconcile(repo, events, { get, send, search, publicRepos =
     const existing = issues.find(has) ?? issues.find(linked);
     if (!group.qualifies && !existing) continue;
     let related = relatedCache.get(group.step);
-    if (!related) {
+    if (related === undefined) {
       related = await searchRelated(group.step, repo, search, publicRepos);
       relatedCache.set(group.step, related);
     }
@@ -180,12 +164,17 @@ async function listPublicRepos(get) {
   return { publicRepos, watchedRepos: [...watchedRepos].sort() };
 }
 
-export async function runMonitor({ get, send, search, cache = {}, now = Date.now(), maxReads = 3000, onCache = () => {}, log = console.log }) {
-  const { publicRepos, watchedRepos: repos } = await listPublicRepos(get);
+export async function runMonitor({ get, send, search, cache = {}, now = Date.now(), maxReads = 6000, onCache = () => {}, log = console.log }) {
+  const { publicRepos, watchedRepos } = await listPublicRepos(get);
+  // Start where the last scan stopped, or the last repositories would never be read on busy days.
+  const at = Math.max(0, watchedRepos.indexOf(cache.next));
+  const repos = [...watchedRepos.slice(at), ...watchedRepos.slice(0, at)];
+  delete cache.next;
   let failed = 0;
   let completed = 0;
   for (const repo of repos) {
     if (get.calls?.total >= maxReads) {
+      cache.next = repo;
       log(`PARTIAL: read cap reached after ${completed}/${repos.length} repositories; no incomplete repository was reconciled`);
       return { partial: true, completed, failed, repos: repos.length };
     }
@@ -197,6 +186,7 @@ export async function runMonitor({ get, send, search, cache = {}, now = Date.now
       log(`${repo}: ${events.length} finding(s); ${result.openedOrUpdated.length} issue(s) updated; ${result.closed.length} closed`);
     } catch (error) {
       if (error instanceof QuotaFloor || /Stopped at/.test(error.message)) {
+        cache.next = repo;
         log(`PARTIAL: ${error.message}; no issue reconciliation for incomplete repository ${repo}`);
         return { partial: true, completed, failed, repos: repos.length };
       }
@@ -208,15 +198,41 @@ export async function runMonitor({ get, send, search, cache = {}, now = Date.now
 }
 
 // Stop reading at the read cap or the time budget, so a long scan ends in order and its cache is kept for the next one.
-export function limited(read, { maxReads, until }, clock = Date.now) {
+export function limited(read, { maxReads, until }, clock = Date.now, wait = sleep) {
   const get = async (path) => {
-    if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
-    if (clock() >= until) throw new Error("Stopped at the time budget");
-    return read(path);
+    for (let tries = 1; ; tries++) {
+      if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
+      if (clock() >= until) throw new Error("Stopped at the time budget");
+      try {
+        return await read(path);
+      } catch (error) {
+        // Among thousands of reads a few get a server error or a dropped connection.
+        if (tries === 3 || !/^5\d\d |fetch failed|terminated/.test(error.message)) throw error;
+        await wait(2000 * tries);
+      }
+    }
   };
   get.calls = read.calls;
-  get.prune = read.prune;
   return get;
+}
+
+// GitHub allows 30 searches a minute, counted apart from other reads, so the shared floor doesn't apply here. The same step
+// name comes up in several repositories: ask once. Answers null when GitHub doesn't.
+export function searcher(ask = fetch, wait = sleep) {
+  const answers = new Map();
+  let ready = Promise.resolve();
+  return (path) => {
+    if (!answers.has(path)) {
+      const turn = ready;
+      const answer = turn.then(async () => {
+        const response = await ask(`https://api.github.com${path}`, { headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: "application/vnd.github+json" } });
+        return response.ok ? response.json() : null;
+      }).catch(() => null);
+      ready = answer.then(() => wait(2100));
+      answers.set(path, answer);
+    }
+    return answers.get(path);
+  };
 }
 
 // Each save writes the whole cache, so saving after every run read would take longer than the reads.
@@ -254,17 +270,15 @@ export async function main() {
   try { cache = JSON.parse(readFileSync(cacheFile, "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw error; }
   const persist = () => saveCache(cacheFile, cache);
-  const read = makeGet(cache);
-  const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 3000;
+  const read = makeGet();
+  const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 6000;
   const minutes = Number(process.env.SLOW_STEPS_MINUTES) || 18;
   const get = limited(read, { maxReads, until: Date.now() + minutes * 60000 });
-  const search = async (path) => get(path);
   const result = await runMonitor({
-    get, search, cache, send: issueRequest,
+    get, search: searcher(), cache, send: issueRequest,
     maxReads, onCache: every(30000, persist),
     log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
   });
-  if (!result.partial) get.prune();
   persist();
   console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled`);
   if (result.failed) process.exitCode = 1;

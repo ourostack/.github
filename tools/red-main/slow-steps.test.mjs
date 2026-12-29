@@ -87,3 +87,21 @@ test("reports a recovered timeout without blaming the step marked at timeout", (
   assert.equal(found[0].step, "(unknown step in test)");
   assert.equal(found[0].timeout, true);
 });
+
+test("does not name a step that stayed as slow afterwards", () => {
+  const stayed = Array.from({ length: 5 }, (_, i) => record(40 + i, -5000 + i * 400, 300));
+  assert.equal(detect([...baseline(), record(20, -6000, 300), ...stayed], now).filter((e) => e.run === 20).length, 0);
+  const cleared = Array.from({ length: 5 }, (_, i) => record(40 + i, -5000 + i * 400, 6));
+  assert.equal(detect([...baseline(), record(20, -6000, 300), ...cleared], now).filter((e) => e.run === 20).length, 1);
+});
+
+test("does not name a job that only repeats another job's failure", () => {
+  const attempt = (n, result) => {
+    const suite = record(50, -900 + n * 200, 60, { attempt: n, job: result, step: result, name: "Run the tests" });
+    const gate = record(50, -800 + n * 200, 0, { attempt: n, job: result, step: result, name: "Every check passed" });
+    gate.job.name = "gate";
+    for (const r of [suite, gate]) r.job.completed_at = r.job.steps[0].completed_at;
+    return [suite, gate];
+  };
+  assert.deepEqual(detect([...attempt(1, "failure"), ...attempt(2, "success")], now).map((e) => e.step), ["Run the tests"]);
+});
