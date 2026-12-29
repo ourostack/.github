@@ -5,6 +5,8 @@ on:
     - cron: "11 6,18 * * *"
 
 permissions:
+  actions: read
+  checks: read
   contents: read
 
 concurrency:

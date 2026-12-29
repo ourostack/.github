@@ -49,7 +49,36 @@ test("refuses shifted pages and changes in the reported count", async () => {
       : { total_count: 101, workflow_runs: [first[99]] }), /changed/);
   await assert.rejects(runsInRange("example/project", now - 10000, now, async (path) =>
     path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
-      : { total_count: 102, workflow_runs: [run(101)] }), /changed/);
+      : { total_count: 100, workflow_runs: [run(101)] }), /changed/);
+});
+
+test("reads on when runs finish while the pages are read", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => run(i));
+  const runs = await runsInRange("example/project", now - 3600000, now, async (path) =>
+    path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
+      : { total_count: 103, workflow_runs: [first[98], first[99], run(100)] });
+  assert.equal(runs.length, 101);
+});
+
+test("does not read a skipped run unless it was rerun", () => {
+  const sampled = sampleRuns([run(1, { conclusion: "skipped" }), run(2, { conclusion: "skipped", run_attempt: 2 }), run(3, { conclusion: "cancelled" })]);
+  assert.deepEqual(sampled.map((r) => r.id), [2, 3]);
+});
+
+// The shape GitHub gave for a checkout that hung to its job's 10-minute limit: cancelled, never timed_out.
+test("counts a cancelled job as out of time only when its annotation says so", async () => {
+  const step = { name: "Checkout", status: "completed", conclusion: "cancelled", number: 2 };
+  const job = (id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step], runner_name: "x" });
+  const asked = [];
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { conclusion: "cancelled", repository: {} })] };
+    if (path.includes("/jobs?")) return { total_count: 3, jobs: [job(7), job(8), { ...job(9), steps: [] }] };
+    asked.push(path);
+    return [{ message: path.includes("/7/") ? "The job has exceeded the maximum execution time of 10m0s" : "The operation was canceled." }];
+  });
+  assert.deepEqual(records.map((r) => r.job.conclusion), ["timed_out", "cancelled", "cancelled"]);
+  assert.deepEqual(asked, [7, 8].map((id) => `/repos/example/project/check-runs/${id}/annotations?per_page=100`));
+  assert.deepEqual(Object.keys(records[0].run), ["id", "path", "created_at", "html_url"]);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {

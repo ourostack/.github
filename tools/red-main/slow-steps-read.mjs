@@ -17,20 +17,20 @@ export async function runsInRange(repo, from, to, get) {
     }
     let page = 1;
     let data = first;
-    let count = 0;
     const seen = new Set();
+    // A run that finishes mid-read joins the list and pushes older ones onto the next page, so a busy repository repeats
+    // runs and its count grows. Only a shorter list can hide one.
     while (true) {
       for (const run of data.workflow_runs) {
-        if (!Number.isSafeInteger(run.id) || seen.has(run.id)) throw new Error("Run list changed during the scan; retry");
+        if (!Number.isSafeInteger(run.id)) throw new Error("Run list is malformed");
         seen.add(run.id);
         found.set(run.id, run);
       }
-      count += data.workflow_runs.length;
       if (data.workflow_runs.length < 100) break;
       data = await get(`${query}&page=${++page}`);
-      if (!Array.isArray(data?.workflow_runs) || data.total_count !== first.total_count) throw new Error("Run list changed during the scan; retry");
+      if (!Array.isArray(data?.workflow_runs) || !(data.total_count >= first.total_count)) throw new Error("Run list changed during the scan; retry");
     }
-    if (count !== first.total_count) throw new Error("Run list changed during the scan; retry");
+    if (seen.size < first.total_count) throw new Error("Run list changed during the scan; retry");
   }
   const firstDay = Math.floor(from / DAY) * DAY;
   const lastDay = Math.floor(to / DAY) * DAY;
@@ -41,12 +41,12 @@ export async function runsInRange(repo, from, to, get) {
   });
 }
 
-// Keep every failure, timeout and rerun. Sample successful first attempts across each workflow/day.
+// Keep every failure, cancellation and rerun; a skipped run has no steps to read. Sample successful first attempts across each workflow/day.
 export function sampleRuns(runs, limit = 50) {
   const selected = [];
   const buckets = new Map();
   for (const run of runs) {
-    if (run.status !== "completed") continue;
+    if (run.status !== "completed" || (run.conclusion === "skipped" && !(run.run_attempt > 1))) continue;
     if (run.conclusion !== "success" || run.run_attempt > 1) {
       selected.push(run);
       continue;
@@ -61,6 +61,20 @@ export function sampleRuns(runs, limit = 50) {
     else for (let i = 0; i < limit; i++) selected.push(bucket[Math.floor((i + 0.5) * bucket.length / limit)]);
   }
   return selected;
+}
+
+// GitHub ends a job at its time limit as cancelled, and only its annotation says why.
+async function ranOutOfTime(repo, job, get) {
+  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return false;
+  const notes = await get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
+  if (!Array.isArray(notes)) throw new Error("Annotation list is malformed");
+  return notes.some((n) => /exceeded the maximum execution time/.test(n.message));
+}
+
+// Only what detect() reads: whole run objects, repeated for every job, would outgrow the cache file.
+function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
+  const steps = job.steps?.map(({ name, status, conclusion, started_at, completed_at }) => ({ name, status, conclusion, started_at, completed_at }));
+  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion, completed_at: job.completed_at, steps }, attempt };
 }
 
 export async function readRecords(repo, now, get, cache = {}, onCache = () => {}) {
@@ -90,13 +104,15 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
             if (!Number.isSafeInteger(job.id) || seen.has(job.id)) throw new Error("Job list changed during the scan; retry");
             seen.add(job.id);
           }
-          jobs.push(...result.jobs.map((job) => ({ run, job, attempt })));
+          jobs.push(...result.jobs);
           if (result.jobs.length < 100) {
             if (jobs.length !== result.total_count) throw new Error("Job list is incomplete; retry");
             break;
           }
         }
-        attempts.push(...jobs);
+        for (const job of jobs) {
+          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get) ? "timed_out" : job.conclusion));
+        }
       }
       cache[cacheKey] = attempts;
       onCache(cache);
