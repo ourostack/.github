@@ -620,6 +620,20 @@ const skipped = (reader, name) => (reader.skipJobs ?? []).some((n) => String(nam
 export function withoutJobs(a, names = []) {
   return names.length ? Object.assign(Object.create(a), { skipJobs: names }) : a;
 }
+// With "startsRuns": false, every run this tool would start to judge a failure (verify, cause check, bisect) is refused here,
+// as GitHub refuses the central job's: the failed jobs still run again once, and a failure that stays red is reported after
+// its hour. For a repository moved off the central cron, whose workflows were never written to be started like that: friends'
+// publish job runs only on a push, so its verify run passes without it and nothing is ever reported, and this repository's
+// own workflows would act on live issues and merge queues with a replaced commit's code (#997).
+export function withoutStarts(a, startsRuns) {
+  if (startsRuns !== false) return a;
+  return Object.assign(Object.create(a), {
+    post: async (path, ...rest) => {
+      if (/\/(dispatches|git\/refs)$/.test(path)) throw new Error(`POST ${path}: not started, "startsRuns" is false (HTTP 403)`);
+      return a.post(path, ...rest);
+    },
+  });
+}
 export async function allJobs(reader, cache, repo, run, opts = {}) {
   return (await everyJob(reader, cache, repo, run, opts)).filter((j) => !skipped(reader, j.name));
 }
@@ -3647,7 +3661,7 @@ export async function waitingFor(repo, workflows, a = api, cache = null) {
 // One repo, one tick.
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
-  a = withoutJobs(a, cfg.ignoreJobs);
+  a = withoutStarts(withoutJobs(a, cfg.ignoreJobs), cfg.startsRuns);
   const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
