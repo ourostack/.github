@@ -129,7 +129,16 @@ run_main_copy() {
 
 # Print and run: say writes to stderr, and run only prints its command under --dry-run.
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
-say_watch() { say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1. If your next work waits for one of these, add --any, or watch that one by itself."; }
+say_watch() {
+  local park
+  say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1. If your next work waits for one of these, add --any, or watch that one by itself."
+  # A Copilot that only waits holds about 350 MB. Said here, because a watch in the background shows its agent nothing until it ends.
+  [ -n "${COPILOT_CLI:-}" ] && [ -n "${HOME:-}" ] || return 0
+  park="$HOME/desk/agent-capacity/_team/scripts/park"
+  # shellcheck disable=SC2012 # the newest copy, and their folders are named by commit
+  [ -x "$park" ] || park=$(ls -td "$HOME"/.local/state/ouro-team/whole-copy/*/park 2>/dev/null | head -1) || true
+  [ -z "$park" ] || say "if waiting is all that's left, you can ask for your session to be closed until this needs you, which frees its memory: $park --help. If anything else is left, or you aren't sure, stay open."
+}
 # The title and first line of prose as GitHub now has them, once: two sessions that share a body file can publish each
 # other's text (ourostack/desk#3927). This only shows, and never refuses.
 say_published() {
