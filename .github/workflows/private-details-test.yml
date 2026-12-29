@@ -1,6 +1,9 @@
 name: Private details tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/private-details/**", ".github/workflows/private-details*.yml"]
   pull_request:
     paths: ["tools/private-details/**", ".github/workflows/private-details*.yml"]
 

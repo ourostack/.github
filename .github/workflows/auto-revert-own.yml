@@ -5,7 +5,34 @@ name: Report what broke this main
 # central job makes the reports; once the row is gone, this does. How it decides: tools/red-main/README.md.
 on:
   workflow_run:
-    workflows: [art prompts, brand audit, No AI trailer on main, PR clock, Fixes for the queue or a red main go first, Re-arm merges with a clean message, Waiting too long, Weekly use]
+    # Every workflow here that runs on a push to main; tools/shared-workflows/checkouts.test.mjs checks the list.
+    workflows:
+      - art prompts
+      - brand audit
+      - No AI trailer on main
+      - PR clock
+      - Fixes for the queue or a red main go first
+      - Re-arm merges with a clean message
+      - Waiting too long
+      - Weekly use
+      - API allowance tests
+      - AX Feel findings tests
+      - Branch prune tests
+      - Actions cache prune tests
+      - Canary tests
+      - Deploy site tests
+      - gh-cache tests
+      - Internal names tests
+      - Lockfile check tests
+      - No AI trailer tests
+      - Orphan-runs tests
+      - ouro-pr tests
+      - Private details tests
+      - See-it-working tests
+      - Shared workflow tests
+      - Sign-up check tests
+      - Signing certificate expiry tests
+      - Yield-to-default-branch tests
     types: [completed]
     branches: [main]
   schedule:

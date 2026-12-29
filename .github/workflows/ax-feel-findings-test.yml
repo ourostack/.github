@@ -1,6 +1,9 @@
 name: AX Feel findings tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/ax-feel-findings/**", ".github/workflows/ax-feel-findings*.yml"]
   pull_request:
     paths: ["tools/ax-feel-findings/**", ".github/workflows/ax-feel-findings*.yml"]
 

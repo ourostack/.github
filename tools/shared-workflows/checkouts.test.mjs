@@ -65,3 +65,20 @@ for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
     for (const s of checks) assert.ok([undefined, "github.event_name == 'pull_request'", "${{ !cancelled() }}"].includes(line(s, "if")), "a check isn't skipped");
   });
 }
+
+// Two pull requests can each pass a tool's tests and break them together, and only a run on main sees that (#1094).
+const triggers = (file) => source(file).split(/^on:\n/m)[1]?.split(/^\S/m)[0] ?? "";
+const trigger = (file, name) => new RegExp(`^  ${name}:.*\\n((?: {4}.*\\n)*)`, "m").exec(triggers(file))?.[1];
+
+for (const file of files.filter((f) => f.endsWith("-test.yml"))) {
+  test(`${file}: its tests run on main for the same files as on a pull request`, () => {
+    assert.equal(trigger(file, "push"), `    branches: [main]\n${trigger(file, "pull_request")}`);
+  });
+}
+
+test("the report on this repository's main starts from every workflow that runs on a push to main", () => {
+  const onMain = files.filter((f) => /branches: \[main\]/.test(trigger(f, "push") ?? "")).map((f) => /^name: (.*)$/m.exec(source(f))[1]);
+  const named = [...trigger("auto-revert-own.yml", "workflow_run").matchAll(/^ {6}- (.*)$/gm)].map((m) => m[1]);
+  assert.ok(onMain.length > 20, `found only ${onMain.length}`);
+  assert.deepEqual(named.sort(), onMain.sort());
+});

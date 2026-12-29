@@ -1,6 +1,9 @@
 name: Actions cache prune tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/cache-prune/**", "tools/branch-prune/quota-retry.mjs", ".github/workflows/cache-prune*.yml"]
   pull_request:
     paths: ["tools/cache-prune/**", "tools/branch-prune/quota-retry.mjs", ".github/workflows/cache-prune*.yml"]
 

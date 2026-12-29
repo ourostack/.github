@@ -1,6 +1,9 @@
 name: Sign-up check tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/sign-up/**", ".github/workflows/sign-up*.yml"]
   pull_request:
     paths: ["tools/sign-up/**", ".github/workflows/sign-up*.yml"]
 

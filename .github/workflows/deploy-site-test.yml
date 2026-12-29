@@ -1,6 +1,9 @@
 name: Deploy site tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/deploy-site/**", ".github/workflows/deploy-site-test.yml"]
   pull_request:
     paths: ["tools/deploy-site/**", ".github/workflows/deploy-site-test.yml"]
 

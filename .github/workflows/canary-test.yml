@@ -1,6 +1,9 @@
 name: Canary tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/canary/**", ".github/workflows/canary*.yml"]
   pull_request:
     paths: ["tools/canary/**", ".github/workflows/canary*.yml"]
 

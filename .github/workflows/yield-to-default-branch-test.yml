@@ -1,6 +1,9 @@
 name: Yield-to-default-branch tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/yield-to-default-branch/**", ".github/workflows/yield-to-default-branch*.yml"]
   pull_request:
     paths: ["tools/yield-to-default-branch/**", ".github/workflows/yield-to-default-branch*.yml"]
 

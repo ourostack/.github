@@ -1,6 +1,9 @@
 name: gh-cache tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/gh-cache/**", ".github/workflows/gh-cache*.yml"]
   pull_request:
     paths: ["tools/gh-cache/**", ".github/workflows/gh-cache*.yml"]
 
