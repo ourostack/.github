@@ -867,8 +867,8 @@ renew() {
 
 # keep: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
 # An agent with something in the background is never idle, so whatever would stop it to save memory can't. What the keeper is, and which waits it
-# takes, is the machine's own affair: without that file, or when it says no, this goes on. It gets this process's number and the options to go on
-# with, and what it prints is for the agent. It's asked once.
+# takes, is the machine's own affair: without that file, or when it says no, this goes on. It gets this process's number, and the options and OURO_WATCH_
+# settings to go on with, and what it prints is for the agent. It's asked once.
 keeper=$HOME/.config/ouro-pr/keep-watch keep_after=${OURO_WATCH_KEEP_SECONDS:-600}
 keep() {
   local i again finished_with words_only told
@@ -878,7 +878,7 @@ keep() {
   keep_after=""
   [ -x "$keeper" ] || return 0
   resumed
-  told=$(OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only "$keeper" --take $$ -- "${again[@]}" 2>/dev/null </dev/null) || return 0
+  told=$(OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) "$keeper" --take $$ -- "${again[@]}" 2>/dev/null </dev/null) || return 0
   say "$told"
   exit 6
 }

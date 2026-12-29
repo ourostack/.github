@@ -1150,6 +1150,21 @@ long; OURO_WATCH_KEEP_SECONDS=600 run o/r#1
 is "and one that hasn't waited long" 0 "merged"
 long; chmod -x "$keeper"; run o/r#1
 is "a keeper that can't run changes nothing" 0 "merged"
+# What the keeper got is enough to go on: that wait ends as this one would have, in whatever state it was handed over.
+carry() { printf '#!/bin/sh\nfor o in "$@"; do echo "$o"; done >"$STUB_DIR/kept-options"; env | grep ^OURO_WATCH_ | grep -v KEEP_SECONDS >"$STUB_DIR/kept-env"\n' >"$keeper"; chmod +x "$keeper"; }
+ending() { echo "$code"; sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out" | grep -v '^watching '; }
+runs_end() { for at in actions/runs/5 actions/runs/5/attempts/1; do answer "$at" 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer "$at" 9 '{"status":"completed","conclusion":"failure","run_attempt":1}'; done; }
+for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --any" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
+  read -ra asked <<<"$state"
+  again() { fresh; pull 1 1 "$1" "$2" unknown; [ "$1" = closed ] || pull 1 14 closed true unknown; checks aaa 1 "$running"; answer issues/1/comments 1 '[]'; runs_end; }
+  case $state in *--comments) set -- closed true ;; *) set -- open false ;; esac
+  again "$@"; OURO_WATCH_KEEP_SECONDS=999 run "${asked[@]}"; without=$(ending)
+  again "$@"; carry; run "${asked[@]}"; first=$code
+  options=(); while IFS= read -r o; do options+=("$o"); done <"$STUB_DIR/kept-options"
+  settings=(); while IFS= read -r o; do settings+=("$o"); done <"$STUB_DIR/kept-env"
+  out=$(env "${settings[@]}" OURO_WATCH_KEEP_SECONDS=999 perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "${options[@]:3}" 2>&1); code=$?
+  if [ "$first" = 6 ] && [ "${without%%$'\n'*}" = "$code" ] && [ "$(tail -1 <<<"$without" | cut -c1-60)" = "$(ending | tail -1 | cut -c1-60)" ]; then echo "ok   $state ends the same when it was kept"; else echo "FAIL $state: handed over with $first. Kept: $(ending). Not kept: $without"; fails=1; fi
+done
 long; mv "$keeper" "$STUB_DIR/no-keeper"; run o/r#1
 is "nor does having none" 0 "merged"
 unset OURO_WATCH_KEEP_SECONDS
