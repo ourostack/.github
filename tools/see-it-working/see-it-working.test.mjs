@@ -31,6 +31,7 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
     if (changed) return (files[changed[1]] ?? []).join("\n");
     if (all.includes("/compare/")) {
       const [, tag, oid] = all.match(/compare\/(.+)\.\.\.(\w+)/);
+      if (oid === "undefined") throw new Error("gh: Not Found (HTTP 404)");
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
