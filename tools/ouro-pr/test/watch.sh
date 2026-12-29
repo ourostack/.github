@@ -26,6 +26,9 @@ if [ "$2" = graphql ]; then
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
   jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
 fi
+if [ -f "$STUB_DIR/no-curl" ] && [ -f "$STUB_DIR/revoked" ]; then with=$(cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1)
+  if [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then echo "$with" >>"$STUB_DIR/sent"; printf 'HTTP/2.0 401 Unauthorized\r\n\r\n{}\n'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
+fi
 path=${3%%\?*}; path=${path/repos\/[Oo]\/[Rr]\//repos/o/r/}; name=$STUB_DIR/${path//\//_}
 # A later page of what people wrote is in <path>_<page>.<n>, and GitHub's clock says what $STUB_DIR/clock does.
 case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
@@ -60,7 +63,7 @@ value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
 # The question all waits share is answered from $STUB_DIR/told.<n>, and refused where there's none. asks holds who was asked about.
 if [[ $all == *" https://api.github.com/graphql" ]]; then
   with=$(value 'header = "Authorization: Bearer '); echo "$with" >>"$STUB_DIR/sent"
-  if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; fi
+  if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 401; echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; fi
   jq -r .query "$data" | grep -oE 'owner:"[^"]*",name:"[^"]*"\)\{pullRequest\(number:[0-9]+' | sed -E 's/owner:"(.*)",name:"(.*)".*:/\1\/\2#/' | paste -sd' ' - >>"$STUB_DIR/asks"
   n=$(($(wc -l <"$STUB_DIR/asks"))); while [ ! -f "$STUB_DIR/told.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   [ -f "$STUB_DIR/told.$n" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
@@ -1011,7 +1014,7 @@ echo look >>"$STUB_DIR/slept"; n=$(($(wc -l <"$STUB_DIR/slept")))
 SLEEP
 chmod +x "$STUB_DIR/bin/sleep"
 after_look() { echo "$2" >"$STUB_DIR/after-look.$1"; }
-before='wc -l <"$STUB_DIR/sent" >"$STUB_DIR/sent.before"' dead='echo secret-1 >"$STUB_DIR/revoked"'
+before='cat "$STUB_DIR/sent" 2>/dev/null | wc -l >"$STUB_DIR/sent.before"' dead='echo secret-1 >"$STUB_DIR/revoked"'
 renewed='wc -l <"$STUB_DIR/sent" >"$STUB_DIR/sent.then"; echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/.config/gh/hosts.yml"'
 # sent <what> <n>: how many questions went out with the refused one until the new one came.
 sent() {
@@ -1022,7 +1025,7 @@ sent() {
 long; pull 1 2 closed true unknown; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1
 is "a new sign-in is used as soon as gh has it" 0 "https://github.com/o/r/pull/1 merged"
 is "after a while without" 0 "looking again."
-sent "in which the refused one was sent once in the shared question and once in its own" 2
+sent "in which the refused one was sent once" 1
 long; pull 1 2 closed true unknown; after_look 1 "$before; echo secret-1 >\"\$STUB_DIR/shut-out\""; after_look 20 "$renewed"; run o/r#1
 is "an account that's shut out carries on too" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
 sent "and is left alone" 2
@@ -1031,6 +1034,30 @@ long; pull 1 2 closed true unknown; after_look 1 "$before; $dead; for one in \"\
 OURO_WATCH_SHARED_SECONDS=0 run o/r#1
 is "a wait whose sign-in another one found refused says so" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
 sent "without sending it, for the shared question either" 0
+# The same sign-in can work again. $noted is where the waits that share it say when it was refused.
+noted=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)/refused alive='rm "$STUB_DIR/revoked"'
+gone() { if [ -f "$noted" ]; then echo "FAIL $1: it's still noted as refused"; fails=1; else echo "ok   $1"; fi; }
+long; pull 1 2 closed true unknown; after_look 1 "$dead"; after_look 5 "$alive; echo 1 >\"$noted\"; echo 'cp \"$noted\" \"$STUB_DIR/noted\"' >\"$STUB_DIR/after-curl\""; run o/r#1
+is "the same sign-in is tried again after a while" 0 "looking again."; gone "and is then no longer noted as refused"
+if [ "$(cat "$STUB_DIR/noted")" -gt 1 ]; then echo "ok   having told the others that it's being tried"; else echo "FAIL the others would have tried it too"; fails=1; fi
+long; pull 1 2 closed true unknown; : >"$STUB_DIR/no-curl"; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1
+is "where curl can't reach GitHub, gh carries on too" 0 "https://github.com/o/r/pull/1 merged"
+sent "and sends the refused one once, beside the shared question" 1
+long; pull 1 2 closed true unknown; after_look 1 "$dead"; after_look 5 "echo secret-2 >\"$STUB_DIR/sign-in\"; echo 1 >\"$noted\""; OURO_WATCH_REFUSED_SECONDS=1 run o/r#1
+is "gh is asked for another one after a while, though no file shows it" 0 "https://github.com/o/r/pull/1 merged"
+# Without a folder to share, a refusal is still only the refused one's.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$STUB_DIR/bin/shasum"; chmod +x "$STUB_DIR/bin/shasum"
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1; rm "$STUB_DIR/bin/shasum"
+is "a new sign-in is used at once where waits share nothing" 0 "https://github.com/o/r/pull/1 merged"
+sent "and the refused one was sent once there too" 1
+long; mkdir -p "${noted%/*}"; date +%s >"$noted"; GH_TOKEN=secret-1 run o/r#1
+is "a new wait whose sign-in works doesn't go by an older refusal" 0 "merged"; not "or say it was refused" "couldn't look"; gone "and takes it back for the others"
+long; mkdir -p "${noted%/*}"; echo $(($(date +%s) + 3600)) >"$noted"; run o/r#1
+is "nor by one from a clock that was ahead" 0 "merged"
+# While REST has nothing left, its refusal still shows that the sign-in works, so GraphQL is asked.
+long; for n in 1 2 3; do echo refused >"$STUB_DIR/repos_o_r_pulls_1.$n"; done; rm "$STUB_DIR/repos_o_r_pulls_1.9"; STATE=MERGED judged 1 CLEAN "" false "$good"
+mkdir -p "${noted%/*}"; echo 1 >"$noted"; run o/r#1
+is "with REST's allowance spent, a sign-in that works again is used for GraphQL" 0 "merged"; gone "and no longer noted as refused"
 # GraphQL can be the first to refuse it.
 fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; after_look 20 "$renewed"; echo secret-1 >"$STUB_DIR/graphql.revoked"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
 is "refused by GraphQL alone, it carries on" 1 "conflicts with its base branch"
