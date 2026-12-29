@@ -33,7 +33,8 @@ const FIXES = `query{
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
-const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion}}}`).join(" ")}}`;
+const jobs = (name, how) => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt}}`;
+const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED")}}}}`).join(" ")}}`;
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
   mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
@@ -135,11 +136,19 @@ const runLinks = (pr) => pr.closingIssuesReferences.nodes.filter((issue) => issu
   .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
 
+// GitHub stops a queue run once its entry is dropped, so a run whose job failed often ends as cancelled. A healthy run that is
+// stopped can also hold a failed job: a summary job that runs last and sees the others cancelled. So the failure has to come first.
+function hasFailed(suite) {
+  if (suite?.conclusion !== "CANCELLED") return suite?.conclusion === "FAILURE";
+  const first = (group) => Math.min(...group.nodes.map((job) => Date.parse(job.completedAt)));
+  return first(suite.failed) < first(suite.stopped);
+}
+
 async function failedInQueue(prs, gql) {
   const urls = [...new Set(prs.flatMap(runLinks))];
   if (!urls.length) return [];
   const found = await gql(runs(urls), {});
-  const failed = new Set(urls.filter((_, i) => found[`r${i}`]?.event === "merge_group" && found[`r${i}`].checkSuite?.conclusion === "FAILURE"));
+  const failed = new Set(urls.filter((_, i) => found[`r${i}`]?.event === "merge_group" && hasFailed(found[`r${i}`].checkSuite)));
   return prs.filter((pr) => runLinks(pr).some((url) => failed.has(url)));
 }
 

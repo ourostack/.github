@@ -85,10 +85,17 @@ test("just after a restart, each fix goes to the front once, in the order they h
 });
 
 test("a fix whose issue links a run that failed in the queue goes first without a label", async () => {
-  const run = (event, conclusion) => ({ event, checkSuite: { conclusion } });
-  const ran = { [`${RUN}1`]: run("merge_group", "FAILURE"), [`${RUN}2`]: run("merge_group", "SUCCESS"), [`${RUN}3`]: run("pull_request", "FAILURE") };
+  const at = (minutes) => ({ nodes: minutes.map((m) => ({ completedAt: new Date(NOW + m * 60_000).toISOString() })) });
+  const run = (event, conclusion, failed = [], stopped = []) => ({ event, checkSuite: { conclusion, failed: at(failed), stopped: at(stopped) } });
+  const ran = { [`${RUN}1`]: run("merge_group", "FAILURE"), [`${RUN}2`]: run("merge_group", "SUCCESS"), [`${RUN}3`]: run("pull_request", "FAILURE"),
+    [`${RUN}4`]: run("merge_group", "CANCELLED", [1], [3, 2]), [`${RUN}5`]: run("merge_group", "CANCELLED", [], [2]),
+    [`${RUN}6`]: run("merge_group", "CANCELLED", [3], [2, 4]), [`${RUN}7`]: run("merge_group", "SUCCESS", [1]) };
   const cases = {
     "a failed queue run": [closes(7, `It failed ([job](${RUN}1/job/5)).`), ["out pr7", "front pr7"]],
+    "a queue run GitHub stopped after a job failed": [closes(7, `${RUN}4/job/5`), ["out pr7", "front pr7"]],
+    "a queue run stopped with nothing failed": [closes(7, `${RUN}5`), []],
+    "a stopped queue run whose last job only failed because of that": [closes(7, `${RUN}6`), []],
+    "a queue run that passed with an optional job failed": [closes(7, `${RUN}7`), []],
     "one among others": [closes(7, `${RUN}3 and ${RUN}1`), ["out pr7", "front pr7"]],
     "a queue run that passed": [closes(7, `${RUN}2`), []],
     "a pull request's own failed run": [closes(7, `${RUN}3`), []],
