@@ -49,12 +49,13 @@ export async function problems(root, state) {
   return wrong;
 }
 
-async function repositories(get) {
+/** Our public repositories, without archived or empty ones, and without forks unless asked. */
+export async function repositories(get, { forks = false } = {}) {
   const names = [];
   for (const org of ORGS) {
     for (let page = 1; ; page++) {
       const repos = await get(`/orgs/${org}/repos?type=public&per_page=100&page=${page}`);
-      names.push(...repos.filter((r) => !r.archived && !r.fork && r.size > 0).map((r) => r.full_name));
+      names.push(...repos.filter((r) => !r.archived && (forks || !r.fork) && r.size > 0).map((r) => r.full_name));
       if (repos.length < 100) break;
     }
   }

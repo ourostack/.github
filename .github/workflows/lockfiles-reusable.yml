@@ -1,0 +1,74 @@
+name: Lockfiles use the public registry
+
+# Fails when a committed lockfile takes a package from a registry that isn't public (tools/lockfiles/README.md). It reads the
+# check from main, so one file serves every repository. Call it from a job your required check waits for:
+#   lockfiles:
+#     uses: ourostack/.github/.github/workflows/lockfiles-reusable.yml@main
+#     with:
+#       install: scripts/fixture   # folders to also run `npm ci` in, one a line; leave out what another job installs
+on:
+  workflow_call:
+    inputs:
+      install:
+        description: Folders to also run npm ci in, one a line
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: guard-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e guard-tools ]; then mv guard-tools guard-tools-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: guard-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: repo
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: repo
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.repo.outcome != 'success'
+        run: if [ -e repo ]; then mv repo repo-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.repo.outcome != 'success'
+        timeout-minutes: 2
+        with:
+          path: repo
+          persist-credentials: false
+      - run: node guard-tools/tools/lockfiles/check.mjs repo
+      - name: A clean install works
+        if: inputs.install != ''
+        working-directory: repo
+        env:
+          FOLDERS: ${{ inputs.install }}
+        run: |
+          while IFS= read -r folder; do
+            [ -n "$folder" ] || continue
+            echo "npm ci in $folder"
+            npm --prefix "$folder" ci --ignore-scripts --no-audit --no-fund < /dev/null
+          done <<< "$FOLDERS"
