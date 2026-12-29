@@ -43,7 +43,8 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
+  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out.
+  Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works.
 HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
@@ -144,6 +145,10 @@ link() { if [ "${kinds[$1]}" = pull ]; then echo "https://github.com/${repos[$1]
 # when GitHub refuses it (ask), and after ten minutes in any case, for a machine that keeps it somewhere else. It's gh that
 # renews it, when asked for one that's about to run out.
 sign_in="" signed_at=0 direct="" gh_until=0
+# The last one GitHub refused, and when. GitHub shuts an account out for a while when refused sign-ins keep coming, and dozens of waits
+# may share this one, so it isn't sent again for two minutes, unless gh has another one before that.
+refused_one="" refused_at=0
+still_refused() { [ -n "$refused_one" ] && [ "$sign_in" = "$refused_one" ] && [ $((SECONDS - refused_at)) -lt "${OURO_WATCH_REFUSED_SECONDS:-120}" ]; }
 if [ "${GH_HOST:-github.com}" = github.com ] && command -v curl >/dev/null && command -v jq >/dev/null; then direct=untried; fi
 signed_in() {
   local file
@@ -191,7 +196,7 @@ ask() {
     # Refused: renewed a moment ago, perhaps. Ask gh, and try once more if it has another one.
     [ "$status" = 401 ] || return 0
     sign_in=""
-    signed_in && [ "$sign_in" != "$used" ] || return 0
+    signed_in && [ "$sign_in" != "$used" ] || { refused_one=$used refused_at=$SECONDS; return 0; }
   done
 }
 # note <path> <counter> <reset>: adds a call that counted to the log gh-cache keeps on this machine, where it's installed, so that
@@ -213,6 +218,7 @@ look() {
   local path=$1 filter=$2 i=0 got
   while [ "$i" -lt ${#paths[@]} ] && [ "${paths[$i]}" != "$path" ]; do i=$((i + 1)); done
   if [ -n "$direct" ] && [ "$SECONDS" -ge "$gh_until" ] && signed_in; then
+    if still_refused; then why="Bad credentials (HTTP 401)"; return 1; fi
     if ask "$path" "${tags[$i]:-}"; then
       case $status in
         304) answer=${kept[$i]}; return 0 ;;
@@ -253,7 +259,7 @@ look_with_gh() {
 shared="" shared_with=""
 shared_folder() {
   local key
-  [ -n "$direct" ] && signed_in && command -v shasum >/dev/null || return 1
+  [ -n "$direct" ] && signed_in && ! still_refused && command -v shasum >/dev/null || return 1
   [ "$shared_with" != "$sign_in" ] || [ ! -d "$shared" ] || return 0
   key=$(printf %s "$sign_in" | shasum -a 256) || return 1
   shared=${XDG_CACHE_HOME:-$HOME/.cache}/ouro-pr-watch/${key%% *}
@@ -784,7 +790,7 @@ renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
 shopt -s execfail
 renew() {
   local new i again=() finished_with="" words_only=""
-  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] || return 0
+  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] && answered || return 0 # the new one takes it that this one was
   # What was last said on one that has just merged or closed is read first.
   for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
   renew_at=$((SECONDS + renew_every))
@@ -811,6 +817,11 @@ renew() {
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
+# answered: whether GitHub has answered this wait at all, the older watch.sh it goes on from included. Then its sign-in did work.
+answered_before=${OURO_WATCH_SO_FAR:-}
+answered() { [ -n "$answered_before${paths[*]:-}" ]; }
+refusal="gh isn't signed in here, or its sign-in was refused"
+not_signed_in() { [[ $1 == *"HTTP 401"* || $1 == "signed out" ]]; }
 started=$SECONDS blind="" turn=0 need=0 from=""
 # Said before anything is asked, so that one that's stopped at any moment has said from when to listen again.
 [ -z "$from_now" ] || { from=$(date +%s); written $((from - 2)); }
@@ -832,8 +843,11 @@ while :; do
     if ! "$look_at" "$i"; then
       case $why in
         *"HTTP 404"*) news="you isn't there, or this sign-in can't see it" ;;
-        *"HTTP 401"*|"signed out") echo "watch: gh isn't signed in here, or its sign-in was refused" >&2; go_on; exit 2 ;;
-        *) unseen=${why:-no answer from gh} ;;
+        *)
+          unseen=${why:-no answer from gh}
+          # Somebody who has just started it can sign in and start it again. One that has been looking fine goes on by itself, unless
+          # its sign-in came from the environment, where no other one can reach it.
+          if not_signed_in "$why" && { ! answered || [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; }; then echo "watch: $refusal" >&2; go_on; exit 2; fi ;;
       esac
     else looks[i]=$((looks[i] + 1)); fi
     case ${kinds[$i]}:$news in "run:you waits"*) held[i]=1 ;; esac
@@ -852,6 +866,7 @@ while :; do
   # Every few looks, and always before it ends, so that whoever comes back knows of everything said so far.
   if [ -n "$heard_until" ] && { [ $((turn % checks_every)) -eq 1 ] || [ "$need$success$over" != 00 ] || [ "$left" = 0 ]; }; then hear; fi
   unseen=${unseen:-$deaf}
+  if not_signed_in "$unseen"; then unseen="$refusal. This goes on by itself once that works"; fi
   # A refused look hasn't looked at anything, so it's said, once, and the wait goes on.
   if [ -n "$unseen" ] && [ -z "$blind" ] && [ "$left" -gt 0 ]; then say "couldn't look, and will keep trying: $unseen"; blind=1
   elif [ -z "$unseen" ] && [ -n "$blind" ]; then say "looking again."; blind=""; fi

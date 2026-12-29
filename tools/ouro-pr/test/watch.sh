@@ -702,7 +702,11 @@ is "a run by itself has nothing to hear" 2 "only a pull request has comments to 
 run o/r#1 --hear https://github.com/o/r/actions/runs/5
 is "nor can it be listened to" 2 "--hear takes a pull request"
 long; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.3"; : >"$STUB_DIR/no-curl"; run o/r#1 --since "$since"
-is "signed out in the middle, it says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+is "signed out for a moment, it carries on" 0 "https://github.com/o/r/pull/1 merged"
+is "having said so" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+is "and when it was over" 0 "looking again."
+long; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"; : >"$STUB_DIR/no-curl"; run o/r#1 --since "$since"
+is "signed out as it starts, it ends and says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 fresh; pull 1 1 closed false unknown; run o/r#1 --since "$since"
 is "a closed one ends it" 1 "closed"
 not "and gives no command to wait for it" "to go on waiting"
@@ -900,8 +904,8 @@ cat >"$STUB_DIR/after-curl" <<'AFTER' # The first request asks for the time, and
 echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo look >>"$STUB_DIR/curls"
 if [ "$(($(wc -l <"$STUB_DIR/curls")))" = 4 ]; then echo secret-1 >"$STUB_DIR/revoked"; else cp "$STUB_DIR/after-curl.run" "$STUB_DIR/after-curl"; fi
 AFTER
-run o/r#1 --comments
-is "signed out after its first read, the next wait still finds what was there" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 2026-12-28T08:0"
+run o/r#1 --comments --for 0
+is "signed out after its first read, the next wait still finds what was there" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 2026-12-28T08:0"
 # A first read that was refused.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"
 answer issues/1/comments 2 "[$(remark mine 2026-12-28T08:09:10Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
@@ -971,6 +975,40 @@ is "being told to stop ends it" 143 ""
 soon "at once"
 if [ -z "$(find "$HOME/.cache/ouro-pr-watch" -name 'waiting.*')" ]; then echo "ok   and it leaves nothing for the others to ask about"; else echo "FAIL it left its pull requests behind"; fails=1; fi
 
+# GitHub refuses the sign-in of a wait that has looked before. It goes on, and looks again once there's another one.
+# refused_after <n> <m>: refuses secret-1 once curl has looked n times, and has gh give secret-2 from the mth time it's read.
+refused_after() {
+  printf 'echo look >>"$STUB_DIR/curls"; if [ "$(($(wc -l <"$STUB_DIR/curls")))" -ge %s ]; then echo secret-1 >"$STUB_DIR/revoked"; else cp "$STUB_DIR/after-curl.run" "$STUB_DIR/after-curl"; fi\n' "$1" >"$STUB_DIR/after-curl"
+  printf 'if [ "$(($(wc -l <"$STUB_DIR/asked")))" -ge %s ]; then echo secret-2 >"$STUB_DIR/sign-in"; else cp "$STUB_DIR/after-read.run" "$STUB_DIR/after-read"; fi\n' "$(($2 - 1))" >"$STUB_DIR/after-read"
+}
+export OURO_WATCH_REFUSED_SECONDS=0
+long; refused_after 3 5; run o/r#1
+is "refused in the middle, it carries on and tells of the merge" 0 "https://github.com/o/r/pull/1 merged"
+is "having said why it couldn't look" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+is "and that it looks again" 0 "looking again."
+if [ "$(grep -c "couldn't look" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL it said: $out"; fails=1; fi
+long; refused_after 5 7; answer issues/1/comments 2 "[$(remark robin "$new" "While it was refused")]"; run o/r#1 --since "$since"
+is "what was written in the meantime is told once it looks again" 1 "robin wrote"
+long; refused_after 1 99; run o/r#1 --for 0 --since "$since"
+is "refused for as long as it lasts, it ends when its time is up" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 20"
+long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1
+is "refused at its first look, it ends" 2 "gh isn't signed in here, or its sign-in was refused"
+# A sign-in from the environment is the only one it will ever have.
+long; refused_after 3 5; GH_TOKEN=secret-1 run o/r#1
+is "a refused one from the environment ends it, since no other can come" 2 "its sign-in was refused"
+unset OURO_WATCH_REFUSED_SECONDS
+# GitHub shuts out an account that sends a refused sign-in again and again, so all the looks in between ask nothing.
+long; refused_after 3 99
+(OURO_WATCH_SECONDS=0.05 perl -e 'alarm 3; exec @ARGV' bash "$here/../watch.sh" o/r#1; :) >/dev/null 2>&1
+tries=$(sed 1,3d "$STUB_DIR/used" | wc -l)
+if [ "$((tries))" -le 1 ]; then echo "ok   a refused sign-in isn't sent again at every look"; else echo "FAIL it was sent $tries times"; fails=1; fi
+# A new one shown by a changed file is used at once, however recently the old one was refused.
+long
+printf 'echo secret-1 >"$STUB_DIR/revoked"; (sleep 1; echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/.config/gh/hosts.yml") >/dev/null 2>&1 &\n' >"$STUB_DIR/after-curl"
+OURO_WATCH_SECONDS=0.1 run o/r#1; rm "$STUB_DIR/home/.config/gh/hosts.yml"
+is "a new sign-in is used as soon as gh has it" 0 "merged"
+is "after a while without" 0 "looking again."
+
 # A newer watch.sh on main. The one that waits runs as the text ouro-pr.sh fetched.
 text=$(cat "$here/../watch.sh")
 as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1); code=$?; }
@@ -987,6 +1025,11 @@ start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKN
 as_text o/r#1
 is "the real one carries on" 0 "merged"
 if [ "$(grep -c 'watching 1' <<<"$out")" = 1 ]; then echo "ok   without starting over aloud"; else echo "FAIL it said: $out"; fails=1; fi
+# GitHub refuses the sign-in before the renewed one has looked at all. The wait had its answers before that.
+long; echo "$text # changed" >"$STUB_DIR/main"; refused_after 1 5
+OURO_WATCH_REFUSED_SECONDS=0 as_text o/r#1
+is "refused just after it was renewed, it carries on" 0 "merged"
+is "having looked again" 0 "looking again."
 # An approval of one that passed, while another goes on, is heard no more after a renewal than without one.
 for main in "" "$text # changed"; do
   fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
