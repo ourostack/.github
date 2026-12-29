@@ -669,7 +669,7 @@ take_over_issue() {
 # finished work is, which find_saved_work dates by the comment's last edit. Only the holder may do this: two sessions that take a claim
 # over must each leave a comment, or both could think they have it.
 hand_on_claim() {
-  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body at line edited="" try who
+  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body line at timed try who
   now=$(now_epoch)
   IFS='|' read -r _ _ _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")"
   id=${url##*#issuecomment-}
@@ -685,29 +685,22 @@ hand_on_claim() {
        elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
     | split("\n") | map(select(. != $mark)) | join("\n")' 2>/dev/null) || return 1
   [ -n "$body" ] || return 1
-  at=$(utc_time "$(now_epoch)" %Y-%m-%dT%H:%M:%SZ)
-  line="Handed on by $session at $at: "
+  # GitHub's own time for the edit decides whether a takeover came first, and it isn't known yet. So the line says a later time, which
+  # every reader cuts to the comment's last edit, and then the time GitHub gave, which later edits don't move.
+  line="Handed on by $session at $(utc_time $((now + 600)) %Y-%m-%dT%H:%M:%SZ): "
   body=$(printf '%s\n\n%s%s\n\n<!-- ouro-claim: %s -->' "$body" "$line" "$why" "$to")
-  # GitHub may have made an edit whose answer got lost, so what the issue says decides.
-  edited=$(run gh api --method PATCH "repos/$name/issues/comments/$id" --jq .updated_at -f body="$body") || edited=""
+  at=$(run gh api --method PATCH "repos/$name/issues/comments/$id" --jq .updated_at -f body="$body") || at=""
   if [ "$dry" = 1 ]; then say "dry run: #$n would be handed on to $to."; return 0; fi
+  # GitHub may have made an edit whose answer got lost, so the comment itself decides.
+  [ -n "$at" ] || at=$(gh api "repos/$name/issues/comments/$id" --jq 'select(.body | contains("'"$line"'")) | .updated_at' 2>/dev/null) || at=""
+  [ -n "$at" ] || return 1
+  timed="Handed on by $session at $at: "
+  gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="${body/"$line"/$timed}" || true
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
-    if ! awk -F'|' -v url="$url" -v to="$to" -v from="$session" '$1 == "handed" && $2 == to && $3 == from && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then
-      [ -n "$edited" ] || return 1
-      continue
-    fi
-    [ -n "$edited" ] || edited=$(utc_time "$(now_epoch)" %Y-%m-%dT%H:%M:%SZ)
-    # An edit can take a while on a busy machine, and a session that took the claim over meanwhile has read that it has the issue. The
-    # hand-on then counts from when GitHub made the edit, so that takeover comes first.
-    if awk -F'|' -v from="$session" -v to="$to" -v at="$at" -v edited="$edited" '$1 == "takeover" && $3 == from && $2 != to && $5 > at && $5 <= edited { found = 1 } END { exit !found }' <<<"$events"; then
-      at="Handed on by $session at $edited: "
-      body=${body/"$line"/$at}
-      line=$at; at=$edited
-      gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="$body" || true
-      continue
-    fi
+    # GitHub can be a moment behind, and the same two may have handed it on before.
+    [[ $events == *"handed|$to|$session|"*"|$at|$url"* ]] || continue
     IFS='|' read -r _ who _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     if [ "$who" = "$to" ]; then
       assign_user "$name" "$n"
@@ -722,6 +715,10 @@ hand_on_claim() {
   exit 1
 }
 
+# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
+# A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
+# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. The PR clock's standingWaits reads them the same
+# way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
   local found
   # shellcheck disable=SC2016 # jq variables, not shell ones

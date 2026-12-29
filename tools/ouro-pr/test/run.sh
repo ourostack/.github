@@ -135,7 +135,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" "$work/stub/slow" "$work/stub/lost-answer"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -415,6 +415,11 @@ check "with nothing posted" lacks "--method POST repos/ourostack/example/issues/
 expect 0 "it can be handed on again" hand session-b session-c "one worker has both"
 same "and then the third one has it" "live|session-c" "$(holds7 "$NOW")"
 same "with both hand-ons in it" 2 "$(body7 1 | grep -c "^Handed on by session-[ab] at")"
+expect 0 "and handed back" hand session-c session-b
+echo 0 >"$work/stub/edits-left"
+expect 0 "and to the third again, when the edit is refused" hand session-b session-c
+check "which posts a comment" logged "Taken over by session-c from session-b: the work is theirs"
+rm "$work/stub/edits-left"
 expect 0 "the first holder's release changes nothing" ouro "$work/c1/clone" session-a release 7
 same "so the third one still has it" "live|session-c" "$(holds7 "$NOW")"
 stub ""; { said7 50 "$a_claims"; said7 20 $'Taken over by session-b from session-a: it stopped\n\n<!-- ouro-claim: session-b -->'; } | said
@@ -456,7 +461,7 @@ d_takes=$'Taken over by session-d from session-a: it stopped\n\n<!-- ouro-claim:
 race() { # race <name> <seconds the edit takes> <seconds until the takeover> [lost]
   stub ""; said7 5 "$a_claims" | said; echo "$2" >"$work/stub/slow"
   said7 0 "$d_takes" | jq --argjson s "$3" '.html_url = "https://example.test/7#issuecomment-2" | .created_at |= (fromdateiso8601 + $s | todateiso8601) | .updated_at = .created_at' >"$work/stub/racing"
-  if [ "${4:-}" = lost ]; then : >"$work/stub/lost-answer"; fi
+  case "${4:-}" in lost) : >"$work/stub/lost-answer" ;; once) echo 1 >"$work/stub/edits-left" ;; esac
   expect 1 "$1 wins" hand session-a session-b
   check "it says who has it" outputs "session-d took #7 over"
   same "so the one who took it over has it" "live|session-d" "$(holds7 $((NOW + 60)))"
@@ -464,12 +469,13 @@ race() { # race <name> <seconds the edit takes> <seconds until the takeover> [lo
 }
 race "a takeover posted just before the edit" 0 0
 race "a takeover posted while a slow edit was on its way" 20 10
+race "a takeover posted while a slow edit was on its way, whose exact time was never written" 20 10 once
 race "a takeover posted just before an edit whose answer got lost" 0 0 lost
 expect 1 "the one it was handed to is refused then" ouro "$work/c1/clone" session-b claim 7
 check "and hears who has it" outputs "session-d"
 stub ""; { said7 5 "$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW - 120 | todateiso8601")")" | jq --argjson now "$NOW" '.updated_at = ($now - 120 | todateiso8601)'; said7 1 "$d_takes"; } | said
 same "a takeover from the old holder after the hand-on counts for nothing" "live|session-b" "$(holds7 "$NOW")"
-rm -f "$work/stub/slow" "$work/stub/lost-answer"
+rm -f "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left"
 rm -f "$work/stub/comments"
 # A release says what work is left, so the next session needn't ask (#860).
 new_repo "$work/left"

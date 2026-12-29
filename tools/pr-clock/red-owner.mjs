@@ -17,14 +17,14 @@ const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn m
 export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
 // What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
-// claim, and then a hand-on at each time it names.
-function claimsIn({ body, createdAt }) {
-  const at = Date.parse(createdAt);
+// claim, and then a hand-on at each time it names, but never after its last edit.
+function claimsIn({ body, createdAt, updatedAt }) {
+  const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const marks = [...body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)].map(([, release, session]) => ({ release, session, from, at }));
   const handed = [...body.matchAll(/^Handed on by ([\w.-]+) at ([\dT:-]+Z): /gm)].filter(([, , when]) => Date.parse(when));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ session: handed[0][1], from, at }, ...handed.map(([, by, when], i) => ({ session: handed[i + 1]?.[1] ?? marks[0].session, by, at: Math.max(at, Date.parse(when)) }))];
+  return [{ session: handed[0][1], from, at }, ...handed.map(([, by, when], i) => ({ session: handed[i + 1]?.[1] ?? marks[0].session, by, at: Math.max(at, Math.min(Date.parse(when), edited)) }))];
 }
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
@@ -77,7 +77,7 @@ export function whoHas(issues, now, pushedAt = () => null) {
   return waits[0] ?? `${NOBODY}${left}`;
 }
 
-const TEXT = "body createdAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
+const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";
 
 // Reads the issues about each public red main, and leaves the answer on it as `who`. `rest` reads a REST path. A main
 // whose issues can't be read says so: that isn't the same as nobody.
