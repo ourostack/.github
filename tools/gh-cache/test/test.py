@@ -487,7 +487,7 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.launchctl(1), ["print"]); self.assertEqual(self.launchctl(), ["print"]); self.assertFalse(os.path.exists(state + "/stopped"))
 
     def test_loading_the_updater_never_holds_gh_up(self):
-        self.updater("sleep 5; exit 1"); start = time.time(); self.gh("pr", "list")
+        self.updater("sleep 5"); start = time.time(); self.gh("pr", "list")
         self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
 
     def test_an_updater_that_cant_be_loaded_is_told_to_a_terminal_only(self):
