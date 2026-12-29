@@ -31,7 +31,7 @@ test("a patched version goes where package.json already asks for the package, or
   assert.deepEqual(requireVersion({ overrides: { a: "1.4.5", b: "1.0.0" } }, "a", "1.5.0"), { overrides: { a: "1.5.0", b: "1.0.0" } });
   assert.deepEqual(requireVersion({ overrides: { a: "^1.4.5" } }, "a", "1.5.0"), { overrides: { a: "^1.5.0" } });
   assert.deepEqual(requireVersion({}, "a", "1.5.0"), { overrides: { a: "^1.5.0" } });
-  assert.deepEqual(requireVersion({ devDependencies: { a: "^1.4.5" } }, "a", "1.5.0"), { devDependencies: { a: "^1.5.0" } });
+  assert.deepEqual(requireVersion({ devDependencies: { a: "^1.4.5" } }, "a", "1.5.0"), { devDependencies: { a: "^1.5.0" }, overrides: { a: "$a" } });
   assert.deepEqual(requireVersion({ dependencies: { a: "1.4.5" }, overrides: { a: "1.4.5" } }, "a", "1.5.0"), { dependencies: { a: "1.5.0" }, overrides: { a: "$a" } });
   assert.deepEqual(requireVersion({ overrides: { a: { ".": "1.4.5", c: "2" } } }, "a", "1.5.0"), { overrides: { a: { ".": "1.5.0", c: "2" } } });
   assert.deepEqual(requireVersion({ overrides: { b: "1" } }, "a", "3.1.3", "3.1.2", "3.1.2"), { overrides: { b: "1", "a@3.1.2": "^3.1.3" } });
@@ -45,7 +45,15 @@ test("two pinned copies of one package each get their patch", () => {
   const first = requireVersion({}, "a", "3.1.3", "3.1.0", "3.1.0", {});
   assert.deepEqual(requireVersion(first, "a", "3.5.2", "3.5.0", "3.5.0", {}), { overrides: { "a@3.1.0": "^3.1.3", "a@3.5.0": "^3.5.2" } });
   assert.deepEqual(requireVersion({ overrides: { "a@3.1.0": "^3.1.3", "a@3.1.2": "^3.1.3" } }, "a", "4.0.0", "3.1.5"), { overrides: { "a@3.1.0": "^4.0.0", "a@3.1.2": "^4.0.0", a: "^4.0.0" } });
-  assert.deepEqual(requireVersion({ dependencies: { a: "3.5.0" }, overrides: { "a@3.1.0": "^3.1.3" } }, "a", "3.5.2", "3.5.0"), { dependencies: { a: "3.5.2" }, overrides: { "a@3.1.0": "^3.5.2" } });
+  assert.deepEqual(requireVersion({ dependencies: { a: "3.5.0" }, overrides: { "a@3.1.0": "^3.1.3" } }, "a", "3.5.2", "3.5.0"), { dependencies: { a: "3.5.2" }, overrides: { "a@3.1.0": "^3.5.2", a: "$a" } });
+});
+
+test("a direct dependency and a package that pins the same version both get the patch", () => {
+  assert.deepEqual(requireVersion({ dependencies: { a: "2.0.11" } }, "a", "2.0.12", "2.0.11"), { dependencies: { a: "2.0.12" }, overrides: { a: "$a" } });
+  for (const spec of ["^3.4.0", ">=3.4.0"]) {
+    assert.deepEqual(requireVersion({ dependencies: { a: spec } }, "a", "3.5.2", "3.5.0", "3.5.0"), { dependencies: { a: "^3.5.2" }, overrides: { "a@3.5.0": "^3.5.2" } });
+  }
+  assert.deepEqual(requireVersion({ dependencies: { a: "^4.0.0" } }, "a", "3.5.2", "3.5.0", "3.5.0"), { dependencies: { a: "^4.0.0" }, overrides: { "a@3.5.0": "^3.5.2" } });
 });
 
 test("only the vulnerable copies leave the lockfile, with what was nested in them", () => {
