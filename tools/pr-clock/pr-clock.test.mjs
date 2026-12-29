@@ -102,7 +102,9 @@ test("a PR published without auto-merge is a finding, except where GitHub offers
 test("queue, conflicts, behind, drafts and Ari each get their own blocker", () => {
   assert.equal(blocker(pr({ mergeQueueEntry: { state: "QUEUED", position: 2, enqueuedAt: "2026-11-07T19:15:00Z" } }), NOW).text, "in the merge queue (#2) for 45m");
   assert.equal(blocker(pr({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }), NOW).kind, "conflict");
-  assert.equal(blocker(pr({ mergeStateStatus: "BEHIND" }), NOW).kind, "behind");
+  assert.match(blocker(pr({ mergeStateStatus: "BEHIND", autoMergeRequest: null }), NOW).text, /update the branch/);
+  const armed = { mergeStateStatus: "BEHIND", autoMergeRequest: { enabledAt: "2026-11-07T19:00:00Z" }, repository: { nameWithOwner: "ourostack/desk" } };
+  assert.match(blocker(pr(armed), NOW).text, /when its turn comes/);
   assert.equal(blocker(pr({ isDraft: true }), NOW).kind, "draft");
   assert.equal(blocker(pr({ reviewRequests: { nodes: [{ requestedReviewer: { login: "arimendelow" } }] } }), NOW).text, "waiting on Ari");
 });

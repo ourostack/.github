@@ -29,7 +29,7 @@ fi
 if [ -f "$STUB_DIR/no-curl" ] && [ -f "$STUB_DIR/revoked" ]; then with=$(cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1)
   if [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then echo "$with" >>"$STUB_DIR/sent"; printf 'HTTP/2.0 401 Unauthorized\r\n\r\n{}\n'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
 fi
-path=${3%%\?*}; path=${path/repos\/[Oo]\/[Rr]\//repos/o/r/}; name=$STUB_DIR/${path//\//_}
+path=${3%%\?*}; path=${path/repos\/[Oo]\/[Rr]\//repos/o/r/}; path=${path/repos\/ourostack\/r\//repos/o/r/}; name=$STUB_DIR/${path//\//_}
 # A later page of what people wrote is in <path>_<page>.<n>, and GitHub's clock says what $STUB_DIR/clock does.
 case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
@@ -247,6 +247,21 @@ for case in "BLOCKED auto false|blocked with nothing running" "BEHIND auto false
   run o/r#1
   is "with green checks, $merge and draft $draft needs you" 1 "${case#*|}"
 done
+
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good"
+run ourostack/r#1
+is "one the merge keeper brings up to date in its turn is waited for" 0 "merged"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good"
+sed -i.bak 's|"isDraft"|"files":{"totalCount":1,"nodes":[{"path":".github/workflows/a.yml"}]},&|' "$STUB_DIR/graphql.1"
+run ourostack/r#1
+is "one that changes a workflow file, which the keeper can't update, needs you" 1 "has to be merged into it first"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good"
+sed -i.bak 's|"isDraft"|"reviewThreads":{"nodes":[{"isResolved":false}]},&|' "$STUB_DIR/graphql.1"
+run ourostack/r#1
+is "one with a comment to answer, which the keeper leaves till last, needs you" 1 "until its review and comments are answered"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good" '{"name":"deploy","status":"WAITING","conclusion":null,"isRequired":true,"startedAt":null}'
+run ourostack/r#1
+is "so does one whose deployment waits for approval" 1 "until somebody approves its deployment: deploy"
 
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
 run o/r#1
