@@ -247,6 +247,7 @@ test("a fix for something a person is hitting goes first at a restart, and an or
   const fixes = [fix(6, 50), fix(7, 56), fix(9, 70)];
   const g = github({ fixes, labelled: [], hit, builds: (looks) => [build(1, looks < 3 ? HOUR : 0)] });
   await main(nine, g.deps);
+  assert.match(g.logs[0], /#7 waits until the queue restarts/);
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 

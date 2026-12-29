@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Moves a fix for a merge queue, a red main or something a person is hitting now to the front of its merge queue, once, at
-// a moment when that costs almost nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033). A jump restarts every build in progress, so it waits until the queue has just
+// a moment when that costs almost nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033), or behind
+// everything else while somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails.
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
