@@ -17,6 +17,8 @@ An app with accounts gets these from its first version, without being asked, and
 
 **No captchas, puzzles or extra screens.** Count what App Attest says before you refuse anyone for it, and refuse only when the counts show real people pass.
 
+**Accounts also need a privacy notice and terms**, up before anyone signs up. [How we write them](privacy-and-terms.md).
+
 ## How an app shows it has them
 
 `.github/sign-up.json` names the test that proves each one. For one that's missing, it links the open issue:

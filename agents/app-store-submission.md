@@ -11,7 +11,8 @@ App Review rejected Spoonjoy for Mac 1.0 on 2026-11-02 under [Guideline 4.8, Log
 1. **Run the check in CI.** `apple-distribution-kit review login-services --root .` ([the kit manual's CI step](https://github.com/ourostack/apple-distribution-kit/blob/main/docs/manual.md#pre-submission-guideline-48-login-services); the kit isn't on npm yet, so CI builds it from source) exits 1 when a third-party login appears without Sign in with Apple, when Sign in with Apple comes after it in the same view, or when an app's `.entitlements` lacks `com.apple.developer.applesignin`.
 2. **Check the signed build, not only the source.** The archive log's entitlements block, or `codesign -d --entitlements - <app>`, must show `com.apple.developer.applesignin`. The App ID needs the Sign in with Apple capability for the profile to carry it.
 3. **Account deletion (Guideline 5.1.1(v)).** An app that creates accounts lets people delete the account from inside the app.
-4. **Review notes.** Give working demo credentials, and say where Sign in with Apple is.
+4. **Privacy policy (Guideline 5.1.1(i)).** It's linked in App Store Connect and easy to reach in the app, and [written the way we write them](privacy-and-terms.md).
+5. **Review notes.** Give working demo credentials, and say where Sign in with Apple is.
 
 ## If App Review rejects under 4.8 anyway
 
