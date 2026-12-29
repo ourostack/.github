@@ -78,6 +78,8 @@ export async function openRegistry(index) {
   return {
     close: () => server.close(),
     versions: async (name) => (await releases(indexPath(name))).map(({ vers }) => vers),
+    /** The crates that any release of this one depends on. */
+    needs: async (name) => [...new Set((await releases(indexPath(name))).flatMap(({ deps }) => deps.filter(({ kind }) => kind !== "dev").map((dep) => dep.package ?? dep.name)))],
     /**
      * Lets the given crates move, and any that must move with them, to releases that `show` allows. False when no such
      * releases fit together. cargo has many words for that, so what tells it from a cargo that can't run is whether

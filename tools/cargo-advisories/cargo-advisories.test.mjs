@@ -102,15 +102,44 @@ test("a crate that has nothing to do with it never stops a fix", async () => {
   }
 });
 
+test("nor does it when what they share has another advisory, or the unrelated crate can't move at all", async () => {
+  const start = { asks: { tls: "1.0", log: "1.0" }, locked: ["log@1.0.0", "ring@0.16.20", "sct@0.7.0", "tls@1.0.0"] };
+  const crates = {
+    tls: { "1.0.0": { sct: "0.7" }, "1.0.1": { sct: "0.8" } },
+    sct: { "0.7.0": { ring: "0.16" }, "0.8.0": { ring: "0.17" } },
+    ring: { "0.16.20": {}, "0.17.14": {}, "0.18.0": {} },
+  };
+  const done = ["log@1.0.0", "ring@0.17.14", "sct@0.8.0", "tls@1.0.1"];
+  assert.deepEqual(await fixed({ ...start, crates: { ...crates, log: { "1.0.0": {}, "1.0.1": { ring: "0.18" } } }, advisories: { A: ["ring@0.16.20"], B: ["ring@0.16.20", "ring@0.17.14", "ring@0.18.0"] } }), { left: ["ring@0.17.14 B"], locked: done });
+  assert.deepEqual(await fixed({
+    ...start, asks: { ...start.asks, old: "1.0" }, locked: [...start.locked, "old@1.0.0"],
+    crates: { ...crates, sct: { ...crates.sct, "0.8.0": { ring: "0.17", old: "1.1" } }, old: { "1.0.0": {}, "1.1.0": {}, "2.0.0": {} }, log: { "1.0.0": {}, "1.0.1": { old: "2.0" } } },
+    advisories: { A: ["ring@0.16.20"], B: ["old@1.0.0", "old@1.1.0", "old@2.0.0"] },
+  }), { left: ["old@1.1.0 B"], locked: ["log@1.0.0", "old@1.1.0", "ring@0.17.14", "sct@0.8.0", "tls@1.0.1"] });
+  assert.deepEqual(await fixed({ ...start, crates: { ...crates, log: { "1.0.0": {}, "1.0.1": { y: "1.0" } }, y: { "1.0.0": { log: "1.0" } } }, advisories: { A: ["ring@0.16.20"] } }), { left: [], locked: done });
+});
+
+test("no crate ends up using an older version of something, whether it moved or not", async () => {
+  const uses = (x, ring) => `[[package]]\nname = "x"\nversion = "${x}"\ndependencies = [\n "ring ${ring}",\n]\n`;
+  assert.equal(usesOlder(uses("1.0.0", "0.17.5"), uses("1.0.0", "0.16.20")), true);
+  assert.equal(usesOlder(uses("1.0.0", "0.17.5"), uses("1.0.1", "0.16.20")), true);
+  assert.equal(usesOlder(uses("1.0.0", "0.17.5"), uses("2.0.0", "0.16.20")), true);
+  assert.equal(usesOlder(uses("1.0.0", "0.16.20"), uses("1.0.1", "0.17.5")), false);
+  const lines = `${uses("1.0.0", "0.16.20")}\n${uses("2.0.0", "0.17.5")}`;
+  assert.equal(usesOlder(lines, `${uses("1.0.1", "0.16.20")}\n${uses("2.0.0", "0.17.5")}`), false);
+  // A second, older copy that only a crate new to it needs sends nothing back.
+  assert.deepEqual(await fixed({
+    asks: { x: "1.0", r: "0.9" }, locked: ["r@0.9.0", "x@1.0.0"], advisories: { A: ["x@1.0.0"] },
+    crates: { x: { "1.0.0": {}, "1.0.1": { r: "0.6" } }, r: { "0.6.0": {}, "0.9.0": {} } },
+  }), { left: [], locked: ["r@0.6.0", "r@0.9.0", "x@1.0.1"] });
+});
+
 test("a fix never goes back to an older release", async () => {
   const web = { asks: { web: "1.0" }, locked: ["bad@1.0.0", "web@1.0.9"], advisories: { A: ["bad@1.0.0"] } };
   const crates = { web: { "1.0.0": {}, "1.0.9": { bad: "1.0" } }, bad: { "1.0.0": {} } };
   assert.deepEqual(await fixed({ ...web, crates }), { left: ["bad@1.0.0 A"], locked: web.locked });
   assert.deepEqual(await fixed({ ...web, crates: { ...crates, web: { ...crates.web, "1.0.10": {} } } }), { left: [], locked: ["web@1.0.10"] });
   assert.equal(order("1.0.0-rc.2", "1.0.0-rc.10") < 0 && order("1.0.0-rc.1", "1.0.0") < 0 && order("1.0.10", "1.0.9") > 0, true);
-  const uses = (version) => `[[package]]\nname = "app"\nversion = "1.0.0"\ndependencies = [\n "ring ${version}",\n]\n`;
-  assert.equal(usesOlder(uses("0.17.5"), uses("0.16.20")), true);
-  assert.equal(usesOlder(uses("0.16.20"), uses("0.17.5")), false);
 });
 
 test("an advisory whose versions can't go together leaves the others their fix", async () => {

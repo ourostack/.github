@@ -53,18 +53,38 @@ const line = (version) => /^(0\.)*\d+/.exec(version)[0]
 /** Whether a release is older than the locked one it would take over from. */
 function isBack(version, locked) {
   const same = locked.filter((each) => line(each) === line(version))
-  return locked.length > 0 && !locked.includes(version) && order(version, same.at(-1) ?? locked[0]) < 0
+  return same.length > 0 && !locked.includes(version) && order(version, same.at(-1)) < 0
 }
 
-/** Whether a crate that stayed as it was now gets an older version of something it depends on. */
+/** A Cargo.lock's entries, each with the versions of what it uses filled in. cargo leaves one out where only one is locked. */
+function usesIn(lock) {
+  const entries = entriesOf(lock)
+  return entries.map((crate) => ({ ...crate, dependencies: crate.dependencies.map((dep) => ({ ...dep, version: dep.version ?? entries.find(({ name }) => name === dep.name)?.version })) }))
+}
+
+/** Whether a crate, moved or not, now uses an older version of something than it did. */
 export function usesOlder(before, after) {
-  const newest = (lock) => {
-    const entries = entriesOf(lock)
-    return new Map(entries.flatMap((crate) => crate.dependencies.map((dep) => [`${crate.name}@${crate.version} ${dep.name}`, dep.version ?? entries.find(({ name }) => name === dep.name)?.version]))
-      .sort(([, a], [, b]) => order(a, b)))
+  const was = usesIn(before)
+  const newest = (crates, name) => crates.flatMap(({ dependencies }) => dependencies).filter((dep) => dep.name === name).map(({ version }) => version).sort(order).at(-1)
+  return usesIn(after).some((crate) => {
+    const same = was.filter(({ name }) => name === crate.name)
+    const earlier = [({ version }) => version === crate.version, ({ version }) => line(version) === line(crate.version), () => true].map((test) => same.filter(test)).find(({ length }) => length > 0) ?? []
+    return crate.dependencies.some(({ name }) => {
+      const used = newest(earlier, name)
+      return used && order(newest([crate], name), used) < 0
+    })
+  })
+}
+
+/** Every crate from a registry that uses `target`, or uses one that does, `target` included, as "name@version". */
+function usersOf(lock, target) {
+  const entries = usesIn(lock)
+  const found = new Set([target])
+  for (const crate of found) {
+    for (const { name, version, dependencies } of entries) if (dependencies.some((dep) => `${dep.name}@${dep.version}` === crate)) found.add(`${name}@${version}`)
   }
-  const now = newest(after)
-  return [...newest(before)].some(([use, version]) => now.has(use) && order(now.get(use), version) < 0)
+  const registry = new Set(lockedCrates(lock))
+  return [...found].filter((crate) => registry.has(crate))
 }
 
 /** Every crate whose locked versions differ, in words. */
@@ -136,25 +156,29 @@ async function clear(target, open, { dir, audit, registry }) {
   const before = readFileSync(file, "utf8")
   const all = lockedCrates(before)
   const isTarget = (item) => item.name === target.name && item.url === target.url
-  // An advisory a crate already has can stay, on another version too. Two kinds stay only on the versions that have them
-  // now: the target's, and those of a crate that would otherwise end up with more vulnerable versions than it has.
-  const asLocked = new Set()
-  const allowed = (item) => open.some((each) => each.name === item.name && each.url === item.url
-    && (each.version === item.version ? !isTarget(item) || each.version !== target.version : !isTarget(item) && !asLocked.has(item.name)))
-  const hidden = new Map()
-  const hide = async (name) => {
+  const had = new Map(all.map((crate) => crate.split("@")[0]).map((name) => [name, versionsOf(before, name)]))
+  // The advisories of every release of a crate, for the crates that turned out to need it.
+  const known = new Map()
+  const learn = async (name) => {
+    if (known.has(name)) return
     const folder = mkdtempSync(join(tmpdir(), "advisories-"))
     mkdirSync(join(folder, "engine"))
     writeFileSync(join(folder, LOCK), lockOfAll(name, await registry.versions(name)))
-    hidden.set(name, new Set((await audit(folder, dir)).filter((item) => !allowed(item)).map(({ version }) => version)))
+    known.set(name, await audit(folder, dir))
   }
-  await hide(target.name)
-  const had = new Map(all.map((crate) => crate.split("@")[0]).map((name) => [name, versionsOf(before, name)]))
-  // What is locked now is always allowed, but for the target, so a crate that has nowhere better to go never stops a fix.
-  const show = { locked: new Set(all), allowed: (name, version) => !hidden.get(name)?.has(version) && !isBack(version, had.get(name) ?? []) }
+  await learn(target.name)
 
   let found = null
   const works = async (crates) => {
+    // An advisory a crate already has can stay, on another version too. Two kinds stay only on the versions that have them
+    // now: the target's, and those of a crate that would otherwise end up with more vulnerable versions than it has.
+    const asLocked = new Set()
+    const allowed = (item) => open.some((each) => each.name === item.name && each.url === item.url
+      && (each.version === item.version ? !isTarget(item) || each.version !== target.version : !isTarget(item) && !asLocked.has(item.name)))
+    const show = {
+      locked: new Set(all),
+      allowed: (name, version) => !isBack(version, had.get(name) ?? []) && !(known.get(name) ?? []).some((item) => item.version === version && !allowed(item)),
+    }
     for (;;) {
       writeFileSync(file, before)
       if (!await registry.update(join(dir, "engine"), crates, show)) return false
@@ -169,15 +193,23 @@ async function clear(target, open, { dir, audit, registry }) {
         return true
       }
       // Something it brought in has an advisory, so look again without those releases.
-      if ([...added].some((name) => hidden.has(name)) || [...more].some((name) => asLocked.has(name))) return false
+      if ([...added].some((name) => known.has(name)) || [...more].some((name) => asLocked.has(name))) return false
       for (const name of more) asLocked.add(name)
-      for (const name of new Set([...added, ...more])) await hide(name)
+      for (const name of new Set([...added, ...more])) await learn(name)
     }
   }
-  if (!await works([`${target.name}@${target.version}`]) && await works(all)) {
+  // cargo takes the newest release of all it may move, and one that has nothing to do with this can spoil a fix. So let as
+  // few move as may do: the crate, then what uses it, then what any release of those needs, then everything.
+  const locked = `${target.name}@${target.version}`
+  const users = usersOf(before, locked)
+  const needed = new Set((await Promise.all(users.map((crate) => registry.needs(crate.split("@")[0])))).flat())
+  const steps = [[locked], users, all.filter((crate) => users.includes(crate) || needed.has(crate.split("@")[0])), all]
+  for (const crates of steps) {
+    if (!await works(crates)) continue
     const kept = new Set(lockedCrates(found.lock))
     const moved = all.filter((crate) => !kept.has(crate))
-    await fewest(await works(moved) ? moved : all, works)
+    await fewest(await works(moved) ? moved : crates, works)
+    break
   }
   writeFileSync(file, found?.lock ?? before)
   return found?.after ?? null
@@ -228,7 +260,7 @@ export const cargo = {
     why: "RustSec published advisories for crates `main` uses. This updates them:",
     note: (packages) => `Ouroboros now builds with ${packages}, which fixes published security advisories.`,
     accept: `to leave an advisory for later, add it to ${EXCEPTIONS} with the reason`,
-    unfixable: "RustSec lists these advisories for crates `main` uses, and the hourly job found no update the `Cargo.toml` files allow that fixes them without bringing in another advisory or going back to an older version. Usually the fix is a new major version, or doesn't exist yet:",
+    unfixable: "RustSec lists these advisories for crates `main` uses, and the hourly job found no update the `Cargo.toml` files allow that fixes them without bringing in another advisory or moving something back to an older version. Usually the fix is a new major version, or doesn't exist yet:",
     unfixableNext: `Update or replace the crate, or leave the advisory for later with an entry in ${EXCEPTIONS} that says why.`,
   },
 }
