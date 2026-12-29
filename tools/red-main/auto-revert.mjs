@@ -1156,6 +1156,22 @@ export function softJobs(yml) {
 export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
+const hitLimit = (j, notes) => j.conclusion === "cancelled" && /exceeded the maximum execution time/.test(notes.notes ?? "");
+const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
+// GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or
+// cause run that hangs as main did has its verdict: it's returned as a failed run with those jobs failed, and any other run
+// as it is. Read as one somebody stopped, a real hang was never confirmed, and its verify run was dispatched on every tick.
+async function timedOutRun(a, repo, run, cache) {
+  if (run.status !== "completed" || run.conclusion !== "cancelled") return run;
+  const jobs = [];
+  for (const j of await allJobs(a, cache, repo, run)) {
+    // A job cancelled while it waited has no cancelled step, so its annotations aren't read.
+    const ran = j.conclusion === "cancelled" && j.steps?.some((s) => s.conclusion === "cancelled");
+    jobs.push(ran && hitLimit(j, await readNotes(a, repo, j, cache)) ? asFailed(j) : j);
+  }
+  return jobs.some((j) => j.timedOut) ? { ...run, conclusion: "failure", jobs } : run;
+}
+
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs(a, cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
@@ -1177,8 +1193,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     }
     // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
     // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
-    const timedOut = original.conclusion === "cancelled" && /exceeded the maximum execution time/.test(notes.notes ?? "");
-    const j = timedOut ? { ...original, conclusion: "failure", steps: original.steps?.map((s) => s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s) } : original;
+    const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
+    const j = timedOut ? asFailed(original) : original;
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
     // One kept before #644 from a log that couldn't be read is read again too.
@@ -1987,11 +2003,14 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   const onMain = dispatched
     .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
     .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }));
-  const ours = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
+  const listed = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha));
+  await prefetchJobs(a, cache, listed.filter((r) => r.status === "completed" && r.conclusion === "cancelled"));
+  const ours = [];
+  for (const r of listed) ours.push(await timedOutRun(a, repo, r, cache));
   const mine = ours.filter((r) => !["cancelled", "skipped", "stale"].includes(r.conclusion)).sort((x, y) => ms(y.created_at) - ms(x.created_at));
-  // `dropped`: verify runs at the commit that ended with no verdict (cancelled, skipped or stale).
+  // `dropped`: verify runs at the commit that ended with no verdict (cancelled but for timedOutRun's, skipped or stale).
   // `tries`: every attempt of every verify run at the commit, those with no verdict too.
   const n = { count: mine.length, dropped: ours.length - mine.length, tries: ours.reduce((t, r) => t + (r.run_attempt ?? 1), 0) };
   // A verify run whose every job was skipped (a workflow with only push jobs) has run, and tried nothing: `done` with no run
@@ -2018,7 +2037,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const done = [];
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed"));
   for (const vr of mine.filter((r) => r.status === "completed")) {
-    const jobs = await allJobs(a, cache, repo, vr);
+    const jobs = vr.jobs ?? (await allJobs(a, cache, repo, vr));
     done.push({ ...vr, jobs });
     const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
     for (const j of did) ran.add(sameJob(vi, j));
@@ -2220,8 +2239,8 @@ const ranAs = (run, wf) => {
 };
 
 // One side of a cause check: the red run's workflow's runs dispatched on culprit `pr`'s cause branches at `sha`, each
-// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
-// failed on infrastructure only, judged nothing.
+// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run (but one that ran
+// out of time: timedOutRun), or one that failed on infrastructure only, judged nothing.
 async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red), history = null, sinceMs = null, now = Date.now() }) {
   const fromHist = !asOf ? probesFromHistory(history, red, sha, sinceMs) : null;
   const list = fromHist ?? (await probeRuns(a, cache, repo, sha, 100, { asOf, now }));
@@ -2232,8 +2251,9 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   // Every listed run's branch, judged or not (a cancelled one too): the branches a next run must not take; and when each was made.
   out.branches = mine.map((r) => r.head_branch);
   out.made = mine.map((r) => r.created_at);
-  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
-  for (const r of mine) {
+  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && ["failure", "cancelled"].includes(r.conclusion)));
+  for (const listed of mine) {
+    const r = await timedOutRun(a, repo, listed, cache);
     if (r.status !== "completed") out.push({ run: r, running: true });
     // Skipped whole (every job runs only on a push): it would be again, so it is a run, one that tried nothing (byCause).
     else if (r.conclusion === "success" || r.conclusion === "skipped") out.push({ run: r, keys: new Set() });
