@@ -1647,14 +1647,23 @@ stack_snapshot() {
   printf '%s\n' "$head"
 }
 
-# merge_stacked <pr url> <has a queue> <method flag>: wait for its checks, then merge it or add it to the queue.
+# merge_stacked <pr url> <has a queue> <method flag> [<head already known to run no checks>]: wait for its checks, then merge it
+# or add it to the queue.
 merge_stacked() {
-  local pr=$1 queue=$2 method=$3 repo=${1#https://github.com/} number head current result status uuid message ask
+  local pr=$1 queue=$2 method=$3 repo=${1#https://github.com/} number head current result status uuid message ask code=0
   repo=${repo%/pull/*}; number=${pr##*/}
   head=$(stack_snapshot "$repo" "$number") || { [ $? = 3 ] || say "not merged: couldn't read its stack."; return 1; }
-  if [ "$queue" = true ]; then say "GitHub has no auto-merge for a stack: waiting for its checks, then adding it to the merge queue."
+  if [ -n "${4:-}" ]; then
+    [ "$head" = "$4" ] || { say "not merged: it was pushed to while waiting. Run: gh ouro-pr merge $pr"; return 1; }
+  elif [ "$queue" = true ]; then say "GitHub has no auto-merge for a stack: waiting for its checks, then adding it to the merge queue."
   else say "GitHub has no auto-merge for a stack: waiting for its checks, then merging."; fi
-  watch_them --merge-checks "$pr" >&2 || { say "not merged: its checks haven't passed. After that, run: gh ouro-pr merge $pr"; return 1; }
+  if [ -z "${4:-}" ]; then
+    watch_them --merge-checks "$pr" >&2 || code=$?
+    # With no checks of its own (3), it can still join the queue, which runs the ones it requires.
+    if [ "$code" != 0 ] && { [ "$code" != 3 ] || [ "$queue" != true ]; }; then
+      say "not merged: the lines above say what it needs. After that, run: gh ouro-pr merge $pr"; return 1
+    fi
+  fi
   unheld "$pr" || return 1
   ask=(-f "sha=$head")
   if [ "$queue" = true ]; then ask+=(-f merge_action=merge_queue)
@@ -1888,7 +1897,8 @@ merge_after_checks() {
                 if [ "$state" = "$base_oid" ]; then
                   say "no checks run on this pull request: its changed files are excluded from the base workflows."
                   # The head is pinned, but gh pr merge has no base-OID match option; the base can advance after this read.
-                  merge_with_prepared_message "$@" --match-head-commit "$head" "$pr"
+                  merge_with_prepared_message "$@" --match-head-commit "$head" "$pr" ||
+                    { code=$?; is_stacked "$pr" || return "$code"; merge_stacked "$pr" false "$1" "$head"; }
                   return $?
                 fi
                 same_workflows "$repo" "$watched_base" "$state" || break

@@ -1592,9 +1592,9 @@ check "the branch rules are read from the selected repository" logged "owner=oth
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
 required='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
-direct="api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=direct_merge -f merge_method=squash -f commit_title=A change (#12) -f commit_message=What it does"
-in_stack() { # in_stack <the pull requests, lowest first>: 5 is one of them, and GitHub's merge takes a moment
-  echo '{"number":5,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
+direct="api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=direct_merge -f merge_method=squash -f commit_title=A change (#5) -f commit_message=What it does"
+in_stack() { # in_stack <the pull requests, lowest first> <how GitHub's merge ends> [its message] [which one is asked about, else 5]
+  echo "{\"number\":${4:-5},\"head\":{\"sha\":\"head1\"},\"stack\":{\"number\":7}}" >"$work/stub/stack-pr"
   echo "{\"pull_requests\":$1}" >"$work/stub/stack"
   echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
   echo "{\"status\":\"$2\",\"details\":{\"message\":\"${3:-GitHub says so}\"}}" >"$work/stub/async-poll"
@@ -1634,11 +1634,11 @@ expect 0 "a stack merges where no check is required" ouro "$clone" s merge 5
 check "with the same request" logged "$direct"
 rm -f "$work/stub/stack-pr"; : >"$work/stub/log"
 (ouro "$clone" s merge 5) >"$work/stdout" 2>/dev/null
-check "an ordinary merge asks nothing about stacks" lacks "merge-async"
+check "an ordinary merge asks nothing about stacks" lacks ".stack.number"
 check "gh's own output stays on standard output" grep -qx "merged by gh" "$work/stdout"
 check "and its warnings don't join it" sh -c '! grep -q "warning from gh" "$1"' _ "$work/stdout"
 merges_by '{"id":"queue1"}'
-echo '{"number":9,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
+in_stack '[{"number":9,"state":"open"},{"number":10,"state":"open"}]' enqueued "" 9
 expect 0 "publishing a stacked pull request adds it to the queue" published stacked "What it does."
 check "with the same request to the queue" logged "pulls/9/merge-async -f sha=head1 -f merge_action=merge_queue"
 rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"
@@ -1971,6 +1971,13 @@ stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
 check "and says no checks run" outputs "no checks run on this pull request"
+in_stack "$bottom" merged
+expect 0 "so does one at the bottom of a stack" ouro "$clone" s merge 5
+check "through GitHub's merge for stacks" logged "$direct"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "and it joins the merge queue where there is one" ouro "$clone" s merge 5
+check "which runs the checks it requires" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/queue"; stub ""
 : >"$work/stub/workflows-missing"
 echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
 echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
