@@ -55,6 +55,8 @@ It runs after the repository's main CI (`workflow_run`, completed, on the defaul
 
 Exit codes: a delete that fails with anything other than a 404 (another run deleted it first) exits 1, and so does a run that cannot read the caches or the default branch, since nothing can then be decided.
 
+When GitHub reports that its API allowance is exhausted, the CLI reports the incomplete pass and retries from a fresh listing just after the allowance resets, or after 10 minutes when it cannot read the reset time. It keeps trying across at least three hourly resets, and exits 1 if every one is used up before it finishes. Other failures are not suppressed, even if a later retry succeeds. A run started by hand meanwhile queues behind the waiting one, and GitHub cancels it if another run queues after it; use the command below instead.
+
 To try it by hand from a checkout, with a token that can read Actions:
 
 ```sh
