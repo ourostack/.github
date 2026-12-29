@@ -90,6 +90,8 @@ case "$*" in
         # What the comments become once they've been read: another run posted in between.
         if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
       *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)" ;;
+      *'if .pull_request then'*)
+        if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;
   "pr list "*)
@@ -101,6 +103,7 @@ case "$*" in
     [ -f "$STUB_DIR/published" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
+    [[ ! "$3" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] || exit 1
     if [ -f "$STUB_DIR/target-repo" ] && [[ "$*" == *" --json url --jq .url" ]]; then
       repo=${GH_REPO:-ourostack/example}
       args=("$@")
