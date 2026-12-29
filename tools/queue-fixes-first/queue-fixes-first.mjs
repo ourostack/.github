@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Moves a fix for a merge queue, a red main or something a person is hitting now to the front of its merge queue, once, at
-// a moment when that costs almost nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033), or behind
-// everything else while somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
+// Moves a fix for a merge queue, a red main or something a person is hitting now to the front of its merge queue at
+// a moment when that costs almost nothing: once, and once more if its build then fails there and it's queued again.
+// Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
+// somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails.
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
@@ -35,13 +36,14 @@ const FIXES = `query{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
 const jobs = (name, how) => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED")}}}}`).join(" ")}}`;
+// Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
   mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
   mergeable commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   comments(last:100){totalCount nodes{body createdAt authorAssociation author{login} url}}
-  timelineItems(last:2,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
-    ... on AddedToMergeQueueEvent{createdAt} ... on RemovedFromMergeQueueEvent{createdAt actor{login}}}}}}}`;
+  timelineItems(last:5,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
+    ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
   entries(first:30){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
@@ -60,14 +62,22 @@ const mayPass = (err) => TRANSIENT.test(err.message) || QUOTA_OUT.test(err.messa
 const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >= 100;
 
 const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
-const moveNote = (pr) => pr.comments.nodes.findLast((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
+const moveNotes = (pr) => pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
 
-// Queued behind others, and this job hasn't moved this commit before: it left the queue after the note written just
-// before a move. An entry that failed at the front and was queued again waits its turn.
+// The queue's events since the move: this job took it out and put it back, its build in the queue failed, and it was queued
+// again. The failure can be somebody else's flaky test, so that earns a second go. If this job isn't the one that put it
+// back, GitHub may refuse to let it, as it does for a workflow file (#994), so it isn't taken out again.
+const failedOnce = ([out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER
+  && ["failed_checks", "checks_timed_out"].includes(failed?.reason);
+
+// Queued behind others, and this commit may still be moved: this job never tried to, or it hasn't left the queue since the
+// last try, or it earned a second go. A try GitHub refused outright counts as one, so then there is no second go. Without a
+// limit, a broken pull request would restart the queue over and over.
 function isBehind(pr) {
   if (!pr.isInMergeQueue || !pr.mergeQueueEntry || pr.mergeQueueEntry.jump || pr.mergeQueueEntry.position <= 1) return false;
-  const note = moveNote(pr);
-  return !note || !pr.timelineItems.nodes.some((e) => e.__typename === "RemovedFromMergeQueueEvent" && e.createdAt >= note.createdAt);
+  const notes = moveNotes(pr);
+  const since = pr.timelineItems.nodes.filter((e) => e.createdAt >= notes.at(-1)?.createdAt);
+  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(since));
 }
 
 export const canGoFirst = (pr) => isBehind(pr) && isGreen(pr) && !isHeld(pr);
@@ -85,7 +95,7 @@ export function canSoonGoFirst(pr) {
 // (tools/rearm-merges) also takes entries out, on purpose, so the note written just before a move tells them apart.
 export function leftOut(pr) {
   if (pr.isInMergeQueue || !isGreen(pr) || pr.mergeable !== "MERGEABLE" || standingWaits(pr).length || pr.comments.totalCount > 100) return false;
-  const note = moveNote(pr);
+  const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
   return Boolean(note && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
