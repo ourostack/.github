@@ -79,12 +79,28 @@ export function patchedVersion(record, name, installed) {
     .sort(compareVersions)[0]
 }
 
+/** Whether an override's value, "1.2.3" or "^1.2.3", accepts an installed version. */
+function allows(spec, installed) {
+  const [, caret, lowest] = /^([\^~]?)(\d+\.\d+\.\d+)/.exec(spec) ?? []
+  if (!lowest || !installed) return false
+  const fixedParts = !caret ? 3 : caret === "^" && !lowest.startsWith("0.") ? 1 : 2
+  const start = (version) => version.split(".").slice(0, fixedParts).join(".")
+  return start(lowest) === start(installed) && compareVersions(installed, lowest) >= 0
+}
+
 /**
  * package.json asking for the patched version: where it is a direct dependency there, and otherwise as an override.
  * `from` limits it to the packages that ask for that version, where others install a different one.
  */
-export function requireVersion(manifest, name, version, from) {
+export function requireVersion(manifest, name, version, installed, from) {
   const next = structuredClone(manifest)
+  // npm matches "name@1.0.0" to what a package asks for, and the first match wins. So the rule that put the vulnerable
+  // version there is raised, since one added for the version it installed would never be reached.
+  const rule = Object.keys(next.overrides ?? {}).find((key) => key.startsWith(`${name}@`) && typeof next.overrides[key] === "string" && allows(next.overrides[key], installed))
+  if (rule) {
+    next.overrides[rule] = `^${version}`
+    return next
+  }
   if (from && next.overrides?.[name] === undefined) {
     next.overrides = { ...next.overrides, [`${name}@${from}`]: `^${version}` }
     return next
@@ -109,7 +125,7 @@ export function movedPackages(fixed, lock) {
   })
 }
 
-export function pullRequestText(fixed, left, moved, pushedTo = []) {
+export function pullRequestText(fixed, left, moved, replaced = []) {
   const list = (items) => items.map(({ name, severity, title, url }) => `- \`${name}\`, ${severity}: [${title}](${url})`).join("\n")
   const packages = moved.join(", ")
   return {
@@ -120,7 +136,7 @@ export function pullRequestText(fixed, left, moved, pushedTo = []) {
       list(fixed),
       ...(left.length > 0 ? ["No update fixes these yet:", list(left)] : []),
       `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: to accept a risk until a date, add it to \`docs/audit-exceptions.json\`.`,
-      ...(pushedTo.length > 0 ? [`This replaces ${pushedTo.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
+      ...(replaced.length > 0 ? [`This replaces ${replaced.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
       "Opened by [npm advisories](https://github.com/ourostack/.github/blob/main/tools/npm-advisories/npm-advisories.mjs).",
       "Read by: nobody; a job wrote this from npm's audit of `main`.\nCaught by: the hourly npm audit of `main`",
       "<!-- ouro-drain-status -->",
@@ -180,7 +196,7 @@ export async function fix(dir, open, isOpen) {
       for (const { name, from, version } of [...wanted.values()].sort((a, b) => compareVersions(a.version, b.version))) {
         const alone = new Set(lockedVersions(before, name)).size === 1
         const direct = DIRECT.some((kind) => manifest[kind]?.[name] !== undefined) && before.packages[`node_modules/${name}`]?.version === from
-        manifest = requireVersion(manifest, name, version, alone || direct ? undefined : from)
+        manifest = requireVersion(manifest, name, version, from, alone || direct ? undefined : from)
       }
       writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
       writeFileSync(lock, `${JSON.stringify(withoutLocked(before, new Set(wanted.keys())), null, 2)}\n`)
@@ -195,7 +211,7 @@ export async function fix(dir, open, isOpen) {
 /** Open pull requests that change the lockfile. */
 function lockfilePullRequests(repo) {
   const [owner, name] = repo.split("/")
-  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){totalCount nodes{commit{statusCheckRollup{state}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
+  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){totalCount nodes{commit{committer{email}statusCheckRollup{state}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
   const pages = JSON.parse(run("gh", ["api", "graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]))
   return pages.flatMap((page) => page.data.repository.pullRequests.nodes)
     .filter((pr) => pr.files.nodes.some(({ path }) => LOCKS.includes(path)))
@@ -248,12 +264,15 @@ function reportUnfixable(repo, left, apply) {
   else console.log(run("gh", ["issue", "create", "-R", repo, "--title", ISSUE_TITLE, "--body", body]).trim())
 }
 
-/** Closes the job's own pull requests. A branch somebody else has pushed to stays, since the job makes one commit. */
+/** Whether somebody else has pushed to one of the job's branches: it makes one commit, and an amended one has a new committer. */
+export const pushedTo = (pr) => pr.commits.totalCount > 1 || !pr.commits.nodes[0]?.commit.committer?.email?.endsWith("+ouro-merge-keeper[bot]@users.noreply.github.com")
+
+/** Closes the job's own pull requests. A branch somebody else has pushed to stays. */
 function closeOurs(repo, prs, why) {
   for (const pr of prs.filter(({ isInMergeQueue }) => !isInMergeQueue)) {
-    const pushedTo = pr.commits.totalCount > 1
-    const comment = pushedTo ? `${why} The branch \`${pr.headRefName}\` stays, because it has commits this job didn't make.` : why
-    run("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", comment, ...(pushedTo ? [] : ["--delete-branch"])])
+    const keep = pushedTo(pr)
+    const comment = keep ? `${why} The branch \`${pr.headRefName}\` stays, because it has commits this job didn't make.` : why
+    run("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", comment, ...(keep ? [] : ["--delete-branch"])])
   }
 }
 
@@ -293,8 +312,7 @@ export async function main(argv) {
   if (fixed.length === 0) return
 
   const moved = movedPackages(fixed, readJson(lock))
-  const pushedTo = ours.filter((pr) => !pr.isInMergeQueue && pr.commits.totalCount > 1)
-  const text = pullRequestText(fixed, left, moved, pushedTo)
+  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)))
   // Named for the fix and for main's commit, so a replacement never writes over a branch somebody has pushed to.
   const branch = `${BRANCH_PREFIX}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
   if (existsSync(join(dir, "changes", "README.md"))) writeFileSync(join(dir, "changes", `${branch.replaceAll("/", "-")}.md`), text.note)

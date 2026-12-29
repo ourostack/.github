@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advisoriesIn, movedPackages, patchedVersion, pullRequestText, requireVersion, unaccepted, willMerge, withoutLocked } from "./npm-advisories.mjs";
+import { advisoriesIn, movedPackages, patchedVersion, pushedTo, pullRequestText, requireVersion, unaccepted, willMerge, withoutLocked } from "./npm-advisories.mjs";
 
 const forge = { name: "node-forge", url: "https://github.com/advisories/GHSA-aaaa", title: "Forge", severity: "moderate" };
 const report = (...via) => JSON.stringify({ vulnerabilities: { "node-forge": { via } } });
@@ -34,7 +34,11 @@ test("a patched version goes where package.json already asks for the package, or
   assert.deepEqual(requireVersion({ devDependencies: { a: "^1.4.5" } }, "a", "1.5.0"), { devDependencies: { a: "^1.5.0" } });
   assert.deepEqual(requireVersion({ dependencies: { a: "1.4.5" }, overrides: { a: "1.4.5" } }, "a", "1.5.0"), { dependencies: { a: "1.5.0" }, overrides: { a: "$a" } });
   assert.deepEqual(requireVersion({ overrides: { a: { ".": "1.4.5", c: "2" } } }, "a", "1.5.0"), { overrides: { a: { ".": "1.5.0", c: "2" } } });
-  assert.deepEqual(requireVersion({ overrides: { b: "1" } }, "a", "3.1.3", "3.1.2"), { overrides: { b: "1", "a@3.1.2": "^3.1.3" } });
+  assert.deepEqual(requireVersion({ overrides: { b: "1" } }, "a", "3.1.3", "3.1.2", "3.1.2"), { overrides: { b: "1", "a@3.1.2": "^3.1.3" } });
+  const keyed = requireVersion({}, "a", "0.1.3", "0.1.2", "0.1.2");
+  assert.deepEqual(requireVersion(keyed, "a", "0.2.0", "0.1.4", "0.1.4"), { overrides: { "a@0.1.2": "^0.2.0" } });
+  assert.deepEqual(requireVersion(keyed, "a", "0.2.0", "0.1.4"), { overrides: { "a@0.1.2": "^0.2.0" } });
+  assert.deepEqual(requireVersion(keyed, "a", "2.0.1", "2.0.0", "2.0.0"), { overrides: { "a@0.1.2": "^0.1.3", "a@2.0.0": "^2.0.1" } });
 });
 
 test("only the vulnerable copies leave the lockfile, with what was nested in them", () => {
@@ -59,4 +63,12 @@ test("another pull request's fix counts only while it is on its way to merging",
   const failed = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
   assert.equal(willMerge({ ...pr, ...failed, autoMergeRequest: {} }), false);
   assert.equal(willMerge({ ...pr, ...failed, headRefName: "npm-advisories/1-2" }), true);
+});
+
+test("a branch counts as pushed to after another commit or an amended one", () => {
+  const pr = (totalCount, email) => ({ commits: { totalCount, nodes: [{ commit: { committer: { email } } }] } });
+  const job = "372926578+ouro-merge-keeper[bot]@users.noreply.github.com";
+  assert.equal(pushedTo(pr(1, job)), false);
+  assert.equal(pushedTo(pr(2, job)), true);
+  assert.equal(pushedTo(pr(1, "someone@example.com")), true);
 });
