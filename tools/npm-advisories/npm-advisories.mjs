@@ -139,7 +139,7 @@ export function fixedIn(open, after) {
     && !after.some((other) => other.name === item.name && other.url === item.url && !known.has(label(other))))
 }
 
-export function pullRequestText(fixed, left, moved, replaced = [], { words } = npm) {
+export function pullRequestText(fixed, left, moved, replaced = [], { words } = npm, changes = []) {
   const packages = moved.join(", ")
   return {
     title: moved.length > 3 ? `Fix ${words.advisories} in ${moved.length} packages` : `Fix ${words.advisories}: install ${packages}`,
@@ -148,6 +148,7 @@ export function pullRequestText(fixed, left, moved, replaced = [], { words } = n
       words.why,
       listed(fixed),
       ...(left.length > 0 ? ["This leaves these open:", listed(left)] : []),
+      ...(changes.length > 0 ? [`Every version it changes:\n\n${changes.map((each) => `- ${each}`).join("\n")}`] : []),
       `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: ${words.accept}.`,
       ...(replaced.length > 0 ? [`This replaces ${replaced.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
       `Opened by [${words.job}](https://github.com/ourostack/.github/blob/main/${words.script}).`,
@@ -249,16 +250,37 @@ export function willMerge(pr, ecosystem = npm) {
   return !checksFailed(pr) && (Boolean(pr.autoMergeRequest) || pr.author?.login === "dependabot")
 }
 
+/** A file as it will be once a branch merges into main, or null when the two conflict. `base` is where the branch started. */
+export function mergedFile(main, base, branch) {
+  const dir = mkdtempSync(join(tmpdir(), "advisories-"))
+  const files = Object.entries({ main, base, branch }).map(([name, text]) => {
+    writeFileSync(join(dir, name), text)
+    return join(dir, name)
+  })
+  try {
+    return run("git", ["merge-file", "-p", ...files])
+  } catch (error) {
+    if (error.status > 0 && error.status < 128) return null
+    throw error
+  }
+}
+
 /** The advisories none of the given pull requests fixes, and the pull requests that fix the others. */
-async function notBeingFixed(repo, prs, open, files, audit) {
+async function notBeingFixed(repo, prs, open, files, audit, mainDir) {
+  const read = (file, ref) => run("gh", ["api", `repos/${repo}/contents/${file}?ref=${ref}`, "-H", "Accept: application/vnd.github.raw"])
+  const main = run("git", ["rev-parse", "HEAD"], { cwd: mainDir }).trim()
   let rest = open
   const fixing = []
   for (const pr of prs) {
     if (rest.length === 0) break
     const dir = mkdtempSync(join(tmpdir(), "advisories-"))
-    for (const file of files) {
+    // An older branch can lack what main has gained, so what counts is main once this has merged.
+    const base = run("gh", ["api", `repos/${repo}/compare/${main}...${pr.headRefOid}`, "--jq", ".merge_base_commit.sha"]).trim()
+    const merged = files.map((file) => [file, mergedFile(readFileSync(join(mainDir, file), "utf8"), read(file, base), read(file, pr.headRefOid))])
+    if (merged.some(([, text]) => text === null)) continue
+    for (const [file, text] of merged) {
       mkdirSync(dirname(join(dir, file)), { recursive: true })
-      writeFileSync(join(dir, file), run("gh", ["api", `repos/${repo}/contents/${file}?ref=${pr.headRefOid}`, "-H", "Accept: application/vnd.github.raw"]))
+      writeFileSync(join(dir, file), text)
     }
     const all = fixedIn(open, await audit(dir))
     const fixed = rest.filter((advisory) => all.includes(advisory))
@@ -344,7 +366,7 @@ export async function main(argv, ecosystem = npm) {
     reportUnfixable(repo, [], apply, ecosystem)
     return
   }
-  const { rest, fixing } = await notBeingFixed(repo, [...ours, ...prs.filter((pr) => !mine(pr))].filter((pr) => willMerge(pr, ecosystem)), open, ecosystem.files(dir), openIn)
+  const { rest, fixing } = await notBeingFixed(repo, [...ours, ...prs.filter((pr) => !mine(pr))].filter((pr) => willMerge(pr, ecosystem)), open, ecosystem.files(dir), openIn, dir)
   const keepOurs = () => {
     // One that was set to merge before and isn't now was held by a person or dropped by the queue.
     for (const pr of fixing.filter((each) => mine(each) && !each.autoMergeRequest && each.timelineItems.nodes.length === 0)) mergeWhenGreen(pr.url, pr.title)
@@ -359,7 +381,7 @@ export async function main(argv, ecosystem = npm) {
   if (fixed.length === 0) return
 
   const moved = ecosystem.moved(fixed, dir)
-  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)), ecosystem)
+  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)), ecosystem, ecosystem.changes?.(dir))
   // Named for the fix and for main's commit, so a replacement never writes over a branch somebody has pushed to.
   const branch = `${ecosystem.branchPrefix}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
   if (existsSync(join(dir, "changes", "README.md"))) writeFileSync(join(dir, "changes", `${branch.replaceAll("/", "-")}.md`), text.note)

@@ -26,15 +26,58 @@ export function vulnerableIn(output) {
   ))
 }
 
-/** Every crate a Cargo.lock takes from a registry, as "name@version". */
-export function lockedCrates(lock) {
-  return lock.split("[[package]]\n").slice(1).flatMap((entry) => {
-    const [, name, version] = /^name = "([^"]+)"\nversion = "([^"]+)"\nsource = "registry\+/.exec(entry) ?? []
-    return name ? [`${name}@${version}`] : []
+/** The entries of a Cargo.lock. */
+function entriesOf(lock) {
+  return lock.split("[[package]]\n").slice(1).map((entry) => {
+    const [, name, version] = /^name = "([^"]+)"\nversion = "([^"]+)"/.exec(entry)
+    const [, listed = ""] = /^dependencies = \[\n([^\]]*)\]/m.exec(entry) ?? []
+    return { name, version, registry: /^source = "registry\+/m.test(entry), dependencies: [...listed.matchAll(/"([^" ]+)(?: ([^" ]+))?[^"]*"/g)].map(([, dep, at]) => ({ name: dep, version: at })) }
   })
 }
 
-const versionsOf = (lock, name) => lockedCrates(lock).filter((crate) => crate.startsWith(`${name}@`)).map((crate) => crate.slice(name.length + 1))
+/** Every crate a Cargo.lock takes from a registry, as "name@version". */
+export const lockedCrates = (lock) => entriesOf(lock).filter(({ registry }) => registry).map(({ name, version }) => `${name}@${version}`)
+
+const versionsOf = (lock, name) => lockedCrates(lock).filter((crate) => crate.startsWith(`${name}@`)).map((crate) => crate.slice(name.length + 1)).sort(order)
+
+/** Orders versions, a prerelease before its release. */
+export function order(a, b) {
+  const pre = (version) => /^[^-+]*-([^+]*)/.exec(version)?.[1]
+  const [left, right] = [pre(a), pre(b)]
+  return compareVersions(a, b) || (left && right ? left.localeCompare(right, "en", { numeric: true }) : Number(Boolean(right)) - Number(Boolean(left)))
+}
+
+/** What versions cargo treats as compatible: the same first part that isn't 0. */
+const line = (version) => /^(0\.)*\d+/.exec(version)[0]
+
+/** Whether a release is older than the locked one it would take over from. */
+function isBack(version, locked) {
+  const same = locked.filter((each) => line(each) === line(version))
+  return locked.length > 0 && !locked.includes(version) && order(version, same.at(-1) ?? locked[0]) < 0
+}
+
+/** Whether a crate that stayed as it was now gets an older version of something it depends on. */
+export function usesOlder(before, after) {
+  const newest = (lock) => {
+    const entries = entriesOf(lock)
+    return new Map(entries.flatMap((crate) => crate.dependencies.map((dep) => [`${crate.name}@${crate.version} ${dep.name}`, dep.version ?? entries.find(({ name }) => name === dep.name)?.version]))
+      .sort(([, a], [, b]) => order(a, b)))
+  }
+  const now = newest(after)
+  return [...newest(before)].some(([use, version]) => now.has(use) && order(now.get(use), version) < 0)
+}
+
+/** Every crate whose locked versions differ, in words. */
+export function changes(before, after) {
+  const names = [...new Set([...lockedCrates(before), ...lockedCrates(after)].map((crate) => crate.split("@")[0]))].sort()
+  return names.flatMap((name) => {
+    const [was, is] = [versionsOf(before, name), versionsOf(after, name)]
+    const [gone, come] = [was.filter((each) => !is.includes(each)), is.filter((each) => !was.includes(each))]
+    if (gone.length === 0 && come.length === 0) return []
+    if (come.length === 0) return [`\`${name}\` ${gone.join(" and ")} is no longer used`]
+    return [gone.length === 0 ? `\`${name}\` ${come.join(" and ")} is new` : `\`${name}\` ${gone.join(" and ")} → ${come.join(" and ")}`]
+  })
+}
 
 /** A Cargo.lock that holds every given version of a crate, to ask cargo-audit about all of them at once. */
 const lockOfAll = (name, versions) => `version = 4\n${versions.map((version) => `
@@ -85,15 +128,19 @@ export async function fewest(all, works) {
 
 /**
  * Rewrites the Cargo.lock in `dir` so that one locked version no longer has one advisory, when the Cargo.toml files allow
- * that without adding an advisory. Gives what is open afterwards, or null with the file as it was.
+ * that without adding an advisory or going back to an older release. Gives what is open afterwards, or null with the
+ * file as it was.
  */
 async function clear(target, open, { dir, audit, registry }) {
   const file = join(dir, LOCK)
   const before = readFileSync(file, "utf8")
+  const all = lockedCrates(before)
   const isTarget = (item) => item.name === target.name && item.url === target.url
-  // What the crate already has can stay, except the target: no version may take that one over.
+  // An advisory a crate already has can stay, on another version too. Two kinds stay only on the versions that have them
+  // now: the target's, and those of a crate that would otherwise end up with more vulnerable versions than it has.
+  const asLocked = new Set()
   const allowed = (item) => open.some((each) => each.name === item.name && each.url === item.url
-    && (!isTarget(item) || (each.version === item.version && each.version !== target.version)))
+    && (each.version === item.version ? !isTarget(item) || each.version !== target.version : !isTarget(item) && !asLocked.has(item.name)))
   const hidden = new Map()
   const hide = async (name) => {
     const folder = mkdtempSync(join(tmpdir(), "advisories-"))
@@ -102,29 +149,35 @@ async function clear(target, open, { dir, audit, registry }) {
     hidden.set(name, new Set((await audit(folder, dir)).filter((item) => !allowed(item)).map(({ version }) => version)))
   }
   await hide(target.name)
+  const had = new Map(all.map((crate) => crate.split("@")[0]).map((name) => [name, versionsOf(before, name)]))
+  // What is locked now is always allowed, but for the target, so a crate that has nowhere better to go never stops a fix.
+  const show = { locked: new Set(all), allowed: (name, version) => !hidden.get(name)?.has(version) && !isBack(version, had.get(name) ?? []) }
 
   let found = null
   const works = async (crates) => {
     for (;;) {
       writeFileSync(file, before)
-      if (!await registry.update(join(dir, "engine"), crates, hidden)) return false
+      if (!await registry.update(join(dir, "engine"), crates, show)) return false
+      const lock = readFileSync(file, "utf8")
       const after = await audit(dir, dir)
+      const count = (list, item) => list.filter((each) => each.name === item.name && each.url === item.url).length
       const added = new Set(after.filter((item) => !allowed(item)).map(({ name }) => name))
-      if (added.size === 0) {
-        const count = (list, item) => list.filter((each) => each.name === item.name && each.url === item.url).length
-        if (after.some((item) => count(after, item) > count(open, item))) return false
-        found = { after, lock: readFileSync(file, "utf8") }
+      const more = new Set(after.filter((item) => count(after, item) > count(open, item)).map(({ name }) => name))
+      if (added.size === 0 && more.size === 0) {
+        if (usesOlder(before, lock)) return false
+        found = { after, lock }
         return true
       }
-      // Something it brought in has an advisory of its own, so look again without those releases.
-      if ([...added].some((name) => hidden.has(name))) return false
-      for (const name of added) await hide(name)
+      // Something it brought in has an advisory, so look again without those releases.
+      if ([...added].some((name) => hidden.has(name)) || [...more].some((name) => asLocked.has(name))) return false
+      for (const name of more) asLocked.add(name)
+      for (const name of new Set([...added, ...more])) await hide(name)
     }
   }
-  const alone = [`${target.name}@${target.version}`]
-  if (!await works(alone)) {
-    const all = lockedCrates(before)
-    if (await works(all)) await fewest(all, works)
+  if (!await works([`${target.name}@${target.version}`]) && await works(all)) {
+    const kept = new Set(lockedCrates(found.lock))
+    const moved = all.filter((crate) => !kept.has(crate))
+    await fewest(await works(moved) ? moved : all, works)
   }
   writeFileSync(file, found?.lock ?? before)
   return found?.after ?? null
@@ -158,12 +211,13 @@ export const cargo = {
     const lock = readFileSync(join(dir, LOCK), "utf8")
     const before = run("git", ["show", `HEAD:${LOCK}`], { cwd: dir })
     return [...new Set(fixed.map(({ name }) => name))].sort().map((name) => {
-      const locked = versionsOf(lock, name).sort(compareVersions)
+      const locked = versionsOf(lock, name)
       const brought = locked.filter((version) => !versionsOf(before, name).includes(version))
       const versions = brought.length > 0 ? brought : locked
       return versions.length > 0 ? `${name} ${versions.join(" and ")}` : `no ${name}`
     })
   },
+  changes: (dir) => changes(run("git", ["show", `HEAD:${LOCK}`], { cwd: dir }), readFileSync(join(dir, LOCK), "utf8")),
   words: {
     advisories: "RustSec advisories",
     found: (count) => `RustSec ${count === 1 ? "advisory" : "advisories"}`,
@@ -174,7 +228,7 @@ export const cargo = {
     why: "RustSec published advisories for crates `main` uses. This updates them:",
     note: (packages) => `Ouroboros now builds with ${packages}, which fixes published security advisories.`,
     accept: `to leave an advisory for later, add it to ${EXCEPTIONS} with the reason`,
-    unfixable: "RustSec lists these advisories for crates `main` uses, and the hourly job found no versions the `Cargo.toml` files allow that fix them without bringing in another advisory. Usually the fix is a new major version, or doesn't exist yet:",
+    unfixable: "RustSec lists these advisories for crates `main` uses, and the hourly job found no update the `Cargo.toml` files allow that fixes them without bringing in another advisory or going back to an older version. Usually the fix is a new major version, or doesn't exist yet:",
     unfixableNext: `Update or replace the crate, or leave the advisory for later with an entry in ${EXCEPTIONS} that says why.`,
   },
 }

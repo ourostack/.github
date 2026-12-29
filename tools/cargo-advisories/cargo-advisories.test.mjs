@@ -3,15 +3,15 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { fixedIn, pullRequestText, willMerge } from "../npm-advisories/npm-advisories.mjs";
-import { cargo, fix, lockedCrates, vulnerableIn } from "./cargo-advisories.mjs";
+import { fixedIn, mergedFile, pullRequestText, willMerge } from "../npm-advisories/npm-advisories.mjs";
+import { cargo, changes, fix, lockedCrates, order, usesOlder, vulnerableIn } from "./cargo-advisories.mjs";
 import { indexPath } from "./registry.mjs";
 
 const CHECKSUM = "0".repeat(64);
 const open = (name, version, id = "RUSTSEC-1") => ({ name, version, title: "Header injection", url: `https://rustsec.org/advisories/${id}` });
 
 /** Runs the real cargo on made-up crates. `crates` gives each release's dependencies, and `advisories` the releases each covers. */
-async function fixed({ asks, locked, crates, advisories }) {
+async function fixed({ asks, locked, crates, advisories, yanked = [] }) {
   const dir = mkdtempSync(join(tmpdir(), "advisories-test-"));
   try {
     mkdirSync(join(dir, "engine", "src"), { recursive: true });
@@ -25,7 +25,7 @@ async function fixed({ asks, locked, crates, advisories }) {
     writeFileSync(join(dir, "engine", "Cargo.lock"), `version = 4\n${entry("app", "1.0.0", lines(asks), "")}${locked.map((each) => { const [name, version] = each.split("@"); return entry(name, version, lines(crates[name][version]), registry); }).join("")}`);
     const index = async (path) => {
       const name = Object.keys(crates).find((each) => indexPath(each) === path);
-      return name ? Object.entries(crates[name]).map(([vers, deps]) => JSON.stringify({ name, vers, deps: Object.entries(deps).map(([dep, range]) => ({ name: dep, req: `^${range}`, features: [], optional: false, default_features: true, target: null, kind: "normal" })), cksum: CHECKSUM, features: {}, yanked: false })).join("\n") : null;
+      return name ? Object.entries(crates[name]).map(([vers, deps]) => JSON.stringify({ name, vers, deps: Object.entries(deps).map(([dep, range]) => ({ name: dep, req: `^${range}`, features: [], optional: false, default_features: true, target: null, kind: "normal" })), cksum: CHECKSUM, features: {}, yanked: yanked.includes(`${name}@${vers}`) })).join("\n") : null;
     };
     const audit = async (folder) => lockedCrates(readFileSync(join(folder, "engine", "Cargo.lock"), "utf8")).flatMap((crate) => (
       Object.entries(advisories).filter(([, covered]) => covered.includes(crate)).map(([id]) => open(...crate.split("@"), id))
@@ -83,6 +83,49 @@ test("a fix never adds an advisory: it takes a release that brings none, or none
   assert.deepEqual(await fixed({ ...start, crates: only, advisories: { A: start.advisories.A } }), { left: [], locked: ["sct@0.7.2", "untrusted@0.9.0"] });
 });
 
+test("a crate that has nothing to do with it never stops a fix", async () => {
+  const crates = {
+    tls: { "1.0.0": { sct: "0.7" }, "1.0.1": { sct: "0.8" } },
+    sct: { "0.7.0": { ring: "0.16" }, "0.8.0": { ring: "0.17" } },
+    ring: { "0.16.20": {}, "0.17.14": {} },
+  };
+  const start = { asks: { tls: "1.0", log: "1.0" }, advisories: { A: ["ring@0.16.20"] } };
+  const locked = ["log@1.0.0", "ring@0.16.20", "sct@0.7.0", "tls@1.0.0"];
+  const done = ["log@1.0.0", "ring@0.17.14", "sct@0.8.0", "tls@1.0.1"];
+  assert.deepEqual(await fixed({ ...start, locked, crates: { ...crates, log: { "1.0.0": {} } }, yanked: ["log@1.0.0"] }), { left: [], locked: done });
+  for (const other of ["0.9.0", "2.0.0"]) {
+    assert.deepEqual(await fixed({
+      ...start, asks: { ...start.asks, old: "1.0" }, locked: [...locked, "old@1.0.0"],
+      crates: { ...crates, log: { "1.0.0": {}, "1.0.1": { old: other.slice(0, 3) } }, old: { "1.0.0": {}, [other]: {} } },
+      advisories: { ...start.advisories, B: ["old@1.0.0", `old@${other}`] },
+    }), { left: ["old@1.0.0 B"], locked: ["log@1.0.0", "old@1.0.0", "ring@0.17.14", "sct@0.8.0", "tls@1.0.1"] });
+  }
+});
+
+test("a fix never goes back to an older release", async () => {
+  const web = { asks: { web: "1.0" }, locked: ["bad@1.0.0", "web@1.0.9"], advisories: { A: ["bad@1.0.0"] } };
+  const crates = { web: { "1.0.0": {}, "1.0.9": { bad: "1.0" } }, bad: { "1.0.0": {} } };
+  assert.deepEqual(await fixed({ ...web, crates }), { left: ["bad@1.0.0 A"], locked: web.locked });
+  assert.deepEqual(await fixed({ ...web, crates: { ...crates, web: { ...crates.web, "1.0.10": {} } } }), { left: [], locked: ["web@1.0.10"] });
+  assert.equal(order("1.0.0-rc.2", "1.0.0-rc.10") < 0 && order("1.0.0-rc.1", "1.0.0") < 0 && order("1.0.10", "1.0.9") > 0, true);
+  const uses = (version) => `[[package]]\nname = "app"\nversion = "1.0.0"\ndependencies = [\n "ring ${version}",\n]\n`;
+  assert.equal(usesOlder(uses("0.17.5"), uses("0.16.20")), true);
+  assert.equal(usesOlder(uses("0.16.20"), uses("0.17.5")), false);
+});
+
+test("an advisory whose versions can't go together leaves the others their fix", async () => {
+  const crates = { x: { "1.0.0": {}, "1.0.1": { y: "1.0" } }, y: { "1.0.0": { x: "1.0" } }, http: { "0.12.0": {}, "0.12.2": {} } };
+  assert.deepEqual(await fixed({ asks: { x: "1.0", http: "0.12" }, locked: ["http@0.12.0", "x@1.0.0"], crates, advisories: { A: ["x@1.0.0"], B: ["http@0.12.0"] } }), { left: ["x@1.0.0 A"], locked: ["http@0.12.2", "x@1.0.0"] });
+});
+
+test("another branch counts by what main will hold once it has merged", () => {
+  const lock = (...crates) => crates.map((crate) => `[[package]]\nname = "${crate.split("@")[0]}"\nversion = "${crate.split("@")[1]}"\nsource = "registry+x"\nchecksum = "${crate}"\n`).join("\n");
+  const after = (...lists) => { const text = mergedFile(...lists.map((list) => lock(...list))); return text && lockedCrates(text); };
+  assert.deepEqual(after(["a@1.0.0", "foo@1.2.0", "z@1.0.0"], ["a@1.0.0", "z@1.0.0"], ["a@1.0.0", "z@1.0.1"]), ["a@1.0.0", "foo@1.2.0", "z@1.0.1"]);
+  assert.deepEqual(after(["a@1.0.0", "foo@1.2.0"], ["a@1.0.0", "foo@1.2.0"], ["a@1.0.0", "foo@1.2.1"]), ["a@1.0.0", "foo@1.2.1"]);
+  assert.equal(after(["foo@1.2.0"], ["foo@1.1.0"], ["foo@1.1.1"]), null);
+});
+
 test("a crates.io that doesn't answer fails the run instead of calling an advisory stuck", async () => {
   const crates = new Proxy({ http: { "0.12.0": {} } }, { ownKeys: () => { throw new Error("no answer"); } });
   await assert.rejects(fixed({ asks: { http: "0.12" }, locked: ["http@0.12.0"], crates, advisories: { A: ["http@0.12.0"] } }), /no answer/);
@@ -104,7 +147,9 @@ test("a failed fetch is not a clean audit", () => {
 });
 
 test("the pull request and its branches are the cargo job's own", () => {
-  const { title, body } = pullRequestText([open("http", "0.12.0")], [], ["http 0.12.2"], [], cargo);
+  const lock = (...crates) => crates.map((crate) => `[[package]]\nname = "${crate.split("@")[0]}"\nversion = "${crate.split("@")[1]}"\nsource = "registry+x"\n`).join("\n");
+  const { title, body } = pullRequestText([open("http", "0.12.0")], [], ["http 0.12.2"], [], cargo, changes(lock("ascii@1.0.0", "http@0.12.0"), lock("http@0.12.2", "log@1.0.0")));
+  assert.match(body, /- `ascii` 1\.0\.0 is no longer used\n- `http` 0\.12\.0 → 0\.12\.2\n- `log` 1\.0\.0 is new\n/);
   assert.equal(title, "Fix RustSec advisories: install http 0.12.2");
   assert.match(body, /- `http` 0\.12\.0: \[Header injection\]/);
   assert.match(body, /engine\/\.cargo\/audit\.toml/);
