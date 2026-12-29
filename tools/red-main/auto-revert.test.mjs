@@ -169,11 +169,8 @@ test("verdict: a run cancelled after its failed jobs finished is a red verdict f
   const cancelled = run({ conclusion: "cancelled", run_started_at: at(40), updated_at: at(8) });
   const quick = run({ conclusion: "cancelled", run_started_at: at(9), updated_at: at(8) });
   const get = async () => ({ jobs: [{ name: "t", conclusion: "failure" }, { name: "u", conclusion: "cancelled" }] });
-  // The newest: nothing newer will judge what it failed (#1027).
-  const alone = run({ conclusion: "cancelled", run_started_at: at(7), updated_at: at(6) });
-  await markPartial("o/r", [alone, quick, cancelled, green], get);
-  assert.equal(quick.partial, undefined, "a replaced run that never really started isn't read");
-  assert.equal(alone.partial, true);
+  await markPartial("o/r", [quick, cancelled, green], get);
+  assert.equal(quick.partial, undefined, "a run that never really started isn't read");
   assert.equal(cancelled.partial, true);
   assert.deepEqual(verdicts([quick, cancelled, green])[0].reds.map((r) => r.id), [cancelled.id]);
 });
@@ -6761,7 +6758,7 @@ test("pinned: only a pin of the test's own language and nearest project counts",
 
 // #1027: a job that runs only on a push to main is skipped in the verify run, which then passes without having tried it.
 const PUSHED = (r, k, name, conclusion) => ({ id: r.id * 10 + k, name, status: "completed", conclusion, runner_id: 1, steps: conclusion === "skipped" ? [] : [{ name, conclusion }] });
-async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", failed: ended = rerun === "success" ? "success" : "failure", refuse = /^nothing$/, cfg = {}, also = () => [], again = null, newer = null, bare = false, redBuild = false, after = null, ran = 20, before = {} } = {}) {
+async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", failed: ended = rerun === "success" ? "success" : "failure", refuse = /^nothing$/, cfg = {}, also = () => [], again = null, newer = null, bare = false, redBuild = false, after = null, ran = 20, before = {}, tests = null } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion: rerun, run_attempt: attempt, created_at: at(minutes + 20), run_started_at: at(minutes + ran), updated_at: at(minutes) });
   const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"b".repeat(12)}`, head_sha: sha("b"), status: verify ? "completed" : "in_progress", conclusion: verify, created_at: at(minutes - 1), updated_at: at(minutes - 10) });
@@ -6774,6 +6771,12 @@ async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish
   const ns = [newer ?? []].flat().map((o, i) => [run({ head_sha: sha("nopqr"[i]), created_at: at(minutes - 2 - 2 * i), run_started_at: at(minutes - 2 - 2 * i), updated_at: at(minutes - 3 - 2 * i), ...o }), o.publish ?? "cancelled"]).reverse();
   const jobsOf = { ...Object.fromEntries(ns.map(([n, ended]) => [n.id, [PUSHED(n, 1, "build", "cancelled"), PUSHED(n, 2, "publish", ended)]])), [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: latest, [`${b.id}/1`]: first.map((j) => (before[j.name] ? { ...j, ...PUSHED(b, j.id % 10, j.name, before[j.name]) } : j)), [v.id]: [PUSHED(v, 1, "build", build), { ...PUSHED(v, 2, "publish", publish), ...(bare ? { steps: [], runner_id: 0 } : {}) }] };
   const logs = Object.fromEntries([b.id * 10 + 1, b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
+  // `tests`: publish's log in the first attempt, and in the second.
+  if (tests) {
+    logs[`job:${b.id * 10 + 2}`] = tests[1];
+    logs[`job:${b.id * 10 + 7}`] = tests[0];
+    jobsOf[`${b.id}/1`] = jobsOf[`${b.id}/1`].map((j) => (j.name === "publish" ? { ...j, id: b.id * 10 + 7 } : j));
+  }
   const gh = fakeGitHub([...ns.map(([n]) => n), b, g], logs, { jobsOf, dispatched: verify === false ? [] : [v] });
   const post = gh.post;
   gh.post = async (p, body) => {
@@ -6988,6 +6991,46 @@ test("a job that first failed when another was re-run was seen once, and waits a
     assert.match(issues[0].body, /failed once, when other jobs were re-run/);
     assert.equal((await next({ ...how, minutes: 5 })).issues.length, 0, "not before an hour");
   }
+});
+
+test("a job that fails another test when it is re-run has failed each once (#1027)", async () => {
+  const [z, x] = ["z", "x"].map((n) => TAP(`${n} works`, `${n}.test.ts`));
+  for (const [first, said] of [[z, /failed once, when other jobs were re-run/], [x, /failed again when its jobs were re-run/]]) {
+    const at5 = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, minutes: 5, cfg: { minRedMinutes: 0 } });
+    assert.equal(at5.issues.length, first === x ? 1 : 0, at5.lines);
+    const late = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, cfg: { minRedMinutes: 0 } });
+    assert.equal(late.issues.length, 1, late.lines);
+    assert.match(late.issues[0].body, said);
+  }
+});
+
+test("a quickly cancelled run doesn't take the place of an older red (#1027)", async () => {
+  const green = run({ conclusion: "success", head_sha: sha("g"), created_at: at(300), updated_at: at(290) });
+  const older = run({ head_sha: sha("b"), created_at: at(180), updated_at: at(170) });
+  const quick = run({ head_sha: sha("n"), conclusion: "cancelled", created_at: at(90), run_started_at: at(90), updated_at: at(88) });
+  const jobs = async () => ({ jobs: [{ name: "lint", conclusion: "failure" }] });
+  await markPartial("o/r", [quick, older, green], jobs);
+  assert.deepEqual(verdicts([quick, older, green])[0].reds.map((r) => r.id), [older.id]);
+  await markPartial("o/r", [quick, green], jobs);
+  assert.deepEqual(verdicts([quick, green])[0].reds.map((r) => r.id), [quick.id], "with no older red, it is read");
+});
+
+test("a flake beside a failure no run can try again is judged as a flake (#1027)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
+  const jobsOf = { [g.id]: [PUSHED(g, 1, "unit", "success"), PUSHED(g, 2, "publish", "success")], [n.id]: [PUSHED(n, 1, "unit", "failure"), PUSHED(n, 2, "publish", "failure")], [v.id]: [PUSHED(v, 1, "unit", "success"), PUSHED(v, 2, "publish", "skipped")] };
+  const logs = { [`job:${n.id * 10 + 1}`]: TAP("x works", "test/x.test.ts"), [`job:${n.id * 10 + 2}`]: ["##[error]Process completed with exit code 1."], [`job:${v.id * 10 + 1}`]: ["ok 7 - x works"], [`job:${g.id * 10 + 1}`]: ["ok 7 - x works"] };
+  const gh = fakeGitHub([n, g], logs, { jobsOf, dispatched: [v] });
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (/dispatches|git\/refs/.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { minRedMinutes: 0, rerun: false, verifyInput: { ci: { input: "jobs" } } }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.doesNotMatch(lines.join("\n"), /could not be judged/);
+  assert.match(lines.join("\n"), /culprit #11 .*not reporting/);
 });
 
 test("a verify run whose job failed before its first step tried nothing (#1027)", async () => {

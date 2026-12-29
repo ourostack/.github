@@ -691,6 +691,7 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
   }
   await prefetchJobs(reader, cache, groups.flatMap(upToGreen).filter(latest));
   for (const sorted of groups) {
+    const brief = [];
     for (const r of sorted) {
       // A bisect run judges only the jobs it ran: dispatched with the red run's failed jobs (verifyInput), it skips the rest,
       // and says nothing of their failures (unjudged), so one that passed is never the workflow's green (verdicts).
@@ -731,12 +732,17 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       // one was cancelled too and none has a verdict (#1027).
       const over = sorted.slice(0, sorted.indexOf(r));
       const last = !over.length || (over.some((x) => x.status === "completed") && over.every((x) => !x.partial && (x.status !== "completed" || x.conclusion === "cancelled")));
-      if (r.conclusion !== "cancelled" || (!last && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000)) continue;
+      const quick = ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000;
+      if (r.conclusion !== "cancelled" || (!last && quick)) continue;
       r.jobs = await allJobs(reader, cache, repo, r);
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
+      if (quick && r.partial) brief.push(r);
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
       r.recovered = !r.partial && r.jobs.some((j) => GATE_JOB.test(j.name) && j.conclusion === "success");
     }
+    // Main already red before it: the older red stays the one judged, as the newest red run is the only one judged in full.
+    const older = upToGreen(sorted).filter((r) => !brief.includes(r) && (r.partial || (r.status === "completed" && !r.bisect && !r.recovered && !NO_VERDICT.has(r.conclusion))));
+    for (const r of brief) if (older.some((o) => sorted.indexOf(o) > sorted.indexOf(r))) Object.assign(r, { partial: undefined, jobs: undefined });
   }
   return runs;
 }
@@ -4259,12 +4265,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
         const reran = pending && !asOf && mayRerun(cfg, r.newest) ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
         let unproven = null;
-        // A failure seen only once (x.once) is reported no sooner than UNPROVEN_MINUTES, whatever minRedMinutes says. One whose
-        // job the attempt before didn't fail (skipped there, behind the job that did) was seen once too.
+        // A failure seen only once (x.once) is reported no sooner than UNPROVEN_MINUTES, whatever minRedMinutes says. One the
+        // attempt before didn't fail (its job was skipped there, or failed another test) was seen once too.
+        let before = null;
         const seen = async (x) => {
           const again = (r.newest.conclusion === "failure" || r.newest.failedAgain) && !(await firstTry(a, cache, repo, r.newest));
-          const names = new Set(x.failure.jobs ?? [x.failure.job]);
-          const twice = again && (await allJobs(a, cache, repo, r.newest, { attempt: r.newest.run_attempt - 1 })).some((j) => j.conclusion === "failure" && names.has(jobKey(j.name)));
+          if (again) before ??= (await runFailures(repo, { ...r.newest, jobs: await allJobs(a, cache, repo, r.newest, { attempt: r.newest.run_attempt - 1 }) }, { a, files: await s.files(r.newest.head_sha), cache, read: (p) => s.read(r.newest.head_sha, p) })).failures ?? [];
+          const twice = again && before.some((f) => f.key === x.failure.key);
           x.once = !twice;
           return twice ? "failed again when its jobs were re-run" : again ? "failed once, when other jobs were re-run" : "failed once, its re-run was cancelled";
         };
@@ -4358,12 +4365,12 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           for (const { x, fix } of fixing) log(`  not judging #${c.pr} for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
           try {
             const untried = c.confirmed ? null : c.failures.find((x) => x.untried)?.untried ?? null;
-            const stuck = c.confirmed ? null : unproven ?? untried;
             // Unproven, each failure waits its own time, not that of an older failure of the workflow.
             const least = (x) => (x.once ? Math.max(minRedMinutes, UNPROVEN_MINUTES) : minRedMinutes);
             const age = (x) => Math.round((now - ms(x.first.failedAt ?? x.first.updated_at)) / 60000);
             const waited = (x) => age(x) >= least(x);
             const waiting = c.failures.filter((x) => !x.flake && (unproven || x.untried));
+            const stuck = c.confirmed || !waiting.length ? null : unproven ?? untried;
             const due = stuck ? waiting.reduce((x, y) => (age(y) - least(y) > age(x) - least(x) ? y : x)) : null;
             let d = decide(c, { later, openPrs: others, minutes: due ? age(due) : minutes, minRedMinutes: due ? least(due) : minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven: stuck });
             if (stuck && d.action === "report") {
