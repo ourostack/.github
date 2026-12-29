@@ -26,7 +26,7 @@ if [ "$2" = graphql ]; then
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
   jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
 fi
-path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
+path=${3%%\?*}; path=${path/repos\/[Oo]\/[Rr]\//repos/o/r/}; name=$STUB_DIR/${path//\//_}
 # A later page of what people wrote is in <path>_<page>.<n>, and GitHub's clock says what $STUB_DIR/clock does.
 case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
