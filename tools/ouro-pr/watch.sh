@@ -43,9 +43,11 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out.
+  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 6 it goes on without you.
   Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works. One from
   GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits, so there a refusal ends it with 2.
+  On a machine that keeps waits for its agents, one with no news for ten minutes can end with 6: it goes on outside your session, and the answer
+  comes to you as a message. End your turn, and don't start it again.
 HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
@@ -821,21 +823,10 @@ go_on() {
   for i in $apps; do say "if all $i posts is a status on a timer, add --skip ${i%"[bot]"}"; done
 }
 
-# renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
-# so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
-# address costs no API call. Whatever is wrong with what came, this one goes on.
-this_text=${BASH_EXECUTION_STRING:-} renew_every=${OURO_WATCH_RENEW_SECONDS:-1800}
-# Not all of them at once, and not in the first ten minutes: the raw address can serve the text from before a change for five.
-renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
-shopt -s execfail
-renew() {
-  local new i again=() finished_with="" words_only=""
-  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] && [ -n "$had_answer" ] || return 0 # the new one takes it that this one had answers
-  # What was last said on one that has just merged or closed is read first.
-  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
-  renew_at=$((SECONDS + renew_every))
-  new=$(curl -q -fsSL --proto =https --connect-timeout 20 --max-time 30 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh 2>/dev/null) || return 0
-  [ "$new" != "$this_text" ] && [[ $new == '#!/usr/bin/env bash'$'\n# gh ouro-pr watch'*$'\nrenew() {'* ]] && bash -n <<<"$new" 2>/dev/null || return 0
+# resumed: in again, the options with which another process goes on from here, and in finished_with and words_only what those can't say.
+resumed() {
+  local i
+  again=() finished_with="" words_only=""
   for i in "${!kinds[@]}"; do
     [ -n "${finished[$i]}${hears[$i]}" ] || again+=("$(link "$i")")
     if [ -z "${finished[$i]}${hears[$i]}${approves[$i]}" ]; then :
@@ -850,11 +841,46 @@ renew() {
   # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
   [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
+}
+# renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
+# so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
+# address costs no API call. Whatever is wrong with what came, this one goes on.
+this_text=${BASH_EXECUTION_STRING:-} renew_every=${OURO_WATCH_RENEW_SECONDS:-1800}
+# Not all of them at once, and not in the first ten minutes: the raw address can serve the text from before a change for five.
+renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
+shopt -s execfail
+renew() {
+  local new i again finished_with words_only
+  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] && [ -n "$had_answer" ] || return 0 # the new one takes it that this one had answers
+  # What was last said on one that has just merged or closed is read first.
+  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
+  renew_at=$((SECONDS + renew_every))
+  new=$(curl -q -fsSL --proto =https --connect-timeout 20 --max-time 30 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh 2>/dev/null) || return 0
+  [ "$new" != "$this_text" ] && [[ $new == '#!/usr/bin/env bash'$'\n# gh ouro-pr watch'*$'\nrenew() {'* ]] && bash -n <<<"$new" 2>/dev/null || return 0
+  resumed
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
   OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) exec bash -c "$new" watch "${again[@]}"
   unset OURO_WATCH_SO_FAR OURO_WATCH_DONE OURO_WATCH_WORDS_ONLY; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
+}
+
+# keep: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
+# An agent with something in the background is never idle, so whatever would stop it to save memory can't. What the keeper is, and which waits it
+# takes, is the machine's own affair: without that file, or when it says no, this goes on. It gets this process's number and the options to go on
+# with, and what it prints is for the agent. It's asked once.
+keeper=$HOME/.config/ouro-pr/keep-watch keep_after=${OURO_WATCH_KEEP_SECONDS:-600}
+keep() {
+  local i again finished_with words_only told
+  [ -n "$keep_after" ] && [ -z "$minutes$merge_checks" ] && [ $((SECONDS - started)) -ge "$keep_after" ] && [ -n "$had_answer" ] || return 0
+  # What was last said on one that has just merged or closed is read first.
+  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
+  keep_after=""
+  [ -x "$keeper" ] || return 0
+  resumed
+  told=$(OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only "$keeper" --take $$ -- "${again[@]}" 2>/dev/null </dev/null) || return 0
+  say "$told"
+  exit 6
 }
 
 refusal="gh isn't signed in here, or its sign-in was refused"
@@ -933,6 +959,7 @@ while :; do
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
+  keep
   renew
   share
 done

@@ -1131,6 +1131,29 @@ start; echo "$newer" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aa
 is "a clone's own watch.sh stays what it is" 0 "merged"
 unset OURO_WATCH_RENEW_SECONDS
 
+# A keeper on this machine can go on with a wait that has had no news for a while, so that nothing runs in its agent's session meanwhile.
+mkdir -p "$HOME/.config/ouro-pr"; keeper=$HOME/.config/ouro-pr/keep-watch
+kept() { printf '#!/bin/sh\necho "$* done=$OURO_WATCH_DONE" >>"$STUB_DIR/keeper-got"\n%s\n' "$1" >"$keeper"; chmod +x "$keeper"; }
+export OURO_WATCH_KEEP_SECONDS=0
+long; kept 'echo "it goes on elsewhere"'; run o/r#1 --any --since 2026-01-01T00:00:00Z --skip queue-status
+is "a kept wait ends, and passes on what the keeper says" 6 "it goes on elsewhere"
+grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --any --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
+long; kept 'echo "not this one"; exit 1'; run o/r#1
+is "one the keeper refuses goes on" 0 "merged"
+not "and says nothing of it" "not this one"
+[ "$(wc -l <"$STUB_DIR/keeper-got")" -eq 1 ] && echo "ok   the keeper is asked once" || { echo "FAIL the keeper was asked $(wc -l <"$STUB_DIR/keeper-got") times"; fails=1; }
+long; kept 'echo mine'; run o/r#1 --for 1
+is "one with a --for stays" 0 "merged"
+long; run o/r#1 --merge-checks
+not "and so does a merge's own" mine
+long; OURO_WATCH_KEEP_SECONDS=600 run o/r#1
+is "and one that hasn't waited long" 0 "merged"
+long; chmod -x "$keeper"; run o/r#1
+is "a keeper that can't run changes nothing" 0 "merged"
+long; mv "$keeper" "$STUB_DIR/no-keeper"; run o/r#1
+is "nor does having none" 0 "merged"
+unset OURO_WATCH_KEEP_SECONDS
+
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
 long; run o/r#1
 is "a long wait ends as it should" 0 "merged"
