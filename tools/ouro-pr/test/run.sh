@@ -176,6 +176,7 @@ check "status names the holder, time and claim comment" outputs "claimed a since
 stub "$(claim7 session-a)"
 expect 0 "status accepts an issue number in a clone" ouro "$work/c1/clone" "" status 7
 check "a recent claim is live" outputs "claimed session-a since $RECENT_ISO comment https://example.test/c1"
+same "a script finds the state as the first word on standard output" claimed "$(ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1)"
 stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; ev release session-b bob "$RECENT" "$RECENT_ISO" https://example.test/other; })"
 expect 0 "status reports a released issue" ouro "$work/nowhere" "" status 'ourostack/example#7'
 check "status names the effective release rather than an unrelated one" outputs "free released-by session-a at $RECENT_ISO comment https://example.test/release"
