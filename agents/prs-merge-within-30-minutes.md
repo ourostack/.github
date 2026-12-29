@@ -77,11 +77,13 @@ GitHub refuses a push to a queued branch. Which way to go depends on the change 
 - **It's wrong, or would hurt someone:** take it out with `gh ouro-pr wait <pr> "<the fix>, because <why>"`, push the fix, then end the wait.
 - **It's right, and this is extra** (docs, a test, a next step): leave it queued and open a second pull request. Taken out, a finished change goes to the back and people wait hours longer for it. `gh ouro-pr status <pr>` says how long it has waited and how many are behind it.
 
-Start the second one from the target as usual, and publish it straight away. If it needs the first one's change or touches the same lines, a merge queue throws it out with `merge_conflict` or lands the first change along with it, so publish it after the first:
+Start the second one from the target as usual, and publish it straight away. If it needs the first one's change or touches the same lines, a merge queue throws it out with `merge_conflict` or lands the first change along with it. So push the branch now and open its pull request after the first has merged. Only the pull request waits; finished work is never left on one machine:
 
-1. Make a branch from the first one's last commit, and commit only the extra.
+1. Make a branch from the first one's last commit, commit only the extra, run `git push -u origin HEAD`, and link the branch on the first pull request.
 2. Run `gh ouro-pr watch <first pr>` in the background until it has merged.
-3. Run `git fetch origin`, then `git rebase --onto origin/<target> <the first one's last commit>`, then `gh ouro-pr` with its own title and description.
+3. Run `git fetch origin`, then `git rebase --onto origin/<target> <the first one's last commit>`, then `git push --force-with-lease` (the branch is yours alone), then `gh ouro-pr` with its own title and description.
+
+This is only for adding to your own queued change. When somebody else's pull request touches the same lines but does a different job, publish yours without waiting and say so on both. Whoever merges second sorts out the clash. If theirs does the same job, push your branch, link it on the issue, open no pull request, and agree there who goes on.
 
 ## Question every check that isn't in CI
 

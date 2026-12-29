@@ -1799,6 +1799,7 @@ rm -f "$work/stub/status-pull"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
 check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
 check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
+check "status says to push an overlapping extra now" outputs "push its branch now and open its pull request once this has merged"
 check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
 check "status changes nothing" lacks "dequeuePullRequest"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
