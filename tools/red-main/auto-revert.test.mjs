@@ -6799,6 +6799,8 @@ test("a verify run that ran the failed step decides, one still going holds, and 
   assert.equal(going.issues.length, 0, going.lines);
   const green = await pushOnly({ rerun: "success" });
   assert.equal(green.issues.length, 0, green.lines);
+  const skipped = await pushOnly();
+  assert.equal(skipped.issues.length, 1, `the one difference from the quiet cases: nothing ran publish\n${skipped.lines}`);
 });
 
 test("a push-only job whose first re-run can't come is reported as maybe a flake; one GitHub took decides first (#1027)", async () => {
