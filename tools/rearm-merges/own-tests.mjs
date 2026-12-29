@@ -2,13 +2,16 @@
 // takes it out only once everything ahead has settled, which can be hours later (ourostack/.github#954). This finds it
 // from the jobs of the groups being built now. tools/rearm-merges/rearm-merges.mjs calls it.
 
+import { execFileSync } from "node:child_process";
+
 // Queues where this is on, with the jobs that count: ones that test the code itself and that a required check waits for.
 // Leave out jobs that ask something outside (an advisory database, a registry), since those can start failing for everybody.
 export const OWN_TESTS_QUEUES = {
   "ourostack/ouroboros": /^(rust \(.+\)|local install|ouro-sim & ouro-eval|lived-in gate|coverage-shard \(\d+\)|prepass|static-checks|integration-hermetic|integration-eval-sandbox)$/,
 };
 
-// Half of single failures were flaky in the replay on #954; three of the same job, with no pass among them, never were.
+// Half of single failures were flaky in the replay on #954, and three failures of one job can still be three different ones:
+// #4503 lost its place that way, for a taken port. So the builds on top have to fail on the same thing.
 export const FAILURES_ON_TOP = 2;
 const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
 
@@ -76,11 +79,50 @@ export function removals(gql, owner, name) {
   };
 }
 
+// What a job's log says failed: Rust and Vitest tests and lived-in scenarios by name, and compile and lint errors by code and
+// file. A line number would differ between builds, since other changes move the code. A log with none of these can't blame anybody.
+export function whatFailed(log) {
+  const said = new Set();
+  let error, linted, scenarios = false;
+  for (const raw of log.split("\n")) {
+    const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
+    const test = /^test (.+?) \.\.\. FAILED$/.exec(line) ?? /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
+    if (test) said.add(test[1]);
+    const at = error && /^\s*--> (.+?):\d+:\d+$/.exec(line);
+    if (at) said.add(`${error} in ${at[1].replaceAll("\\", "/")}`);
+    const type = /^(\S.*?)\(\d+,\d+\): (error TS\d+):/.exec(line);
+    if (type) said.add(`${type[2]} in ${type[1]}`);
+    // ESLint names the file on its own line, then each error under it with its rule last.
+    linted = /^\/\S+\.[cm]?[jt]sx?$/.exec(line)?.[0] ?? (line.trim() ? linted : undefined);
+    const lint = linted && /^\s+\d+:\d+\s+error\s.*\s(\S+)$/.exec(line);
+    if (lint) said.add(`${lint[1]} in ${linted}`);
+    // The lived-in gate's JSON, one id a line.
+    if (/^\s*"failed_ids": \[$/.test(line)) scenarios = true;
+    else if (scenarios) {
+      const id = /^\s*"(.+)",?$/.exec(line);
+      if (id) said.add(`scenario ${id[1]}`);
+      else scenarios = false;
+    }
+    error = /^(error(?:\[\w+\]|: .+))/.exec(line)?.[1];
+  }
+  return said;
+}
+
+// A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
+const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+
+// The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
+function jobLog(url) {
+  const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
+  const env = { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) };
+  return execFileSync("gh", ["api", `repos/${repo}/actions/jobs/${id}/logs`, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
+}
+
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
-// here, failed again in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
+// here, failed again on the same thing (`what`) in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
 // everybody would take out one PR after another, each blamed by a pass from before the trouble.
-export function failsItsOwnTests(repository, counts, removed = () => false) {
+export function failsItsOwnTests(repository, counts, what, removed = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
@@ -97,8 +139,12 @@ export function failsItsOwnTests(repository, counts, removed = () => false) {
       const passed = before(group).get(key);
       if (passed?.conclusion !== "SUCCESS") continue;
       if (onTop.some((g) => g.jobs.get(key)?.conclusion === "SUCCESS")) continue;
-      const again = onTop.filter((g) => g.jobs.get(key)?.conclusion === "FAILURE").map((g) => g.pullRequest.number);
-      if (again.length >= FAILURES_ON_TOP && !removed(passed.at)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, again };
+      const again = onTop.filter((g) => g.jobs.get(key)?.conclusion === "FAILURE");
+      if (again.length < FAILURES_ON_TOP || removed(passed.at)) continue;
+      for (const failed of what(job)) {
+        const same = again.filter((g) => what(g.jobs.get(key)).has(failed)).map((g) => g.pullRequest.number);
+        if (same.length >= FAILURES_ON_TOP) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
+      }
     }
   }
   return null;
@@ -109,26 +155,40 @@ const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMuta
 const STILL_IN = `query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}`;
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
 
-export function whyItLeft({ pullRequest, job, url, again }) {
-  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change. It passed in the build just before this one, failed here, and failed again in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
+export function whyItLeft({ pullRequest, job, url, what, again }) {
+  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
 }
 
 // At most one a queue each run: taking it out rebuilds every group behind it, so what they said no longer counts.
-export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES, sleep = sleepSync } = {}) {
+export function removeOwnFailures(gql, { dryRun = false, log = console.log, queues = OWN_TESTS_QUEUES, sleep = sleepSync, readLog = jobLog } = {}) {
   let removed = 0;
   for (const [repo, counts] of Object.entries(queues)) {
     const [owner, name] = repo.split("/");
     const repository = readGroups(gql, owner, name);
-    const found = failsItsOwnTests(repository, counts, removals(gql, owner, name));
+    const logs = new Map();
+    const what = ({ detailsUrl }) => {
+      if (!logs.has(detailsUrl)) {
+        let said = new Set();
+        try {
+          said = whatFailed(readLog(detailsUrl));
+          if (!said.size) log(`${detailsUrl} failed, but its log doesn't say on what, so it blames nobody`);
+        } catch (err) {
+          log(`::warning title=own tests::couldn't read ${detailsUrl}, so it blames nobody: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+        }
+        logs.set(detailsUrl, said);
+      }
+      return logs.get(detailsUrl);
+    };
+    const found = failsItsOwnTests(repository, counts, what, removals(gql, owner, name));
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
-      log(`${repo}: no queued PR is failing its own tests (${groups.length} builds, ${groups.reduce((n, g) => n + g.jobs.size, 0)} jobs read)`);
+      log(`${repo}: no queued PR is failing its own tests (${groups.length} builds, ${groups.reduce((n, g) => n + g.jobs.size, 0)} jobs and ${logs.size} logs read)`);
       continue;
     }
-    const what = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}`;
+    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}`;
     if (dryRun) {
-      log(`would dequeue ${what}`);
+      log(`would dequeue ${why}`);
       continue;
     }
     const { id } = found.pullRequest;
@@ -142,7 +202,7 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
     const left = () => gql(STILL_IN, { id }).node?.isInMergeQueue === false;
     if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
     removed++;
-    log(`dequeued ${what}`);
+    log(`dequeued ${why}`);
     gql(COMMENT, { id, b: whyItLeft(found) });
   }
   return removed;
