@@ -251,13 +251,14 @@ warn_queue_replay() {
   say "Submit the new branch with gh ouro-pr --base $quoted"
 }
 
-# The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
-# body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
+# The issues a pull request is for: those its body closes, fixes or resolves, and those it refs, relates to or says it is
+# part of. Reads the body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is
+# left out.
 closing_issues() {
   local esc=${1//./\\.} text
   text=$(cat)
   { closes_here "$1" <<<"$text" | cut -f1
-    grep -Eio "(^|[^[:alnum:]_])(refs|relates[[:space:]]+to)(:[[:space:]]*|[[:space:]]+)((${esc})?#|https://github\.com/${esc}/issues/)[0-9]+" <<<"$text" | grep -Eo '[0-9]+$'
+    grep -Eio "(^|[^[:alnum:]_])(refs|relates[[:space:]]+to|part[[:space:]]+of)(:[[:space:]]*|[[:space:]]+)((${esc})?#|https://github\.com/${esc}/issues/)[0-9]+" <<<"$text" | grep -Eo '[0-9]+$'
   } | sort -un || true
 }
 
@@ -389,9 +390,9 @@ claim_events() {
   comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
-# The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
-# lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the others. A body can name the issue by
-# number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
+# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), as
+# "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the
+# others. A body can name the issue by number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
 # be any time its writer's clock said (#532). Everything claiming reads or writes goes over REST, because GraphQL's allowance
 # runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line of the same form, because a claim that looks old
@@ -400,7 +401,7 @@ open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue=":?[ \\t]+((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to|part +of)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
       (if (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue

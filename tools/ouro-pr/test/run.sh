@@ -78,6 +78,12 @@ same "a claim, a takeover, a release and a note are told apart" "claim|a|alice b
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
   'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
 same "closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not" "1 2 3 4 5 9 " "$refs"
+refs=$(printf '%s\n' 'Part of #104.' 'part of: ourostack/example#2' 'Part of https://github.com/ourostack/example/issues/3' 'Part of ourostack/other#4' 'Apart of #5' |
+  lib closing_issues ourostack/example | tr '\n' ' ')
+same "part-of counts as an issue the PR is for, in each form" "2 3 104 " "$refs"
+same "and closes nothing" "" "$(printf 'Part of #104\nPart of: ourostack/example#2\n' | lib closes_here ourostack/example)"
+printf 'Part of #104\n' >"$work/part.md"
+same "nor is it a fix" "" "$(lib fix_reason "Add the next step" feature "$work/part.md")"
 same "a dot in the repository name is a dot, not any character" "3 " "$(printf 'Fixes ourostack/.github#3\nFixes ourostackxgithub#4\n' | lib closing_issues ourostack/.github | tr '\n' ' ')"
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
@@ -186,6 +192,24 @@ check "the absence of a release is explicit" outputs "free no-release"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
 check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
+# "Part of #n" says the pull request builds some of the issue: its pushes keep the claim live, and it closes nothing (#1045).
+open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
+for says in "Part of #7." "part of: ourostack/example#7" "Part of https://github.com/ourostack/example/issues/7, the first step."; do
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
+  check "keeps the claim live" outputs "claimed session-a since $OLD_ISO"
+done
+for says in "Part of #70" "Apart of #7" "Part of ourostack/other#7"; do
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
+  check "leaves the claim lapsed" outputs "lapsed session-a"
+done
+rm -f "$work/stub/open-pulls"
+listed() { open_pull 4 "$2" | jq -s . >"$work/stub/open-pulls"; STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib open_pr_pushes ourostack/example "$1"; }
+stub ""; pushed_at "$RECENT|$RECENT_ISO"
+same "Part of #104 is no sign of life on #10" "" "$(listed 10 "Part of #104")"
+same "and Part of #10 is one, which fixes nothing" "push|||$RECENT|$RECENT_ISO|https://github.com/ourostack/example/pull/4" "$(listed 10 "Part of #10")"
+rm -f "$work/stub/open-pulls"
 stub "$(claim7 session-a)" closed
 expect 0 "status reports a closed issue" ouro "$work/c1/clone" "" status 7
 check "the closed state comes first" outputs "closed ourostack/example#7"
@@ -638,7 +662,7 @@ check "merge help explains late optional checks" outputs "a check nobody require
 # A claim is a note, not a lock (#786): the pull request opens, and whoever has the issue is told on it.
 note="For session-a: session-b opened https://github.com/ourostack/example/pull/9, which names this issue too."
 told() { logged "api --method POST repos/ourostack/example/issues/7/comments -f body=$note"; }
-for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/ourostack/example/issues/7' 'Relates to #7' 'Refs: https://github.com/ourostack/example/issues/7'; do
+for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/ourostack/example/issues/7' 'Relates to #7' 'Refs: https://github.com/ourostack/example/issues/7' 'Part of #7'; do
   rm -rf "$work/r1"; new_repo "$work/r1"
   stub "$(claim7 session-a)"
   printf '%s\n\nCaught by: a test\n' "$words" >"$work/claimed.md"
@@ -1050,7 +1074,6 @@ check "says to look there first" outputs "Look at https://github.com/ourostack/e
 check "and still gives the commit" outputs "#7 is already built: $saved"
 check "and the comment says to look there first" logged "building this now. Look at https://github.com/ourostack/example/pull/4 first: it's open and mentions this issue. If it doesn't have this work: it's already built, so read https://example.test/ready for what's left, then open the pull request with $saved."
 # The saved commit is one build, and the open pull request that fixes the issue is another (#933).
-open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
 ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"; pushed_at "$((OLD-60))|2027-01-15T04:59:00Z"
 { open_pull 4 "Relates to #7."; open_pull 5 "Fixes #77."; open_pull 6 "Fixes #7, and more."; } | jq -s . >"$work/stub/open-pulls"
 expect 0 "renewing a claim on an issue that another open pull request fixes" ouro "$work/c1/clone" session-a claim 7
@@ -1063,7 +1086,7 @@ for says in "Fixes https://github.com/ourostack/example/issues/7" "Closes: ouros
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "fixes it too" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
 done
-for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70"; do
+for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70" "Part of #7"; do
   open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "doesn't" lacks "says it fixes this"

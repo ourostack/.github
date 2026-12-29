@@ -79,6 +79,17 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
 });
 
+test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
+  const rest = async () => [{ timestamp: "2026-12-27T03:30:00Z" }];
+  const who = async (body) => {
+    const m = main();
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
+    return m.who;
+  };
+  for (const body of ["Part of #26.", "part of: ourostack/x#26", "Part of https://github.com/ourostack/x/issues/26", "Relates to ourostack/x#26"]) assert.equal(await who(body), `\`drain-1\` has it: ${LINK}`, body);
+  for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
+});
+
 test("issues it can't read are said, never called nobody's", async () => {
   const m = main();
   await findOwners([m], [], NOW, async () => { throw new Error("502"); }, null, () => {});
