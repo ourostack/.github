@@ -679,7 +679,7 @@ take_over_issue() {
       say "#$n was just taken over by $session ($url), so nothing more was posted."
       return 0
     elif [ -n "$who" ] && [ "$who" != "$from" ]; then
-      say "$who just claimed #$n ($since, $url), so it was not taken over. Leave it to them, or run this again to take it from them."
+      say "$who just claimed #$n ($since, $url), so it was not taken over. Leave it to them."
       exit 1
     fi
   fi
@@ -1123,7 +1123,7 @@ do_claim() {
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"
-      say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or take the issue over with --take-over \"<reason>\"."
+      say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
       exit 1
     fi
   fi
@@ -1335,12 +1335,13 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>" [--from <holder>]]
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>" --from <holder>]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
   To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It usually posts no new comment.
-  Taking another session's claim always posts one: gh ouro-pr claim <issue> --as <name> --take-over "<why>".
-  With --from, take over only if that session still holds the claim; otherwise say who holds it and stop.
+  Taking another session's claim always posts one: gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>.
+  With --from, take over only if that session still holds the claim; otherwise say who holds it and stop. Always give it: without
+  it, a claim somebody made after you looked is taken from them, though they may have started.
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
@@ -1465,7 +1466,7 @@ while [ $# -gt 0 ]; do
       echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" [--from holder]] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
+      echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
       echo "       gh ouro-pr status <issue-or-pr>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
