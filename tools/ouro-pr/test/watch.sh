@@ -734,6 +734,16 @@ not "not something it asks for" "to go on waiting"
 run https://github.com/o/r/actions/runs/5 --hear o/r#1 --any --since "$since"
 is "with --any too" 0 "nothing is left to wait for"
 not "it doesn't ask for more" "to go on waiting"
+for ended in success failure; do
+  fresh; pull 1 1 open false blocked; pull 2 1 closed false unknown
+  answer actions/runs/5 1 "{\"status\":\"completed\",\"conclusion\":\"$ended\",\"run_attempt\":1}"
+  run https://github.com/o/r/actions/runs/5 --hear o/r#1 --hear o/r#2 --for 9 --since "$since"
+  is "with a run's $ended, a closed one it listened to is told" 1 "pull/2 closed"
+  if [ "$ended" = success ]; then
+    is "and listening on is a choice, with the same time limit" 1 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 9 --since 20"
+    not "since the run passed" "to go on waiting"
+  else is "and the wait goes on" 1 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 9 --since 20"; fi
+done
 long; pull 1 9 open false blocked; pull 2 1 closed true unknown; run o/r#2 --hear o/r#1 --since "$since"
 is "the same for a pull request that merged" 0 "nothing is left to wait for"
 long; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
@@ -778,7 +788,8 @@ is "a run that waits for approval isn't dropped silently" 1 "https://github.com/
 is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # When it began to listen.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
-is "a wait says from when it listens, for one that's killed" 0 "listening from 2026-12-28T08:09:10Z. Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:10Z"
+is "a wait says from when it listens, for one that's killed" 0 "Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 20"
+is "and an earlier time when GitHub's clock is behind" 0 "GitHub's clock is behind this one: give the next one --since 2026-12-28T08:09:10Z instead"
 long; run o/r#1 --since "$since"
 not "but not when it was told" "listening from"
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
@@ -792,6 +803,21 @@ bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
 until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
 kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
 is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:09:10Z"
+long; echo ': >"$STUB_DIR/looking"; /bin/sleep 3' >"$STUB_DIR/after-curl"
+bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
+until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
+kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
+is "stopped while it asks for the time, it has said from when too" 143 "give the next one --since 20"
+# What was there when it began, such as what whoever waits has just posted, and what came later in that same second.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+is "words posted just before it began don't end the wait" 0 "merged"
+is "it names them" 0 "just as this began, so it doesn't end the wait: https://github.com/o/r/pull/1#issuecomment-1"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+mine=$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's/#mine/#issuecomment-1/')
+answer issues/1/comments 1 "[$mine]"; answer issues/1/comments 2 "[$mine,$(remark robin 2026-12-28T08:09:10Z "Straight after")]"; run o/r#1 --comments
+is "words that came after it began, in the same second, do" 1 "robin wrote"
+is "and the next wait leaves out the first ones" 1 "--skip https://github.com/o/r/pull/1#issuecomment-1"
 long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --comments
 is "refused at its first look, it still says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # Apps whose name has no [bot], and links as GitHub gives them.
@@ -882,6 +908,19 @@ for main in "" "$text # changed"; do
   not "nor is it told" "ann wrote"
   as_text --hear o/r#1 o/r#2 --checks --since "$since"
   is "of one with --hear it does" 1 "ann wrote"
+done
+# One that passed and then ends, or is written on, is told of in the same way with a renewal as without one.
+for then in closed merged "written on after its merge"; do
+  told=""
+  for main in "" "$text # changed"; do
+    fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
+    if [ "$then" = closed ]; then pull 1 3 closed false unknown; else pull 1 3 closed true unknown; fi
+    answer issues/1/comments 1 '[]'; [ "$then" = closed ] || [ "$then" = merged ] || answer issues/1/comments 5 "[$(remark robin "$new" "One more thing")]"
+    [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
+    as_text o/r#1 o/r#2 --checks --since "$since"
+    now="$code $(sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out")"
+    if [ -z "$main" ]; then told=$now; elif [ "$now" = "$told" ]; then echo "ok   one that passed and is then $then: the same with a renewal"; else echo "FAIL one that passed and is then $then: without a renewal $told, and with one $now"; fails=1; fi
+  done
 done
 older=${newer/renew() {/old() {}
 for bad_text in 'if then' '404: Not Found' '' "$older"; do
