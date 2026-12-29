@@ -47,7 +47,7 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
   };
   run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
-  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request )?\S*#\d.*/gm) })) };
+  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request #\d+|commit\/\w+ for #\d+|\S*#\d+(?: for #\d+)?) in .*/gm) })) };
 }
 
 function page(item, field, last = false) {
@@ -149,8 +149,9 @@ test("a second run lists nothing twice, and a fix that was reopened and fixed ag
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #1 in v2", { state: "CLOSED" })] }).wrote, []);
   assert.deepEqual(repo({ ...more, lists: [list(50, "- #9 in v1", { comments: { nodes: [{ createdAt: at(10), body: "More fixes are released:\n\n- #1 in v2" }] } })] }).wrote, []);
   const tried = { comments: { nodes: [{ createdAt: at(10), body: "- #1 in v1 still goes wrong, reopened" }] } };
-  assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7), ...tried })] }).wrote.length, 1);
-  assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
+  const refix = { ...more, issues: [issue(1, [pr(11, { body: "Fixes #1." })])] };
+  assert.equal(repo({ ...refix, lists: [list(50, "- #1 in v1", { createdAt: at(7), ...tried })] }).wrote.length, 1);
+  assert.equal(repo({ ...refix, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
   for (const other of ["- #12 in v2", "This looks the same as #1."]) assert.equal(repo({ ...more, lists: [list(50, other)] }).wrote.length, 1);
 });
 
@@ -309,13 +310,14 @@ test("old links and prior per-pull entries prevent listing a closed issue whole"
   const nodes = [{ source: part(11) }, ...Array.from({ length: 101 }, () => ({})), { source: part(12) }];
   const more = { issues: [issue(9, [], { closedAt: at(11), timelineItems: { nodes } })], inside: { v2: ["c11", "c12"] }, lists: [list(50, "- #11 for #9 in v1")] };
   assert.deepEqual(repo(more).wrote[0].fixes, ["- #12 for #9 in v2"]);
+  assert.deepEqual(repo({ ...more, issues: [issue(9, [part(12)], { closedAt: at(11) })] }).wrote[0].fixes, ["- #12 for #9 in v2"]);
 });
 
 test("a recorded second closure counts even without a mention, but a mere link or hand closure does not", () => {
   const commit = { oid: "abc", committedDate: at(11), repository: { nameWithOwner: "o/r" } };
   const fix = pr(12, { mergedAt: at(11) });
   const previous = list(50, "- #9 in v1");
-  for (const [closer, ref] of [[commit, "abc"], [fix, "#12"]]) {
+  for (const [closer, ref] of [[commit, "commit/abc"], [fix, "#12"]]) {
     const more = { issues: [issue(9, [], { closedAt: at(12), timelineItems: { nodes: [{ closer, createdAt: at(12) }] } })], lists: [previous], inside: { v2: [closer.oid ?? closer.mergeCommit.oid] } };
     assert.deepEqual(repo(more).wrote[0].fixes, [`- ${ref} for #9 in v2`]);
     assert.deepEqual(repo({ ...more, lists: [previous, list(51, `- ${ref} for #9 in v2`, { createdAt: at(13) })] }).wrote, []);
