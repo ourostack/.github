@@ -101,6 +101,7 @@
 // lane label. An open report for the culprit is never repeated, a closed one
 // only for a run it wasn't made for, at the commit that fixes it or later (#465), and a green run closes its workflow's (closeGreen). It opens
 // no revert, no revert branch and no proof run.
+// A failure that failed again with no culprit to report gets the workflow's one fixes-main issue for those (unknownIssue, #1086).
 // It prints the API calls it spent. Reads use READ_TOKEN when set (the caller's GITHUB_TOKEN, which can read Checks); a new issue
 // uses ISSUE_TOKEN when set (the caller's GITHUB_TOKEN with issues: write); other writes, comments on pull requests and the
 // dispatches among them, use GH_TOKEN (contents, pull-requests and actions write).

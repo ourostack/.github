@@ -869,11 +869,13 @@ const fileSelectedTick = async (row, seed = null) => {
 };
 
 // #636's review, end to end: a file-selected bisection whose row (1|0|1) may be alpha's skip, then two reds, opened an issue
-// on #31 and commented on it. Through main() and the real transport, nothing is reported; a clean row still reports #31.
+// on #31 and commented on it. Through main() and the real transport, #31 is never named: the red, over two hours old, gets the
+// issue of unknown cause (#1086). A clean row still reports #31.
+const NAMELESS = [unknownTitle("ci")];
 test("main: a file-selected bisect run's 1|0|1 row before two reds reports no culprit; a clean row reports #31", async () => {
   const tick = fileSelectedTick;
   const skipped = await tick("| test/alpha.test.ts | 1 | 0 | 1 | 12 |");
-  assert.deepEqual(skipped.reported, [], skipped.t.lines.join("\n"));
+  assert.deepEqual(skipped.reported, NAMELESS, skipped.t.lines.join("\n"));
   assert.ok(skipped.t.lines.some((l) => /no culprit to report/.test(l)), skipped.t.lines.join("\n"));
   const clean = await tick("| test/alpha.test.ts | 1 | 0 | 0 | 12 |");
   assert.deepEqual(clean.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], clean.t.lines.join("\n"));
@@ -882,11 +884,11 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
   // kept under the old rule. A clean row under the header, by name, and a TAP `ok` still report #31.
   const reordered = ["| File | Seconds | Passed | Failed |  |", "| test/alpha.test.ts | 9 | 0 | 0 | 1 |"];
   const blind = await tick(reordered);
-  assert.deepEqual(blind.reported, [], blind.t.lines.join("\n"));
+  assert.deepEqual(blind.reported, NAMELESS, blind.t.lines.join("\n"));
   const oldRule = Object.fromEntries(Object.entries(clean.cache.passes).map(([k, v]) => [k.replace(/\/rule \d+: /, "/rule 3: "), v]));
   assert.ok(Object.values(oldRule).some(Boolean), "the clean row's pass was kept");
   const stale = await tick(reordered, { passes: oldRule });
-  assert.deepEqual(stale.reported, [], `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
+  assert.deepEqual(stale.reported, NAMELESS, `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
   for (const [why, log] of [["a clean row by its header's names", ["| File | Seconds | Passed | Failed | Skipped |  |", "| test/alpha.test.ts | 9 | 1 | 0 | 0 | 0 |"]], ["a TAP ok", CASE_PROOF.proven["a TAP pass of alpha"]]]) {
     const ok = await tick(log);
     assert.deepEqual(ok.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], `${why}\n${ok.t.lines.join("\n")}`);
@@ -894,7 +896,7 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
 });
 
 // #653, end to end: the bisect run's log has a clean row for alpha's file (beta passed) and the reporter's bullet that alpha
-// was listed but didn't run. Through main(), nothing is reported, nor over a pass of that log kept under rule 4. A bullet for
+// was listed but didn't run. Through main(), #31 is never named, nor over a pass of that log kept under rule 4. A bullet for
 // beta or for another file's alpha, a clean row alone and a TAP `ok` still report #31.
 test("main: a bisect run's clean row beside a bullet that alpha didn't run reports no culprit; a sibling's bullet still reports #31", async () => {
   const tick = fileSelectedTick;
@@ -906,7 +908,7 @@ test("main: a bisect run's clean row beside a bullet that alpha didn't run repor
     const log = [...CASE_PROOF.H, DIDNT_RUN.clean, ...bullet];
     for (const [kept, seed] of [["", null], [", over a pass kept under rule 4", { passes: rule4 }]]) {
       const x = await tick(log, seed);
-      assert.deepEqual(x.reported, [], `${why}${kept}\n${x.t.lines.join("\n")}`);
+      assert.deepEqual(x.reported, NAMELESS, `${why}${kept}\n${x.t.lines.join("\n")}`);
       assert.ok(x.t.lines.some((l) => /no culprit to report/.test(l)), `${why}${kept}\n${x.t.lines.join("\n")}`);
     }
   }
@@ -2495,12 +2497,14 @@ test("check: Tandem, #5252: a failure main had on a run in the 24 hours before t
   assert.ok(lines.some((l) => /culprit #11 .*not reporting: it failed the same way on main before #11: https:\/\/x\/run\/\d+ \(eeeeeeeee/.test(l)), lines.join("\n"));
   assert.ok(!gh.calls.some((c) => isReport(c)), "no report");
   const posted = gh.calls.filter((c) => c[0] === "post");
-  assert.equal(posted.length, 1);
+  // Nobody is blamed, and the red still gets its issue (#1086).
+  assert.deepEqual(posted.map((c) => c[2].title ?? c[1]), ["/repos/o/r/issues/11/comments", unknownTitle("ci")]);
+  assert.match(posted[1][2].body, /No pull request is named because it failed the same way on main before #11/);
   assert.equal(posted[0][1], "/repos/o/r/issues/11/comments");
   assert.ok(posted[0][2].body.startsWith(KNOWN_MARKER) && /`x works` \(test\/x\.test\.ts\): it failed the same way on main before #11/.test(posted[0][2].body), posted[0][2].body);
   const again = fakeGitHub([n, b, g, e, old], logs, { comments: [{ body: `${KNOWN_MARKER} ...` }] });
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
-  assert.ok(!again.calls.some((c) => c[0] === "post"), "the evidence is posted once per pull request");
+  assert.ok(!again.calls.some((c) => c[0] === "post" && /comments$/.test(c[1])), "the evidence is posted once per pull request");
   // #11 also broke another test, which an open fix names: a comment that none of its failures is #11's would be untrue.
   const two = () => [TAP("x works", "test/x.test.ts"), TAP("y works", "test/y.test.ts")].flat();
   const fixing = fakeGitHub([n, b, g, e, old], { ...logs, [b.id]: two(), [n.id]: two() }, { open: [{ number: 71, title: "y opens again", body: "test/y.test.ts", head: { ref: "lane/y" }, labels: [{ name: "fixes-main" }] }] });
@@ -2714,7 +2718,7 @@ test("check: #5252: the range's one pull request, a test's types only, isn't rep
   assert.ok(lines.some((l) => /culprit #5241 .*not reporting: #5241 was blamed only as the range's one pull request/.test(l)), lines.join("\n"));
   assert.ok(!gh.calls.some((c) => isReport(c)), "no report");
   const posted = gh.calls.filter((c) => c[0] === "post");
-  assert.deepEqual(posted.map((c) => c[1]), ["/repos/o/r/issues/5241/comments"]);
+  assert.deepEqual(posted.map((c) => c[2].title ?? c[1]), ["/repos/o/r/issues/5241/comments", unknownTitle("ci")]);
   assert.match(posted[0][2].body, /none of its failures is #5241's/);
   const added = fakeGitHub([n, b, g], logs);
   lines.length = 0;
@@ -3392,15 +3396,15 @@ function scanCase({ bisect = [], open = [], inflight = [] } = {}) {
   });
   return Object.assign(fakeGitHub([red, g], logs, { dispatched: [verify, ...runs, ...inflight], open, jobsOf }), { red });
 }
-const scanTick = async (gh) => {
+const scanTick = async (gh, cfg = {}) => {
   const lines = [];
-  await check("o/r", SCAN_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
+  await check("o/r", { ...SCAN_CFG, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   return lines;
 };
 
 test("scan: a reproduced failure nothing in its range of several reaches runs its workflow once at each commit inside the range", async () => {
   const gh = scanCase();
-  const lines = await scanTick(gh);
+  const lines = await scanTick(gh, { minRedMinutes: 60 });
   assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9} .*unattributed: no pull request in the range touches what it reaches/.test(l)), lines.join("\n"));
   assert.ok(lines.some((l) => /dispatch ci\.yml once at each of 5 commits from #1 to #5, to find where it began/.test(l)), lines.join("\n"));
   assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["b", "d", "k", "e", "s"].map((c) => `auto-revert/bisect-${c.repeat(12)}`));
