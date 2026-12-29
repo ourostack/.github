@@ -29,7 +29,7 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
   It ends once the agent that started it has gone, since nobody would hear the answer, and the command it was part of ends with
-  it. To let one outlive its agent, send its output to a file.
+  it. To let one outlive its agent, send its output to a file of yours.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out; 5 the agent that started it has gone.
 HELP
@@ -604,24 +604,25 @@ renew() {
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
-  OURO_WATCH_SO_FAR=$((SECONDS - started)) exec bash -c "$new" watch "${again[@]}"
-  unset OURO_WATCH_SO_FAR; mkdir -m 700 "$heard" 2>/dev/null
+  OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$starter exec bash -c "$new" watch "${again[@]}"
+  unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
 # When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
-# An agent's wait has been left behind when only shells and gh are above it. Anything else there, known or not, may still be
-# listening. One that writes to a file was detached on purpose, and so was one whose shell does, as with Copilot's detach. A merge
-# goes on too, because it acts on the answer itself.
+# An agent's wait has been left behind when its agent has gone, only shells and gh are above it, and nobody reads what the topmost
+# of those prints: a pipe with no other end, or the file Claude Code gives each background task. Any other file, /dev/null or a
+# pipe that something reads means it was detached on purpose. A merge goes on too, because it acts on the answer itself. Only
+# macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on.
 #
 # starter is the agent: Copilot names its own process, and otherwise it's the first thing seen above this that isn't a shell or gh.
 # While that lives this goes on, even one put in the background with &, and nothing is started to find out (#845). If none was
 # ever seen, this was on its own from the start, so it goes on too.
-starter=${COPILOT_LOADER_PID:-} passes=0 walk_at=0 above=()
+starter=${OURO_WATCH_AGENT:-${COPILOT_LOADER_PID:-}} passes=0 walk_at=0 above=()
 left_behind() {
-  local pid=$$ parent name list
+  local pid=$$ parent name list line top="" heard_by=""
   passes=$((passes + 1))
-  [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] && [ -z "$merge_checks" ] && [ ! -f /dev/stdout ] || return 1
+  [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] && [ -z "$merge_checks" ] || return 1
   if [ -n "$starter" ] && kill -0 "$starter" 2>/dev/null; then return 1; fi
   [ "$passes" -ge "$walk_at" ] || return 1
   walk_at=$((passes + quiet_every)) above=()
@@ -631,23 +632,31 @@ left_behind() {
     name=${name##*/}
     if [ "$pid" != $$ ]; then
       case ${name#-} in
-        sh|bash|dash|zsh) above+=("$pid") ;;
-        gh) above+=("$pid") ;;
+        sh|bash|dash|zsh|gh) above+=("$pid") ;;
         launchd|systemd|init) break ;;
         *) starter=$pid; return 1 ;;
       esac
     fi
-    pid=$parent
+    top=$pid pid=$parent
   done
   [ -n "$starter" ] || return 1
-  [ "${#above[@]}" -gt 0 ] || return 0
-  if [ -d /proc/self/fd ]; then
-    for pid in "${above[@]}"; do [ ! -f "/proc/$pid/fd/1" ] || return 1; done
-  else
-    printf -v list '%s,' "${above[@]}"
-    list=$(PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 1 -Ft 2>/dev/null)
-    [ -n "$list" ] && [[ $list != *tREG* ]] || return 1
-  fi
+  printf -v list '%s,' $$ ${above[@]+"${above[@]}"}
+  list=$(PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 1 -Fptn 2>/dev/null)
+  while IFS= read -r line; do
+    case $line in
+      p*) pid=${line#p} ;;
+      tPIPE|tREG) name=$line ;;
+      t*) return 1 ;;
+      n*)
+        case $name$line in
+          tPIPEn) line=nobody ;;
+          tREGn*/claude-*/tasks/*.output) line=nobody ;;
+          tREG*) return 1 ;;
+        esac
+        [ "$pid" != "$top" ] || heard_by=$line ;;
+    esac
+  done <<<"$list"
+  [ "$heard_by" = nobody ]
 }
 # Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
 # below gh, still has its file to remove.
@@ -668,7 +677,7 @@ case ${OURO_WATCH_SO_FAR:-} in
   ''|*[!0-9]*) say "watching ${#items[@]}. Nothing more is printed until one ends or needs you." ;;
   *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
 esac
-unset OURO_WATCH_SO_FAR
+unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT
 while :; do
   need=0 left=0 success=0 unseen=""
   for i in "${!items[@]}"; do

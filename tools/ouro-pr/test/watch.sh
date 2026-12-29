@@ -691,10 +691,10 @@ looked() { cat "$STUB_DIR/repos_o_r_pulls_1.looks" 2>/dev/null || echo 0; }
 # until_looks <n>: false if the wait has gone before it has looked n times.
 until_looks() { local try; for ((try = 0; try < 600; try++)); do [ "$(looked)" -lt "$1" ] || return 0; [ ! -f "$STUB_DIR/wait.pid" ] || alive || return 1; sleep 0.1; done; return 1; }
 gone() { local try; for ((try = 0; try < 300; try++)); do alive || return 0; sleep 0.1; done; return 1; }
-# agent <COPILOT_CLI> <what its shell runs> [<the process Copilot names as itself>]
+# agent <COPILOT_CLI> <what its shell runs> [<the process Copilot names as itself>] [<CLAUDECODE>]
 agent() {
   fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
-  watch="$here/../watch.sh" COPILOT_CLI=$1 CLAUDECODE="" COPILOT_LOADER_PID=${3:-} OURO_WATCH_SECONDS=0.05 perl -e '
+  watch="$here/../watch.sh" COPILOT_CLI=$1 CLAUDECODE=${4:-} COPILOT_LOADER_PID=${3:-} OURO_WATCH_SECONDS=0.05 perl -e '
     pipe(my $r, my $w); if (!fork) { open(STDOUT, ">&", $w); exec "bash", "-c", $ARGV[0] } close $w; open(my $o, ">", "$ENV{STUB_DIR}/heard"); $o->autoflush; print $o $_ while <$r>; sleep 60' "$2" 2>/dev/null &
   starter=$!
   until_looks 25 && alive && echo "ok   a wait goes on while its agent lives" || { echo "FAIL the wait ended while its agent lived"; fails=1; }
@@ -702,9 +702,19 @@ agent() {
 }
 over() { kill "$(cat "$STUB_DIR/wait.pid")" 2>/dev/null; gone; }
 its='echo $$ >"$STUB_DIR/wait.pid"; exec bash "$watch" o/r#1'
+if [ "$(uname)" = Darwin ]; then # nothing else shows that nobody reads a pipe
 agent 1 "bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
 gone && echo "ok   it ends once its agent has gone" || { echo "FAIL it outlived its agent"; fails=1; over; }
 sleep 0.5; [ ! -f "$STUB_DIR/after" ] && echo "ok   and nothing after it runs" || { echo "FAIL its shell went on to the next command"; fails=1; }
+agent 1 "bash -c '$its' | tail -5; :"
+gone && echo "ok   and so does one whose answer is cut short by tail" || { echo "FAIL one piped into tail outlived its agent"; fails=1; over; }
+agent "" "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :" "" 1
+gone && echo "ok   and one that Claude Code ran in the background" || { echo "FAIL one of Claude Code's outlived it"; fails=1; over; }
+fi
+agent 1 "bash -c '$its' >/dev/null; :"
+until_looks $(($(looked) + 40)) && echo "ok   one that writes to /dev/null goes on" || { echo "FAIL one that writes to /dev/null ended"; fails=1; }; over
+agent 1 "exec > >(exec cat >\"\$STUB_DIR/kept\"); bash -c '$its'; :"
+until_looks $(($(looked) + 40)) && echo "ok   one that something still reads goes on" || { echo "FAIL one that something still reads ended"; fails=1; }; over
 agent 1 "bash -c '$its' >\"\$STUB_DIR/kept\"; :"
 until_looks $(($(looked) + 40)) && echo "ok   one that writes to a file goes on" || { echo "FAIL one that writes to a file ended"; fails=1; }; over
 agent 1 "exec >\"\$STUB_DIR/kept\"; bash -c '$its' | cat; :"
