@@ -1163,7 +1163,8 @@ for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --a
   options=(); while IFS= read -r o; do options+=("$o"); done <"$STUB_DIR/kept-options"
   settings=(); while IFS= read -r o; do settings+=("$o"); done <"$STUB_DIR/kept-env"
   out=$(env "${settings[@]}" OURO_WATCH_KEEP_SECONDS=999 perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "${options[@]:3}" 2>&1); code=$?
-  if [ "$first" = 6 ] && [ "${without%%$'\n'*}" = "$code" ] && [ "$(tail -1 <<<"$without" | cut -c1-60)" = "$(ending | tail -1 | cut -c1-60)" ]; then echo "ok   $state ends the same when it was kept"; else echo "FAIL $state: handed over with $first. Kept: $(ending). Not kept: $without"; fails=1; fi
+  # The machine's keeper tells an answer from a failure to start by a line that begins like this.
+  if [ "$first" = 6 ] && grep -qE '^[0-9]{2}:[0-9]{2}Z https://github\.com/' <<<"$out" && [ "${without%%$'\n'*}" = "$code" ] && [ "$(tail -1 <<<"$without" | cut -c1-60)" = "$(ending | tail -1 | cut -c1-60)" ]; then echo "ok   $state ends the same when it was kept"; else echo "FAIL $state: handed over with $first. Kept: $(ending). Not kept: $without"; fails=1; fi
 done
 long; mv "$keeper" "$STUB_DIR/no-keeper"; run o/r#1
 is "nor does having none" 0 "merged"
