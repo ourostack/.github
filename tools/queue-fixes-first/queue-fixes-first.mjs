@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Moves a fix for a merge queue or a red main to the front of its merge queue, once, at a moment when that costs almost
-// nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033). A jump restarts every build in progress, so it waits until the queue has just
+// Moves a fix for a merge queue, a red main or something a person is hitting now to the front of its merge queue, once, at
+// a moment when that costs almost nothing. Otherwise it waits behind the failures it fixes (ourostack/ouroboros#4033). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails.
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
@@ -21,14 +21,15 @@ const KEEPER = "ouro-merge-keeper";
 export const FRESH_MS = 3 * 60 * 1000;
 const LOOK_EVERY_MS = 20 * 1000;
 
-// A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, or
-// one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
+// A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
+// labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
 const OPEN = "org:ourostack is:public is:open";
-const RED = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
+const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
-  labelled:search(query:"${OPEN} is:pr label:fixes-the-queue,fixes-main,red-main-fix",type:ISSUE,first:50){nodes{... on PullRequest{id}}}
-  titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${RED}}}
-  filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${RED}}}
+  labelled:search(query:"${OPEN} is:pr label:fixes-the-queue,fixes-main,red-main-fix,priority",type:ISSUE,first:50){nodes{... on PullRequest{id}}}
+  titled:search(query:"${OPEN} is:issue in:title \\"main is red\\"",type:ISSUE,first:50){nodes{${ISSUE}}}
+  filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
+  hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion}}}`).join(" ")}}`;
@@ -142,8 +143,8 @@ async function failedInQueue(prs, gql) {
 }
 
 async function findFixes(gql) {
-  const { labelled, titled, filed, queued } = await gql(FIXES, {});
-  const closing = [...titled.nodes, ...filed.nodes].filter(aboutRedMain)
+  const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
+  const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql)].map((pr) => pr.id))];
   return ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
