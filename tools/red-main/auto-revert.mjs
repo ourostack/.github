@@ -1156,10 +1156,10 @@ export function softJobs(yml) {
 export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
-// Each is an annotation's own opening words: a failed test may quote either (readNotes joins them, one to a line).
-const hitLimit = (j, notes) => j.conclusion === "cancelled" && /^The job\b.* has exceeded the maximum execution time/m.test(notes.notes ?? "");
-const STOPPED = "Not run: this main run had already failed";
-const wasStopped = (notes) => notes.stopped ?? (notes.notes ?? "").split("\n").some((l) => l.startsWith(STOPPED));
+// Each is how an annotation itself begins (readNotes): a failed test's may quote either further on.
+const STOPPED = /^Not run: this main run had already failed/;
+const OUT_OF_TIME = /^The job\b.* has exceeded the maximum execution time/;
+const hitLimit = (j, notes) => j.conclusion === "cancelled" && Boolean(notes.outOfTime);
 const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
 // GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or
 // cause run that hangs as main did has its verdict: it's returned as a failed run with those jobs failed, and any other run
@@ -1190,7 +1190,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   const gates = [];
   for (const original of failed) {
     const notes = await readNotes(a, repo, original, cache);
-    if (wasStopped(notes)) {
+    if (notes.stopped) {
       infra.push(`job "${original.name}" not run: this main run had already failed`);
       continue;
     }
@@ -1304,18 +1304,18 @@ function dedupe(fs) {
 
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
-// A kept read from before `paths` is read again.
+// A kept read from before `paths`, or before `stopped` and `outOfTime`, is read again.
 async function readNotes(a, repo, j, cache = null) {
   const id = j.id;
   const kept = cache?.notes?.[id];
-  if (kept && Array.isArray(kept.paths)) return kept;
+  if (kept && Array.isArray(kept.paths) && "outOfTime" in kept) return kept;
   try {
     // A job read with GraphQL carries its annotations (queryJobs).
     const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
     const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), stopped: notes.some((x) => String(x.message ?? "").startsWith(STOPPED)), paths };
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths, stopped: notes.some((x) => STOPPED.test(x.message ?? "")), outOfTime: notes.some((x) => OUT_OF_TIME.test(x.message ?? "")) };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {
