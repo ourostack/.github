@@ -52,6 +52,12 @@ for a in alice bob; do echo "tok-$a" | gh auth login --with-token --hostname git
 ok "gh put them in the keychain" 'item gh:github.com alice575 && item gh:github.com bob575 && ! grep -q tok- "$Y"'
 cp "$Y" "$T/y"; touch "$T/refuse"; python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?; rm "$T/refuse"
 ok "when GitHub refuses, nothing moves" '[ $r = 1 ] && cmp -s "$Y" "$T/y" && item gh:github.com alice575 && item gh:github.com bob575'
+said(){ python3 "$KIT/../setup/gh-signin-to-file.py" github.com --says "$1"; }
+ok "a sign-in in the open keychain works" '[ "$(said bob575)" = works ]'
+lock; quick bash "$KIT/../setup/gh-device-login.sh" github.com bob575; open_it
+ok "locked: a good sign-in in there doesn't count as refused, and no new one is started ($out, ${took}s)" '[ $rc = 3 ] && [[ $out != *CODE* && $out != *NOTE* ]] && [ "$(left)" = 0 ]'
+lock; cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
+ok "locked: with no sign-in in the file, nothing changes, and no password box (${took}s)" '[ $rc = 1 ] && [ $took -lt 30 ] && cmp -s "$Y" "$T/y" && item gh:github.com alice575 && item gh:github.com bob575 && ! pgrep -x SecurityAgent >/dev/null'; open_it
 python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?
 ok "both moved, and nothing is left in the keychain" '[ $r = 0 ] && ! item gh:github.com && [ "$(stat -f %Lp "$Y")" = 600 ]'
 lock; quick gh api user --jq .login
@@ -66,10 +72,10 @@ echo "== gh, locked before the move, its old entry still there and a token in th
 open_it; security add-generic-password -U -a bob575 -s gh:github.com -w old "$KC"; lock
 quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'
 ok "locked, old entry there: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
+touch "$T/refuse"; quick python3 "$KIT/../setup/gh-signin-to-file.py"; rm "$T/refuse"
+ok "locked: the old one stays while GitHub refuses the file's (${took}s)" '[ $rc = 1 ] && item gh:github.com bob575'
 quick python3 "$KIT/../setup/gh-signin-to-file.py"
-ok "locked: the script asks nothing and says how to take the old one out (${took}s)" '[ $rc = 1 ] && [ $took -lt 30 ] && [ "$(grep -c "^  security delete" <<<"$out")" = 1 ] && [ "$(left)" = 0 ] && ! pgrep -x SecurityAgent >/dev/null'
-quick sh -c "$(grep "^  security delete" <<<"$out")"
-ok "locked: that takes it out (${took}s)" '[ $rc = 0 ] && [ $took -lt 15 ]'
+ok "locked: the old one goes when the file's works (${took}s)" '[ $rc = 0 ] && ! item gh:github.com bob575 && [ "$(left)" = 0 ]'
 quick gh auth token -h github.com --user bob575
 ok "locked: then gh gives the named account's ($out, ${took}s)" '[ "$out" = tok-bob ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
@@ -85,12 +91,15 @@ signin "$rec"
 ok "gh reads it from the keychain" '[ "$(gh api user --jq .login)" = alice575 ]'
 python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?
 ok "it moved" '[ $r = 0 ] && ! item gh:_refreshable:github.com && grep -q ref-old "$Y"'
+hides(){ ! sed -E 's/(oauth_token: ).*/\1<hidden>/' "$Y" | grep -qE 'tok-|ref-'; }
+ok "the usual filter hides every token in it" hides
 lock; quick gh api user --jq .login
 ok "locked: gh answers ($out, ${took}s)" '[ "$out" = alice575 ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 sed -i '' 's/2099-01-01/2020-01-01/' "$Y"
 python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,2); print("held",flush=True); time.sleep(8)' "$HOME/.local/state/gh/refresh.lock" > "$T/held" & while [ ! -s "$T/held" ]; do sleep 0.2; done
 quick gh api user --jq .login; wait $!
 ok "locked: gh renews it into the file, and waits for the lock the move holds ($out, ${took}s)" '[ "$out" = alice575 ] && grep -q ref-new "$Y" && ! grep -q ref-old "$Y" && [ $took -ge 5 ] && [ "$(left)" = 0 ]'
+ok "the usual filter still hides every token after a renewal" hides
 
 echo "== gh, a new account on a new Mac"
 mkdir -p "$T/flow"; printf 'github.com:\n    git_protocol: https\n    users:\n        bob575:\n            oauth_token: tok-bob\n    user: bob575\n    oauth_token: tok-bob\n' > "$T/flow/hosts.yml"
