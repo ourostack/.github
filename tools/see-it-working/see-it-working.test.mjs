@@ -289,6 +289,18 @@ test("a whole issue already listed covers its linked untried pull even when the 
   const more = { merged: [fix], inside: { v2: ["c11"] }, history: [issue(9, [fix])], lists: [list(50, "- #9 in v2", { state: "CLOSED" })] };
   assert.deepEqual(repo(more).wrote, []);
   assert.deepEqual(repo({ ...more, history: [] }).wrote[0].fixes, ["- pull request #11 in v2"]);
+  const manyLinks = issue(9, [], { timelineItems: { nodes: [...Array.from({ length: 101 }, () => ({})), { source: fix }] } });
+  const paged = repo({ ...more, history: [manyLinks] });
+  assert.deepEqual(paged.wrote, []);
+  assert.equal(paged.asked.filter((a) => a.includes("issue(number:$number)") && a.includes("--paginate") && a.includes("endCursor=first100")).length, 1);
+});
+
+test("old issue histories are fetched only for candidate pulls, in batches", () => {
+  const lists = [list(50, Array.from({ length: 101 }, (_, i) => `- #${i + 1} in v2`).join("\n"))];
+  assert.equal(repo({ lists }).asked.filter((a) => a.includes(":issue(number:")).length, 0);
+  const r = repo({ lists, merged: [pr(111, { body: "Nobody has tried it on a real phone." })], inside: { v2: ["c111"] } });
+  assert.equal(r.asked.filter((a) => a.includes(":issue(number:")).length, 3);
+  assert.deepEqual(r.wrote[0].fixes, ["- pull request #111 in v2"]);
 });
 
 test("a standalone pull is not listed again on closing or reopening its issue, but another fix is", () => {
@@ -301,7 +313,9 @@ test("a standalone pull is not listed again on closing or reopening its issue, b
 test("every list comment counts but a tester's quotation does not", () => {
   const comments = [{ createdAt: at(10), body: "More fixes are released:\n\n- #11 for #9 in v2" }, ...Array.from({ length: 101 }, () => ({ createdAt: at(11), body: "I tried it." }))];
   const more = { open: [running([part(11)])], inside: { v2: ["c11"] }, lists: [list(50, "", { comments: { nodes: comments } })] };
-  assert.deepEqual(repo(more).wrote, []);
+  const paged = repo(more);
+  assert.deepEqual(paged.wrote, []);
+  assert.equal(paged.asked.filter((a) => a.includes("comments(first:100,after:$endCursor)") && a.includes("--paginate") && a.includes("endCursor=first100")).length, 1);
   comments[0].body = "I saw:\n- #11 for #9 in v2";
   assert.deepEqual(repo(more).wrote[0].fixes, ["- #11 for #9 in v2"]);
 });
