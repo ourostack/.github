@@ -130,9 +130,28 @@ test("a workflow fix doesn't prevent an ordinary fix from moving", async () => {
 });
 
 test("a failed changed-file read never removes a pull request", async () => {
-  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)] });
-  await assert.rejects(main([], { ...g.deps, readFiles: async () => { throw new Error("Bad credentials"); } }), /Bad credentials/);
-  assert.deepEqual(g.calls, []);
+  for (const message of ["Bad credentials", "HTTP 502"]) {
+    const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)] });
+    assert.equal(await main(nine, { ...g.deps, readFiles: async () => { throw new Error(message); } }), false);
+    assert.deepEqual(g.calls, []);
+    assert.equal(g.seen.looks, 1);
+    assert.match(g.logs.join(), /changed files could not be read/);
+  }
+});
+
+test("a failed file read doesn't block another fix or recovery", async () => {
+  const g = github({ fixes: [
+    fix(7, 56),
+    fix(8, 61),
+    fix(9, 0, { isInMergeQueue: false, mergeQueueEntry: null,
+      comments: { totalCount: 1, nodes: [note("head9", ago(2 * HOUR))] },
+      timelineItems: { nodes: [added(ago(3 * HOUR)), removedBy("ouro-merge-keeper", ago(HOUR))] } }),
+  ], builds: [build(1, 0)] });
+  await main(nine, { ...g.deps, readFiles: async (pr) => {
+    if (pr.number !== 8) throw new Error("HTTP 502");
+    return g.deps.readFiles(pr);
+  } });
+  assert.deepEqual(g.calls, ["back pr9", "out pr8", "front pr8"]);
 });
 
 test("an unqueued workflow fix with auto-merge on doesn't keep the job waiting", async () => {

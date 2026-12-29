@@ -158,13 +158,20 @@ async function failedInQueue(prs, gql) {
   return prs.filter((pr) => runLinks(pr).some((url) => failed.has(url)));
 }
 
-async function findFixes(gql, readFiles) {
+async function findFixes(gql, readFiles, log) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql)].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
-  for (const pr of found) pr.files = await readFiles(pr);
+  for (const pr of found) {
+    try {
+      pr.files = await readFiles(pr);
+    } catch (err) {
+      pr.files = null;
+      log(`${label(pr)}: changed files could not be read, so it cannot move to the front: ${err.message}`);
+    }
+  }
   return found;
 }
 
@@ -172,7 +179,7 @@ async function findFixes(gql, readFiles) {
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
 // try a run.
 export async function look({ gql, readFiles = realFiles, sleep, log, now, failed = [], tried = new Set(), dryRun = false }) {
-  const found = await findFixes(gql, readFiles);
+  const found = await findFixes(gql, readFiles, log);
   let again = false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
