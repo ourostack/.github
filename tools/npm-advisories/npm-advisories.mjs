@@ -11,7 +11,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { pathToFileURL } from "node:url"
 
 const BRANCH_PREFIX = "npm-advisories/"
@@ -55,19 +55,32 @@ export function lockedVersions(lock, name) {
   })
 }
 
-/** The lowest patched release above every installed version, from the advisory's record on GitHub. */
+const inRange = (version, range) => range.split(",").every((part) => {
+  const [, operator, bound] = /^\s*(<=|>=|<|>|=)?\s*(\S+)\s*$/.exec(part) ?? []
+  if (!bound) return false
+  const order = compareVersions(version, bound)
+  return { "<": order < 0, "<=": order <= 0, ">": order > 0, ">=": order >= 0 }[operator] ?? order === 0
+})
+
+/** The release that patches an installed version, from the advisory's record on GitHub: each range has its own. */
 export function patchedVersion(record, name, installed) {
-  const newest = [...installed].sort(compareVersions).at(-1) ?? "0.0.0"
   return (record.vulnerabilities ?? [])
     .filter((entry) => entry.package?.ecosystem === "npm" && entry.package.name === name && entry.first_patched_version)
+    .filter((entry) => inRange(installed, entry.vulnerable_version_range ?? ""))
     .map((entry) => entry.first_patched_version)
-    .filter((version) => compareVersions(version, newest) > 0)
     .sort(compareVersions)[0]
 }
 
-/** package.json asking for the patched version: where it is a direct dependency there, and otherwise as an override. */
-export function requireVersion(manifest, name, version) {
+/**
+ * package.json asking for the patched version: where it is a direct dependency there, and otherwise as an override.
+ * `from` limits it to the packages that ask for that version, where others install a different one.
+ */
+export function requireVersion(manifest, name, version, from) {
   const next = structuredClone(manifest)
+  if (from && next.overrides?.[name] === undefined) {
+    next.overrides = { ...next.overrides, [`${name}@${from}`]: `^${version}` }
+    return next
+  }
   const like = (spec) => (typeof spec === "string" && /^\d/.test(spec) ? version : `^${version}`)
   const kinds = DIRECT.filter((kind) => next[kind]?.[name] !== undefined)
   for (const kind of kinds) next[kind][name] = like(next[kind][name])
@@ -88,7 +101,7 @@ export function movedPackages(fixed, lock) {
   })
 }
 
-export function pullRequestText(fixed, left, moved) {
+export function pullRequestText(fixed, left, moved, pushedTo = []) {
   const list = (items) => items.map(({ name, severity, title, url }) => `- \`${name}\`, ${severity}: [${title}](${url})`).join("\n")
   const packages = moved.join(", ")
   return {
@@ -99,6 +112,7 @@ export function pullRequestText(fixed, left, moved) {
       list(fixed),
       ...(left.length > 0 ? ["No update fixes these yet:", list(left)] : []),
       `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: to accept a risk until a date, add it to \`docs/audit-exceptions.json\`.`,
+      ...(pushedTo.length > 0 ? [`This replaces ${pushedTo.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
       "Opened by [npm advisories](https://github.com/ourostack/.github/blob/main/tools/npm-advisories/npm-advisories.mjs).",
       "Read by: nobody; a job wrote this from npm's audit of `main`.\nCaught by: the hourly npm audit of `main`",
       "<!-- ouro-drain-status -->",
@@ -141,16 +155,25 @@ async function fix(dir, open, isOpen) {
   let left = isOpen(await audit(dir))
   if (left.length > 0) {
     const wanted = new Map()
+    const before = readJson(lock)
     for (const { name, url } of left) {
       const id = /GHSA-[\w-]+/.exec(url ?? "")?.[0]
       if (!id) continue
-      const version = patchedVersion(JSON.parse(run("gh", ["api", `advisories/${id}`])), name, lockedVersions(readJson(lock), name))
-      if (version && (!wanted.has(name) || compareVersions(version, wanted.get(name)) > 0)) wanted.set(name, version)
+      const record = JSON.parse(run("gh", ["api", `advisories/${id}`]))
+      for (const from of new Set(lockedVersions(before, name))) {
+        const version = patchedVersion(record, name, from)
+        const key = `${name}@${from}`
+        if (version && (!wanted.has(key) || compareVersions(version, wanted.get(key).version) > 0)) wanted.set(key, { name, from, version })
+      }
     }
     if (wanted.size > 0) {
       const file = join(dir, "package.json")
       let manifest = readJson(file)
-      for (const [name, version] of wanted) manifest = requireVersion(manifest, name, version)
+      for (const { name, from, version } of [...wanted.values()].sort((a, b) => compareVersions(a.version, b.version))) {
+        const alone = new Set(lockedVersions(before, name)).size === 1
+        const direct = DIRECT.some((kind) => manifest[kind]?.[name] !== undefined) && before.packages[`node_modules/${name}`]?.version === from
+        manifest = requireVersion(manifest, name, version, alone || direct ? undefined : from)
+      }
       writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
       npmLockOnly(dir, ["install"])
       left = isOpen(await audit(dir))
@@ -163,18 +186,26 @@ async function fix(dir, open, isOpen) {
 /** Open pull requests that change the lockfile. */
 function lockfilePullRequests(repo) {
   const [owner, name] = repo.split("/")
-  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}files(first:100){nodes{path}}}}}}`
+  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){totalCount nodes{commit{statusCheckRollup{state}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
   const pages = JSON.parse(run("gh", ["api", "graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]))
   return pages.flatMap((page) => page.data.repository.pullRequests.nodes)
     .filter((pr) => pr.files.nodes.some(({ path }) => LOCKS.includes(path)))
 }
 
 const isOurs = (pr) => !pr.isCrossRepository && pr.headRefName.startsWith(BRANCH_PREFIX)
-export const willMerge = (pr) => pr.mergeable !== "CONFLICTING" && (pr.isInMergeQueue || Boolean(pr.autoMergeRequest) || pr.author?.login === "dependabot")
+const checksFailed = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes[0]?.commit.statusCheckRollup?.state)
 
-/** The advisories none of the given pull requests fixes. */
+/** Whether to leave an advisory to this pull request. The job's own waits for a person when its checks fail: another would fail the same way. */
+export function willMerge(pr) {
+  if (pr.mergeable === "CONFLICTING") return false
+  if (pr.isInMergeQueue || isOurs(pr)) return true
+  return !checksFailed(pr) && (Boolean(pr.autoMergeRequest) || pr.author?.login === "dependabot")
+}
+
+/** The advisories none of the given pull requests fixes, and the pull requests that fix the others. */
 async function notBeingFixed(repo, prs, open, lockName, isOpen) {
   let rest = open
+  const fixing = []
   for (const pr of prs) {
     if (rest.length === 0) break
     const dir = mkdtempSync(join(tmpdir(), "npm-advisories-"))
@@ -183,10 +214,11 @@ async function notBeingFixed(repo, prs, open, lockName, isOpen) {
     }
     const still = new Set(isOpen(await audit(dir)).map(({ name, url }) => `${name} ${url}`))
     const fixed = rest.filter(({ name, url }) => !still.has(`${name} ${url}`))
+    if (fixed.length > 0) fixing.push(pr)
     if (fixed.length > 0) console.log(`#${pr.number} already fixes ${fixed.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
     rest = rest.filter((advisory) => !fixed.includes(advisory))
   }
-  return rest
+  return { rest, fixing }
 }
 
 /** One open issue lists what no update fixes; it is closed once nothing is left. */
@@ -207,9 +239,16 @@ function reportUnfixable(repo, left, apply) {
   else console.log(run("gh", ["issue", "create", "-R", repo, "--title", ISSUE_TITLE, "--body", body]).trim())
 }
 
+/** Closes the job's own pull requests. A branch somebody else has pushed to stays, since the job makes one commit. */
 function closeOurs(repo, prs, why) {
-  for (const pr of prs) run("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", why, "--delete-branch"])
+  for (const pr of prs.filter(({ isInMergeQueue }) => !isInMergeQueue)) {
+    const pushedTo = pr.commits.totalCount > 1
+    const comment = pushedTo ? `${why} The branch \`${pr.headRefName}\` stays, because it has commits this job didn't make.` : why
+    run("gh", ["pr", "close", String(pr.number), "-R", repo, "--comment", comment, ...(pushedTo ? [] : ["--delete-branch"])])
+  }
 }
+
+const mergeWhenGreen = (url, title) => run("gh", ["pr", "merge", url, "--auto", "--subject", title, "--body", "Updates packages for npm's advisories."])
 
 export async function main(argv) {
   const value = (name) => argv[argv.indexOf(name) + 1]
@@ -223,31 +262,32 @@ export async function main(argv) {
   const open = isOpen(await audit(dir))
   console.log(`${repo}: ${open.length} moderate or higher npm ${open.length === 1 ? "advisory" : "advisories"} on main${open.map(({ name, severity, url }) => `\n- ${name}, ${severity}: ${url}`).join("")}`)
   const prs = lockfilePullRequests(repo)
-  const ours = prs.filter(isOurs)
+  const ours = prs.filter(isOurs).sort((a, b) => b.number - a.number)
   if (open.length === 0) {
-    if (apply) closeOurs(repo, ours.filter((pr) => !pr.isInMergeQueue), "`main` has no npm advisory left for this to fix.")
+    if (apply) closeOurs(repo, ours, "`main` has no npm advisory left for this to fix.")
     reportUnfixable(repo, [], apply)
     return
   }
-  const rest = await notBeingFixed(repo, prs.filter((pr) => !isOurs(pr) && willMerge(pr)), open, lock.slice(dir.length).replace(/^\//, ""), isOpen)
-  if (rest.length === 0 && apply) return
+  const { rest, fixing } = await notBeingFixed(repo, [...ours, ...prs.filter((pr) => !isOurs(pr))].filter(willMerge), open, basename(lock), isOpen)
+  const keepOurs = () => {
+    // One that was set to merge before and isn't now was held by a person or dropped by the queue.
+    for (const pr of fixing.filter((each) => isOurs(each) && !each.autoMergeRequest && each.timelineItems.nodes.length === 0)) mergeWhenGreen(pr.url, pr.title)
+    closeOurs(repo, ours.filter((pr) => !fixing.includes(pr)), "`main` or another pull request already fixes what this did.")
+  }
+  if (rest.length === 0 && apply) return keepOurs()
 
   const left = await fix(dir, open, isOpen)
   const stillOpen = new Set(left.map(({ name, url }) => `${name} ${url}`))
   const fixed = open.filter(({ name, url }) => !stillOpen.has(`${name} ${url}`))
   reportUnfixable(repo, left.filter(({ name, url }) => rest.some((advisory) => advisory.name === name && advisory.url === url)), apply)
-  if (fixed.length === 0 || (apply && !fixed.some((advisory) => rest.includes(advisory)))) return
+  if (apply && !fixed.some((advisory) => rest.includes(advisory))) return keepOurs()
+  if (fixed.length === 0) return
 
   const moved = movedPackages(fixed, readJson(lock))
-  const text = pullRequestText(fixed, left, moved)
+  const pushedTo = ours.filter((pr) => !pr.isInMergeQueue && pr.commits.totalCount > 1)
+  const text = pullRequestText(fixed, left, moved, pushedTo)
   // Named for the fix and for main's commit, so a replacement never writes over a branch somebody has pushed to.
-  const sameFix = `${BRANCH_PREFIX}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-`
-  const branch = `${sameFix}${git("rev-parse", "--short=10", "HEAD")}`
-  const current = ours.find((pr) => pr.headRefName.startsWith(sameFix) && pr.mergeable !== "CONFLICTING")
-  if (current && apply) {
-    console.log(`#${current.number} is already open for this`)
-    return
-  }
+  const branch = `${BRANCH_PREFIX}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
   if (existsSync(join(dir, "changes", "README.md"))) writeFileSync(join(dir, "changes", `${branch.replaceAll("/", "-")}.md`), text.note)
   console.log(`${text.title}\n${git("diff", "--stat")}\n${git("diff", "--", "package.json")}`)
   if (!apply) return
@@ -259,8 +299,8 @@ export async function main(argv) {
   const bodyFile = join(mkdtempSync(join(tmpdir(), "npm-advisories-")), "body.md")
   writeFileSync(bodyFile, text.body)
   const url = run("gh", ["pr", "create", "-R", repo, "--base", "main", "--head", branch, "--title", text.title, "--body-file", bodyFile]).trim()
-  run("gh", ["pr", "merge", url, "--auto", "--subject", text.title, "--body", `Updates ${moved.join(", ")} for npm's advisories.`])
-  closeOurs(repo, ours.filter((pr) => !pr.isInMergeQueue), `Replaced by ${url}.`)
+  mergeWhenGreen(url, text.title)
+  closeOurs(repo, ours, `Replaced by ${url}.`)
   console.log(`Opened ${url}`)
 }
 

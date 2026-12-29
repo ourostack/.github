@@ -18,11 +18,13 @@ test("an exception accepts its own advisory until its due date", () => {
   assert.deepEqual(unaccepted([forge], exceptions, "2027-01-10"), [forge]);
 });
 
-test("the patched version is the lowest one above everything installed", () => {
-  const entry = (version, name = "a") => ({ package: { ecosystem: "npm", name }, first_patched_version: version });
-  const record = { vulnerabilities: [entry("10.0.1"), entry("9.0.7"), entry("3.1.3"), entry("9.0.6", "b"), entry(null)] };
-  assert.equal(patchedVersion(record, "a", ["3.1.2", "9.0.5"]), "9.0.7");
-  assert.equal(patchedVersion(record, "a", ["10.0.1"]), undefined);
+test("each installed version gets the patch for its own range", () => {
+  const entry = (range, version, name = "a") => ({ package: { ecosystem: "npm", name }, vulnerable_version_range: range, first_patched_version: version });
+  const record = { vulnerabilities: [entry("< 3.1.3", "3.1.3"), entry(">= 9.0.0, < 9.0.6", "9.0.6"), entry("<= 9.0.9", "9.1.0", "b"), entry("= 12.0.0", null)] };
+  assert.equal(patchedVersion(record, "a", "3.1.2"), "3.1.3");
+  assert.equal(patchedVersion(record, "a", "9.0.5"), "9.0.6");
+  assert.equal(patchedVersion(record, "a", "9.0.7"), undefined);
+  assert.equal(patchedVersion(record, "a", "12.0.0"), undefined);
 });
 
 test("a patched version goes where package.json already asks for the package, or into an override", () => {
@@ -32,6 +34,7 @@ test("a patched version goes where package.json already asks for the package, or
   assert.deepEqual(requireVersion({ devDependencies: { a: "^1.4.5" } }, "a", "1.5.0"), { devDependencies: { a: "^1.5.0" } });
   assert.deepEqual(requireVersion({ dependencies: { a: "1.4.5" }, overrides: { a: "1.4.5" } }, "a", "1.5.0"), { dependencies: { a: "1.5.0" }, overrides: { a: "$a" } });
   assert.deepEqual(requireVersion({ overrides: { a: { ".": "1.4.5", c: "2" } } }, "a", "1.5.0"), { overrides: { a: { ".": "1.5.0", c: "2" } } });
+  assert.deepEqual(requireVersion({ overrides: { b: "1" } }, "a", "3.1.3", "3.1.2"), { overrides: { b: "1", "a@3.1.2": "^3.1.3" } });
 });
 
 test("a pull request names what it installs, and what stays open", () => {
@@ -42,9 +45,12 @@ test("a pull request names what it installs, and what stays open", () => {
 });
 
 test("another pull request's fix counts only while it is on its way to merging", () => {
-  const pr = { mergeable: "MERGEABLE", isInMergeQueue: false, autoMergeRequest: null, author: { login: "ari" } };
+  const pr = { headRefName: "fix", mergeable: "MERGEABLE", isInMergeQueue: false, autoMergeRequest: null, author: { login: "ari" } };
   assert.equal(willMerge(pr), false);
   assert.equal(willMerge({ ...pr, autoMergeRequest: {} }), true);
   assert.equal(willMerge({ ...pr, isInMergeQueue: true }), true);
   assert.equal(willMerge({ ...pr, isInMergeQueue: true, mergeable: "CONFLICTING" }), false);
+  const failed = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
+  assert.equal(willMerge({ ...pr, ...failed, autoMergeRequest: {} }), false);
+  assert.equal(willMerge({ ...pr, ...failed, headRefName: "npm-advisories/1-2" }), true);
 });
