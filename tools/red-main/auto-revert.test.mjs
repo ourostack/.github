@@ -5617,6 +5617,11 @@ test("a main run that a person or a newer push cancelled, or whose retry covered
     const [v] = verdicts(await markPartial("o/r", [red, g], gh));
     assert.deepEqual([v.state, red.partial], ["green", false], why);
   }
+  // A runner that died gets the time-limit annotation too, but its step is never closed: that is no hung step.
+  const lost = { ...macJob(71, HUNG), steps: [{ name: "Test", status: "in_progress", conclusion: null }] };
+  const red = cancelledMain();
+  await markPartial("o/r", [red], fakeGitHub([red], {}, { jobsOf: { [red.id]: [lost] } }));
+  assert.equal(red.partial, false, "lost runner");
 });
 
 test("a second attempt that hangs has failed again", async () => {
