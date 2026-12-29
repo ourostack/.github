@@ -13,56 +13,66 @@ import { ORGS, call, updateIssue } from "../red-main/watched.mjs";
 const HOME = "ourostack/.github";
 const MARKER = "<!-- pins-behind-tags -->";
 
-/** Each tool's newest tag: Map of tool to { version, sha }. */
+// A tool whose files aren't in the folder of its own name.
+const FOLDERS = { "auto-revert": "tools/red-main" };
+const folder = (tool) => FOLDERS[tool] ?? `tools/${tool}`;
+
+/** Each tool's newest tag: Map of tool to { version, sha, date }. */
 export function newestTags(refs) {
   const newest = new Map();
   for (const { name, target } of refs) {
     const [, tool, n] = /^([\w.-]+)\/v(\d+)$/.exec(name) ?? [];
-    if (tool && !(newest.get(tool)?.version > Number(n))) newest.set(tool, { version: Number(n), sha: target.target?.oid ?? target.oid });
+    const commit = target.target ?? target;
+    if (tool && !(newest.get(tool)?.version > Number(n))) newest.set(tool, { version: Number(n), sha: commit.oid, date: commit.committedDate });
   }
   return newest;
 }
 
 const HOME_RE = String.raw`ourostack\/\.github`;
-const CALL = new RegExp(String.raw`^\s*(?:-\s*)?uses:\s*["']?${HOME_RE}\/\.github\/workflows\/([\w.-]+)-reusable\.ya?ml@([^\s"'#]+)`, "i");
-const RAW = new RegExp(String.raw`raw\.githubusercontent\.com\/${HOME_RE}\/([0-9a-f]{40}|refs\/tags\/[\w.-]+\/v\d+)\/tools\/([\w.-]+)\/`, "gi");
+const FIXED = String.raw`[0-9a-f]{40}|(?:refs\/tags\/)?[\w.-]+\/v\d+`; // a commit or a tool's tag; anything else is a branch
+const CALL = new RegExp(String.raw`\buses:\s*["']?${HOME_RE}\/\.github\/workflows\/([\w.-]+)-reusable\.ya?ml@(${FIXED})(?=["'\s,}]|$)`, "i");
+const RAW = new RegExp(String.raw`raw\.githubusercontent\.com\/${HOME_RE}\/(${FIXED})\/(tools\/[\w.-]+)\/`, "gi");
+const CHECKOUT = new RegExp(String.raw`(?:^|[\s{,])repository:\s*["']?${HOME_RE}(?=["'\s,}]|$)`, "i");
+const REF = new RegExp(String.raw`(?:^|[\s{,])ref:\s*["']?(${FIXED})(?=["'\s,}]|$)`, "i");
 
-/** Every place a workflow file takes a tool of ours from: { line, tool, ref, use }, where `use(tag)` is what to write instead. */
-function pins(text, tools) {
+const paths = (lines) => lines.flatMap((l) => l.split(/[\s"',{}[\]|]+/)).map((w) => w.replace(/^(?:\.?\/)+/, "").replace(/\/+$/, ""));
+
+/** Every commit or tag at which a workflow file takes our tools: { line, ref, tools }. */
+export function pins(text, tags) {
   const lines = text.split(/\r?\n/).map((l) => (/^\s*#/.test(l) ? "" : l));
+  const all = [...tags.keys()];
   const found = [];
+  const checkouts = [];
   lines.forEach((line, i) => {
     const [, called, at] = CALL.exec(line) ?? [];
-    if (called) found.push({ line: i + 1, tool: called, ref: at, use: (t) => `${HOME}/.github/workflows/${called}-reusable.yml@${t.sha} # v${t.version}` });
-    for (const [, ref, tool] of line.matchAll(RAW)) found.push({ line: i + 1, tool, ref, use: (t) => `raw.githubusercontent.com/${HOME}/${t.sha}/tools/${tool}/` });
-
-    // A checkout of this repository at a ref. Its step says which tool, in its folders or beside the ref, or else the whole file does.
-    if (!new RegExp(String.raw`^\s*(?:-\s*)?repository:\s*["']?${HOME_RE}["']?\s*(?:#|$)`, "i").test(line)) return;
+    if (tags.has(called)) found.push({ line: i + 1, ref: at, tools: [called] });
+    for (const [, ref, dir] of line.matchAll(RAW)) {
+      const tools = all.filter((t) => folder(t) === dir);
+      if (tools.length) found.push({ line: i + 1, ref, tools });
+    }
+    if (!CHECKOUT.test(line)) return;
     const indent = line.search(/\S/);
     const outside = (l) => l.trim() && l.search(/\S/) < indent;
     let from = i, to = i + 1;
     while (from > 0 && !outside(lines[from - 1])) from--;
     while (to < lines.length && !outside(lines[to])) to++;
+    checkouts.push({ from, to });
+  });
+  const others = paths(lines.filter((_, i) => !checkouts.some((c) => i >= c.from && i < c.to)));
+  for (const { from, to } of checkouts) {
     const step = lines.slice(from, to);
-    const refAt = step.findIndex((l) => /^\s*ref:\s*\S/.test(l));
-    if (refAt < 0) return;
-    const ref = /^\s*ref:\s*["']?([^\s"'#]+)/.exec(step[refAt])?.[1] ?? "";
-    const names = (where) => tools.filter((t) => where.some((l) => l.split(/[\s"',|]+/).some((w) => w === `tools/${t}` || w.includes(`tools/${t}/`) || new RegExp(`^(?:refs/tags/)?${t.replaceAll(".", "\\.")}/v\\d+$`).test(w))));
-    const here = names(step);
-    for (const tool of here.length ? here : names(lines)) found.push({ line: from + refAt + 1, tool, ref, use: (t) => `ref: ${t.sha} # ${tool}/v${t.version}` });
-  });
-  return found;
-}
-
-/** The pins in one workflow file that aren't on their tool's newest tag. */
-export function oldPins(text, tags) {
-  return pins(text, [...tags.keys()]).flatMap(({ use, ...pin }) => {
-    const tag = tags.get(pin.tool);
-    if (!tag) return [];
-    const named = /^(?:refs\/tags\/)?[\w.-]+\/v(\d+)$/.exec(pin.ref);
-    const old = named ? Number(named[1]) !== tag.version : /^[0-9a-f]{40}$/i.test(pin.ref) && pin.ref.toLowerCase() !== tag.sha;
-    return old ? [{ ...pin, commit: !named, ...tag, use: use(tag) }] : [];
-  });
+    const at = step.findIndex((l) => REF.test(l));
+    if (at < 0) continue;
+    const taken = paths(step);
+    const whole = !step.some((l) => /sparse-checkout:/.test(l)) || taken.includes("tools");
+    const tools = all.filter((t) => {
+      const has = (words) => words.some((w) => w === folder(t) || w.startsWith(`${folder(t)}/`) || w.includes(`/${folder(t)}/`) || w.endsWith(`/${folder(t)}`));
+      const tagged = taken.some((w) => w.replace(/^refs\/tags\//, "").replace(/\d+$/, "") === `${t}/v`);
+      return tagged || has(taken) || (whole && has(others));
+    });
+    if (tools.length) found.push({ line: from + at + 1, ref: REF.exec(step[at])[1], tools });
+  }
+  return found.sort((a, b) => a.line - b.line);
 }
 
 async function graphql(send, query, variables) {
@@ -72,7 +82,7 @@ async function graphql(send, query, variables) {
 }
 
 const TAGS = `query($after: String) { repository(owner: "ourostack", name: ".github") { refs(refPrefix: "refs/tags/", first: 100, after: $after) {
-  pageInfo { hasNextPage endCursor } nodes { name target { oid ... on Tag { target { oid } } } } } } }`;
+  pageInfo { hasNextPage endCursor } nodes { name target { oid ... on Commit { committedDate } ... on Tag { target { oid ... on Commit { committedDate } } } } } } } }`;
 const WORKFLOWS = `query($org: String!, $after: String) { organization(login: $org) { repositories(first: 10, after: $after, privacy: PUBLIC, isArchived: false) {
   pageInfo { hasNextPage endCursor } nodes { nameWithOwner defaultBranchRef { name }
     object(expression: "HEAD:.github/workflows") { ... on Tree { entries { name object { ... on Blob { text } } } } } } } } }`;
@@ -89,14 +99,22 @@ async function pages(read) {
 
 export async function behind({ get, send }, orgs = ORGS) {
   const tags = newestTags(await pages(async (after) => (await graphql(send, TAGS, { after })).repository.refs));
+  // What counts is whether the pinned commit has the tool's newest tag in it: a pin can be past that tag, or be another tool's tag.
+  const has = async (ref, sha) => {
+    if (ref.toLowerCase() === sha) return true;
+    const answer = await get(`/repos/${HOME}/compare/${sha}...${encodeURIComponent(ref)}`).catch((e) => { if (/HTTP 404/.test(e.message)) return null; throw e; });
+    return ["ahead", "identical"].includes(answer?.status); // no answer: the pin points at nothing
+  };
   const found = [];
   for (const org of orgs) {
     for (const repo of await pages(async (after) => (await graphql(send, WORKFLOWS, { org, after })).organization.repositories)) {
       for (const file of (repo.object?.entries ?? []).filter((e) => /\.ya?ml$/.test(e.name))) {
-        for (const pin of oldPins(file.object?.text ?? "", tags)) {
-          // A pin can be past the newest tag, on a later commit of main. Moving that one to the tag would take it back.
-          if (pin.commit && ["ahead", "identical"].includes((await get(`/repos/${HOME}/compare/${pin.sha}...${pin.ref}`)).status)) continue;
-          found.push({ repo: repo.nameWithOwner, branch: repo.defaultBranchRef.name, path: `.github/workflows/${file.name}`, ...pin });
+        for (const pin of pins(file.object?.text ?? "", tags)) {
+          let old = false;
+          for (const tool of pin.tools) old ||= !(await has(pin.ref, tags.get(tool).sha));
+          // One place can take several tools. The latest of their tags has the others in it, because main only moves forward.
+          const tool = pin.tools.reduce((a, b) => (Date.parse(tags.get(b).date) > Date.parse(tags.get(a).date) ? b : a));
+          if (old) found.push({ repo: repo.nameWithOwner, branch: repo.defaultBranchRef.name, path: `.github/workflows/${file.name}`, ...pin, tag: `${tool}/v${tags.get(tool).version}`, sha: tags.get(tool).sha });
         }
       }
     }
@@ -107,9 +125,9 @@ export async function behind({ get, send }, orgs = ORGS) {
 export const body = (found) => [
   "These repositories pin one of our shared tools at an older version, so its fixes haven't reached them:",
   "",
-  ...found.map((f) => `- [ ] [${f.repo}, ${f.path} line ${f.line}](https://github.com/${f.repo}/blob/${f.branch}/${f.path}#L${f.line}) pins \`${f.tool}\` at \`${f.ref}\`. Use \`${f.use}\``),
+  ...found.map((f) => `- [ ] [${f.repo}, ${f.path} line ${f.line}](https://github.com/${f.repo}/blob/${f.branch}/${f.path}#L${f.line}) pins ${f.tools.map((t) => `\`${t}\``).join(" and ")}. Change \`${f.ref}\` to \`${f.sha}\` (\`${f.tag}\`).`),
   "",
-  "Open a pull request in each repository that changes that line. Read what changed since its pin first, in case the caller has to change too. These repositories pin on purpose, so keep the pin.",
+  "Open a pull request in each repository that makes that change, and update the version in the comment beside it. Read what changed since its pin first, in case the caller has to change too. These repositories pin on purpose, so keep the pin.",
   "",
   "This issue is rewritten when a tag comes out and once a day, and closes itself when every pin is current.",
   "",
@@ -121,6 +139,6 @@ const ISSUE = { title: "These repositories pin an older version of our shared to
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const api = { get: (path) => call("GET", path), send: call };
   const found = await behind(api);
-  console.log(found.map((f) => `${f.repo} ${f.path}:${f.line}: ${f.tool} at ${f.ref}, newest is v${f.version} (${f.sha})`).join("\n") || ISSUE.none);
+  console.log(found.map((f) => `${f.repo} ${f.path}:${f.line}: ${f.tools.join(" and ")} at ${f.ref}, newest is ${f.tag} (${f.sha})`).join("\n") || ISSUE.none);
   if (process.argv.includes("--update-issue")) console.log(await updateIssue(found, process.env.GITHUB_REPOSITORY, api, ISSUE));
 }

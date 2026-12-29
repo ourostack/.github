@@ -1,45 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { behind, body, newestTags, oldPins } from "./pins.mjs";
+import { behind, body, newestTags, pins } from "./pins.mjs";
 
 const sha = (c) => c.repeat(40);
+const OLD = sha("0");
+// main's commits, oldest first. extra/v1 came before lists/v10.
+const MAIN = [OLD, sha("9"), sha("5"), sha("a"), sha("b")];
 const refs = [
-  { name: "lists/v9", target: { oid: sha("9") } },
-  { name: "lists/v10", target: { oid: sha("e"), target: { oid: sha("a") } } },
-  { name: "lists/v2", target: { oid: sha("2") } },
-  { name: "v1.2.3", target: { oid: sha("1") } },
+  { name: "lists/v9", target: { oid: sha("9"), committedDate: "2026-01-02T00:00:00Z" } },
+  { name: "lists/v10", target: { oid: sha("e"), target: { oid: sha("a"), committedDate: "2026-01-04T00:00:00Z" } } },
+  { name: "extra/v1", target: { oid: sha("5"), committedDate: "2026-01-03T00:00:00Z" } },
+  { name: "auto-revert/v1", target: { oid: sha("5"), committedDate: "2026-01-03T00:00:00Z" } },
+  { name: "v1.2.3", target: { oid: OLD } },
 ];
-const uses = (ref, tool = "lists") => `    uses: ourostack/.github/.github/workflows/${tool}-reusable.yml@${ref}`;
+const commitOf = (ref) => { const t = refs.find((r) => r.name === ref.replace("refs/tags/", ""))?.target; return t ? (t.target ?? t).oid : ref; };
 
-test("the newest tag is the highest number, and an annotated tag gives its commit", () => {
-  assert.deepEqual([...newestTags(refs)], [["lists", { version: 10, sha: sha("a") }]]);
-});
-
-test("a pin on an older commit or tag is named, and one on the newest, on main or in a comment is not", () => {
-  const text = [uses(`${sha("9")} # v9`), uses(sha("a")), uses("main"), uses("lists/v9"), uses("lists/v10"), `#${uses(sha("9"))}`, uses(sha("9"), "untagged"), `    uses: "ourostack/.github/.github/workflows/lists-reusable.yml@${sha("2")}"`].join("\n");
-  assert.deepEqual(oldPins(text, newestTags(refs)).map((p) => [p.line, p.ref]), [[1, sha("9")], [4, "lists/v9"], [8, sha("2")]]);
-});
-
-const checkout = (ref, rest) => ["      - uses: actions/checkout@v4", "        with:", "          repository: ourostack/.github", `          ref: ${ref}`, ...rest];
-
-test("a checkout of this repository and a raw file are pins too, each with its own line to use", () => {
-  const text = [
-    ...checkout(`${sha("9")} # lists/v9`, ["          sparse-checkout: tools/lists"]),
-    `      - run: curl -fsSL https://raw.githubusercontent.com/ourostack/.github/${sha("9")}/tools/lists/run.sh | sh`,
-    ...checkout(sha("a"), ["          sparse-checkout: tools/lists"]),
-    ...checkout("main", ["          sparse-checkout: tools/lists"]),
-  ].join("\n");
-  assert.deepEqual(oldPins(text, newestTags(refs)).map((p) => [p.line, p.use]), [[4, `ref: ${sha("a")} # lists/v10`], [6, `raw.githubusercontent.com/ourostack/.github/${sha("a")}/tools/lists/`]]);
-});
-
-test("a checkout of everything counts for the tool its file runs, and one of another tool doesn't", () => {
-  const whole = [...checkout(sha("9"), ["          path: ours"]), "      - run: node ours/tools/lists/run.mjs"].join("\n");
-  assert.deepEqual(oldPins(whole, newestTags(refs)).map((p) => p.tool), ["lists"]);
-  assert.deepEqual(oldPins(checkout(sha("9"), ["          sparse-checkout: tools/lists-other"]).join("\n"), newestTags(refs)), []);
-});
-
-const github = (repos, compare = "behind") => ({
-  get: async () => ({ status: compare }),
+const github = (repos, fail) => ({
+  get: async (path) => {
+    if (fail) throw new Error(fail);
+    const [base, head] = path.split("/compare/")[1].split("...").map((r) => MAIN.indexOf(commitOf(decodeURIComponent(r))));
+    if (head < 0) throw new Error("GET: HTTP 404 Not Found");
+    return { status: head > base ? "ahead" : head < base ? "behind" : "identical" };
+  },
   send: async (_method, _path, { query, variables }) => {
     if (query.includes("refs/tags/")) return { data: { repository: { refs: { nodes: refs, pageInfo: { hasNextPage: false } } } } };
     const at = Number(variables.after ?? 0);
@@ -47,17 +29,72 @@ const github = (repos, compare = "behind") => ({
   },
 });
 const repo = (nameWithOwner, text) => ({ nameWithOwner, defaultBranchRef: { name: "main" }, object: text === undefined ? null : { entries: [{ name: "lists.yml", object: { text } }] } });
+const scan = (text) => behind(github([repo("o/r", text)]), ["o"]);
 
-test("every page of repositories is read, and one with no workflows is passed over", async () => {
-  const found = await behind(github([repo("o/none"), repo("o/old", uses(sha("9")))]), ["o"]);
-  assert.deepEqual(found.map((f) => f.repo), ["o/old"]);
-  assert.match(body(found), new RegExp(`lists-reusable\\.yml@${sha("a")} # v10`));
+const uses = (ref, tool = "lists") => `    uses: ourostack/.github/.github/workflows/${tool}-reusable.yml@${ref}`;
+const checkout = (ref, ...rest) => ["      - uses: actions/checkout@v4", "        with:", "          repository: ourostack/.github", `          ref: ${ref}`, ...rest.map((r) => `          ${r}`)].join("\n");
+const raw = (ref) => `      - run: curl -fsSL https://raw.githubusercontent.com/ourostack/.github/${ref}/tools/lists/run.sh | sh`;
+
+test("the newest tag is the highest number, and an annotated tag gives its commit", () => {
+  assert.equal(newestTags(refs).get("lists").sha, sha("a"));
+  assert.equal(newestTags(refs).get("lists").version, 10);
 });
 
-test("a pin past the newest tag is left alone, so nobody moves it back", async () => {
-  assert.deepEqual(await behind(github([repo("o/ahead", uses(sha("b")))], "ahead"), ["o"]), []);
+// Each way to write a pin, with the line its ref is on.
+const FORMS = {
+  "a call": [uses, 1],
+  "a call in double quotes": [(r) => `    uses: "${uses(r).trim().slice(6)}"`, 1],
+  "a call in single quotes": [(r) => `    uses: '${uses(r).trim().slice(6)}'`, 1],
+  "a checkout of the tool's folder": [(r) => checkout(r, "sparse-checkout: tools/lists"), 4],
+  "a folder in a list, with a slash first": [(r) => checkout(r, "sparse-checkout: |", "  brand", "  /tools/lists"), 4],
+  "a folder with a dot first": [(r) => checkout(r, "sparse-checkout: ./tools/lists"), 4],
+  "a checkout on one line": [(r) => `      - uses: actions/checkout@v4\n        with: { repository: ourostack/.github, ref: ${r}, sparse-checkout: tools/lists }`, 2],
+  "a whole checkout whose file runs the tool": [(r) => `${checkout(r, "path: ours")}\n      - run: node ours/tools/lists/run.mjs`, 4],
+  "a whole checkout run from the tool's folder": [(r) => `${checkout(r, "path: ours")}\n      - run: node run.mjs\n        working-directory: ours/tools/lists`, 4],
+  "a checkout of all tools": [(r) => `${checkout(r, "sparse-checkout: tools")}\n      - run: node tools/lists/run.mjs`, 4],
+  "a tool that lives in another folder": [(r) => checkout(r, "sparse-checkout: tools/red-main"), 4],
+  "a raw file": [raw, 1],
+};
+for (const [name, [write, line]] of Object.entries(FORMS)) {
+  test(`${name} is named when old, and making the change it asks for clears it`, async () => {
+    for (const ref of [OLD, "lists/v9", "refs/tags/lists/v9"]) {
+      const [pin, ...more] = await scan(write(ref));
+      assert.deepEqual([pin?.line, pin?.ref, more.length], [line, ref, 0]);
+      assert.deepEqual(await scan(write(ref).replace(pin.ref, pin.sha)), []);
+    }
+    for (const ref of ["main", "lists/v10", sha("a"), sha("b")]) assert.deepEqual(await scan(write(ref)), [], ref);
+  });
+}
+
+test("a comment, a tool with no tag and a checkout of something else are not pins", () => {
+  const tags = newestTags(refs);
+  for (const other of ["brand", "tools/canary", "tools/lists-other"]) {
+    const text = `${checkout(OLD, `sparse-checkout: ${other}`)}\n${checkout(sha("9"), "sparse-checkout: tools/lists")}\n      - run: node tools/lists/run.mjs`;
+    assert.deepEqual(pins(text, tags).map((p) => [p.line, p.tools]), [[9, ["lists"]]], other);
+  }
+  assert.deepEqual(pins(`#${uses(OLD)}\n${uses(OLD, "untagged")}`, tags), []);
+  assert.deepEqual(pins(checkout(`${OLD} # lists/v9`), tags).map((p) => p.tools), [["lists"]]);
 });
 
-test("an answer with errors stops the run, so a repository GitHub didn't return never counts as current", async () => {
+test("one place that takes two tools gets one change, which never takes either back", async () => {
+  const both = (ref) => checkout(ref, "sparse-checkout: |", "  tools/lists", "  tools/extra");
+  const [pin, ...more] = await scan(both(OLD));
+  assert.deepEqual([pin.tools, pin.tag, more.length], [["lists", "extra"], "lists/v10", 0]);
+  for (const ref of [pin.sha, "lists/v10"]) assert.deepEqual(await scan(both(ref)), []);
+});
+
+test("another tool's tag is old only when it came before this tool's", async () => {
+  assert.equal((await scan(uses("lists/v9", "extra"))).length, 1);
+  assert.deepEqual(await scan(uses("lists/v10", "extra")), []);
+});
+
+test("every page is read, and a pin that points at nothing is named without hiding the others", async () => {
+  const found = await behind(github([repo("o/none"), repo("o/typo", uses(sha("7"))), repo("o/old", uses(OLD))]), ["o"]);
+  assert.deepEqual(found.map((f) => f.repo), ["o/typo", "o/old"]);
+  assert.match(body(found), new RegExp(`Change \`${OLD}\` to \`${sha("a")}\` \\(\`lists/v10\`\\)`));
+});
+
+test("when GitHub refuses, the run stops, so nothing counts as current", async () => {
+  await assert.rejects(behind(github([repo("o/old", uses(OLD))], "GET: HTTP 403 rate limit"), ["o"]), /403/);
   await assert.rejects(behind({ send: async () => ({ data: null, errors: [{ message: "rate limit" }] }) }, ["o"]), /rate limit/);
 });
