@@ -2372,14 +2372,16 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
 
 // First red on a push run: re-run its failed jobs once. A run already re-run (firstTry) never is again; a 403 is logged and the tick goes on.
 // A newer push of `run`'s workflow at another commit (`runs`, any status), or undefined: once one exists it gives main its
-// verdict, so neither re-running nor verifying the older run tells main anything.
+// verdict, so neither re-running nor verifying the older run tells main anything. One GitHub skipped whole gives none: desk's
+// Main tests skips every push's first attempt, so its failed runs were never re-run (run 52528722128, 2026-12-29). Once such a
+// run is started again, it is no longer skipped, and decides.
 export const newerPush = (run, runs = []) =>
-  runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
+  runs.find((r) => wfKey(r) === wfKey(run) && r.event === "push" && r.conclusion !== "skipped" && r.id !== run.id && r.head_sha !== run.head_sha && newestFirst(null)(r, run) < 0);
 
 // The push run of `run`'s workflow at its branch's head, when the head is another commit, or null. GitHub's run list can miss
 // newer runs for minutes; the branch's ref can't. gatefold's App run 46915450757 was re-run at 17:07Z on 2026-12-02 while
 // its list for main's pushes still named it the newest, though run 46930154067 had been running since 17:02; the re-run
-// never started. Null when the head is the run's own commit, when the workflow has no run there (a push its paths skip),
+// never started. Null when the head is the run's own commit, when the workflow has no run there (a push its paths skip) or a skipped one,
 // or when either can't be read.
 export async function headRun(repo, run, a = api) {
   const branch = run.head_branch;
@@ -2389,7 +2391,7 @@ export async function headRun(repo, run, a = api) {
     const head = (await a.get(`/repos/${repo}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`))?.object?.sha;
     if (!head || head === run.head_sha) return null;
     const body = await a.get(`/repos/${repo}/actions/workflows/${file}/runs?head_sha=${head}&per_page=5`);
-    return (body.workflow_runs ?? []).find((r) => r.head_sha === head && r.event === "push" && r.id !== run.id) ?? null;
+    return (body.workflow_runs ?? []).find((r) => r.head_sha === head && r.event === "push" && r.conclusion !== "skipped" && r.id !== run.id) ?? null;
   } catch (e) {
     if (isRateLimit(e)) throw e;
     return null;

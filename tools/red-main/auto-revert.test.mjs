@@ -2155,6 +2155,10 @@ test("check: a red is not re-run when main's ref is at a newer commit its workfl
   gh = stale({ atHead: [] });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "no run at main's head: re-run");
+  // GitHub skipped the run at main's head whole: it decides nothing either (#997).
+  gh = stale({ atHead: [{ ...newer, status: "completed", conclusion: "skipped" }] });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "a skipped run at main's head: re-run");
   // Main still at the red run's commit: re-run, and the head's runs aren't read.
   gh = stale({ head: sha("n") });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
@@ -6977,6 +6981,27 @@ test("a run of cancelled newer pushes hides neither a later pass nor a failure t
   for (const newer of [cancelled, [cancelled, { status: "in_progress", conclusion: null }]]) {
     const quick = await cut({ ran: 2, newer });
     assert.equal(quick.issues.length, 1, quick.lines);
+  }
+});
+
+test("a newer push whose run was skipped whole decides nothing: a failure is re-run once, and waits for a run that will judge it (#997)", async () => {
+  // ourostack/desk's Main tests, run 52528722128 (2026-12-29): attempt 1 of every push is skipped, attempt 2 tests it when its
+  // turn comes. Its failure was never re-run, as run 52538331477, skipped and never started again, was newer.
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const queued = { status: "queued", conclusion: null, run_attempt: 2 };
+  const desk = (o) => pushOnly({ attempt: 2, before: { build: "skipped", publish: "skipped" }, verify: false, refuse: /dispatches|git\/refs/, ...o });
+  for (const [why, how, again, reported] of [
+    ["skipped only, just failed", { minutes: 5, newer: skipped }, 1, 0],
+    ["several skipped, over an hour", { minutes: 65, newer: [skipped, skipped] }, 1, 0],
+    ["skipped, and one queued for its turn", { minutes: 65, newer: [skipped, queued] }, 0, 0],
+    ["queued for its turn, and a later one skipped", { minutes: 65, newer: [queued, skipped] }, 0, 0],
+    ["cancelled after it started", { minutes: 65, newer: { conclusion: "cancelled" } }, 0, 1],
+    ["running", { minutes: 65, newer: { status: "in_progress", conclusion: null } }, 0, 0],
+    ["its re-run failed too", { minutes: 65, attempt: 3, before: {}, newer: skipped }, 0, 1],
+  ]) {
+    const { issues, posts, lines } = await desk(how);
+    assert.equal(posts.filter((p) => /rerun/.test(p)).length, again, `${why}: re-runs\n${lines}`);
+    assert.equal(issues.length, reported, `${why}: reports\n${lines}`);
   }
 });
 
