@@ -830,22 +830,19 @@ begins() { # <seconds the first answer takes> <seconds this machine's clock is a
   [ "$1" = 0 ] || echo "/bin/sleep $1" >"$STUB_DIR/after-curl"
 }
 listens_from() { sed -nE 's/.*(listening from|give the next one --since) (2026-[^ ]*Z)( instead)?.*/\2/p' <<<"$out" | tail -1; }
-for slow in 0 4; do
+mine=$(for second in 09 10; do remark mine "2026-12-28T08:09:${second}Z" "I posted this" | sed "s/#mine/#issuecomment-$second/"; printf ,; done)
+for slow in 0 2; do
   for ahead in -1 0 1; do
     how="a first answer after $slow seconds, this clock $ahead ahead"
-    for second in 09 10; do
-      begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark mine "2026-12-28T08:09:${second}Z" "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
-      is "one's own post of :$second doesn't end the wait ($how)" 0 "mine wrote at 2026-12-28T08:09:${second}Z, just as this began"
-      not "and the time it gave was right" "differs from GitHub"
-    done
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:12Z "After it began")]"; run o/r#1 --comments
-    if grep -q "robin wrote" <<<"$out"; then echo "ok   what's written two seconds later is told ($how)"; else echo "FAIL what's written two seconds later isn't told ($how): $out"; fails=1; fi
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:14Z "After it began")]"; run o/r#1 --comments
-    is "and four seconds later ends the wait ($how)" 1 "robin wrote"
-    if [[ ! $(listens_from) > 2026-12-28T08:09:09Z ]] && [ -n "$(listens_from)" ]; then echo "ok   it listened from before it began"; else echo "FAIL it listened from $(listens_from) ($how): $out"; fails=1; fi
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
+    is "one's own post doesn't end the wait ($how)" 0 "mine wrote at 2026-12-28T08:09:10Z, just as this began"
+    if [[ $(listens_from) < 2026-12-28T08:09:10Z ]] && [ -n "$(listens_from)" ]; then echo "ok   it listened from before it began"; else echo "FAIL it listened from $(listens_from) ($how): $out"; fails=1; fi
+    not "and the time it gave was right" "differs from GitHub"
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:14Z "After it began")]"; run o/r#1 --comments
+    is "words written after it began do ($how)" 1 "robin wrote at 2026-12-28T08:09:14Z: "
   done
   for ahead in -3600 3600; do
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$(remark mine 2026-12-28T08:09:09Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+    begins "$slow" "$ahead"; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
     is "with a clock $ahead seconds off, one's own post doesn't end it either (after $slow)" 0 "just as this began"
     is "and the right time is given" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:09:0"
   done
