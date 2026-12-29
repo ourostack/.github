@@ -1057,12 +1057,12 @@ leave() {
   exit 5
 }
 
-# keep: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
+# hand_over: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
 # An agent with something in the background is never idle, so whatever would stop it to save memory can't. What the keeper is, and which waits it
 # takes, is the machine's own affair: without that file, or when it says no, this goes on. It gets this process's number, and the options and OURO_WATCH_
 # settings to go on with, and what it prints is for the agent. It's asked once.
 keeper=$HOME/.config/ouro-pr/keep-watch keep_after=${OURO_WATCH_KEEP_SECONDS:-600}
-keep() {
+hand_over() {
   local i again finished_with words_only told
   [ -n "$keep_after" ] && [ -z "$minutes$merge_checks" ] && [ $((SECONDS - started)) -ge "$keep_after" ] && [ -n "$had_answer" ] || return 0
   # What was last said on one that has just merged or closed is read first.
@@ -1159,7 +1159,7 @@ while :; do
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
   ! left_behind || leave
-  keep
+  hand_over
   renew
   share
 done

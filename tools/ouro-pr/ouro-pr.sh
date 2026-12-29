@@ -28,9 +28,10 @@
 #   The queued change is wrong or would hurt someone: take it out with gh ouro-pr wait, fix it, then end the wait.
 #   It is right, and this is extra (docs, a test, a next step): leave it queued and open a second pull request. Taking
 #   the first one out sends it to the back. If the extra needs the queued change or touches the same lines, commit it on a
-#   branch from the queued one's last commit, and publish it once that has merged:
+#   branch from the queued one's last commit, push that branch now (git push -u origin HEAD) so the work is saved, link it
+#   on the queued one, and open its pull request once that has merged:
 #     gh ouro-pr watch <the queued one>, then git fetch origin, then
-#     git rebase --onto origin/<target> <the queued one's last commit>, then gh ouro-pr
+#     git rebase --onto origin/<target> <the queued one's last commit>, then git push --force-with-lease, then gh ouro-pr
 #   gh ouro-pr status <number-or-url> says how long it has waited and how many are behind it.
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
@@ -163,6 +164,23 @@ say_unread() {
     unread=""
   fi
   say_same_files
+  say_too_long
+}
+# Some repositories limit how long their agent instructions may be. Their check says so minutes later, when the agent that
+# opened this may have gone: ourostack/anyhoo#1661 stayed red for three hours over one line. This only tells, and never refuses.
+say_too_long() {
+  [ "$dry" != 1 ] && [ -z "${too_long_said:-}" ] && [ -f "$top/scripts/agents-md-budget.mjs" ] || return 0
+  too_long_said=1
+  local lines f at
+  lines=$(git -C "$top" diff --name-only "$base_oid...HEAD" -- AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md 2>/dev/null) && [ -n "$lines" ] || return 0
+  # What was committed, because a loose file in the folder isn't in the pull request.
+  at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-size.XXXXXX") && mkdir "$at/.github" || return 0
+  for f in AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md .github/agents-md-budget.json; do
+    git -C "$top" show "HEAD:$f" >"$at/$f" 2>/dev/null || rm -f "$at/$f"
+  done
+  ! lines=$(cd "$at" && node "$top/scripts/agents-md-budget.mjs" 2>/dev/null) && [ -n "$lines" ] || return 0
+  say "a check here will probably be red, and a rerun won't clear it: $lines"
+  say "put that right and push before you go."
 }
 # The earlier open pull requests that change mostly the same files as this new one, closest first. It reads them after this
 # one is published, for 30 seconds at most (OURO_PR_FILES_WAIT changes that), and a failed read says nothing. A list of files
@@ -895,7 +913,7 @@ merge_status() {
     behind=$(jq -r '((.mergeQueueEntry.mergeQueue.entries.totalCount // 0) - (.mergeQueueEntry.position // 1)) as $behind |
       if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
     say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
-    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, publish it once this has merged (gh ouro-pr --help says how)."
+    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
     say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."
