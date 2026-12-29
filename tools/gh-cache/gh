@@ -1,7 +1,7 @@
 #!/bin/bash
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
-# and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
-# here, is the real gh untouched. README.md says why, and how to turn it off.
+# filing an issue shows the closest open ones first (closest.py), and a refused sign-in says what's safe to know about it (signin.py).
+# Everything else, and anything that goes wrong here, is the real gh untouched. README.md says why, and how to turn it off.
 real="" first="" past="" self="" kind="" script=""
 # A program that picks the account may look for gh by name and find this one again, which then goes on to the next. GH_CACHE_PASSED
 # says how often it was handed on, which process set it and which programs it ran. It counts only when one of those called this one:
@@ -13,7 +13,7 @@ if [ -n "${GH_CACHE_PASSED:-}" ]; then
   if [ "${by%%:*}" = "$$" ] || [ "$turns" -ge 9 ]; then passed=:$ran: # 9: no script goes round for ever, whatever is in between
   else
     caller=" $(/bin/ps -ww -o args= -p "$PPID" 2>/dev/null) "
-    case $caller in *"/gh_cache.py "*|*"/closest.py "*|*"/rerun.py "*) passed=:$ran: ;; esac
+    case $caller in *"/gh_cache.py "*|*"/closest.py "*|*"/rerun.py "*|*"/signin.py "*) passed=:$ran: ;; esac
     set -f; IFS=:
     for program in $ran; do case $caller in *" $program "*) passed=:$ran: ;; esac; done
     unset IFS; set +f
@@ -40,13 +40,14 @@ case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; 
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 helper=$(dirname "$0")/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
-rerun=""
+after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in
-  "run rerun") rerun=1 ;;
-  "api "*) for arg in "$@"; do case $arg in */rerun|*/rerun-failed-jobs|*/rerun\?*|*/rerun-failed-jobs\?*) rerun=1 ;; esac; done ;;
+  "run rerun") after=rerun.py ;;
+  "auth status") [ -n "${GH_CACHE_STATUS:-}" ] || after=signin.py; for arg in "$@"; do case $arg in --json*|--help*) after="" ;; esac; done ;;
+  "api "*) for arg in "$@"; do case $arg in */rerun|*/rerun-failed-jobs|*/rerun\?*|*/rerun-failed-jobs\?*) after=rerun.py ;; esac; done ;;
 esac
-if [ -n "$rerun" ]; then
-  helper=${helper%/*}/rerun.py
+if [ -n "$after" ]; then
+  helper=${helper%/*}/$after
   [ -z "${GH_CACHE_OFF:-}" ] && [ -f "$helper" ] || exec "$real" "$@"
   python=""
   for candidate in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do

@@ -58,15 +58,21 @@ def keep(key, status, headers, body):
         pass  # a full disk costs one saving, not the answer
 
 
+def unzipped(body, encoding):
+    """The text of an answer, or None when it can't be read here."""
+    if not encoding:
+        return body
+    import gzip
+    try:
+        return gzip.decompress(body) if encoding.lower() == "gzip" else None
+    except (OSError, EOFError, ValueError):
+        return None
+
+
 def worth_keeping(body, encoding, tip):
     """Some answers hold a link or a token that stops working after some minutes, and GitHub calls the answer unchanged all the
     same. An answer that couldn't be read here isn't kept either."""
-    if encoding:
-        import gzip
-        try:
-            body = gzip.decompress(body) if encoding.lower() == "gzip" else None
-        except (OSError, EOFError, ValueError):
-            body = None
+    body = unzipped(body, encoding)
     return body is not None and not SHORT_LIVED.search(body) and not (tip and b'"errors"' in body)
 
 
@@ -254,7 +260,14 @@ class Between(BaseHTTPRequestHandler):
         secure, name = (API if ours else "https://" + host).split("://")
         answer = self.ask(name, secure == "https", headers, sent)
         got = answer.getheaders()
+        said = b""
         if ours:
+            import http.client
+            try:
+                said = answer.read(BIGGEST) if answer.status == 401 else b""
+            except http.client.HTTPException:
+                pass  # cut off, and reply() passes it on that way
+            self.server.first_answer(unzipped(said, answer.getheader("Content-Encoding")) or b"")
             refused = answer.status in (403, 429) and answer.getheader("x-ratelimit-remaining") == "0"
             note("free" if answer.status == 304 else "refused" if refused else "charged", self.command, self.path + (" PullRequestForRun" if tip else ""),
                  *([answer.getheader("x-ratelimit-resource") or "", answer.getheader("x-ratelimit-reset") or ""] if refused else []))
@@ -272,7 +285,7 @@ class Between(BaseHTTPRequestHandler):
             return self.reply(answer.status, answer.reason, got, length=size if self.command == "HEAD" else None)
         if size is None and not answer.chunked:
             # Nothing says where it ends, so it can't be told from one cut off. Cut off in its headers, it has no body.
-            body = answer.read(65536)
+            body = said or answer.read(65536)
             if not body and self.command == "GET":
                 raise EOFError("GitHub's answer was cut off")
             return self.reply(answer.status, answer.reason, got, body, rest=answer)
@@ -283,7 +296,7 @@ class Between(BaseHTTPRequestHandler):
                     keep(key, 200, [(k, v) for k, v in got if k.lower() not in PER_HOP], body)
                 return self.reply(200, answer.reason, got, body)
             return self.reply(200, answer.reason, got, body, rest=answer, length=size)
-        self.reply(answer.status, answer.reason, got, rest=answer, length=size)
+        self.reply(answer.status, answer.reason, got, said, rest=answer, length=size)
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_one
 
@@ -291,6 +304,24 @@ class Between(BaseHTTPRequestHandler):
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     daemon_threads = True
     idle = []  # connections to GitHub that a read may use again
+    errors = []  # gh's error stream, until GitHub's first answer. Whoever reads that would wait for this process, so it isn't kept longer.
+
+    def first_answer(self, refusal=b""):
+        """Says so if GitHub refused the sign-in, before gh gets to know, so it's never too late to be read. An address that wants another
+        kind of sign-in answers 401 too, in other words."""
+        try:
+            errors = self.errors.pop()
+        except IndexError:
+            return
+        try:
+            if b"Bad credentials" in refusal:
+                sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+                import signin
+                os.write(errors, signin.refused().encode())
+        except Exception:
+            pass  # gh says itself that it was refused
+        finally:
+            os.close(errors)
 
     def handle_error(self, *_):
         pass
@@ -326,17 +357,23 @@ def main(real, args):
     # The child. It lets go of gh's output, or whoever reads that would wait for this process too.
     try:
         note_helper("helper", os.getpid(), gh)
+        if not any("authorization:" in a.lower() for a in args):  # with one of its own, gh isn't using the sign-in
+            server.errors.append(os.dup(2))
         nothing = os.open(os.devnull, os.O_RDWR)
         for fd in range(3):
             os.dup2(nothing, fd)
         os.setsid()  # Control-C is for gh
         threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def ended():
+            while os.getppid() == gh:
+                time.sleep(0.05)
+        threading.Thread(target=lambda: (ended(), server.first_answer()), daemon=True).start()  # tidying can take longer than gh
         try:
             tidy()
         except Exception:
             pass  # gh still needs this process
-        while os.getppid() == gh:
-            time.sleep(0.05)
+        ended()
     finally:
         shutil.rmtree(folder, ignore_errors=True)
         os._exit(0)

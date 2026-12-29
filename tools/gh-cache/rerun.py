@@ -19,23 +19,39 @@ def load():
         pass
 
 
-def main(real, args):
+def tell(text):
+    """To the error stream, past Python's own buffer: what's left there when the reader has gone would change the exit code to 120."""
+    os.write(2, (text + "\n").encode())
+
+
+def start(real, args):
+    """gh as a child that gets our signals, and what they did before. signin.py starts it this way too."""
     child = subprocess.Popen([real] + args, close_fds=False)  # --input <(...) is an open file this process was given
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-    before = {s: signal.signal(s, lambda number, _: child.send_signal(number)) for s in signals}
+    return child, {s: signal.signal(s, lambda number, _: child.send_signal(number)) for s in signals}
+
+
+def end(child, before):
+    """Its exit code. If a signal ended it, that ends this process as well."""
+    status = child.wait()
+    for s in before:
+        signal.signal(s, before[s])
+    if status < 0:
+        if -status != signal.SIGKILL:
+            signal.signal(-status, signal.SIG_DFL)
+        os.kill(os.getpid(), -status)
+    return status
+
+
+def main(real, args):
+    child, before = start(real, args)
     elsewhere = os.environ.get("GH_HOST", "github.com") != "github.com" or any(a.startswith("--hostname") for a in args)
     token = None if elsewhere else subprocess.Popen([real, "auth", "token", "--hostname", "github.com"], stdin=subprocess.DEVNULL,
                                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     if token:
         threading.Thread(target=load, daemon=True).start()  # while the rerun is on its way, so it uses up less of the 20 seconds
-    status = child.wait()
-    for s in signals:
-        signal.signal(s, before[s])
-    if status < 0:
-        if -status != signal.SIGKILL:
-            signal.signal(-status, signal.SIG_DFL)
-        os.kill(os.getpid(), -status)
+    status = end(child, before)
     if status == 0 and token and sys.stderr:
         def late(*_):
             raise Late
@@ -46,7 +62,7 @@ def main(real, args):
             said = last_failure.notice(last_failure.GitHub(token.communicate()[0].strip()), args)
             signal.alarm(0)
             if said:
-                print(said, file=sys.stderr, flush=True)
+                tell(said)
         except (Exception, KeyboardInterrupt):
             pass
     sys.exit(status)
