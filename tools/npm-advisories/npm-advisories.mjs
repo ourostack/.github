@@ -79,39 +79,39 @@ export function patchedVersion(record, name, installed) {
     .sort(compareVersions)[0]
 }
 
-/** Whether an override's value, "1.2.3" or "^1.2.3", accepts an installed version. */
+/** Whether a range package.json holds, such as "1.2.3", "^1.2.3" or ">=1.2.3", accepts an installed version. */
 function allows(spec, installed) {
-  const [, caret, lowest] = /^([\^~]?)(\d+\.\d+\.\d+)/.exec(String(spec)) ?? []
+  const [, sign, lowest] = /^(\^|~|>=)?\s*(\d+\.\d+\.\d+)/.exec(String(spec)) ?? []
   if (!lowest || !installed) return false
-  const fixedParts = !caret ? 3 : caret === "^" && !lowest.startsWith("0.") ? 1 : 2
+  const fixedParts = !sign ? 3 : sign === ">=" ? 0 : sign === "^" && !lowest.startsWith("0.") ? 1 : 2
   const start = (version) => version.split(".").slice(0, fixedParts).join(".")
   return start(lowest) === start(installed) && compareVersions(installed, lowest) >= 0
 }
 
 /**
- * package.json asking for the patched version: where it is a direct dependency there, and otherwise as an override.
- * `from` limits it to the packages that ask for that version, where others install a different one.
+ * package.json asking for the patched version: as a direct dependency where it is one, and as an override for the packages
+ * that ask for the vulnerable version themselves. `from` limits it to those, where others install a different one.
  */
 export function requireVersion(manifest, name, version, installed, from, rules = manifest.overrides ?? {}) {
   const next = structuredClone(manifest)
   // npm matches "name@1.0.0" to what a package asks for, and the first match wins. So each rule `main` already has that
   // could have put the vulnerable version there is raised: one added for the installed version would never be reached.
-  const raise = Object.keys(rules).filter((key) => key.startsWith(`${name}@`) && allows(rules[key], installed))
-  if (raise.length > 0) {
-    for (const key of raise) next.overrides[key] = `^${version}`
-    return next
-  }
-  if (from && next.overrides?.[name] === undefined) {
-    next.overrides = { ...next.overrides, [`${name}@${from}`]: `^${version}` }
-    return next
+  // One is added all the same, because another package may ask for the vulnerable version itself.
+  for (const key of Object.keys(rules)) {
+    if (key.startsWith(`${name}@`) && allows(rules[key], installed)) next.overrides[key] = `^${version}`
   }
   const like = (spec) => (typeof spec === "string" && /^\d/.test(spec) ? version : `^${version}`)
   const kinds = DIRECT.filter((kind) => next[kind]?.[name] !== undefined)
+  if (from && next.overrides?.[name] === undefined) {
+    // npm refuses an override whose key overlaps the range package.json itself asks for.
+    for (const kind of kinds) if (allows(next[kind][name], from)) next[kind][name] = like(next[kind][name])
+    next.overrides = { ...next.overrides, [`${name}@${from}`]: `^${version}` }
+    return next
+  }
   for (const kind of kinds) next[kind][name] = like(next[kind][name])
   const override = next.overrides?.[name]
-  // npm refuses an override of a direct dependency unless it is `$name`, or the same range.
-  if (kinds.length > 0 && override === undefined) return next
   next.overrides ??= {}
+  // npm refuses an override of a direct dependency unless it is `$name`, or the same range.
   if (override && typeof override === "object") override["."] = kinds.length > 0 ? `$${name}` : like(override["."])
   else next.overrides[name] = kinds.length > 0 ? `$${name}` : like(override)
   return next
@@ -192,17 +192,25 @@ export async function fix(dir, open, isOpen) {
     }
     if (wanted.size > 0) {
       const file = join(dir, "package.json")
-      let manifest = readJson(file)
+      const written = readFileSync(file, "utf8")
+      let manifest = JSON.parse(written)
       const rules = manifest.overrides ?? {}
       for (const { name, from, version } of [...wanted.values()].sort((a, b) => compareVersions(a.version, b.version))) {
         const alone = new Set(lockedVersions(before, name)).size === 1
-        const direct = DIRECT.some((kind) => manifest[kind]?.[name] !== undefined) && before.packages[`node_modules/${name}`]?.version === from
-        manifest = requireVersion(manifest, name, version, from, alone || direct ? undefined : from, rules)
+        manifest = requireVersion(manifest, name, version, from, alone ? undefined : from, rules)
       }
       writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
       writeFileSync(lock, `${JSON.stringify(withoutLocked(before, new Set(wanted.keys())), null, 2)}\n`)
-      npmLockOnly(dir, ["install"])
-      left = isOpen(await audit(dir))
+      try {
+        npmLockOnly(dir, ["install"])
+        left = isOpen(await audit(dir))
+      } catch (error) {
+        // npm refuses these versions together, so a person has to choose. What `npm audit fix` did still stands.
+        if (!/EOVERRIDE|ERESOLVE/.test(error.stderr ?? "")) throw error
+        console.log(error.stderr.trim())
+        writeFileSync(file, written)
+        writeFileSync(lock, `${JSON.stringify(before, null, 2)}\n`)
+      }
     }
   }
   for (const name of LOCKS) if (existsSync(join(dir, name)) && join(dir, name) !== lock) copyFileSync(lock, join(dir, name))
