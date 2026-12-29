@@ -54,7 +54,7 @@ If your shell doesn't find it, it's `~/.local/share/gh-cache/bin/gh-cache`.
 - **It ends with 1 when some addresses weren't read.** It says why, puts them all in a file and prints the command that goes on. When one of GitHub's two REST counters has run out, it still reads what's on the other.
 - **It shares its answers with `gh api`,** and each call gets the same line in the log below. Reading the same list again asks GitHub "has this changed?", which is free. A finished job's log can't change, so a kept one isn't asked for at all.
 - **Kept answers belong to one sign-in.** When `gh` renews a short-lived sign-in, which ours needs every 8 hours, the next read of the same list counts again, logs included.
-- **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on. It stops early only when going on can't help: GitHub refuses the sign-in, can't be reached, or has asked for ten pauses in a row and answered nothing in between.
+- **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on. A break in the network of up to 15 seconds is waited out. It leaves the rest unread only when going on can't help: GitHub refuses the sign-in, can't be reached, answers one kind of address with nothing but errors, or has asked for ten pauses in a row and answered nothing in between.
 
 ## Filing an issue shows the closest open ones
 

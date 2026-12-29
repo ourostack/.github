@@ -477,10 +477,10 @@ class Cache(unittest.TestCase):
         self.read(["runs"], "--paginate", "-o", out); self.assertEqual(json.loads(open(out).read()), {"address": "runs", "status": 200, "answer": {"total_count": 3, "jobs": [1, 2, 3]}})
 
     def test_joined_pages_say_nothing_the_pages_dont(self):
-        run = lambda n: {"node_id": "R%d" % n}
+        run = lambda n: {"node_id": "R%d" % n, "url": "runs/%d" % n}
         self.paged("/commit?per_page=100", {"sha": "a", "parents": [{"sha": "p"}], "files": [1, 2]}, {"sha": "a", "parents": [{"sha": "p"}], "files": [3]})
         self.paged("/search?q=x&per_page=100", {"total_count": 2, "incomplete_results": False, "items": [1]}, {"total_count": 2, "incomplete_results": True, "items": [2]})
-        self.paged("/runs?per_page=100", {"total_count": 3, "runs": [run(3), run(2)]}, {"total_count": 4, "runs": [run(2), run(1)]}) # one was added in between
+        self.paged("/runs?per_page=100", {"total_count": 3, "runs": [run(3), run(2)]}, {"total_count": 4, "runs": [{**run(2), "now": "done"}, run(1)]}) # one was added in between
         self.paged("/moved?per_page=1", {"sha": "a", "files": [1]}, {"sha": "b", "files": [2]})
         got = {a: s["answer"] for a, s in self.read(["commit", "search?q=x", "runs", "moved?per_page=1"], "--paginate").items()}
         self.assertEqual(got, {"commit": {"sha": "a", "parents": [{"sha": "p"}], "files": [1, 2, 3]}, "search?q=x": {"total_count": 2, "incomplete_results": True, "items": [1, 2]}, "runs": {"total_count": 4, "runs": [run(3), run(2), run(1)]}})
@@ -509,7 +509,8 @@ class Cache(unittest.TestCase):
     def test_a_log_is_kept_whatever_its_repository_was_called(self):
         new = self.log(7, "repositories/9"); old = "/repos/old/r/actions/jobs/7/logs"; scripted[old] = [(301, {"Location": "https://api.github.com" + new}, b"")]
         self.assertEqual(self.read([old])[old]["answer"], "one\ntwo ü"); self.assertEqual([bool(h["Authorization"]) for h in heads], [True, True, False])
-        asked.clear(); self.assertEqual(len(self.read([old, new, "/repos/new/r/actions/jobs/7/logs"], "--paginate")), 3); self.assertEqual(asked, [])
+        asked.clear(); self.assertEqual(len(self.read([old, new], "--paginate")), 2); self.assertEqual(asked, [])
+        wrong = "/repos/no/such/actions/jobs/7/logs"; scripted[wrong] = [(404, {}, b"")]; self.assertEqual(self.read([wrong])[wrong]["status"], 404)
 
     def test_kept_logs_are_given_whatever_github_refuses(self):
         kept = [self.log(n) for n in range(20)]; self.read(kept); asked.clear(); new = self.log(99)
@@ -537,10 +538,11 @@ class Cache(unittest.TestCase):
         for a in many: scripted["/" + a] = [good]
         scripted["/r/90"] = [(401, {}, b"Bad credentials"), good]
         token('$(wc -l < "$HOME/starts" | tr -d " ")'); self.assertEqual(len(self.read(many)), 200); self.assertEqual((self.code, starts()), (0, 4))
-        began = time.time(); self.assertEqual(self.read(many, GH_CACHE_API="http://127.0.0.1:1"), {}); self.assertLess(time.time() - began, 20); self.assertIn("can't be reached", self.err)
+        began = time.time(); self.assertEqual(self.read(many, GH_CACHE_API="http://127.0.0.1:1"), {}); self.assertLess(time.time() - began, 40); self.assertIn("can't be reached", self.err)
 
     def test_an_answers_file_cut_off_part_way_is_mended_and_anothers_file_is_left_alone(self):
         out = self.home + "/answers"; scripted["/a"] = scripted["/b"] = [(200, {"Content-Type": "application/json"}, 1)]
+        open(out, "w").write('{"address": "a", "status": 200, "answer": 1}\n{"ad'); self.read(["a", "b"], "-o", out); self.assertEqual((self.code, len(open(out).readlines())), (0, 2))
         for whole in ("", '{"address": "a", "status": 200, "answer": 1}\n'):
             asked.clear(); open(out, "w").write(whole + '{"address": "b", "sta'); self.read(["a", "b"], "-o", out)
             self.assertEqual(sorted(json.loads(l)["address"] for l in open(out)), ["a", "b"]); self.assertEqual(sorted(a[1] for a in asked), ["/b"] if whole else ["/a", "/b"])
@@ -571,6 +573,48 @@ class Cache(unittest.TestCase):
         go.set(); [r.join() for r in runs]
         self.assertEqual(ends, [0, 0]); self.assertEqual(sorted(json.loads(l)["address"] for l in open(out)), sorted(every))
         self.assertEqual(sum(a[1].startswith("/r/") for a in asked), 30)
+
+    def test_a_full_disk_leaves_only_whole_answers(self):
+        good = {"Content-Type": "application/json"}; out = self.home + "/answers"; script = self.home + "/.local/share/gh-cache/current/read.py"
+        for size in (6000, 30000):
+            for a in ("a", "b", "c"): scripted["/" + a] = [(200, good, "x" * size)]
+            if os.path.exists(out): os.unlink(out)
+            # a file may grow to one and a half answers, and then a write is cut short, as on a full disk
+            limited = "import resource, signal, sys, runpy; signal.signal(signal.SIGXFSZ, signal.SIG_IGN); resource.setrlimit(resource.RLIMIT_FSIZE, (%d, resource.RLIM_INFINITY)); sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name='__main__')" % (size * 3 // 2)
+            r = subprocess.run([sys.executable, "-c", limited, script, "-o", out], input="a\nb\nc", env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stderr); self.assertIn("couldn't be written", r.stderr); self.assertEqual([len(json.loads(l)["answer"]) for l in open(out)], [size])
+            self.read(["a", "b", "c"], "-o", out); self.assertEqual((self.code, sorted(json.loads(l)["address"] for l in open(out))), (0, ["a", "b", "c"]))
+
+    def test_what_is_down_is_found_out_once_and_the_rest_is_read(self):
+        good = (200, {"Content-Type": "application/json"}, 1); others = ["things/%d" % n for n in range(20)]
+        for a in others: scripted["/" + a] = [good]
+        logs = ["/repos/o/r/actions/jobs/%d/logs" % n for n in range(200)]
+        for a in logs: scripted[a] = [(302, {"Location": "http://127.0.0.1:1/stored"}, b"")]
+        self.assertEqual(set(self.read(logs + others)), set(others)); self.assertIn("the storage GitHub keeps this in", self.err); self.assertLessEqual(len(asked), 20 + 40)
+        bad = ["/repos/o/r/actions/runs/%d/jobs" % n for n in range(200)]; asked.clear()
+        for a in bad: scripted[a] = [(502, {}, b"")]
+        self.assertEqual(set(self.read(bad + others)), set(others)); self.assertIn("GitHub answered 502", self.err); self.assertLessEqual(len(asked), 20 + 90)
+        for a in bad[1:]: scripted[a] = [good]
+        self.assertEqual(set(self.read(bad)), set(bad[1:]))
+
+    def test_no_kind_of_address_goes_on_asking_a_used_up_counter(self):
+        empty = (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Resource": "core", "X-RateLimit-Reset": str(int(time.time()) + 900)}, {}); other = ["repos/o/r/actions/runs/%d/jobs" % n for n in range(10)]
+        files = ["repos/o/r%d/contents/docs/f%d.md" % (n % 50, n) for n in range(150)] + ["users/u%d" % n for n in range(50)]
+        for a in files: scripted["/" + a] = [empty]
+        for a in other: scripted["/" + a] = [(200, {"Content-Type": "application/json"}, 1)]
+        self.assertEqual(set(self.read(other + files)), set(other)); self.assertLessEqual(len(asked), 10 + 32); self.assertIn("all 200 are in", self.err)
+
+    def test_a_short_break_in_the_network_ends_nothing(self):
+        many = ["r/%d" % n for n in range(100)]; good = (200, {"Content-Type": "application/json"}, 1); away = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = away.server_port; back = []
+        def leave(): # as if the network went: nothing listens any more, and a while later it does
+            away.shutdown(); away.server_close(); time.sleep(5)
+            back.append(ThreadingHTTPServer(("127.0.0.1", port), GitHub)); back[0].serve_forever()
+        for a in many: scripted["/" + a] = [good]
+        scripted["/r/50"] = [(200, {"Content-Type": "application/json", "Connection": "close"}, lambda: threading.Thread(target=leave, daemon=True).start() or 1), good]
+        for n in range(51, 100): scripted["/r/%d" % n] = [(200, {"Content-Type": "application/json", "Connection": "close"}, lambda: time.sleep(.2) or 1), good]
+        threading.Thread(target=away.serve_forever, daemon=True).start()
+        self.assertEqual(len(self.read(many, GH_CACHE_API="http://127.0.0.1:%d" % port)), 100, self.err); self.assertEqual(self.code, 0)
+        back and back[0].shutdown(); back and back[0].server_close()
 
     def test_an_odd_character_stops_nothing(self):
         out = self.home + "/answers"; good = {"Content-Type": "application/json"}

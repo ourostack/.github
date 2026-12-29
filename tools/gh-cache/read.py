@@ -4,7 +4,7 @@
 showed up in no log. This starts gh once, to learn how it asks and as whom, and then asks the same way over a few connections that
 stay open. So gh finds the answers kept here, and this finds gh's.
 """
-import contextlib, fcntl, gzip, http.client, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import collections, contextlib, fcntl, gzip, http.client, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,11 +23,24 @@ It ends with 0 when every address was read, and with 1 when some weren't, and sa
 CONNECTIONS = 8
 TRIES = 3
 PAUSES = 10  # this many in a row, with no answer between them, and GitHub isn't going to answer
-LOG = re.compile(r"/(?:repos/[^/]+/[^/]+|repositories/\d+)/actions/jobs/(\d+)/logs")
+AWAY = 15  # seconds a network can be gone before the rest is left for another time
+LOG = re.compile(r"/(?:repos/[^/]+/[^/]+|repositories/\d+)/actions/jobs/\d+/logs")
 
 
 class Unread(Exception):
     """Why an address has no answer."""
+    own = False  # whether it was this address that failed, and not what it shares with others
+
+
+def kind_of(path):
+    """Addresses that GitHub counts, and that fail, together. What it says about one is taken to hold for the others."""
+    parts = [re.sub(r"\d+|[0-9a-f]{40}", "N", part) for part in path.split("?")[0].split("/")[1:]]
+    if parts[0] not in ("repos", "repositories"):
+        return tuple(parts[:3])
+    whose, rest = (parts[1:2], parts[3:]) if parts[0] == "repos" else ([], parts[2:])
+    if rest[:1] == ["actions"]:
+        return (*whose, *rest[:2], *rest[3:4])
+    return (*whose, *rest[:1], *(rest[2:3] if rest[1:2] == ["N"] else []))  # a file's or a branch's name can have slashes
 
 
 class Learn(gh_cache.Between):
@@ -71,29 +84,45 @@ class Reader:
         self.refused = {}  # kind of address: (until when, why)
         self.quiet_until = self.pauses = 0
         self.proved = True  # whether GitHub has taken this sign-in, or it's the first
-        self.silent = 0  # addresses in a row that got nothing at all from GitHub
+        self.lost = None  # since when GitHub can't be reached
+        self.answered = set()  # kinds of address that GitHub has answered
+        self.refusals = collections.Counter()  # by the counter that was used up
+        self.failing = {}  # kind of address, or "GitHub" or "storage": (how many failed in a row, since when)
+        self.down = {}  # and which of those has failed too often to go on with: why
         self.over = None  # why nothing more can be read, whatever the address
         self.count = {"charged": 0, "free": 0, "kept": 0}
 
     def tell(self, text):
         print("gh-cache read: " + text, file=sys.stderr, flush=True)
 
-    def fetch(self, secure, host, path, headers):
-        """One answer, all of it. A connection can have closed since it was last used, and GitHub has short faults, so it's tried again."""
+    def failed(self, what, why):
+        """One more in a row, all tries used. Enough of them over long enough, and the rest of their kind isn't asked for."""
+        with self.lock:
+            n, since = self.failing.get(what, (0, time.time()))
+            self.failing[what] = n + 1, since
+            if n + 1 >= CONNECTIONS * (4 if what == "GitHub" else 1) and time.time() - since >= 10:
+                self.down[what] = why
+
+    def fetch(self, secure, host, path, headers, *what):
+        """One answer, all of it. A connection can have closed since it was last used, and GitHub has short faults, so it's tried again.
+        While GitHub can't be reached at all, that doesn't use up tries."""
         lines = self.mine.__dict__
-        github, unreachable = host == self.api.netloc, 0
-        for left in reversed(range(TRIES)):
-            if self.over:
-                raise Unread(self.over)
+        github, left = host == self.api.netloc, TRIES
+        while True:
+            for this in ("GitHub", *what):
+                if self.over or this in self.down:
+                    raise Unread(self.over or self.down[this])
             line = lines.get((secure, host))
             if not line:
                 line = http.client.HTTPSConnection(host, timeout=30, context=gh_cache.TRUST) if secure else http.client.HTTPConnection(host, timeout=30)
                 lines[secure, host] = line
+            away = not line.sock
             try:
-                if not line.sock:
-                    unreachable += 1
+                if away:
                     line.connect(); line.sock.settimeout(60)
-                    unreachable -= 1
+                    away = False
+                    if github:
+                        self.lost = None
                 line.putrequest("GET", path, skip_accept_encoding=True)
                 for k, v in headers:
                     line.putheader(k, v)
@@ -101,23 +130,33 @@ class Reader:
                 answer = line.getresponse()
                 body = answer.read()
                 if github:
-                    self.silent = 0
+                    self.lost = None
                 if answer.status < 500:
+                    for this in (*what, *(["GitHub"] if github else [])):
+                        self.failing.pop(this, None)
                     return answer, body
                 if github:
                     self.note("charged", path)
-                why = "GitHub answered %d" % answer.status
+                why = "answered %d" % answer.status
             except (OSError, http.client.HTTPException) as e:
                 line.close(); lines.pop((secure, host))
-                why = "no whole answer came: " + (str(e) or type(e).__name__)
-                if github and not left:
+                why = "gave no whole answer: " + (str(e) or type(e).__name__)
+                if github and away:
                     with self.lock:
-                        self.silent += 1
-                        if unreachable == TRIES or self.silent >= 2 * CONNECTIONS:
+                        self.lost = self.lost or time.time()
+                        if time.time() - self.lost >= AWAY:
                             self.over = self.over or "GitHub can't be reached (%s)" % (str(e) or type(e).__name__)
-            if left:
-                time.sleep(TRIES - left)
-        raise Unread(self.over or why)
+                    time.sleep(1)
+                    continue
+            left -= 1
+            if not left:
+                break
+            time.sleep((TRIES - left) * (5 if any(this in self.failing for this in what) else 1))
+        why = ("GitHub " if github else "the storage GitHub keeps this in ") + why
+        for this in (*what, *(["GitHub"] if github else [])):
+            self.failed(this, why)
+        failure = Unread(why); failure.own = True
+        raise failure
 
     def sign_in_again(self, used):
         """A sign-in can be renewed while a long list is read. When there's no other one, nothing more can be read."""
@@ -139,18 +178,18 @@ class Reader:
                 self.headers, self.proved = fresh, False
 
     def log_key(self, path):
-        """What a job's log is kept under. A job keeps its number when its repository gets another name."""
-        log = LOG.fullmatch(path)
-        return log and gh_cache.named(["log", log[1]] + [v for k, v in self.headers if k.lower() == "authorization"])
+        """What a job's log is kept under."""
+        return LOG.fullmatch(path) and gh_cache.named(["log", path] + [v for k, v in self.headers if k.lower() == "authorization"])
 
     def has(self, path):
         """Whether it's here for good, so that GitHub needn't be asked."""
         key = self.log_key(path)
         return bool(key) and os.path.exists(os.path.join(gh_cache.STORE, key))
 
-    def ask(self, path, hops=5):
-        """GitHub's answer for one address: status, headers with small letters, body. Kept, looked up and written down as gh_cache.py does."""
-        kind = re.sub(r"\b(\d+|[0-9a-f]{40})\b", "N", path.split("?")[0])
+    def ask(self, path, before=()):
+        """GitHub's answer for one address: status, headers with small letters, body. Kept, looked up and written down as gh_cache.py does.
+        before: the addresses that led here, by what a log is kept under."""
+        kind, signed_in = kind_of(path), 0
         while True:
             headers = self.headers
             said = lambda name: "\n".join(v for k, v in headers if k.lower() == name.lower())
@@ -160,16 +199,19 @@ class Reader:
             old = gh_cache.kept(key)
             if old and log:
                 self.note("kept", path, key)
+                for name in before:
+                    gh_cache.keep(name, *old)
                 return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
             while time.time() < self.quiet_until and not self.over:
                 time.sleep(min(1, max(0, self.quiet_until - time.time())))
-            until, why = self.refused.get(kind, (0, ""))
-            if self.over or time.time() < until:
-                raise Unread(self.over or why)
+            until, why = self.refused.get(kind) or (kind not in self.answered and self.refused.get("others")) or (0, "")
+            if time.time() < until:
+                raise Unread(why)
             tag = [("If-None-Match", {k.lower(): v for k, v in old[1]}["etag"])] if old else []
-            answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag)
+            answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, kind, *(["storage"] if log else []))
             got = {k.lower(): v for k, v in answer.getheaders()}
             if answer.status == 304 and old:
+                self.answered.add(kind)
                 self.pauses, self.proved = 0, self.proved or headers is self.headers
                 self.note("free", path, key)
                 return old[0], {**{k.lower(): v for k, v in old[1]}, **got}, self.text(old[2], dict((k.lower(), v) for k, v in old[1]))
@@ -178,7 +220,12 @@ class Reader:
                 self.note("refused", path, None, got.get("x-ratelimit-resource", ""), got.get("x-ratelimit-reset", ""))
                 reset = int(got.get("x-ratelimit-reset") or time.time() + 60)
                 why = "GitHub's allowance for these is used up until %s UTC" % time.strftime("%H:%M:%S", time.gmtime(reset))
-                self.refused[kind] = reset + 1, why  # there are two counters, and the other one may have some left
+                # There are two counters, and nothing says which one an address is on. So each kind may find out, until enough have.
+                self.refused[kind] = reset + 1, why
+                with self.lock:
+                    self.refusals[got.get("x-ratelimit-resource"), reset] += 1
+                    if self.refusals[got.get("x-ratelimit-resource"), reset] >= 2 * CONNECTIONS:
+                        self.refused["others"] = reset + 1, why
                 raise Unread(why)
             self.note("charged", path)
             if answer.status in (403, 429) and ("retry-after" in got or b"secondary rate limit" in text):
@@ -193,32 +240,38 @@ class Reader:
                     self.quiet_until = max(self.quiet_until, time.time() + wait)
                 continue
             if answer.status == 401 and b"Bad credentials" in text:
+                signed_in += 1
+                if signed_in > TRIES:
+                    raise Unread("GitHub refused each sign-in for it (401)")
                 self.sign_in_again(headers)
+                if self.over:
+                    raise Unread(self.over)
                 continue
             self.pauses = 0
+            self.answered.add(kind)
             if headers is self.headers:
                 self.proved = True
             if answer.status in (301, 302, 307, 308) and "location" in got:
-                if not hops:
+                if len(before) == 5:
                     raise Unread("it leads from one address to the next without end")
-                return self.follow(got["location"], log, hops - 1)
+                return self.follow(got["location"], (*before, log))
             if answer.status == 200 and "etag" in got and len(body) <= gh_cache.BIGGEST and gh_cache.worth_keeping(body, got.get("content-encoding"), None):
                 gh_cache.keep(key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
             return answer.status, got, text
 
-    def follow(self, to, log, hops):
+    def follow(self, to, names):
         """A renamed repository's new address, or the storage a log is in, which must not get the sign-in."""
         at = urlsplit(to)
         path = at.path + ("?" + at.query if at.query else "")
         if at.netloc in ("api.github.com", self.api.netloc):
-            return self.ask(path, hops)
-        answer, body = self.fetch(at.scheme == "https", at.netloc, path, [("User-Agent", "gh-cache"), ("Accept-Encoding", "gzip")])
+            return self.ask(path, names)
+        answer, body = self.fetch(at.scheme == "https", at.netloc, path, [("User-Agent", "gh-cache"), ("Accept-Encoding", "gzip")], *(["storage"] if names[-1] else []))
         got = {k.lower(): v for k, v in answer.getheaders()}
         text = self.text(body, got)
-        if log and answer.status == 200:
+        if names[-1] and answer.status == 200:
             small = gzip.compress(text, 6)
-            if len(small) <= gh_cache.BIGGEST:
-                gh_cache.keep(log, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
+            for name in names if len(small) <= gh_cache.BIGGEST else ():
+                gh_cache.keep(name, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
         return answer.status, got, text
 
     def text(self, body, headers):
@@ -289,9 +342,13 @@ def strung(lists):
     """One list. When something is added while the pages are read, the last of one page comes again as the first of the next."""
     whole, seen = [], set()
     for items in lists:
-        new = [i for i in items if not (isinstance(i, dict) and i.get("node_id") in seen)]
-        seen.update(i["node_id"] for i in new if isinstance(i, dict) and isinstance(i.get("node_id"), str))
-        whole += new
+        for item in items:
+            if isinstance(item, dict) and item.get("node_id"):
+                this = item["node_id"], item.get("url") or json.dumps(item)
+                if this in seen:
+                    continue
+                seen.add(this)
+            whole.append(item)
     return whole
 
 
@@ -353,14 +410,14 @@ class Answers:
                 address, good = said["address"], said["status"] == 200 and not (self.paginate and "next" in said)
                 whole = isinstance(address, str) and "answer" in said
             except (ValueError, KeyError, TypeError) as e:
-                if isinstance(e, ValueError) and line.startswith(self.START) and not line.endswith(b"\n"):
+                if isinstance(e, ValueError) and not line.endswith(b"\n") and (line.startswith(self.START) or (self.end and self.START.startswith(line))):
                     f.truncate(self.end)  # an earlier run was stopped here
                     return
                 whole = False
             if not whole:
                 raise ValueError("%s holds something else than answers from this, so it's left alone" % self.shown)
             if not line.endswith(b"\n"):
-                f.write(b"\n"); f.flush()
+                os.write(f.fileno(), b"\n")
                 line += b"\n"
             self.saw(address, good, len(line))
 
@@ -383,7 +440,9 @@ class Answers:
             if address in self.good:
                 return
             try:
-                f.write(line); f.flush()
+                rest = memoryview(line)  # with no buffer between, or what didn't fit would be written after all when the file is closed
+                while rest:
+                    rest = rest[os.write(f.fileno(), rest):]
             except OSError:
                 os.ftruncate(f.fileno(), self.end)
                 raise
@@ -469,7 +528,7 @@ def main(args):
             pass
     threading.Thread(target=tidy, daemon=True).start()  # nobody waits for it
 
-    waiting, answers = queue.SimpleQueue(), queue.SimpleQueue()
+    waiting, answers, failed = queue.SimpleQueue(), queue.SimpleQueue(), set()
     for address in sorted(to_do, key=lambda a: not reader.has(wanted[a])):  # first what's here, which no refusal or pause can hold up
         waiting.put(address)
 
@@ -486,6 +545,8 @@ def main(args):
                 said = reader.read(wanted[address])
                 answers.put((address, (said["status"], paginate and "next" in said, written(address, said)), None))
             except Unread as e:
+                if e.own:
+                    failed.add(address)
                 answers.put((address, None, str(e)))
             except Exception as e:
                 answers.put((address, None, "%s: %s" % (type(e).__name__, e)))
@@ -540,7 +601,7 @@ def main(args):
         left = os.path.join(gh_cache.STORE, time.strftime("unread-%Y%m%dT%H%M%SZ-", time.gmtime()) + "%d.txt" % os.getpid())
         try:
             with open(left, "w", encoding="utf-8") as f:
-                f.write("\n".join(unread) + "\n")
+                f.write("\n".join(sorted(unread, key=lambda a: a in failed)) + "\n")  # what failed by itself can't keep the rest from being read
             again = ["gh-cache", "read"] + ["--paginate"] * paginate + (["-o", out] if out else []) + [left]
             reader.tell("all %d are in %s. To go on: %s" % (len(unread), left, " ".join(shlex.quote(a) for a in again)))
         except OSError:
