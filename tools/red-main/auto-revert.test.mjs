@@ -6756,14 +6756,24 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
 });
 
-test("a release another workflow started is re-run once when its newest run on main failed, and only if its repository names it (#1009)", async () => {
+test("the last release another workflow started that failed on main is re-run once, only if its repository names it (#1009)", async () => {
   // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
   const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
-  const tick = async (runs, { cfg = { rerunReleases: ["pages"] }, args = ["--apply"], refuse } = {}) => {
+  const names = { rerunReleases: { pages: "deploy" } };
+  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, jobs = {}, then = null, status = "queued" } = {}) => {
     const sent = [], lines = [];
     const gh = fakeGitHub([run({ conclusion: "success" })], {});
     const get = gh.get;
-    gh.get = async (p) => (p.includes("/workflows/pages.yml/runs") ? { total_count: runs.length, workflow_runs: runs } : get(p));
+    gh.get = async (p) => {
+      if (p.includes("/workflows/pages.yml/runs")) {
+        const now = sent.length && then ? [then, ...runs] : runs;
+        return { total_count: now.length, workflow_runs: now };
+      }
+      const id = p.match(/\/runs\/(\d+)/)?.[1];
+      if (id && p.includes("/jobs") && jobs[id]) return { total_count: jobs[id].length, jobs: jobs[id] };
+      if (id && p.endsWith(`/runs/${id}`)) return { id: Number(id), status };
+      return get(p);
+    };
     gh.post = async (p) => { if (refuse) throw new Error("HTTP 403: Resource not accessible by integration"); sent.push(p); };
     const orig = console.log;
     console.log = (l) => lines.push(l);
@@ -6776,22 +6786,43 @@ test("a release another workflow started is re-run once when its newest run on m
     }
     return { sent, said: lines.join("\n") };
   };
-  const ok = release({ conclusion: "success" }), failed = release();
+  const failed = release();
   const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
-  assert.deepEqual((await tick([failed, ok])).sent, again);
-  assert.deepEqual((await tick([failed, ok], { cfg: { enabled: true, rerunReleases: ["pages"] } })).sent, again, "while the central job still reports, too");
-  assert.deepEqual((await tick([release({ conclusion: "skipped" }), failed])).sent, again, "a skipped run released nothing");
-  assert.deepEqual((await tick([release({ event: "pull_request" }), failed])).sent, again, "nor did a pull request's");
-  for (const [why, runs] of Object.entries({
-    "a newer one passed": [release({ conclusion: "success" }), failed],
-    "a newer one is going": [release({ status: "in_progress", conclusion: null }), failed],
-    "a newer one started by hand": [release({ event: "workflow_dispatch", conclusion: "success" }), failed],
-    "it failed again": [release({ run_attempt: 2 })],
-    "it was cancelled": [release({ conclusion: "cancelled" })],
-    "it failed yesterday": [release({ updated_at: at(24 * 60) })],
-  })) assert.deepEqual((await tick(runs)).sent, [], why);
+  const newer = (conclusion, over = {}) => release({ conclusion, ...over });
+  const deploy = (conclusion, steps = [{ name: "Deploy to GitHub Pages", conclusion }]) => [{ id: 1, name: "build", conclusion: "success", steps: [] }, { id: 2, name: "deploy", conclusion, steps }];
+  const after = (n, jobs, opts) => tick([n, failed], { jobs: { [n.id]: jobs }, ...opts });
+
+  assert.deepEqual((await tick([failed, newer("success", { id: 1 })])).sent, again);
+  assert.deepEqual((await tick([failed], { cfg: { enabled: true, ...names } })).sent, again, "while the central job still reports, too");
+  const byHour = release({ event: "schedule" });
+  assert.deepEqual((await tick([byHour])).sent, [`/repos/o/r/actions/runs/${byHour.id}/rerun-failed-jobs`], "started by its schedule");
+  for (const [why, n, jobs] of [
+    ["a skipped run", newer("skipped"), []],
+    ["a pull request's run", newer("success", { event: "pull_request" }), deploy("success")],
+    ["a newer one that had nothing to release", newer("success"), deploy("skipped", [])],
+    ["a newer one cancelled before it released", newer("cancelled"), deploy("cancelled", [])],
+  ]) assert.deepEqual((await after(n, jobs)).sent, again, why);
+  assert.deepEqual((await after(newer("success"), [{ id: 3, name: "all", conclusion: "success", steps: [{ name: "deploy", conclusion: "skipped" }] }])).sent, again, "a step that was skipped");
+
+  for (const [why, n, jobs] of [
+    ["a newer one released", newer("success"), deploy("success")],
+    ["a newer one released by hand", newer("success", { event: "workflow_dispatch" }), deploy("success")],
+    ["a newer one is going", newer(null, { status: "in_progress" }), []],
+    ["a newer one is waiting", newer(null, { status: "pending" }), []],
+    ["a newer one was cancelled while it released", newer("cancelled"), deploy("cancelled")],
+    ["a newer one failed twice", newer("failure", { run_attempt: 2 }), deploy("failure")],
+    ["its step ran in a newer one", newer("success"), [{ id: 3, name: "all", conclusion: "success", steps: [{ name: "deploy", conclusion: "success" }] }]],
+  ]) assert.deepEqual((await after(n, jobs)).sent, [], why);
+  for (const [why, r] of [["it failed again", release({ run_attempt: 2 })], ["it was cancelled", release({ conclusion: "cancelled" })], ["it failed yesterday", release({ updated_at: at(24 * 60) })]])
+    assert.deepEqual((await tick([r])).sent, [], why);
+
+  // One that starts between the read and the re-run.
+  const late = release({ status: "in_progress", conclusion: null });
+  assert.deepEqual((await tick([failed], { then: late, status: "pending" })).sent, [...again, `/repos/o/r/actions/runs/${failed.id}/cancel`], "the older one would go after it");
+  assert.deepEqual((await tick([failed], { then: late, status: "in_progress" })).sent, again, "the older one is ahead of it");
+
   assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
-  assert.deepEqual((await tick([failed], { cfg: { rerun: false, rerunReleases: ["pages"] } })).sent, [], "a repository that re-runs nothing");
+  assert.deepEqual((await tick([failed], { cfg: { rerun: false, ...names } })).sent, [], "a repository that re-runs nothing");
   const dry = await tick([failed], { args: [] });
   assert.deepEqual(dry.sent, []);
   assert.match(dry.said, /would re-run its failed jobs once/);
