@@ -82,7 +82,7 @@ def learn():
 
 class Reader:
     """Asks GitHub, and says which address is next. When 8 in a row of one kind fail in one repository, those are set aside and the others go
-    on. Every few seconds one of those set aside, picked at random, is asked for. One answer, and they are all back. So neither a fault that
+    on. Every few seconds one of those set aside is asked for, from any repository. One answer, and they are all back. So neither a fault that
     passes nor a few addresses that never work keep the others from being read, and what stays down costs few calls however long the list is."""
     def __init__(self, paginate):
         self.paginate = paginate
@@ -93,7 +93,7 @@ class Reader:
         self.last = collections.deque()  # these failed, and get one more try when the others are done
         self.once = set()  # all that ever were in there
         self.headers = learn()
-        self.refused = {}  # (whose, what it asks for), or just what it asks for: (until when, why)
+        self.refused = {}  # (whose, what it asks for): (until when, why)
         self.quiet_until = self.pauses = 0
         self.proved = True  # whether GitHub has taken this sign-in, or it's the first
         self.lost = {}  # GitHub or a storage's host: since when it can't be reached
@@ -114,23 +114,28 @@ class Reader:
                 for what in self.down.values():
                     if what.aside and (self.over or not what.trying and time.time() >= what.due):
                         what.trying = True
-                        return what.aside.pop(random.randrange(len(what.aside))), what
+                        where = random.choice(list(what.aside))  # first a repository, so that a big one that's broken doesn't hide the others
+                        those = what.aside[where]
+                        address = those.pop(random.randrange(len(those)))
+                        if not those:
+                            del what.aside[where]
+                        return address, what
                 if self.waiting:
                     return self.waiting.popleft(), None
                 if self.last and not any(what.aside or what.trying for what in self.down.values()):
                     return self.last.popleft(), None
                 self.lock.wait(.5)
 
-    def put_aside(self, address, what):
+    def put_aside(self, address, where, what):
         with self.lock:
             what = self.down.get(what)
-            (what.aside if what and not what.gone else self.waiting).append(address)
+            (what.aside.setdefault(where, []) if what and not what.gone else self.waiting).append(address)
 
     def failed(self, what, why):
         with self.lock:
             self.failing[what] += 1
             if self.failing[what] >= CONNECTIONS * (1 if what == "storage" or what and isinstance(what[-1], tuple) else 4) and what not in self.down:
-                self.down[what] = types.SimpleNamespace(why=why, aside=[], tried=0, due=time.time() + 1, trying=False, gone=False)
+                self.down[what] = types.SimpleNamespace(why=why, aside={}, tried=0, due=time.time() + 1, trying=False, gone=False)
 
     def works(self, *those):
         with self.lock:
@@ -138,8 +143,9 @@ class Reader:
                 self.failing.pop(this, None)
                 what = self.down.pop(this, None)
                 if what:
-                    random.shuffle(what.aside)
-                    self.waiting.extend(what.aside)
+                    back = [a for those in what.aside.values() for a in those]
+                    random.shuffle(back)
+                    self.waiting.extend(back)
 
     def tried(self, what):
         """It was asked for one of those set aside. If that brought an answer, what was down isn't in self.down any more."""
@@ -149,8 +155,9 @@ class Reader:
             what.due = time.time() + (min(5, 1 + what.tried) if what.tried < PROBES else 30)
             if what.tried >= PROBES and not self.waiting and any(this is what for this in self.down.values()):
                 what.gone = True
-                self.waiting.extend(what.aside)  # each is now told why it can't be read, and isn't asked for
-                what.aside = []
+                for those in what.aside.values():
+                    self.waiting.extend(those)  # each is now told why it can't be read, and isn't asked for
+                what.aside = {}
 
     def check(self, *those):
         """Whether it's worth asking."""
@@ -269,10 +276,10 @@ class Reader:
             if log:
                 self.check("storage")
             tag = [("If-None-Match", {k.lower(): v for k, v in old[1]}["etag"])] if old else []
-            # There are two counters, and nothing says which one an address is on. So once one is used up, each new kind finds out with one call,
-            # and when eight owners have for one thing, the others needn't.
+            # There are two counters, and nothing says which one an address is on. So once one is used up, each owner's addresses
+            # of each kind find out with one call, which isn't counted.
             with self.first[kind] if self.refused and kind not in self.answered else contextlib.nullcontext():
-                until, why = self.refused.get(kind) or (kind not in self.answered and self.refused.get(asks)) or (0, "")
+                until, why = self.refused.get(kind, (0, ""))
                 if time.time() < until:
                     raise Unread(why)
                 answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, (where, asks), asks)
@@ -281,10 +288,7 @@ class Reader:
                     self.note("refused", path, None, got.get("x-ratelimit-resource", ""), got.get("x-ratelimit-reset", ""))
                     reset = int(got.get("x-ratelimit-reset") or time.time() + 60)
                     why = "GitHub's allowance for these is used up until %s UTC" % time.strftime("%H:%M:%S", time.gmtime(reset))
-                    with self.lock:
-                        self.refused[kind] = reset + 1, why
-                        if sum(len(k) == 2 and k[1] == asks and v[0] == reset + 1 for k, v in self.refused.items()) >= CONNECTIONS:
-                            self.refused[asks] = reset + 1, why
+                    self.refused[kind] = reset + 1, why
                     raise Unread(why)
             if answer.status == 304 and old:
                 self.answered.add(kind)
@@ -608,7 +612,7 @@ def main(args):
                 said = reader.read(wanted[address])
                 answers.put((address, (said["status"], paginate and "next" in said, written(address, said)), None))
             except Later as e:
-                reader.put_aside(address, e.args[0])
+                reader.put_aside(address, kind_of(wanted[address])[1], e.args[0])
             except Unread as e:
                 if e.own and not again:
                     reader.once.add(address)

@@ -607,6 +607,9 @@ class Cache(unittest.TestCase):
         broken = ["repos/o/broken/commits/%040x" % n for n in range(300)]
         for a in broken: scripted["/" + a] = [bad]
         asked.clear(); self.assertEqual(set(self.read([*broken, *fine, "repos/o/r"])), {*fine, "repos/o/r"}, self.err); self.assertLessEqual(len(asked), 41 + 60)
+        many = ["repos/o/broken/%s/%d" % (kind, n) for kind in ("issues", "pulls", "milestones", "labels", "releases", "deployments", "hooks", "teams") for n in range(30)]
+        for a in many: scripted["/" + a] = [bad]
+        asked.clear(); self.assertEqual(set(self.read(many + fine)), set(fine), self.err); self.assertLessEqual(len(asked), 40 + 240)
         scripted["/late"] = [bad, bad, bad, (0, {}, b""), good]; self.assertEqual(set(self.read(["late"])), {"late"}, self.err)
         many = ["things/%d" % n for n in range(100)]; asked.clear()
         for a in many: scripted["/" + a] = [bad]
@@ -635,7 +638,7 @@ class Cache(unittest.TestCase):
         self.assertIn("all 300 are in", self.err)
         owners = ["repos/o%d/r/labels" % n for n in range(60)]
         for a in owners: scripted["/" + a] = [empty]
-        asked.clear(); self.assertEqual(set(self.read(owners + other)), set(other)); self.assertLessEqual(len(asked), 10 + 16)
+        asked.clear(); self.assertEqual(set(self.read(owners + other)), set(other)); self.assertLessEqual(len(asked), 10 + 60)
 
     def short_break(self, seconds, others, takes):
         """New connections fail for a while from the 50th answer on, which closes its own. others: what the later answers say of theirs."""
