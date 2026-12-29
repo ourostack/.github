@@ -2879,7 +2879,7 @@ const unreproduced = (c) => {
 };
 
 // How a failure of `run` failed again: "same" when it failed in each of the run's last two finished tries, "other" when the try
-// before failed on something else, false when its job didn't run again or the try before didn't fail. While a newer try is
+// before failed on something else, "infra" when infrastructure stopped it, false when its job didn't run again or the try before didn't fail. While a newer try is
 // going, or was cancelled, those are the two before it (markPartial judges the run by them).
 export async function failedTwice(repo, run, { a, cache = null, files, read }) {
   const tries = run.run_attempt ?? 1;
@@ -2894,7 +2894,7 @@ export async function failedTwice(repo, run, { a, cache = null, files, read }) {
   return (f) => {
     const its = f.jobs ?? [f.job];
     if (!its.some(ranAgain)) return false;
-    return before.some((b) => b.key === f.key || ((b.unread || f.unread) && (b.jobs ?? [b.job]).some((j) => its.includes(j)))) ? "same" : "other";
+    return before.some((b) => b.key === f.key || ((b.unread || f.unread) && (b.jobs ?? [b.job]).some((j) => its.includes(j)))) ? "same" : before.length ? "other" : "infra";
   };
 }
 
@@ -3977,8 +3977,14 @@ const namesJob = (text, job) => {
 const byHand = (i, x, all, ids) => {
   const text = `${i.title}\n${i.body ?? ""}`;
   if (!(i.labels ?? []).some((l) => (l.name ?? l) === "fixes-main") || [REPORT_MARKER, UNKNOWN_MARKER].some((m) => text.includes(m)) || !ids.some((id) => linksRun(text, id))) return false;
-  const test = (y) => Boolean(y.failure.test) && text.includes(y.failure.test);
-  const file = (y) => Boolean(y.failure.file) && text.includes(y.failure.file);
+  // Not where it is part of another failure's longer name.
+  const says = (y, field) => {
+    const name = y.failure[field];
+    const longer = name ? all.map((z) => z.failure[field]).filter((n) => n && n !== name && n.includes(name)).sort((m, n) => n.length - m.length) : [];
+    return Boolean(name) && longer.reduce((t, n) => t.replaceAll(n, ""), text).includes(name);
+  };
+  const test = (y) => says(y, "test");
+  const file = (y) => says(y, "file");
   const job = (y) => (y.failure.jobs ?? [y.failure.job]).some((n) => n && namesJob(text, n));
   if (test(x)) return true;
   if (file(x)) return !all.some((y) => test(y) && y.failure.file === x.failure.file);
@@ -4020,6 +4026,14 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
     if (!left.length) break;
     // A merge closes its issue within moments of starting its own run on main, and that run judges the fix.
     if (ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS && !later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`))) continue;
+    // A report somebody got for these: closed because main passed since, it still told them.
+    if (String(i.body ?? "").includes(REPORT_MARKER)) {
+      const text = await reportText(repo, i, a);
+      const told = left.filter((x) => x.passedNow || (x.failedIn ?? [run.id]).some((id) => linksRun(text, id)));
+      const news = unnamed(told, text, run.name);
+      left = left.filter((x) => !told.includes(x) || news.includes(x));
+      continue;
+    }
     const mine = i.title === title && String(i.body ?? "").includes(UNKNOWN_MARKER);
     // Closed here because a commit passed what it lists (closeUnknown): that says nothing of a newer commit that failed again.
     const passed = mine ? await passedBefore(repo, i, a) : null;
@@ -4051,6 +4065,8 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
 }
 
 const PASSED = "red-main passed: ";
+// Left on an issue once a commit both failed and passed what it lists, since the runs that show it leave the list in time.
+const FLICKERS = "<!-- red-main comes and goes -->";
 // The run closeUnknown closed issue `i` for, or null when somebody else closed it.
 async function passedBefore(repo, i, a) {
   const path = `/repos/${repo}/issues/${i.number}/comments?per_page=100`;
@@ -4066,17 +4082,17 @@ async function passedBefore(repo, i, a) {
 // later try, or another run at the commit, a verify run included. The same code failing and passing is a failure that comes and
 // goes, and only its fix ends that.
 async function didBoth(repo, runs, red, f, { a, cache, order, now }) {
-  const failed = async (run) => ((await runFailures(repo, run, { a, files: new Set(), cache })).failures ?? []).some((g) => (f.test ? g.test === f.test : !g.test && g.job === f.job));
+  const failed = async (run) => ((await runFailures(repo, run, { a, files: new Set(), cache })).failures ?? []).some((g) => (f.test ? g.test === f.test : !g.test && g.job === f.job && (g.step ?? "") === (f.step ?? "")));
   const passed = (run) => ranAndPassed(repo, run, f, { a, cache });
   const wf = (r) => r.workflow_id ?? r.name;
-  const since = runs.filter((r) => r.status === "completed" && r.id !== red.id && wf(r) === wf(red) && r.conclusion !== "skipped" && newestFirst(order)(r, red) < 0).sort(newestFirst(order)).slice(0, PASS_LOOK);
+  const since = runs.filter((r) => r.status === "completed" && r.id !== red.id && wf(r) === wf(red) && r.conclusion !== "skipped" && newestFirst(order)(r, red) < 0).sort(newestFirst(order));
   for (const r of since) {
     if ((r.run_attempt ?? 1) < 2 || !(await passed(r))) continue;
     for (let attempt = 1; attempt < r.run_attempt; attempt++) if (await failed({ ...r, jobs: await allJobs(a, cache, repo, r, { attempt }) })) return r;
   }
   for (const r of [red, ...since.filter((x) => x.conclusion === "failure")]) {
     if (r !== red && !(await failed({ ...r, jobs: await allJobs(a, cache, repo, r) }))) continue;
-    const probes = (await probeRuns(a, cache, repo, r.head_sha, 20, { now })).filter((x) => x.head_branch === verifyBranch(r.head_sha));
+    const probes = await probeRuns(a, cache, repo, r.head_sha, 20, { now });
     for (const other of [...runs, ...probes]) if (other.id !== r.id && other.head_sha === r.head_sha && other.status === "completed" && wf(other) === wf(r) && (await passed(other))) return other;
   }
   return null;
@@ -4089,9 +4105,10 @@ export async function closeUnknown(repo, greens, { runs, order = null, apply, a 
     const key = `${repo}|${workflow}`;
     if (cache?.unknownAt?.[key] === green.id) continue;
     const i = openUnknown(await openList(a, `/repos/${repo}/issues?state=open&per_page=100`, lists), workflow);
-    const records = i ? recordsIn(await reportText(repo, i, a)) : [];
+    const text = i ? await reportText(repo, i, a) : "";
+    const records = recordsIn(text);
     const passes = new Map();
-    let why = i && !records?.length ? "what it lists can't be read" : null;
+    let why = i && !records?.length ? "what it lists can't be read" : text.includes(FLICKERS) ? "one commit both failed and passed what it lists" : null;
     for (const { run: red, more, failures } of records ?? []) {
       const was = runs.find((r) => r.id === red.id) ?? (await a.get(`/repos/${repo}/actions/runs/${red.id}`).catch(unlessLimited(null)));
       if (more) why = "it lists more failures than can be checked";
@@ -4105,7 +4122,10 @@ export async function closeUnknown(repo, greens, { runs, order = null, apply, a 
         const pass = itself ? was : await laterPass(repo, runs, red, f, { a, order, max: PASS_LOOK, cache });
         if (!pass || runs.some((r) => wfKey(r) === wfKey(red) && r.conclusion === "failure" && newestFirst(order)(r, pass) < 0)) why = `no newer run has passed ${f.key}`;
         const both = why || f.infra ? null : await didBoth(repo, runs, red, f, { a, cache, order, now });
-        if (both) why = `run ${both.id} passed ${f.key} at a commit that also failed it, so the same code does both`;
+        if (both) {
+          why = `run ${both.id} passed ${f.key} at a commit that also failed it, so the same code does both`;
+          if (apply) await a.post(`/repos/${repo}/issues/${i.number}/comments`, { body: `${failureName(f)} both failed and passed at ${short(both.head_sha)} ([run](${both.html_url})), so it comes and goes. This issue stays open until a fix closes it.\n\n${UNKNOWN_MARKER}.\n${FLICKERS}` }).catch((e) => log(`  could not say on #${i.number} that it comes and goes: ${e.message.slice(0, 160)}`));
+        }
         if (why) break;
         passes.set(pass.id, pass);
       }
@@ -4679,10 +4699,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (!nobodys.size) return;
     const again = await failedTwice(repo, r.newest, { a, cache, files: await s.files(r.newest.head_sha), read: (p) => s.read(r.newest.head_sha, p) });
     const known = await flakesNow(r.newest.head_sha);
+    const later = (await s.later?.(r.newest.head_sha)) ?? [];
     const due = [];
     for (const [x, why] of nobodys) {
       const twice = again(x.failure);
       if (!twice && !x.confirmed) continue;
+      // It failed once, beside a try that infrastructure stopped, and its run is green.
+      if (twice === "infra" && x.passedNow) continue;
       const age = Math.round((now - ms(x.first.failedAt ?? x.first.updated_at)) / 60000);
       if ((!twice || x.failure.infra || (bisects(r.newest) && !x.passedNow)) && age < minRedMinutes) {
         log(`  no issue yet for ${x.failure.key}: red ${age}m of ${minRedMinutes}`);
@@ -4694,6 +4717,11 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       else await openPrsNow();
       const { file, job, jobs = [job] } = x.failure;
       const fix = fixForRuns(openPrs, x.failedIn ?? []) ?? (file ? fixForFailure(openPrs, [{ file }]) : openPrs.find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && jobs.some((n) => namesJob(`${o.title}\n${o.body ?? ""}`, n))));
+      const landed = later.find((c) => (x.failedIn ?? []).some((id) => linksRun(`${c.subject}\n${c.body ?? ""}`, id)));
+      if (landed) {
+        log(`  no issue for ${x.failure.key}: ${short(landed.sha)} on main since links its run`);
+        continue;
+      }
       if (fix) {
         log(`  no issue for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
         continue;

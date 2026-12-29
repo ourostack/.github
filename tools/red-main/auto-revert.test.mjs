@@ -7882,21 +7882,71 @@ test("an issue of unknown cause stays open once any commit since has both failed
   assert.equal(closed.closed.length, 1, closed.lines);
   assert.match(closed.said[0][2].body, /has since run and passed: .*\/actions\/runs\//);
 
-  const v = verifyRun();
-  const verified = nobodyCase({ later: "success", dispatched: [v] });
-  const green = { id: v.id * 100, name: "tests", status: "completed", conclusion: "success", runner_id: 1, started_at: at(0.8), steps: [{ name: "npm test", conclusion: "success" }] };
-  withLogs(withGet(verified, (p) => (p.includes(`/runs/${v.id}/`) ? { jobs: [green] } : null)), { [green.id]: ["ok 1 - x works"] });
-  const one = await nobodyTick(openNow(verified, record(verified)));
-  assert.deepEqual(one.closed, [], one.lines);
-  assert.match(one.lines, /at a commit that also failed it/);
+  // A verify run at the red commit passed it, or a cause check's did.
+  for (const head_branch of [verifyBranch(sha("n")), causeBranch(sha("n"), 12, 1, "ci")]) {
+    const v = verifyRun({ head_branch });
+    const verified = nobodyCase({ later: "success", dispatched: [v] });
+    const green = { id: v.id * 100, name: "tests", status: "completed", conclusion: "success", runner_id: 1, started_at: at(0.8), steps: [{ name: "npm test", conclusion: "success" }] };
+    withLogs(withGet(verified, (p) => (p.includes(`/runs/${v.id}/`) ? { jobs: [green] } : null)), { [green.id]: ["ok 1 - x works"] });
+    const one = await nobodyTick(openNow(verified, record(verified)));
+    assert.deepEqual(one.closed, [], one.lines);
+    assert.match(one.lines, /at a commit that also failed it/);
+    assert.match(one.said[0][2].body, /both failed and passed at/);
+    // Said once: the next green reads it there, though the runs that showed it are gone.
+    const next = nobodyCase({ later: "success", comments: [{ body: one.said[0][2].body }] });
+    const two = await nobodyTick(openNow(next, record(next)));
+    assert.deepEqual([two.closed, two.said], [[], []], two.lines);
+  }
+});
 
-  const retried = nobodyCase({ later: "success" });
-  retried.later.run_attempt = 2;
-  const first = { id: retried.later.id * 100 + 9, name: "tests", status: "completed", conclusion: "failure", runner_id: 1, started_at: at(0.45), steps: [{ name: "npm test", conclusion: "failure" }] };
-  withLogs(withGet(retried, (p) => (p.includes(`/runs/${retried.later.id}/attempts/1/jobs`) ? { jobs: [first] } : null)), { [first.id]: TAP("x works", "test/x.test.ts") });
-  const two = await nobodyTick(openNow(retried, record(retried)));
-  assert.deepEqual(two.closed, [], two.lines);
-  assert.match(two.lines, /at a commit that also failed it/);
+test("a newer commit's first try holds the issue open only for the failure it lists, however many runs pass after it (#1086)", async () => {
+  const tick = async (step, { job = true, clean = 0 } = {}) => {
+    const c = nobodyCase({ later: "success" });
+    c.later.run_attempt = 2;
+    const id = c.later.id * 100 + 9;
+    const first = { id, name: "tests", status: "completed", conclusion: "failure", runner_id: 1, started_at: at(0.45), steps: [{ name: step, conclusion: "failure" }] };
+    const more = Array.from({ length: clean }, (_, k) => run({ conclusion: "success", head_sha: sha("w"), created_at: at(0.4 - k / 100), updated_at: at(0.05) }));
+    withGet(c, async (p, get) => {
+      if (p.includes(`/runs/${c.later.id}/attempts/1/jobs`)) return { jobs: [first] };
+      const its = more.find((m) => p.includes(`/runs/${m.id}/`));
+      if (its) return { jobs: [{ id: its.id * 100, name: "tests", status: "completed", conclusion: "success", runner_id: 1, started_at: at(0.1), steps: [{ name: "npm test", conclusion: "success" }] }] };
+      const x = await get(p);
+      return x?.workflow_runs && !p.includes("workflow_dispatch") ? { workflow_runs: [...more].reverse().concat(x.workflow_runs) } : x;
+    });
+    const logs = Object.fromEntries(more.map((m) => [m.id * 100, ["ok 1 - x works"]]));
+    withLogs(c, { ...logs, [id]: job ? ["##[error]Process completed with exit code 1."] : TAP("x works", "test/x.test.ts") });
+    const failure = job ? { key: "job tests :: npm test", test: null, file: null, job: "tests", jobs: ["tests"], step: "npm test" } : { key: "test/x.test.ts :: x works", test: "x works", file: "test/x.test.ts", job: "tests", jobs: ["tests"] };
+    const made = fakeGitHub([], {});
+    await unknownIssue("o/r", [{ failure, first: c.red, twice: "same", unnamed: "nobody" }], { run: c.red, apply: true, a: made, cache: {}, log() {} });
+    const issue = filedIssue(writes(made)[0][2]);
+    return nobodyTick(withGet(c, (p) => (/\/issues\?state=open/.test(p) ? [issue] : null)));
+  };
+  const other = await tick("Upload coverage");
+  assert.equal(other.closed.length, 1, other.lines);
+  assert.deepEqual((await tick("npm test")).closed, []);
+  const long = await tick("npm test", { job: false, clean: 25 });
+  assert.deepEqual(long.closed, [], long.lines);
+  assert.match(long.lines, /at a commit that also failed it/);
+});
+
+test("a run that passed its third try opens nothing for what was reported, fixed or failed once (#1086)", async () => {
+  const tries = ["failure", "failure", "success"];
+  const told = nobodyCase({ tries });
+  const issue = { number: 600, title: "Main red: #12 broke main's ci", state: "closed", closed_at: at(0.1), created_at: at(1), labels: [{ name: "fixes-main" }], body: `Main's \`ci\` is red.\n\n- \`x works\` in \`test/x.test.ts\`, job \`tests\`: failed again. ${told.red.html_url}\n\n${REPORT_MARKER}` };
+  const reported = await nobodyTick(withGet(told, (p) => (/\/issues\?state=closed/.test(p) ? [issue] : null)));
+  assert.deepEqual(reported.opened, [], reported.lines);
+
+  const fixed = nobodyCase({ tries });
+  const landed = await nobodyTick(fixed, { over: { later: async () => [{ sha: sha("w"), subject: "Fix x (#13)", body: `Fixes the red in ${fixed.red.html_url}` }] } });
+  assert.deepEqual(landed.opened, [], landed.lines);
+
+  const lost = ["##[error]connect ECONNRESET 10.0.0.1:443"];
+  const beside = (t) => {
+    const c = nobodyCase({ tries: t });
+    return nobodyTick(withLogs(c, { [c.red.id * 100 + 1]: lost }));
+  };
+  assert.deepEqual((await beside(tries)).opened, []);
+  assert.equal((await beside(["failure", "failure"])).opened.length, 1);
 });
 
 test("an issue this tool closed for an older commit's pass doesn't hold back a newer commit's red (#1086)", async () => {
@@ -7927,6 +7977,11 @@ test("only what names a red of unknown cause holds its issue back (#1086)", asyn
   assert.match(opened[0].body, /- `x works`/);
   assert.doesNotMatch(opened[0].body, /- `z works`/);
   assert.deepEqual((await beside("The tests job is red", "See")).opened, []);
+  const longer = nobodyCase({ extra: TAP("x works offline", "test/x.test.ts") });
+  const its = await nobodyTick(openNow(longer, { number: 77, title: "`x works offline` is flaky", body: longer.red.html_url, labels: [{ name: "fixes-main" }], created_at: at(1) }));
+  assert.equal(its.opened.length, 1, its.lines);
+  assert.match(its.opened[0].body, /- `x works` in/);
+  assert.doesNotMatch(its.opened[0].body, /- `x works offline`/);
 });
 
 test("a culprit found for part of an issue of unknown cause adds the rest to it (#1086)", async () => {
