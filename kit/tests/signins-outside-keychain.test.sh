@@ -2,6 +2,7 @@
 # gh and Claude keep working while the login keychain is locked: setup/gh-signin-to-file.py, laptop/claude-from-file, claude-signin-to-file.py.
 # Needs a Mac with gh, claude and cswap. Everything is made up and in a throwaway home with its own keychain; nothing real is read.
 set -u
+[ -n "${CI:-}" ] || { echo "Run it on a hosted Mac: it makes and locks keychains" >&2; exit 2; }
 KIT=$(cd "$(dirname "$0")/../laptop" && pwd)
 REALHOME=$HOME; before=$(security default-keychain -d user)
 T=$(mktemp -d); export HOME=$T/h USER=probe575 LOGNAME=probe575
@@ -62,8 +63,11 @@ ok "a second run changes nothing" '[ $rc = 0 ] && cmp -s "$Y" "$T/y"'
 
 echo "== gh, a sign-in that renews"
 open_it; printf 'github.com:\n    git_protocol: https\n    users:\n        alice575:\n    user: alice575\n' > "$Y"
+signin(){ security add-generic-password -U -a alice575 -s gh:_refreshable:github.com -w "go-keyring-base64:$(printf %s "$1" | base64)" "$KC"; }
 rec='{"access_token":"tok-alice","refresh_token":"ref-old","expires_in":28800,"refresh_token_expires_in":15897600,"expires_at":"2099-01-01T00:00:00Z","refresh_token_expires_at":"2099-06-01T00:00:00Z"}'
-security add-generic-password -U -a alice575 -s gh:_refreshable:github.com -w "go-keyring-base64:$(printf %s "$rec" | base64)" "$KC"
+cp "$Y" "$T/y"; signin "${rec/2099-01-01T00:00:00Z/$(date -u -v+20M +%Y-%m-%dT%H:%M:%SZ)}"; python3 "$KIT/../setup/gh-signin-to-file.py" 2>&1; r=${PIPESTATUS[0]}
+ok "one about to renew isn't moved" '[ $r = 1 ] && item gh:_refreshable:github.com && cmp -s "$Y" "$T/y"'
+signin "$rec"
 ok "gh reads it from the keychain" '[ "$(gh api user --jq .login)" = alice575 ]'
 python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?
 ok "it moved" '[ $r = 0 ] && ! item gh:_refreshable:github.com && grep -q ref-old "$Y"'
@@ -101,7 +105,12 @@ echo "     after Claude saved an MCP secret: file $([ -s "$C" ] && echo there ||
 cswap switch 1 >/dev/null 2>&1; ask
 ok "and a switch after that still counts ($used)" '[ "$used" = anna ]'
 ok "the MCP secret is still there" 'grep -q hush "$C"'
+mv "$C" "$T/c"; was=$(security find-generic-password -s "Claude Code-credentials" -a "$USER" -w "$KC")
+security add-generic-password -U -s "Claude Code-credentials" -a "$USER" -w '{"claudeAiOauth":{"accessToken":"a","refreshToken":"r"}}' "$KC"
+python3 "$KIT/claude-signin-to-file.py"; r=$?
+ok "an account that renews stays in the keychain" '[ $r = 1 ] && [ ! -e "$C" ]'
+security add-generic-password -U -s "Claude Code-credentials" -a "$USER" -w "$was" "$KC"; mv "$T/c" "$C"
 lock; ask
 ok "locked: Claude starts after all that ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
-ok "no password box" '! pgrep -x SecurityAgent >/dev/null || [ -z "${CI:-}" ]'
+ok "no password box" '! pgrep -x SecurityAgent >/dev/null'
 exit $bad

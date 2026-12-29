@@ -9,7 +9,7 @@ called. It asks the keychain first even when the file has a sign-in, so the keyc
 Nobody signs in again. It never runs `gh auth logout`, which cancels the sign-in at GitHub: on 25 December 2026 a cancel ended all ten.
 No token is printed. Exit: 0 every account on the host is in the file; 1 something failed, and the sign-in is where it was.
 """
-import base64, fcntl, json, os, re, subprocess, sys, tempfile, time
+import base64, calendar, fcntl, json, os, re, subprocess, sys, tempfile, time
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "github.com"
 FROM = sys.argv[3] if sys.argv[2:3] == ["--from"] else None
@@ -91,6 +91,12 @@ def with_signin(lines, user, active, token, record):
     return lines[:first] + part + lines[end:]
 
 
+def soon(record):
+    """gh renews in the last ten minutes, and goes ahead without the lock once it has waited a minute for it."""
+    at = record.get("expires_at", "")
+    return not at.endswith("Z") or calendar.timegm(time.strptime(at[:19], "%Y-%m-%dT%H:%M:%S")) < time.time() + 1800
+
+
 def works(user):
     env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
     env["GH_CACHE_OFF"] = "1"
@@ -148,6 +154,8 @@ def main():
         record = {k: str(v) for k, v in json.loads(kept).items()} if kept else None
         if not all(SAFE.fullmatch(v) for v in ([plain] if plain else record.values())) or (record and not (record.get("access_token") and record.get("refresh_token"))):
             stop(f"{user}'s sign-in in the keychain isn't in a form this knows")
+        if record and soon(record):
+            stop(f"gh is about to renew {user}'s sign-in, which mustn't happen during the move. Run this again in half an hour")
         before = read()
         write(with_signin(before, user, user == active, plain, record))
         # One that never ends is read from the file before the keychain, so try it there before the keychain's copy goes.
