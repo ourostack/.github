@@ -41,10 +41,11 @@ case "$*" in
   "api repos/ourostack/example/issues/comments/"*" --jq .body") cat "$STUB_DIR/body" ;;
   "api --method PATCH repos/ourostack/example/issues/comments/"*)
     printf '%s\n' "${@: -1}" | sed '1s/^body=//' >"$STUB_DIR/body"
-    url="https://example.test/7#issuecomment-${4##*/}"; all=$*; by=${all##*<!-- ouro-claim*: }; by=${by%% *}
+    url="https://example.test/7#issuecomment-${4##*/}"; all=$*; from=${all##* from }; by=${all##*<!-- ouro-claim*: }; by=${by%% *}
     grep -vF "$url" "$STUB_DIR/events" >"$STUB_DIR/kept"
     case "$all" in
       *"<!-- ouro-claim-release: "*) echo "release|$by|alice|$OURO_PR_NOW|now|$url" ;;
+      *"Taken over by "*) echo "by|$by|alice|$OURO_PR_NOW|now|$url"; echo "takeover|$by|${from%%:*}|$OURO_PR_NOW|now|$url" ;;
       *) echo "claim|$by|alice|$OURO_PR_NOW|now|$url" ;;
     esac >>"$STUB_DIR/kept"
     mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;

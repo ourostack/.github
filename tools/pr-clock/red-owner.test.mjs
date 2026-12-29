@@ -28,14 +28,11 @@ test("a claim is released by its own session, and taken over only by name or aft
   assert.equal(claimOn([a, claim("b", "2026-12-27T05:30:00Z")]).session, "b");
 });
 
-test("a claim renewed by an edit counts from that edit, after a claim made in the same second", () => {
+test("a claim renewed by an edit counts from its renewal, and never from later than the edit", () => {
   const renewed = (said, updatedAt) => ({ ...claim("a", "2026-12-26T20:00:00Z"), updatedAt, body: `Claimed by a: building this now.\n\nClaimed at: ${said}, still working on this.\n\n<!-- ouro-claim: a -->` });
-  const late = renewed("2026-12-27T03:00:00Z", "2026-12-27T03:00:05Z");
-  assert.equal(claimOn([late]).at, Date.parse("2026-12-27T03:00:06Z"));
-  assert.equal(claimOn([late, claim("b", "2026-12-27T03:00:05Z")]).session, "b");
-  assert.equal(claimOn([late, claim("b", "2026-12-27T03:00:07Z")]).session, "a");
-  assert.equal(claimOn([renewed("2026-12-27T01:00:00Z", "2026-12-27T03:30:00Z")]).at, Date.parse("2026-12-27T01:00:00Z"));
-  assert.equal(claimOn([{ ...claim("a", "2026-12-26T20:00:00Z"), updatedAt: "2026-12-27T03:00:00Z" }]).at, Date.parse("2026-12-26T20:00:00Z"));
+  assert.equal(claimOn([renewed("2026-12-27T03:00:00Z", "2026-12-27T03:00:01Z")]).at, Date.parse("2026-12-27T03:00:00Z"));
+  assert.equal(claimOn([renewed("2029-01-01T00:00:00Z", "2026-12-27T03:00:01Z")]).at, Date.parse("2026-12-27T03:00:01Z"));
+  assert.equal(claimOn([renewed("2026-12-27T03:00:00Z", "2026-12-27T03:00:01Z"), claim("b", "2026-12-27T02:30:00Z")]).session, "b");
 });
 
 test("a current wait says until when, what for and who looks", () => {

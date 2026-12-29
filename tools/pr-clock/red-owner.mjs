@@ -17,15 +17,13 @@ const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn m
 export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it, a takeover names it, or another claim comes after the lapse. A claim renewed by an edit counts from that edit, as there.
+// session releases it, a takeover names it, or another claim comes after the lapse. A claim renewed or handed on by an edit says when.
 export function claimOn(comments) {
   let held = null;
   const dated = comments.map(({ body, createdAt, updatedAt }) => {
     const made = Date.parse(createdAt);
-    const edit = Date.parse(updatedAt ?? createdAt);
-    const said = Date.parse(/^Claimed at: (\S+Z), still working on this\.\s*$/m.exec(body)?.[1] ?? "");
-    if (Number.isNaN(said) || edit <= made) return { body, at: made };
-    return { body, at: Math.abs(edit - said) <= 600_000 ? edit + 1000 : Math.max(made, Math.min(said, edit)) };
+    const said = Date.parse(/^Claimed at: (\S+Z)/m.exec(body)?.[1] ?? createdAt) || made;
+    return { body, at: Math.max(made, Math.min(said, Date.parse(updatedAt ?? createdAt))) };
   });
   for (const { body, at } of dated.sort((a, b) => a.at - b.at)) {
     const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
