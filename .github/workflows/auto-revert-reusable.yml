@@ -20,10 +20,13 @@ on:
 
 jobs:
   auto-revert:
-    # A push run that passed or skipped starts no machine: the caller's schedule closes a report once main is green. Every
-    # other ending can change a verdict: a cancelled run may have a failed job, and a verify run dispatched on main (verifySha)
-    # settles one by passing.
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.event != 'push' || !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion)
+    # Only an ending that can change a verdict starts a machine: a push run that didn't pass (a cancelled one may have a failed
+    # job), or a verify run dispatched on main (verifySha, found by its title), which settles one by passing. The caller's
+    # schedule sees the rest, and closes a report once main is green.
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'push' && !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion))
+      || (github.event.workflow_run.event == 'workflow_dispatch' && startsWith(github.event.workflow_run.display_title, 'Verify '))
     # One at a time in each repository, so two failures that end together never make two reports. The newest waiting one sees both.
     concurrency:
       group: auto-revert-shared-${{ github.repository }}
@@ -47,8 +50,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/auto-revert
-          key: auto-revert-${{ github.run_id }}
-          restore-keys: auto-revert-
+          # Never the central job's key (auto-revert.yml): in this repository both run, and each would restore the other's records.
+          key: main-report-${{ github.run_id }}
+          restore-keys: main-report-
       - name: Report what keeps main red
         env:
           GH_TOKEN: ${{ secrets.token || github.token }}

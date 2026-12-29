@@ -2376,16 +2376,20 @@ test("main: a caller only re-runs while the central cron still reports for its r
   }
 });
 
-test("the shared workflow starts a machine for every ending that can change a verdict, and none for a green push run (#997)", () => {
+test("the shared workflow starts a machine only for an ending that can change a verdict (#997)", () => {
   const text = readFileSync(new URL("../../.github/workflows/auto-revert-reusable.yml", import.meta.url), "utf8");
-  const runs = new Function("github", "contains", "fromJSON", `return ${/^    if: (.+)$/m.exec(text)[1]}`);
-  const after = (event, conclusion) => runs({ event_name: "workflow_run", event: { workflow_run: { event, conclusion } } }, (list, x) => list.includes(x), JSON.parse);
-  assert.equal(after("push", "success"), false);
-  assert.equal(after("push", "skipped"), false);
+  const condition = /^    if: >-\n((?:      .+\n)+)/m.exec(text)[1];
+  const starts = new Function("github", "contains", "fromJSON", "startsWith", `return (${condition})`);
+  const ask = (github) => starts(github, (list, x) => list.includes(x), JSON.parse, (x, y) => x.startsWith(y));
+  const after = (event, conclusion, display_title = "CI") => ask({ event_name: "workflow_run", event: { workflow_run: { event, conclusion, display_title } } });
   assert.equal(after("push", "failure"), true);
   assert.equal(after("push", "cancelled"), true, "a job may have failed before it was cancelled");
-  assert.equal(after("workflow_dispatch", "success"), true, "a verify run on main that passes shows a flake");
-  assert.equal(runs({ event_name: "schedule", event: {} }, () => assert.fail(), JSON.parse), true);
+  assert.equal(after("workflow_dispatch", "success", `Verify ${sha("n")}`), true, "a verify run on main that passes shows a flake");
+  for (const [event, conclusion] of [["push", "success"], ["push", "skipped"], ["schedule", "success"], ["schedule", "failure"], ["workflow_dispatch", "success"]]) assert.equal(after(event, conclusion), false, `${event} ${conclusion}`);
+  assert.equal(ask({ event_name: "schedule", event: {} }), true);
+  const central = readFileSync(new URL("../../.github/workflows/auto-revert.yml", import.meta.url), "utf8");
+  const restores = (y) => /restore-keys: (\S+)/.exec(y)[1];
+  assert.ok(!restores(text).startsWith(restores(central)) && !restores(central).startsWith(restores(text)), "neither restores the other's records");
 });
 
 test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-commit gates, acts at once and runs as its own caller; ourostack repos keep the hour", () => {

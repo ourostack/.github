@@ -101,9 +101,9 @@ jobs:
     # secrets: { token: "${{ secrets.AUTO_REVERT_TOKEN }}" }
 ```
 
-A push run that passed starts no machine, so naming every workflow costs nothing on a green main; an open report closes at the next scheduled run. Runs in one repository take turns. (A caller that pins an older commit of the shared workflow, as spoonjoy-v2's does, gets neither until it moves its pin.)
+A push run that passed starts no machine, and neither does a scheduled run, so naming every workflow costs nothing on a green main; an open report closes at the next scheduled run. Runs in one repository take turns. (A caller that pins an older commit of the shared workflow, as spoonjoy-v2's does, gets neither until it moves its pin.)
 
-**Only push runs on main count.** A release that starts when another workflow finishes is a `workflow_run` run: nothing here re-runs it, whatever the caller names. `release-report-reusable.yml`, below, reports those.
+**Only push runs on main count.** A release that starts when another workflow finishes is a `workflow_run` run: nothing here re-runs it, whatever the caller names. It's reported only where the repository has added a `release-report-reusable.yml` caller, below. Re-running them is #1009.
 
 **Moving a repository off the central cron** (#997) takes two changes, in this order, so that something always reports and never two things at once. First merge the caller there: while the repository's row in `auto-revert.json` says `"enabled": true`, its caller only re-runs failed jobs, and the central cron keeps making the reports. Then, here, add the caller to `CALLERS` and take the row out (or set `"enabled": false` if it has other settings). The caller reads this repository's `main` on each run, so it makes the reports from its next one, and it finds a report the central cron left open by its title. A caller that passes `rerun-only: true` or has no `schedule` can't take over: change that in the first step.
 
