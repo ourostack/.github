@@ -5458,6 +5458,54 @@ test("runFailures: a red job whose own annotations name its failing tests is jud
   assert.deepEqual(named.failures, read.failures, "the same failures, keys, roots, texts and order either way");
 });
 
+test("runFailures: stopped jobs do not hide a cancelled job that exceeded its time limit", async () => {
+  for (const attached of [false, true]) {
+    const timed = { id: 71, name: "Mac tests", status: "completed", conclusion: "cancelled", runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion: "cancelled" }] };
+    const stopped = { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", status: "completed", conclusion: "failure" }] };
+    const annotations = {
+      71: [{ annotation_level: "failure", message: "The job running on runner has exceeded the maximum execution time of 30 minutes." }, { annotation_level: "failure", message: "The operation was canceled." }],
+      72: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests), so it can't be released. Main's next run tests this." }],
+    };
+    if (attached) for (const j of [timed, stopped]) j.annotations = annotations[j.id];
+    const red = run({ jobs: [stopped, timed] });
+    const a = fakeGitHub([red], { "job:71": ["##[error]The operation was canceled."] }, { annotations });
+    const cache = { jobs: { 71: { v: 3, tests: [], errors: [] } } };
+    const read = async () => "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+    const got = await runFailures("o/r", red, { a, files: FILES, cache, read });
+    assert.deepEqual(got.failures?.map((f) => ({ job: f.job, step: f.step, roots: f.roots })), [
+      { job: "Mac tests", step: "Test", roots: ["test/x.test.ts"] },
+    ], attached ? "GraphQL annotations" : "REST annotations");
+    assert.ok(!a.calls.some(([method, path]) => method === "lines" && path.includes("/72/")), "the stopped job's log is not read");
+    assert.equal(timed.conclusion, "cancelled", "the API job is not mutated");
+    assert.equal(timed.steps[0].conclusion, "cancelled");
+  }
+});
+
+test("runFailures: manual and superseding cancellations are not failures, even beside a stopped job", async () => {
+  for (const message of ["The operation was canceled.", "Cancelled by a newer run"]) {
+    const red = run({ jobs: [
+      { id: 71, name: "Mac tests", status: "completed", conclusion: "cancelled", runner_id: 1, steps: [{ name: "Test", conclusion: "cancelled" }], annotations: [{ annotation_level: "failure", message }] },
+      { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests)" }] },
+    ] });
+    const a = fakeGitHub([red], {});
+    const got = await runFailures("o/r", red, { a, files: FILES });
+    assert.equal(got.failures, undefined, message);
+    assert.ok(!a.calls.some(([method]) => method === "lines"), "neither cancellation nor stopped job needs a log");
+  }
+});
+
+test("runFailures: an ordinary failed job is still judged beside stopped jobs with either annotation title", async () => {
+  for (const title of ["", "infra"]) {
+    const red = run({ jobs: [
+      { id: 71, name: "Tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test", conclusion: "failure" }] },
+      { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", title, message: "Not run: this main run had already failed (Tests)" }] },
+    ] });
+    const a = fakeGitHub([red], { "job:71": TAP("x works", "test/x.test.ts") });
+    const got = await runFailures("o/r", red, { a, files: FILES });
+    assert.deepEqual(got.failures?.map((f) => [f.job, f.test]), [["Tests", "x works"]]);
+  }
+});
+
 test("yieldTo (waitingFor) is lazy: a red tick that dispatches nothing or is already at maxProbes reads no yieldTo workflow runs or jobs", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ head_sha: sha("n") });

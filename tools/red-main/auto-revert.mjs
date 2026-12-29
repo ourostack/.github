@@ -789,8 +789,8 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const PATHISH = /(?:[A-Za-z]:)?[\w@.+~\-\/\\]*[\w\-]\.(?:[cm]?[jt]sx?|json|swift|cs|ps1|psm1|sh|ya?ml|css|html|md|py|go|rs|kt|java|c|cc|cpp|h|m|mm|xml|plist|txt|toml|sql)\b/g;
 const BLOCK_LINES = 400;
 
-/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives). */
-export const PARSE_VERSION = 3;
+/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives; 4: cancelled timeouts' logs). */
+export const PARSE_VERSION = 4;
 
 // One job's log lines -> { tests: [{ name, location, text }], errors: [line] }: node:test's TAP `not ok` blocks with their
 // YAML (location, error), and, for jobs without them, the error lines near the end.
@@ -1169,7 +1169,16 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
   const coded = new Set();
   const gates = [];
-  for (const j of failed) {
+  for (const original of failed) {
+    const notes = await readNotes(a, repo, original, cache);
+    if (notes.notes?.includes("Not run: this main run had already failed")) {
+      infra.push(`job "${original.name}" not run: this main run had already failed`);
+      continue;
+    }
+    // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
+    // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
+    const timedOut = original.conclusion === "cancelled" && /exceeded the maximum execution time/.test(notes.notes ?? "");
+    const j = timedOut ? { ...original, conclusion: "failure", steps: original.steps?.map((s) => s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s) } : original;
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
     // One kept before #644 from a log that couldn't be read is read again too.
@@ -1215,10 +1224,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
     const needs = yml && isGate(yml, j.name, step) ? jobNeeds(yml, j.name) : [];
     if (needs.length) {
-      gates.push({ j, parsed, needs, jobName, step, block, own });
+      gates.push({ j, parsed, needs, jobName, step, block, own, notes, timedOut });
       continue;
     }
-    if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
+    if (await jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut })) coded.add(j.name);
   }
   // Gates in order of their needs: one whose need failed on the code, or was a gate dropped for that, is dropped; one with no
   // need left to judge is judged as any job is (a gate over gates: each in turn).
@@ -1240,9 +1249,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   return { failures: dedupe(out), ...(infra.length || unread.length ? { dropped: [...infra, ...unread] } : {}) };
 
   // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
-  async function jobOnly({ j, parsed, jobName, step, block, own }) {
-    const notes = await readNotes(a, repo, j, cache);
-    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
+  async function jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut }) {
+    // A timeout cancels its step too; that generic cancellation is not runner loss when GitHub says it hit the limit.
+    const text = (s) => timedOut ? s.replace(/the operation was canceled/gi, "") : s;
+    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, notes: text(notes.notes ?? ""), name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: text(parsed.errors.join("\n")) }]);
     if (verdict.infra) {
       infra.push(verdict.reason);
       return false;
