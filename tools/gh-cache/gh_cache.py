@@ -349,6 +349,8 @@ def main(real, args):
     except Exception:
         if folder:
             shutil.rmtree(folder, ignore_errors=True)
+        if not os.environ.get("GH_CONFIG_DIR", "").startswith("/tmp/gh-cache-"):  # inside another one of these, that one notes it
+            note("invoked", "GH", "gh " + ("api" if args[0] == "api" else " ".join(args[:2])))
         os.execv(real, [real] + args)
     if child:
         note_helper("gh", child, gh)

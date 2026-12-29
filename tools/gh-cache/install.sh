@@ -98,7 +98,6 @@ if [ "${1:-}" != --set-up ]; then
 fi
 
 mkdir -p "$bin"
-mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache" 2>/dev/null || :
 for name in gh gh-cache; do
   [ "$(readlink "$bin/$name")" != "../current/$name" ] || continue
   # Renamed into place, so that there is a gh at every moment.

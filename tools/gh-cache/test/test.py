@@ -190,53 +190,44 @@ class Cache(unittest.TestCase):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))
         self.assertIn("args run rerun 5 pid", self.gh("run", "rerun", "5"))
 
-    def test_passthrough_calls_are_logged_without_argument_values(self):
-        os.makedirs(self.home + "/.cache/gh-cache")
-        for args in (("pr", "view", "secret-value"), ("issue", "list"), ("search", "issues", "secret-value"),
-                     ("api", "graphql", "-f", "query=query GetThings($v: String!) { viewer { login } }", "-f", "v=secret-value"),
-                     ("api", "-X", "POST", "graphql", "-f", "query=mutation Update { x }"),
-                     ("-R", "secret-value", "pr", "checks"), ("api", "graphql", "-f", "query={viewer{login}}"), ("custom-secret", "another-secret")):
-            self.gh(*args)
-        entries = [line.rstrip("\n").split("\t") for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
-        self.assertEqual([entry[1:4] for entry in entries], [
-            ["invoked", "GH", "gh pr view"], ["invoked", "GH", "gh issue list"], ["invoked", "GH", "gh search issues"],
-            ["invoked", "GH", "gh api graphql GetThings"], ["invoked", "GH", "gh api graphql Update"],
-            ["invoked", "GH", "gh pr checks"], ["invoked", "GH", "gh api graphql"], ["invoked", "GH", "gh other other"]])
-        self.assertTrue(all(len(entry) == 5 and entry[4] == os.getcwd() for entry in entries))
-        self.assertNotIn("secret", str(entries))
-        self.assertTrue(all(time.strptime(entry[0], "%Y-%m-%dT%H:%M:%SZ") for entry in entries))
+    def lines(self): return [l.rstrip("\n").split("\t") for f in sorted(glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv")) for l in open(f)]
 
-    def test_passthrough_preserves_arguments_stdin_and_exit_when_log_fails(self):
-        store = self.home + "/.cache/gh-cache"; os.makedirs(store)
-        for day in (0, 86400): os.makedirs(store + "/" + time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
-        args = ["api", "graphql", "-f", "query=query Example { viewer { login } }", "-f", "token=private", "--input", "-"]
-        env = {**self.env, "FAKE_ECHO": "1", "FAKE_EXIT": "37"}
-        expected = subprocess.run([self.home + "/real/gh", *args], input=b"input\x00bytes\n", env=env, capture_output=True)
-        actual = subprocess.run([self.cache_gh, *args], input=b"input\x00bytes\n", env=env, capture_output=True)
-        self.assertEqual((actual.stdout, actual.stderr, actual.returncode), (expected.stdout, expected.stderr, expected.returncode))
+    def test_what_passes_the_cache_by_is_written_down_without_its_values(self):
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True)
+        asked_for = (
+            (("pr", "view", "secret"), "gh pr view"), (("search", "issues", "secret"), "gh search issues"), (("project", "item-list", "5"), "gh project item-list"),
+            (("-R", "secret/r", "pr", "checks"), "gh pr checks"), (("pr", "--repo", "secret/r", "view"), "gh pr view"), (("pr", "-Rsecret/r", "update-branch"), "gh pr update-branch"),
+            (("ouro-pr", "watch", "secret"), "gh ouro-pr watch"), (("secret-word", "secret"), "gh other other"), (("browse", "secret"), "gh browse other"), (("--version",), "gh"), ((), "gh"),
+            (("api", "graphql", "-f", "query=query GetThings($v: String!) { x }", "-f", "v=secret"), "gh api graphql GetThings"),
+            (("api", "-X", "POST", "-t", "secret", "graphql", "-f", "query=# secret\n mutation Update { x }"), "gh api graphql Update"),
+            (("api", "graphql", "-f", "query={secret}"), "gh api graphql"))
+        for args, _ in asked_for: self.gh(*args); self.assertEqual(self.err, "", args)
+        self.assertEqual([l[1:] for l in self.lines()], [["invoked", "GH", said, os.getcwd()] for _, said in asked_for])
+        r = subprocess.run([self.cache_gh, "api", "graphql", "-f", b"query=\xff query A"], env={**self.env, "LC_ALL": "en_US.UTF-8"}, capture_output=True); self.assertEqual(r.stderr, b"")
+        for l in self.lines(): time.strptime(l[0], "%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(os.stat(self.home + "/.cache/gh-cache").st_mode & 0o777, 0o700)
 
-    def test_zsh_passthrough_creates_the_log_without_a_process(self):
-        if not os.path.exists("/bin/zsh"): self.skipTest("zsh is not installed")
-        result = subprocess.run(["/bin/zsh", "-f", self.cache_gh, "api", "graphql", "-f", "query=query Named { viewer { login } }"],
-                                env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
-        entries = [line.rstrip("\n").split("\t") for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
-        self.assertEqual([entry[1:4] for entry in entries], [["invoked", "GH", "gh api graphql Named"]])
+    def test_each_command_is_written_down_once(self):
+        self.gh("api", "/thing", GH_CACHE_OFF="1"); self.gh("issue", "create", FAKE_NO_LINK="1"); self.gh("run", "rerun", "5", GH_CACHE_OFF="1")
+        picker = self.home + "/.local/bin/gh"; open(picker, "w").write('#!/bin/bash\nexec gh "$@"\n'); os.chmod(picker, 0o755)
+        self.gh("pr", "view", "1"); self.gh("api", "/thing"); os.unlink(picker)
+        os.makedirs(self.home + "/.config/gh", exist_ok=True); open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.gh("api", "/thing")
+        self.assertEqual([l[1:4] for l in self.lines()], [["invoked", "GH", "gh api"], ["invoked", "GH", "gh issue create"], ["invoked", "GH", "gh run rerun"],
+                                                          ["invoked", "GH", "gh pr view"], ["charged", "GET", "/thing"], ["invoked", "GH", "gh api"]])
 
-    def test_zsh_keeps_cached_calls_and_fallbacks_working(self):
-        if not os.path.exists("/bin/zsh"): self.skipTest("zsh is not installed")
-        for args, env, expected in ((["api", "/thing"], {}, "through cache"), (["api", "/thing"], {"GH_CACHE_OFF": "1"}, "through nothing")):
-            result = subprocess.run(["/bin/zsh", "-f", self.cache_gh, *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60)
-            self.assertEqual((result.returncode, result.stderr), (0, "")); self.assertIn(expected, result.stdout)
-        self.assertEqual(self.notes(), ["charged", "invoked"])
-
-    def test_helpers_and_disabled_cache_are_logged_once(self):
-        os.makedirs(self.home + "/.cache/gh-cache")
-        self.gh("api", "/thing", GH_CACHE_OFF="1")
-        self.gh("issue", "create", FAKE_NO_LINK="1")
-        self.gh("run", "rerun", "5", GH_CACHE_OFF="1")
-        entries = [line.rstrip("\n").split("\t")[1:4] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
-        self.assertEqual(entries, [["invoked", "GH", "gh api"], ["invoked", "GH", "gh issue create"], ["invoked", "GH", "gh run rerun"]])
+    def test_gh_gets_the_same_call_whether_or_not_it_can_be_written_down(self):
+        store = self.home + "/.cache/gh-cache"; args = ["api", "graphql", "-f", "query=query A { x }", "-f", "", "-f", "two\nlines *", "--input", "-"]
+        env = {**self.env, "FAKE_ECHO": "1", "FAKE_EXIT": "37", "a.b": "1", "INPUT_MY-NAME": "x", "status": "1", "USERNAME": "x", "FUNCNEST": "1", "TZ": "Asia/Tokyo", "BASH_FUNC_x%%": "() {  :\n}"}
+        def run(gh, **more):
+            r = subprocess.run([gh, *args], input=b"in\x00put\n", env={k: v for k, v in {**env, **more}.items() if v is not None}, capture_output=True); return json.loads(r.stdout), r.stderr, r.returncode
+        def same(**more):
+            a, b = run(self.home + "/real/gh", **more), run(self.cache_gh, **more)
+            for r in (a, b): [r[0][2].pop(k, None) for k in ("SHLVL", "PWD", "OLDPWD")] # any shell script changes these
+            self.assertEqual(a, b)
+        same(); same(HOME=None, XDG_CACHE_HOME=None)
+        self.assertEqual([l[3] for l in self.lines()], ["gh api graphql A"]); shutil.rmtree(store); os.makedirs(store)
+        for day in (0, 86400): os.mkfifo(store + "/" + time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
+        same(); shutil.rmtree(store); open(store, "w").close(); same(); os.unlink(store)
 
     def run5(self, *jobs, status="queued", attempt=2):
         """GitHub's answers about run 5 of o/r, whose first attempt had these jobs. A job is (name, conclusion, start, [(step, conclusion, seconds)])."""
@@ -377,7 +368,7 @@ class Cache(unittest.TestCase):
 
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
-        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True)
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True) # the two before wrote themselves down there
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()
         self.assertIn("through nothing", self.gh("api", "/thing")); os.unlink(self.home + "/.cache/gh-cache")
         open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.assertIn("through nothing", self.gh("api", "/thing"))
