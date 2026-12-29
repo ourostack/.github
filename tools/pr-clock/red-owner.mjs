@@ -95,7 +95,9 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
         issues.push(issue);
-        const names = new RegExp(`(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to) +#${number}(?!\\d)`, "i");
+        const repo = full.replaceAll(".", "\\.");
+        // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
+        const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
         for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && names.test(p.body ?? ""))) {
           const pushed = (await rest(`/repos/${pr.headRepository?.nameWithOwner ?? full}/activity?ref=${encodeURIComponent(`refs/heads/${pr.headRefName}`)}&per_page=1`))[0]?.timestamp;
           if (pushed && !(pushes.get(number) > pushed)) pushes.set(number, pushed);
