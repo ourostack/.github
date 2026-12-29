@@ -2344,6 +2344,38 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
+test("main: a caller only re-runs while the central cron still reports for its repository, and reports once its row is gone (#997)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const rerun = `/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`;
+  const tick = async () => {
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") });
+    const lines = [];
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    let cloned = false;
+    try {
+      await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => { cloned = true; return src(); } });
+    } finally {
+      console.log = orig;
+    }
+    return { writes: gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), cloned, lines };
+  };
+  CONFIG.repos["o/r"] = { enabled: true, workflows: ["ci"] };
+  try {
+    const both = await tick();
+    assert.deepEqual(both.writes, [rerun]);
+    assert.equal(both.cloned, false, "it judges nothing");
+    assert.match(both.lines.join("\n"), /the central cron still reports here/);
+    CONFIG.repos["o/r"] = { workflows: ["ci"] };
+    const alone = await tick();
+    assert.ok(alone.writes.includes(rerun));
+    assert.equal(alone.cloned, true, "it judges main itself");
+  } finally {
+    delete CONFIG.repos["o/r"];
+  }
+});
+
 test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-commit gates, acts at once and runs as its own caller; ourostack repos keep the hour", () => {
   const t = CONFIG.repos["teams-microsoft/tandem"];
   assert.equal(t.enabled, false);

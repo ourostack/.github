@@ -9,6 +9,7 @@
 //   node tools/red-main/auto-revert.mjs --apply         # verify, find the cause and report the culprit
 //   node tools/red-main/auto-revert.mjs --repo o/r      # only that repo (it must be listed in auto-revert.json, enabled or not)
 //   node tools/red-main/auto-revert.mjs --self o/r      # caller-workflow mode: that repo, opted in by the caller, with its token
+//                                                       (only re-runs while its auto-revert.json row is enabled: the central cron reports)
 //   --as-of <ISO time>   replay: judge main as it stood then (runs created later are unseen, runs finishing later still running)
 //   --git <dir>          read commits and files from this clone of the repo (default: a blobless clone of its own)
 //   --cache <file>       keep each finished job's parsed failures, each completed run's jobs and each failed job's annotations, so a
@@ -4296,13 +4297,17 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
   const self = opt("--self");
   const only = self ?? opt("--repo");
   const cachePath = opt("--cache");
-  const rerunOnly = argv.includes("--rerun-only");
+  // While a repository's row is still on, the central cron makes its reports, so its own caller only re-runs: nothing is
+  // reported twice, and the change that takes the row out hands the reports to the caller at once (#997).
+  const central = self !== null && CONFIG.repos[self]?.enabled === true;
+  const rerunOnly = argv.includes("--rerun-only") || central;
   const cache = cachePath ? (existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, "utf8")) : {}) : null;
   // This run's own reads of a run still going, so none is sent twice (not saved: the run's jobs change).
   if (cache) Object.defineProperty(cache, "live", { value: new Map() });
   const a = conditional(counter, cache, now);
   if (asOf && apply) throw new Error("--as-of replays the past: it never acts (drop --apply)");
   console.log(apply ? "auto-revert: applying" : `auto-revert: dry run${asOf ? ` as of ${asOf}` : ""} (pass --apply to act)`);
+  if (central) console.log(`${self}: the central cron still reports here, so this only re-runs`);
   const repos = self ? { [self]: { ...CONFIG.repos[self], enabled: true } } : CONFIG.repos;
   for (const [repo, cfg] of Object.entries(repos)) {
     if (only && only !== repo) continue;

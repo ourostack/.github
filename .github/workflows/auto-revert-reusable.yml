@@ -20,6 +20,12 @@ on:
 
 jobs:
   auto-revert:
+    # A run that didn't fail leaves nothing to re-run, so it starts no machine. The caller's schedule closes a report once main is green.
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'failure'
+    # One at a time in each repository, so two failures that end together never make two reports. The newest waiting one sees both.
+    concurrency:
+      group: auto-revert-shared-${{ github.repository }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
