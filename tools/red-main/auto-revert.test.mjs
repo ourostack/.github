@@ -7186,6 +7186,7 @@ test("an open report is added to only for a failure it doesn't cover (#1041)", a
   assert.deepEqual(await added([unread], [t(1)]), [], "its log unreadable then");
   assert.equal((await added([j()], [t(1)])).length, 1, "a job listed for itself says nothing of a test");
   assert.equal((await added([t(1, "build")], [unread])).length, 1, "another job");
+  assert.equal((await added([j()], [j({ key: "job publish :: check", step: "check", unread: true })])).length, 1, "another step of a listed job");
   const release = await added([j()], [j()], { name: "release" });
   assert.equal(release.length, 1, "the same job and step in another workflow");
   assert.match(release[0], /Main's `release` is red[^]*job `publish`, step "run"/);

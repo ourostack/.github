@@ -3620,7 +3620,7 @@ function unnamed(failures, text, workflow) {
   const named = (f) => {
     const name = `- ${failureName(f)}`;
     if ((f.test ? parts : here).some((p) => p.left.has(nameHash(f)) || p.lines.some((l) => l.startsWith(name) && /^[,:]/.test(l.slice(name.length))))) return true;
-    return here.some((p) => p.lines.some((l) => (f.unread || (f.test && l.includes(`${UNREAD}. #`))) && jobIn(l, f)));
+    return here.some((p) => p.lines.some((l) => ((f.unread && !l.startsWith("- job ")) || (f.test && l.includes(`${UNREAD}. #`))) && jobIn(l, f)));
   };
   const left = failures.filter((x) => !named(x.failure));
   // A report from before `left out` says only how many it left out.
