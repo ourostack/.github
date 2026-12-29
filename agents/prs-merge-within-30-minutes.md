@@ -114,6 +114,8 @@ A pull request goes first when it turns a red main green, stops the merge queue 
 - **The queue:** the pull request closes an open issue in its repository whose description links a failed run the merge queue started, so link that run when you report a flaky test. If there is no such issue, label the pull request `fixes-the-queue`.
 - **Something a person is hitting now:** the pull request closes an open issue in its repository labelled `priority`. Whoever files or picks up that issue adds the label as soon as they know somebody is hitting the problem, and the issue says what that person runs into, without naming them. A pull request that is only part of the fix doesn't close the issue, so label it `priority` too. An improvement nobody is waiting for doesn't get it: if everything has the label, it moves nothing.
 
+The job reads every changed file before moving a fix. A fix that edits, deletes or renames a file in `.github/workflows/` keeps its place: the app lacks the workflows permission needed to put it back. An incomplete file list also leaves it in place. These fixes don't keep the job waiting for a move it cannot make.
+
 If the repository doesn't have the label, make it with `gh label create <label> -R <repo>`. Never move a pull request to the front by hand: a jump restarts every build in progress.
 
 ## The PR clock

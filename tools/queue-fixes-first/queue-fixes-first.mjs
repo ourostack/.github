@@ -36,7 +36,7 @@ const FIXES = `query{
 const jobs = (name, how) => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED")}}}}`).join(" ")}}`;
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
-  id number headRefOid baseRefName isInMergeQueue repository{owner{login} name}
+  id number headRefOid baseRefName isInMergeQueue changedFiles repository{owner{login} name}
   mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
   mergeable commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   comments(last:100){totalCount nodes{body createdAt authorAssociation author{login} url}}
@@ -70,13 +70,18 @@ function isBehind(pr) {
   return !note || !pr.timelineItems.nodes.some((e) => e.__typename === "RemovedFromMergeQueueEvent" && e.createdAt >= note.createdAt);
 }
 
-export const canGoFirst = (pr) => isBehind(pr) && isGreen(pr) && !isHeld(pr);
+// The app cannot enqueue workflow changes. A partial file list cannot prove that taking an entry out is safe.
+const canRequeue = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr.files.length === pr.changedFiles
+  && pr.files.every((file) => typeof file.filename === "string" && !file.filename.startsWith(".github/workflows/")
+    && (!file.previous_filename || !file.previous_filename.startsWith(".github/workflows/")));
+
+export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
 
 // It can go first soon: it joins the queue by itself once its required checks pass, or it's queued and an optional check
 // still runs. The queue may restart just after that, so somebody has to be looking.
 export function canSoonGoFirst(pr) {
   const failed = ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state);
-  if (failed || pr.mergeable === "CONFLICTING" || isHeld(pr)) return false;
+  if (!canRequeue(pr) || failed || pr.mergeable === "CONFLICTING" || isHeld(pr)) return false;
   if (!pr.isInMergeQueue) return Boolean(pr.autoMergeRequest);
   return isBehind(pr) && !isGreen(pr);
 }
@@ -108,6 +113,7 @@ const isIn = (err) => /already in the queue/i.test(err.message);
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
 // reads what happened.
 export async function moveToFront(pr, { gql, sleep, log }) {
+  if (!canRequeue(pr)) return;
   await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
     await gql(OUT, { id: pr.id });
@@ -152,19 +158,21 @@ async function failedInQueue(prs, gql) {
   return prs.filter((pr) => runLinks(pr).some((url) => failed.has(url)));
 }
 
-async function findFixes(gql) {
+async function findFixes(gql, readFiles) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql)].map((pr) => pr.id))];
-  return ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
+  const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
+  for (const pr of found) pr.files = await readFiles(pr);
+  return found;
 }
 
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
 // try a run.
-export async function look({ gql, sleep, log, now, failed = [], tried = new Set(), dryRun = false }) {
-  const found = await findFixes(gql);
+export async function look({ gql, readFiles = realFiles, sleep, log, now, failed = [], tried = new Set(), dryRun = false }) {
+  const found = await findFixes(gql, readFiles);
   let again = false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
@@ -213,9 +221,18 @@ async function realGql(query, vars) {
   }
 }
 
+function realFiles(pr) {
+  try {
+    return JSON.parse(execFileSync("gh", ["api", `repos/${slug(pr)}/pulls/${pr.number}/files?per_page=100`, "--paginate", "--slurp"],
+      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).flat();
+  } catch (err) {
+    throw new Error(String(err.stderr || err.message).trim());
+  }
+}
+
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
-export async function main(argv, { gql = realGql, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
+export async function main(argv, { gql = realGql, readFiles = realFiles, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
   const dryRun = argv.includes("--dry-run");
   const minutes = argv.includes("--minutes") ? Number(argv[argv.indexOf("--minutes") + 1]) : 0;
   const end = now() + minutes * 60 * 1000;
@@ -225,7 +242,7 @@ export async function main(argv, { gql = realGql, sleep = (ms) => new Promise((r
   for (;;) {
     again = "waiting";
     try {
-      again = await look({ gql, sleep, log, now, failed, tried, dryRun });
+      again = await look({ gql, readFiles, sleep, log, now, failed, tried, dryRun });
     } catch (err) {
       if (!mayPass(err)) throw err;
       log(`GitHub didn't answer: ${err.message.split("\n")[0]}`);
