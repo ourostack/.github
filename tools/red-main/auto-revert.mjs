@@ -1156,7 +1156,10 @@ export function softJobs(yml) {
 export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
-const hitLimit = (j, notes) => j.conclusion === "cancelled" && /exceeded the maximum execution time/.test(notes.notes ?? "");
+// Each is an annotation's own opening words: a failed test may quote either (readNotes joins them, one to a line).
+const hitLimit = (j, notes) => j.conclusion === "cancelled" && /^The job\b.* has exceeded the maximum execution time/m.test(notes.notes ?? "");
+const STOPPED = "Not run: this main run had already failed";
+const wasStopped = (notes) => notes.stopped ?? (notes.notes ?? "").split("\n").some((l) => l.startsWith(STOPPED));
 const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
 // GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or
 // cause run that hangs as main did has its verdict: it's returned as a failed run with those jobs failed, and any other run
@@ -1187,7 +1190,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   const gates = [];
   for (const original of failed) {
     const notes = await readNotes(a, repo, original, cache);
-    if (notes.notes?.includes("Not run: this main run had already failed")) {
+    if (wasStopped(notes)) {
       infra.push(`job "${original.name}" not run: this main run had already failed`);
       continue;
     }
@@ -1226,7 +1229,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
         out.push({ key: `${file ?? "?"} :: ${t.name}`, test: t.name, file, roots, job: jobName, text: t.text.slice(0, 4000) });
       }
       coded.add(j.name);
-      continue;
+      // One that then ran out of time failed at that as well: the hang may come back where the test passes.
+      if (!timedOut) continue;
     }
     const step = (j.steps ?? []).find((s) => s.conclusion === "failure")?.name ?? "";
     const wf = step && read && run.path ? run.path.split("@")[0] : null;
@@ -1311,7 +1315,7 @@ async function readNotes(a, repo, j, cache = null) {
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
     const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), stopped: notes.some((x) => String(x.message ?? "").startsWith(STOPPED)), paths };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {

@@ -5509,13 +5509,13 @@ test("runFailures: an ordinary failed job is still judged beside stopped jobs wi
 // GitHub ends a run `cancelled` when the only job that didn't pass ran out of time, as it does one a person stopped.
 const HUNG = [{ annotation_level: "failure", message: "The job has exceeded the maximum execution time of 1h0m0s" }, { annotation_level: "failure", message: "The operation was canceled." }];
 const macJob = (id, notes, conclusion = "cancelled") => ({ id, name: "Mac tests", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion }], ...(notes ? { annotations: notes } : {}) });
-const hungMain = async (notes, conclusion, cfg = {}) => {
+const hungMain = async (notes, conclusion, cfg = {}, logs = {}) => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const red = run({ head_sha: sha("n") });
   const vr = run({ event: "workflow_dispatch", head_branch: verifyBranch(sha("n")), head_sha: sha("n"), conclusion });
   const stopped = { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests)" }] };
   const jobsOf = { [red.id]: [macJob(71, HUNG), stopped], [vr.id]: [macJob(81, notes, conclusion)], [g.id]: [macJob(61, null, "success")] };
-  const gh = fakeGitHub([red, g], { "job:71": ["##[error]The operation was canceled."], "job:81": ["##[error]The operation was canceled."] }, { dispatched: [vr], jobsOf });
+  const gh = fakeGitHub([red, g], { "job:71": ["##[error]The operation was canceled."], "job:81": ["##[error]The operation was canceled."], ...logs }, { dispatched: [vr], jobsOf });
   const s = src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n" : SRC[p] ?? null) });
   const { results } = await analyse("o/r", verdicts([red, g])[0], { a: gh, src: s, cfg });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, ...cfg }, { a: gh, now: NOW, apply: true, log() {}, source: async () => s });
@@ -5528,6 +5528,29 @@ test("a verify run that ran out of time as main's did confirms the hang, and isn
     assert.deepEqual(await hungMain([{ annotation_level: "failure", message: "The operation was canceled." }], "cancelled", cfg), { results: [["Mac tests", false, false]], verifies: 1 }, `${mode}: one somebody stopped says nothing, and runs again`);
     assert.deepEqual(await hungMain(null, "success", cfg), { results: [["Mac tests", false, true]], verifies: 0 }, `${mode}: one that passed is a flake`);
   }
+});
+
+test("a job that failed a test and then ran out of time is judged on both", async () => {
+  const main = { "job:71": TAP("x works", "test/x.test.ts") };
+  const passed = ["2026-12-29T10:00:00.0Z ok 1 - x works"];
+  const both = async (...args) => (await hungMain(...args)).results.map(([, confirmed, flake]) => [confirmed, flake]);
+  assert.deepEqual(await both(HUNG, "cancelled", {}, { ...main, "job:81": passed }), [[false, true], [true, false]], "the test passed, and the job hung again");
+  assert.deepEqual(await both(null, "success", {}, { ...main, "job:81": passed }), [[false, true], [false, true]], "both passed");
+  assert.deepEqual(await both(null, "failure", {}, { ...main, "job:81": main["job:71"] }), [[true, false], [false, false]], "the test failed again, with no hang");
+});
+
+test("runFailures: only GitHub's and the stop step's own words count, never a test's that quotes them", async () => {
+  const STOP = "Not run: this main run had already failed";
+  const quoting = { annotation_level: "failure", message: `Expected output to contain:\n${STOP} (Mac tests)` };
+  for (const message of [STOP, `${STOP} (Tests), so it can't be released.`]) {
+    const red = run({ jobs: [{ ...macJob(71, null, "failure"), name: "Tests" }, { ...macJob(72, null, "failure"), name: "Waiting tests" }] });
+    const a = fakeGitHub([red], { "job:71": TAP("x works", "test/x.test.ts"), "job:72": ["##[error]stopped"] }, { annotations: { 71: [quoting], 72: [{ annotation_level: "failure", message }] } });
+    const got = await runFailures("o/r", red, { a, files: FILES });
+    assert.deepEqual(got.failures?.map((f) => [f.job, f.test]), [["Tests", "x works"]], message);
+  }
+  const quoted = [{ annotation_level: "failure", message: 'Expected "The job has exceeded the maximum execution time of 1h0m0s"' }, { annotation_level: "failure", message: "The operation was canceled." }];
+  const red = run({ jobs: [macJob(71, quoted)] });
+  assert.equal((await runFailures("o/r", red, { a: fakeGitHub([red], {}), files: FILES })).failures, undefined, "a person cancelled it");
 });
 
 test("cause: a run at the culprit that ran out of time failed there, as one that ended red did", async () => {
