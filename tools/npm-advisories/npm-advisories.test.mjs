@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { advisoriesIn, movedPackages, patchedVersion, pullRequestText, requireVersion, unaccepted, willMerge } from "./npm-advisories.mjs";
+import { advisoriesIn, movedPackages, patchedVersion, pullRequestText, requireVersion, unaccepted, willMerge, withoutLocked } from "./npm-advisories.mjs";
 
 const forge = { name: "node-forge", url: "https://github.com/advisories/GHSA-aaaa", title: "Forge", severity: "moderate" };
 const report = (...via) => JSON.stringify({ vulnerabilities: { "node-forge": { via } } });
@@ -35,6 +35,12 @@ test("a patched version goes where package.json already asks for the package, or
   assert.deepEqual(requireVersion({ dependencies: { a: "1.4.5" }, overrides: { a: "1.4.5" } }, "a", "1.5.0"), { dependencies: { a: "1.5.0" }, overrides: { a: "$a" } });
   assert.deepEqual(requireVersion({ overrides: { a: { ".": "1.4.5", c: "2" } } }, "a", "1.5.0"), { overrides: { a: { ".": "1.5.0", c: "2" } } });
   assert.deepEqual(requireVersion({ overrides: { b: "1" } }, "a", "3.1.3", "3.1.2"), { overrides: { b: "1", "a@3.1.2": "^3.1.3" } });
+});
+
+test("only the vulnerable copies leave the lockfile, with what was nested in them", () => {
+  const kept = { "": {}, "node_modules/a": { version: "2.0.0" }, "node_modules/a-b": { version: "1.0.0" } };
+  const lock = { lockfileVersion: 3, packages: { ...kept, "node_modules/x/node_modules/a": { version: "1.0.0" }, "node_modules/x/node_modules/a/node_modules/c": { version: "1.0.0" } } };
+  assert.deepEqual(withoutLocked(lock, new Set(["a@1.0.0"])), { lockfileVersion: 3, packages: kept });
 });
 
 test("a pull request names what it installs, and what stays open", () => {

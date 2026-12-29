@@ -62,6 +62,14 @@ const inRange = (version, range) => range.split(",").every((part) => {
   return { "<": order < 0, "<=": order <= 0, ">": order > 0, ">=": order >= 0 }[operator] ?? order === 0
 })
 
+/** The lockfile without those "name@version" copies: npm applies a new override only to a package it has yet to place. */
+export function withoutLocked(lock, copies) {
+  const gone = Object.entries(lock.packages).filter(([location, entry]) => location.includes("node_modules/")
+    && copies.has(`${entry.name ?? location.slice(location.lastIndexOf("node_modules/") + 13)}@${entry.version}`)).map(([location]) => location)
+  const packages = Object.fromEntries(Object.entries(lock.packages).filter(([location]) => !gone.some((each) => location === each || location.startsWith(`${each}/node_modules/`))))
+  return { ...lock, packages }
+}
+
 /** The release that patches an installed version, from the advisory's record on GitHub: each range has its own. */
 export function patchedVersion(record, name, installed) {
   return (record.vulnerabilities ?? [])
@@ -145,7 +153,7 @@ async function audit(dir) {
 const npmLockOnly = (dir, args) => run("npm", [...args, "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"], { cwd: dir })
 
 /** Changes package.json and the lockfiles in `dir`, and returns what is still open afterwards. */
-async function fix(dir, open, isOpen) {
+export async function fix(dir, open, isOpen) {
   const lock = lockOf(dir)
   try {
     run("npm", ["audit", "fix", "--package-lock-only", "--ignore-scripts"], { cwd: dir })
@@ -175,6 +183,7 @@ async function fix(dir, open, isOpen) {
         manifest = requireVersion(manifest, name, version, alone || direct ? undefined : from)
       }
       writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
+      writeFileSync(lock, `${JSON.stringify(withoutLocked(before, new Set(wanted.keys())), null, 2)}\n`)
       npmLockOnly(dir, ["install"])
       left = isOpen(await audit(dir))
     }
