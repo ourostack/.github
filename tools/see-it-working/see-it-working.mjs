@@ -12,7 +12,7 @@ const SOURCE_LABEL = "see-it-working-source";
 export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
-export const PULLS = `A line such as "#15 for #9" is one pull request for an issue that may have more left to do. Its title and description say which fault it fixes, if any, so read those but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
+export const PULLS = `A line such as "#15 for #9" is one pull request, or one commit, for an issue that may have more left to do. Its title and description say which fault it fixes, if any, so read those but not its code, and try only that fault. Comment on the issue. If the fault is still there, leave the issue open, or reopen it. If it's gone, close the issue only when nothing else on it is left.`;
 // A pull request that names no issue is listed when its description says nobody has tried it on the real thing. Of 1,289 merged in our
 // repositories from 26 to 28 December 2026, 39 closed no issue and said so; 369 closed none and had a "Caught by:" line, too many to try.
 const UNTRIED_FROM = "2026-12-25T00:00Z";
@@ -54,7 +54,8 @@ const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name
 const CLOSED = ISSUES("CLOSED", ",$since:DateTime!", ",filterBy:{since:$since}");
 const OPEN = ISSUES("OPEN");
 const MERGED = `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${PULL}}}}`;
-const LISTS = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],last:50){
+// Every list, oldest first: a fix whose list is left out is asked for again.
+const LISTS = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
   nodes{number state createdAt body assignees{totalCount} labels(first:50){nodes{name}} comments(last:100){nodes{createdAt body}}}}}}`;
 
 // The other ways something reaches people, named in `ships`. Each gives the last one out first, dated by the commit it was built from.
@@ -150,7 +151,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   // A release is dated by its commit, so a fix it lacks was closed after it. Going back one release more
   // than that, and a day, picks up what a failed run missed.
   const since = Math.max(Date.parse(from) || 0, Math.min(...shipped.flatMap((t) => t.releases.slice(0, 3).map((r) => Date.parse(r.date)))) - DAY);
-  const lists = issues(LISTS);
+  const lists = issues(LISTS, "--paginate");
   // An open list keeps its fixes and gets today's wording: a better way to try them is no use only to the lists that open after it.
   for (const l of lists.filter((l) => l.state === "OPEN" && l.body.includes(FIXES) && !l.body.startsWith(BODY + FIXES))) {
     log(`New wording for #${l.number}`);
@@ -184,20 +185,25 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     // Half of all fixes are closed by hand, so any pull request that names the issue counts, not only one that closed it.
     // One merged before the issue was opened is more likely what broke it.
     const all = new Map(issue.timelineItems.nodes.map((n) => n.source ?? n.closer).filter((c) => c?.repository)
-      .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, ref: `${c.repository.nameWithOwner === repo ? "" : c.repository.nameWithOwner}#${c.number}`, date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
+      .map((c) => ({ repo: c.repository.nameWithOwner, oid: c.oid ?? c.mergeCommit?.oid, pull: c.number, ref: c.number ? `${c.repository.nameWithOwner === repo ? "" : c.repository.nameWithOwner}#${c.number}` : c.oid.slice(0, 10), date: Date.parse(c.mergedAt ?? c.committedDate), named: c.number && names(c, repo, issue.number) }))
       .filter((c) => c.date > Date.parse(issue.createdAt) && ((!isOpen && c.repo === repo) || (c.named && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)))).map((c) => [c.oid, c]));
     for (const c of all.values()) named.add(c.oid);
     // An open issue may have more to come, so each pull request is listed by itself, and still is once the issue closes.
     // Any other closed one is tried whole, once all of it is out.
     const each = isOpen || [...all.values()].some((c) => listed(issue, c.date, c.ref));
+    // One that closed it again after its last listing is a new fix, even when it doesn't name the issue.
+    const last = Math.max(0, ...entries.filter((e) => new RegExp(`^- (?:\\S+ for )?#${issue.number} in `, "m").test(e.body)).map((e) => Date.parse(e.createdAt)));
+    const alone = (c) => c.named && c.date > Date.parse(pullsFrom);
+    const again = (c) => !isOpen && c.date > last && c.date <= Date.parse(issue.closedAt);
     const changes = [...all.values()].filter((c) => {
-      if (listed(issue, c.date, c.ref) || (each && !(c.named && c.date > Date.parse(pullsFrom)))) return false;
+      if (listed(issue, c.date, c.ref) || (each && !alone(c) && !again(c))) return false;
       if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
       elsewhere.push(`${c.ref} for #${issue.number}`);
     });
     if (!isOpen && !all.size) unlinked.push(`#${issue.number}`);
     const outs = changes.map(outIn);
-    if (each) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
+    const allOut = changes.every((c, i) => alone(c) || outs[i]);
+    if (each) changes.forEach((c, i) => outs[i]?.length && (alone(c) || allOut) && add(issue, outs[i], c.ref));
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
   const text = entries.map((e) => e.body).join("\n");
