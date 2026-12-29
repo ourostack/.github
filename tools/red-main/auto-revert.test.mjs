@@ -100,7 +100,9 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       }
       if (p.includes("head_sha=")) return { workflow_runs: atHead.filter((r) => p.includes(`head_sha=${r.head_sha}`)) };
       if (/\/actions\/(workflows\/[^/]+\/)?runs\?/.test(p)) return { workflow_runs: runs.filter((r) => !/created=/.test(p) || true) };
-      const jobs = /\/runs\/(\d+)\/jobs/.exec(p);
+      const jobs = /\/runs\/(\d+)\/(?:attempts\/(\d+)\/)?jobs/.exec(p);
+      // An earlier attempt's jobs are jobsOf["<run>/<attempt>"], or the run's own when a fixture gives none.
+      if (jobs?.[2] && jobsOf[`${jobs[1]}/${jobs[2]}`]) return { jobs: jobsOf[`${jobs[1]}/${jobs[2]}`] };
       // A function in jobsOf answers each page of the run's jobs (page 1 when the path names none).
       if (jobs && typeof jobsOf[jobs[1]] === "function") return { jobs: jobsOf[jobs[1]](Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1)) };
       if (jobs && jobsOf[jobs[1]]) return { jobs: jobsOf[jobs[1]] };
@@ -2203,6 +2205,38 @@ test("check: rerunOnly re-runs the failed jobs of a first red and does nothing e
   const gh = fakeGitHub([n, g], {});
   await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
   assert.deepEqual(gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), [`/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`]);
+});
+
+// ourostack/desk's Main tests, run 52441638416: attempt 1 skipped every job, and attempt 2 ran them (ourostack/.github#985).
+const SKIPPED = ["Windows", "Find the last tested commit", "Linux"].map((name, i) => ({ id: 7000 + i, name, status: "completed", conclusion: "skipped" }));
+test("check: a run whose first attempt skipped every job has its second attempt's failed jobs re-run, once", async () => {
+  const reruns = async (attempt, first) => {
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const n = run({ head_sha: sha("n"), run_attempt: attempt });
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [`${n.id}/1`]: first } });
+    await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
+    return gh.calls.filter((c) => /rerun-failed-jobs/.test(c[1])).length;
+  };
+  assert.equal(await reruns(2, SKIPPED), 1);
+  assert.equal(await reruns(3, SKIPPED), 0, "its one re-run is spent");
+  assert.equal(await reruns(2, [...SKIPPED.slice(1), { ...SKIPPED[0], conclusion: "failure" }]), 0, "a job of attempt 1 ran");
+  assert.equal(await reruns(2, []), 0, "no job listed proves nothing");
+});
+
+test("markPartial: a second attempt still going is judged by the jobs it failed when the first skipped every job", async () => {
+  const judged = async (first, over = {}) => {
+    const n = run({ run_attempt: 2, status: "in_progress", conclusion: null, ...over });
+    const now = [{ id: 1, name: "Linux", status: "completed", conclusion: "failure", completed_at: at(5) }, { id: 2, name: "Windows", status: "in_progress", conclusion: null }];
+    await markPartial("o/r", [n], fakeGitHub([n], {}, { jobsOf: { [n.id]: now, [`${n.id}/1`]: first } }));
+    return n;
+  };
+  const second = await judged(SKIPPED);
+  assert.equal(second.partial, true);
+  assert.equal(second.rerunning, undefined, "it isn't a re-run");
+  assert.equal(second.failedAt, at(5));
+  assert.equal((await judged(SKIPPED, { status: "completed", conclusion: "cancelled", run_started_at: at(40), updated_at: at(8) })).partial, true, "nor when it was cancelled later");
+  const real = await judged([{ id: 3, name: "Linux", status: "completed", conclusion: "success" }]);
+  assert.equal(real.partial, false, "after a real first attempt, that attempt's jobs stand");
 });
 
 test("check: a newer completed green run means main is not red, in one call and a read of the open issues", async () => {
@@ -6596,7 +6630,7 @@ const hsSrc = (commits = HS_RANGE) => src({
   commits: async (base) => (base === sha("g") ? commits : []),
   order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
 });
-async function hsTick({ minutes = 90, attempt = 1, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure" } = {}) {
+async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure" } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
   const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
@@ -6606,7 +6640,7 @@ async function hsTick({ minutes = 90, attempt = 1, refuse = /rerun-failed-jobs|d
     return post(p, body);
   };
   const get = gh.get;
-  gh.get = (p) => get(p.replace(/\/attempts\/\d+/, ""));
+  gh.get = async (p) => (first && /\/attempts\/1\/jobs/.test(p) ? { jobs: first } : get(p.replace(/\/attempts\/\d+/, "")));
   const lines = [];
   await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
   return { issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
@@ -6637,6 +6671,8 @@ test("a red whose re-run failed too is reported when its workflow can't be start
   assert.match(issue.body, /failed again when its jobs were re-run/);
   const cut = await hsTick({ attempt: 2, conclusion: "cancelled", refuse: /dispatches|git\/refs/ });
   assert.match(cut.issue?.body ?? cut.lines, /failed once, its re-run was cancelled and GitHub refused another/, "still reported, and it failed nothing again");
+  const once = await hsTick({ attempt: 2, first: SKIPPED });
+  assert.match(once.issue?.body ?? once.lines, /failed once, and GitHub refused to run it again/, "a skipped first attempt failed nothing");
 });
 
 test("pinned: only a pin of the test's own language and nearest project counts", () => {

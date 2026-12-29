@@ -56,7 +56,7 @@
 //      `bisectRuns` workflow runs once at commits inside the range (scan), so a later tick narrows it to one PR.
 //      When the failure is a test file's own, only a PR that changes that file's import graph (the file, what it imports, reads
 //      or scans) is blamed; one that changed only a file the failure text names is cleared, with a line saying so.
-//   4. Confirmation (flake guard): the first time a red push run (attempt 1) has a failure not yet confirmed, its failed jobs are
+//   4. Confirmation (flake guard): the first time a red push run (firstTry) has a failure not yet confirmed, its failed jobs are
 //      re-run once (rerunFailed), so a flake clears within minutes instead of holding main red until the next push. A re-attempt
 //      goes back to pending in main's shared concurrency group and may be replaced by the next push, losing its verdict (markPartial
 //      keeps the failed jobs of its previous attempt). So the workflow is also dispatched (workflow_dispatch,
@@ -635,6 +635,16 @@ const RUN_JOBS_KEPT = 1000;
 const JOBS_KEPT = 2000;
 const NOTES_KEPT = 1500;
 
+// Whether a run is on its first real attempt: attempt 1, or attempt 2 when every job of attempt 1 was skipped. ourostack/desk's
+// Main tests skips each push's first attempt and starts the second when its turn comes, so a replaced run leaves no cancelled
+// check on main (ourostack/desk#4179).
+export async function firstTry(reader, cache, repo, run) {
+  const attempt = run.run_attempt ?? 1;
+  if (attempt !== 2) return attempt === 1;
+  const before = await everyJob(reader, cache, repo, run, { attempt: 1 });
+  return before.length > 0 && before.every((j) => j.conclusion === "skipped");
+}
+
 // A first attempt still running is a red verdict for each job it already failed: those jobs are judged now, not when its
 // slowest unrelated job ends (2026-11-28: a consuming app's ci failed its test jobs early and stayed in progress 31 more
 // minutes behind a job that waits on a Mac pass, and its verify run waited for all of it). A job still running says nothing.
@@ -667,7 +677,7 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       if (green(r)) break;
       // A main run someone re-attempted goes back to pending in main's group and is usually replaced, losing its verdict: its
       // previous attempt's failed jobs still stand.
-      if ((r.run_attempt ?? 1) > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) {
+      if ((r.status !== "completed" || r.conclusion === "cancelled") && !(await firstTry(reader, cache, repo, r))) {
         r.jobs = await allJobs(reader, cache, repo, r, { attempt: r.run_attempt - 1 });
         r.partial = r.jobs.some((j) => j.conclusion === "failure");
         // Still going, it may pass what the attempt before failed: those failures confirm nothing until it ends (analyse).
@@ -2280,7 +2290,7 @@ export async function dispatchCause(repo, red, samples, pr, { n, cfg = {}, tests
   }
 }
 
-// First red on a push run: re-run its failed jobs once. Attempt 2 is never re-run again; a 403 is logged and the tick goes on.
+// First red on a push run: re-run its failed jobs once. A run already re-run (firstTry) never is again; a 403 is logged and the tick goes on.
 // A newer push of `run`'s workflow at another commit (`runs`, any status), or undefined: once one exists it gives main its
 // verdict, so neither re-running nor verifying the older run tells main anything.
 export const newerPush = (run, runs = []) =>
@@ -2309,8 +2319,8 @@ export async function headRun(repo, run, a = api) {
 // Not once a newer push of the same workflow exists (`runs`, any status, or a run at its branch's head: headRun): that run
 // gives main its verdict, and re-running an older commit only spends runners (a consuming app's main run was re-run while a
 // newer commit's ran: about 38 Mac jobs).
-export async function rerunFailed(repo, run, { apply, a = api, log = console.log, runs = [] } = {}) {
-  if ((run.run_attempt ?? 1) > 1 || run.status !== "completed" || run.event !== "push" || run.conclusion !== "failure") return false;
+export async function rerunFailed(repo, run, { apply, a = api, log = console.log, runs = [], cache = null } = {}) {
+  if (run.status !== "completed" || run.event !== "push" || run.conclusion !== "failure" || !(await firstTry(a, cache, repo, run))) return false;
   const newer = newerPush(run, runs);
   if (newer) {
     log(`  not re-running run ${run.id}: run ${newer.id} at ${short(newer.head_sha)} is newer and decides`);
@@ -2321,7 +2331,7 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
     log(`  not re-running run ${run.id}: ${run.head_branch} is at ${short(atHead.head_sha)} now, where run ${atHead.id} decides`);
     return false;
   }
-  log(`  ${apply ? "" : "would "}re-run the failed jobs of run ${run.id} once (attempt 1)`);
+  log(`  ${apply ? "" : "would "}re-run the failed jobs of run ${run.id} once (attempt ${run.run_attempt ?? 1})`);
   if (!apply) return true;
   try {
     await a.post(`/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`, {});
@@ -3643,7 +3653,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (!red.length) log(`${repo}: main is not red`);
     for (const v of red) {
       log(`${repo}: ${v.workflow} red at ${short(v.reds[0].head_sha)} (run ${v.reds[0].id})`);
-      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
+      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
     }
     return;
   }
@@ -4087,7 +4097,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
           // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
           // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
-          if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs });
+          if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
           continue;
         }
         const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
@@ -4095,7 +4105,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
         for (const x of r.results) log(describe(x));
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
-        const reran = pending && !asOf && cfg.rerun !== false ? await rerunFailed(repo, r.newest, { apply, a, log, runs }) : false;
+        const reran = pending && !asOf && cfg.rerun !== false ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
         let unproven = null;
         // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
         // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
@@ -4116,7 +4126,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             const sent = await dispatchVerify(repo, r.newest, { apply, a, log, runs, input: vi && !vi.full ? vi.input : null, jobs, files, alone: takesFiles(cfg, r.newest), sha: verifyShaOf(cfg, r.newest), cache });
             if (sent === true) took(r.newest, 1);
             // Neither way to run it again is open (#770), or its re-run has failed too: nothing more will confirm it.
-            else if (sent?.refused && (r.newest.run_attempt ?? 1) > 1 && r.newest.status === "completed") unproven = r.newest.conclusion === "failure" ? "failed again when its jobs were re-run" : "failed once, its re-run was cancelled and GitHub refused another, so it could be a flake";
+            else if (sent?.refused && r.newest.status === "completed" && !(await firstTry(a, cache, repo, r.newest))) unproven = r.newest.conclusion === "failure" ? "failed again when its jobs were re-run" : "failed once, its re-run was cancelled and GitHub refused another, so it could be a flake";
             else if (sent?.refused && reran?.refused) unproven = "failed once, and GitHub refused to run it again, so it could be a flake";
           }
         }
