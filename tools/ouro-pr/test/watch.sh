@@ -1185,7 +1185,7 @@ is "the help says which sign-in can't be renewed" 0 "GH_TOKEN or GITHUB_TOKEN ca
 # A newer watch.sh on main. The one that waits runs as the text ouro-pr.sh fetched.
 text=$(cat "$here/../watch.sh")
 as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1); code=$?; }
-newer=$'#!/usr/bin/env bash\n# gh ouro-pr watch: a newer one\nrenew() {\n:; }\necho "newer $$ got $* after ${OURO_WATCH_SO_FAR:-nothing}"; exit 7'
+newer=$'#!/usr/bin/env bash\n# gh ouro-pr watch: a newer one\nrenew() {\n:; }\necho "newer $$ got $* after ${OURO_WATCH_SO_FAR:-nothing} for ${OURO_WATCH_AGENT:-nobody}"; exit 7'
 export OURO_WATCH_RENEW_SECONDS=0
 start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
 as_text o/r#2 o/r#1 --for 9 --merge-checks
@@ -1194,6 +1194,8 @@ not "and says how long it has waited" "after nothing"
 as_text --any --checks o/r#1 --since 2026-01-01T00:00:00Z
 is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --since 20"
 is "all of them" 7 "Z --checks after "
+OURO_WATCH_AGENT="12 claude" as_text o/r#1
+is "and it still knows which agent started it" 7 " for 12 claude"
 start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
 as_text o/r#1
 is "the real one carries on" 0 "merged"
@@ -1352,32 +1354,64 @@ agent() {
   { kill -9 "$starter"; wait "$starter"; } 2>/dev/null
 }
 over() { kill "$(cat "$STUB_DIR/wait.pid")" 2>/dev/null; gone; }
+ends() { if gone; then echo "ok   $1 ends once its agent has gone"; else echo "FAIL $1 outlived its agent"; fails=1; over; fi; }
+goes_on() { if until_looks $(($(looked) + 40)); then echo "ok   $1 goes on"; else echo "FAIL $1 ended"; fails=1; fi; }
+# answers <file>: the pull request merges, and that gets there.
+answers() {
+  local try; pull 1 $(($(looked) + 2)) closed true unknown
+  for ((try = 0; try < 300; try++)); do ! grep -q merged "$STUB_DIR/$1" 2>/dev/null || { echo "ok   and its answer arrives"; return; }; sleep 0.1; done
+  echo "FAIL its answer never came"; fails=1; over
+}
 its='echo $$ >"$STUB_DIR/wait.pid"; exec bash "$watch" o/r#1'
+# As Claude Code runs a command in the background.
+task='mkdir -p "$STUB_DIR/claude-501/it/tasks"; exec >"$STUB_DIR/claude-501/it/tasks/b1.output"'
 if [ "$(uname)" = Darwin ]; then # nothing else shows that nobody reads a pipe
 agent copilot "bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
-gone && echo "ok   it ends once its agent has gone" || { echo "FAIL it outlived its agent"; fails=1; over; }
+ends "a wait"
 sleep 0.5; [ ! -f "$STUB_DIR/after" ] && echo "ok   and nothing after it runs" || { echo "FAIL its shell went on to the next command"; fails=1; }
-agent copilot "bash -c '$its' | tail -5; :"
-gone && echo "ok   and so does one whose answer is cut short by tail" || { echo "FAIL one piped into tail outlived its agent"; fails=1; over; }
-agent claude "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :"
-gone && echo "ok   and one that Claude Code ran in the background" || { echo "FAIL one of Claude Code's outlived it"; fails=1; over; }
+agent copilot "bash -c '$its' | grep -v nothing | tail -5; :"
+ends "one whose answer is cut short by grep and tail"
+agent copilot "bash -c '$its' & :"
+ends "one whose shell had ended before that"
+# With & there can be work after it, which has to be finished.
+agent copilot "bash -c '$its' & perl -e 'sleep 1 until -f \"\$ENV{STUB_DIR}/go\"'; echo done >\"\$STUB_DIR/after\""
+goes_on "one beside other work"; : >"$STUB_DIR/go"
+ends "it"
+[ -f "$STUB_DIR/after" ] && echo "ok   and that work was finished" || { echo "FAIL the work beside it was cut off"; fails=1; }
+# A gh above it, as with the alias, may still have a file of its own to remove.
+mkdir -p "$STUB_DIR/as"; ln -sf "$(command -v perl)" "$STUB_DIR/as/gh"
+agent copilot "\"\$STUB_DIR/as/gh\" -e 'system @ARGV; open F, q(>), \"\$ENV{STUB_DIR}/tidied\"' bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
+ends "one started by gh"
+sleep 1; [ -f "$STUB_DIR/tidied" ] && [ ! -f "$STUB_DIR/after" ] && echo "ok   and gh ends by itself, with nothing after it" || { echo "FAIL gh was ended too, or its shell went on"; fails=1; }
+agent claude "$task; bash -c '$its'; :"
+ends "one that Claude Code ran in the background"
+agent claude "$task; bash -c '$its'; :" $$
+ends "one of a Claude Code that was started from a Copilot still there"
 fi
-agent copilot "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :"
-until_looks $(($(looked) + 40)) && echo "ok   one of Claude Code's goes on when only a Copilot from before it has gone" || { echo "FAIL one of Claude Code's took a Copilot for its agent"; fails=1; }; over
-agent copilot "exec nohup bash -c 'bash -c \"\$0\" | tee \"\$STUB_DIR/kept\"; :' '$its'"
-until_looks $(($(looked) + 40)) && echo "ok   one under nohup goes on" || { echo "FAIL one under nohup ended"; fails=1; }; over
+agent copilot "$task; bash -c '$its'; :"
+goes_on "one of Claude Code's, when only a Copilot has gone,"; over
+agent copilot "bash -c '$its' | tee \"\$STUB_DIR/kept\"; :"
+goes_on "one that tee keeps"; answers kept
+agent copilot "bash -c '$its' | while read -r line; do echo \"\$line\" >>\"\$STUB_DIR/kept\"; done"
+goes_on "one that a loop reads"; answers kept
+agent copilot "a=\$(bash -c '$its'); echo \"\$a\" >\"\$STUB_DIR/kept\""
+goes_on "one that a shell keeps in a variable"; answers kept
+agent copilot "bash -c '$its' | cat >\"\$STUB_DIR/kept\"; :"
+goes_on "one that cat writes to a file"; answers kept
+agent copilot "bash -c '$its --merge-checks'; :"
+goes_on "a merge's own"; over
+agent copilot "exec nohup bash -c 'bash -c \"\$0\" | cat; :' '$its'"
+goes_on "one under nohup"; over
 agent copilot "bash -c '$its' >/dev/null; :"
-until_looks $(($(looked) + 40)) && echo "ok   one that writes to /dev/null goes on" || { echo "FAIL one that writes to /dev/null ended"; fails=1; }; over
+goes_on "one that writes to /dev/null"; over
 agent copilot "exec > >(exec cat >\"\$STUB_DIR/kept\"); bash -c '$its'; :"
-until_looks $(($(looked) + 40)) && echo "ok   one that something still reads goes on" || { echo "FAIL one that something still reads ended"; fails=1; }; over
+goes_on "one whose shell something still reads"; answers kept
 agent copilot "bash -c '$its' >\"\$STUB_DIR/kept\"; :"
-until_looks $(($(looked) + 40)) && echo "ok   one that writes to a file goes on" || { echo "FAIL one that writes to a file ended"; fails=1; }; over
+goes_on "one that writes to a file"; answers kept
 agent copilot "exec >\"\$STUB_DIR/kept\"; bash -c '$its' | cat; :"
-until_looks $(($(looked) + 40)) && echo "ok   so does one whose shell does" || { echo "FAIL one whose shell writes to a file ended"; fails=1; }; over
-agent copilot "bash -c '$its'; :" $$
-until_looks $(($(looked) + 40)) && echo "ok   so does one whose agent lives on without its shell" || { echo "FAIL one in the background ended while its agent lived"; fails=1; }; over
+goes_on "one whose shell writes to a file"; answers kept
 agent nobody "bash -c '$its'; :"
-until_looks $(($(looked) + 40)) && echo "ok   and one that no agent started" || { echo "FAIL one that no agent started ended"; fails=1; }; over
+goes_on "one that no agent started"; over
 
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias
 # keeps it in, a watch.sh beside it is somebody else's, and main's is fetched.

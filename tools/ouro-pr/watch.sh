@@ -961,61 +961,87 @@ renew() {
   resumed
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
-  OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$claude exec bash -c "$new" watch "${again[@]}"
+  OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$agent exec bash -c "$new" watch "${again[@]}"
   unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT OURO_WATCH_DONE OURO_WATCH_WORDS_ONLY; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
 # When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
-# An agent's wait has been left behind when its agent has gone, only shells and gh are above it, and nobody reads what the topmost
-# of those prints: a pipe with no other end, or the file Claude Code gives each background task. Any other file, /dev/null, a pipe
-# that something reads or nohup means it was detached on purpose. A merge goes on too, because it acts on the answer itself. Only
-# macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on.
+# A wait ends with its agent only when nobody can hear the answer and nothing else is lost. So all of this has to be true:
+# - The agent that started it has gone. That's the nearest claude or copilot above it, whatever variables it was given: a claude can
+#   be started from a Copilot that lives on.
+# - Only shells and gh are above it, and beside it those run nothing but a tail, head, cat or grep. With anything else there, it
+#   may have been put in the background with &, before work that has to be finished.
+# - What it, those shells and those filters print goes to a pipe that nobody reads, to the file Claude Code gives a background task,
+#   or to another of those filters. A file, /dev/null, tee, a loop that reads it or a shell that keeps it in a variable can use it.
+# - It wasn't started with nohup, and it isn't a merge's own, which acts on the answer itself.
+# Only macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on. Whatever can't be told, it goes on too.
 #
-# starter is the agent: the claude seen above this, or the process Copilot names as itself. While that lives this goes on, even one
-# put in the background with &, and nothing is started to find out (#845). Without one it goes on too. Claude's file looks the same
-# while Claude lives, so for that only a claude seen here will do: Copilot's variable can be left over from whatever started it.
-claude=${OURO_WATCH_AGENT:-} passes=0 walk_at=0 above=()
-starter=${claude:-${COPILOT_LOADER_PID:-}}
-left_behind() {
-  local pid=$$ parent name list line top="" heard_by="" other=""
-  passes=$((passes + 1))
-  [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] && [ -z "$merge_checks" ] || return 1
-  if [ -n "$starter" ] && kill -0 "$starter" 2>/dev/null; then return 1; fi
-  [ "$passes" -ge "$walk_at" ] || return 1
-  walk_at=$((passes + quiet_every)) above=()
-  while :; do
-    read -r parent name <<<"$(ps -o ppid=,comm= -p "$pid" 2>/dev/null)"
-    [ -n "$name" ] || return 1
-    name=${name##*/}
-    if [ "$pid" != $$ ]; then
-      case ${name#-} in
-        sh|bash|dash|zsh|gh) above+=("$pid") ;;
-        launchd|systemd|init) break ;;
-        claude) claude=$pid starter=$pid; return 1 ;;
-        *) other=1 ;;
-      esac
-    fi
-    top=$pid pid=$parent
+# agent is its number and name. It's looked for once, as this starts, since each look has to stay cheap (#845).
+agent=${OURO_WATCH_AGENT:-} passes=0 check_at=$quiet_every above=()
+find_agent() {
+  local pid=$$ parent name
+  [ -z "$agent$merge_checks" ] && [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] || return 0
+  while [ "$pid" -gt 1 ] && read -r parent name <<<"$(ps -o ppid=,comm= -p "$pid" 2>/dev/null)" && [ -n "$name" ]; do
+    case ${name##*/} in claude|copilot) agent="$pid ${name##*/}"; return ;; esac
+    pid=$parent
   done
-  [ -n "$starter" ] && [ -z "$other" ] || return 1
-  printf -v list '%s,' $$ ${above[@]+"${above[@]}"}
-  list=$(PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 1 -Fptn 2>/dev/null)
-  while IFS= read -r line; do
-    case $line in
-      p*) pid=${line#p} ;;
-      tPIPE|tREG) name=$line ;;
-      t*) return 1 ;;
-      n*)
-        case $name$line in
-          tPIPEn) line=nobody ;;
-          tREGn*/claude-*/tasks/*.output) [ -n "$claude" ] || return 1; line=nobody ;;
-          tREG*) return 1 ;;
-        esac
-        [ "$pid" != "$top" ] || heard_by=$line ;;
-    esac
-  done <<<"$list"
-  [ "$heard_by" = nobody ] && [ "$(perl -e 'print $SIG{HUP} // "heard"' 2>/dev/null)" = heard ]
+  # Its shell has ended already, or an older watch.sh became this one after the agent had gone. Copilot names itself.
+  [ -n "${CLAUDECODE:-}" ] || [ -z "${COPILOT_LOADER_PID:-}" ] || agent="$COPILOT_LOADER_PID copilot"
+}
+# around: the shells and gh above this, nearest first, and on a second line the filters beside it. False when anything else is there.
+around() {
+  ps -axo pid=,ppid=,comm= 2>/dev/null | awk -v me=$$ '
+    { pid = $1; up[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); sub(/^.*\//, ""); sub(/^-/, ""); sub(/ +$/, ""); name[pid] = $0 }
+    END {
+      if (!(me in up)) exit 1
+      for (p = up[me]; p + 0 > 1 && name[p] ~ /^(sh|bash|dash|zsh|gh)$/; p = up[p]) { shells = shells " " p; above[p] = 1 }
+      if (p + 0 > 1 && name[p] !~ /^(launchd|systemd|init)$/) exit 1
+      for (p in up) if ((up[p] in above) && !(p in above) && p != me) {
+        if (name[p] !~ /^(tail|head|cat|grep)$/) exit 1
+        filters = filters " " p
+      }
+      print shells; print filters "."
+    }'
+}
+# unheard <the agent's name> <filters> <all of them>: true when nothing that any of them prints can reach anybody.
+unheard() {
+  local list
+  # shellcheck disable=SC2086 # process numbers
+  printf -v list '%s,' $3
+  PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 0,1 -Fpftdn 2>/dev/null | awk -v agent="$1" -v filters=" $2 " -v all="$3" '
+    { value = substr($0, 2) }
+    /^p/ { pid = value }
+    /^f/ { fd = value; type = device = "" }
+    /^t/ { type = value }
+    /^d/ { device = value }
+    /^n/ && fd == "0" && type == "PIPE" && index(filters, " " pid " ") { filtered["->" device] = 1 }
+    /^n/ && fd == "1" {
+      if (type == "PIPE" && value == "") nowhere[pid] = 1
+      else if (type == "PIPE") goes_to[pid] = value
+      else if (type == "REG" && agent == "claude" && value ~ /\/claude-.*\/tasks\/[^\/]*\.output$/) nowhere[pid] = 1
+    }
+    END {
+      count = split(all, each, " ")
+      for (i = 1; i <= count; i++) if (!(each[i] in nowhere) && !((each[i] in goes_to) && (goes_to[each[i]] in filtered))) exit 1
+    }'
+}
+left_behind() {
+  local pid name now seen shells filters
+  passes=$((passes + 1))
+  [ -n "$agent" ] && [ "$passes" -ge "$check_at" ] || return 1
+  check_at=$((passes + quiet_every))
+  read -r pid name <<<"$agent"
+  if kill -0 "$pid" 2>/dev/null; then # and it isn't another program that has its number by now
+    now=$(ps -o comm= -p "$pid" 2>/dev/null); now=${now##*/}
+    [ -n "$now" ] && [ "${now%% *}" != "$name" ] || return 1
+  fi
+  seen=$(around) || return 1
+  shells=${seen%%$'\n'*} filters=${seen#*$'\n'}; filters=${filters%.}
+  unheard "$name" "$filters" "$$$shells$filters" || return 1
+  [ "$(perl -e 'print $SIG{HUP} // "heard"' 2>/dev/null)" = heard ] || return 1
+  [ "$(around)" = "$seen" ] || return 1 # between two of its commands, a shell has nothing beside this for a moment
+  read -ra above <<<"$shells"
 }
 # Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
 # below gh, still has its file to remove.
@@ -1058,6 +1084,7 @@ case ${OURO_WATCH_SO_FAR:-} in
   *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
 esac
 unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT
+find_agent
 [ -z "$from_now" ] || start_hearing
 # A wait that names only --hear lasts as long as there's one to listen to. Otherwise those don't hold it up, and none of them is its success.
 named=""
