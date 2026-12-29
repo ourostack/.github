@@ -70,4 +70,8 @@ jobs:
           STALE_DAYS: ${{ inputs.stale-days }}
         run: |
           flag=""; [ "$DRY_RUN" = "true" ] && flag="--dry-run"
-          node .ouro-tools/tools/branch-prune/prune.mjs $flag --min-age-days "$MIN_AGE_DAYS" --stale-days "$STALE_DAYS" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          status=0
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          node .ouro-tools/tools/branch-prune/prune.mjs $flag --min-age-days "$MIN_AGE_DAYS" --stale-days "$STALE_DAYS" 2>&1 | tee -a "$GITHUB_STEP_SUMMARY" || status=$?
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
