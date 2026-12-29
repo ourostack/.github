@@ -72,6 +72,9 @@ echo "== gh, locked before the move, its old entry still there and a token in th
 open_it; security add-generic-password -U -a bob575 -s gh:github.com -w old "$KC"; lock
 quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'
 ok "locked, old entry there: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
+open_it; security add-generic-password -a bob575 -s gh:_refreshable:github.com -w old "$KC"; lock; quick python3 "$KIT/../setup/gh-signin-to-file.py"
+ok "locked: one that renews isn't given up for a copied token that works (${took}s)" '[ $rc = 1 ] && item gh:_refreshable:github.com bob575 && item gh:github.com bob575'
+security delete-generic-password -a bob575 -s gh:_refreshable:github.com "$KC" >/dev/null 2>&1
 touch "$T/refuse"; quick python3 "$KIT/../setup/gh-signin-to-file.py"; rm "$T/refuse"
 ok "locked: the old one stays while GitHub refuses the file's (${took}s)" '[ $rc = 1 ] && item gh:github.com bob575'
 quick python3 "$KIT/../setup/gh-signin-to-file.py"

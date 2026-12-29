@@ -299,15 +299,18 @@ def one_line():
 
 def clear_locked(part, names, active):
     """On a locked keychain an entry can be found and deleted, but not read. So an old one goes once GitHub accepts the account's
-    sign-in in the file, and stays otherwise: it may be the only one."""
+    sign-in in the file, and stays otherwise: it may be the only one. One that renews goes only for another that renews, because a token
+    copied from another Mac works too, until it ends within hours."""
     kept = []
     for user in names:
         pairs = [(PLAIN, user), (RENEWS, user)] + ([(PLAIN, "")] if user == active else [])
         old = [("-s", s, "-a", a) for s, a in pairs if security("find-generic-password", "-s", s, "-a", a).returncode == 0]
         if not old:
             continue
-        token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", "\n".join(part[slice(*entry(part, user))]))
-        said = token and gh("api", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
+        mine = "\n".join(part[slice(*entry(part, user))])
+        token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
+        ends = "refresh_token: " not in mine and any(RENEWS in item for item in old)
+        said = token and not ends and gh("api", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
         if not said or said.returncode or said.stdout.strip() != user:
             kept.append(user)
             continue
@@ -317,7 +320,7 @@ def clear_locked(part, names, active):
                 stop(f"couldn't take {user}'s old sign-in out of the keychain (security said {gone.returncode})")
         print(f"{user}: the sign-in in the file works, so the old one is out of the keychain")
     if kept:
-        stop(f"the keychain is locked, and GitHub didn't accept a sign-in in the file for {', '.join(kept)}, so what the keychain has for them was left. Unlock it and run this again")
+        stop(f"the keychain is locked, and the file has no sign-in that GitHub accepts and that lasts for {', '.join(kept)}, so what the keychain has for them was left. Unlock it and run this again")
 
 
 def main():
