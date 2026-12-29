@@ -1186,6 +1186,25 @@ async function hungAsFailed(a, cache, repo, jobs, counts = () => true) {
   }
   return out;
 }
+// A repository file's text at a commit, or null where it has none: read once a tick (per API object `a`), as a hung job's
+// every shard asks for the same workflow.
+const tickFiles = new WeakMap();
+function fileAt(a, repo, sha, path) {
+  const files = tickFiles.get(a) ?? tickFiles.set(a, new Map()).get(a);
+  const at = `/repos/${repo}/contents/${path}?ref=${sha}`;
+  if (!files.has(at)) {
+    const text = a.get(at).then(
+      (f) => (typeof f?.content === "string" ? Buffer.from(f.content, "base64").toString("utf8") : null),
+      (e) => {
+        if (/HTTP 404/.test(e.message)) return null;
+        files.delete(at);
+        throw e;
+      },
+    );
+    files.set(at, text);
+  }
+  return files.get(at);
+}
 // The same for a main run's jobs (#1077), except where a gate job passed (in `gates`): an in-run retry covered the hang. Only
 // a hang that is a failure of the code's (runFailures) counts. A report-only job's, or one in a checkout, would make its run
 // red with nothing to judge: that hid the real failure of a run cancelled within minutes, and lost the jobs its own run
@@ -1194,11 +1213,11 @@ async function uncoveredHangs(a, cache, repo, run, jobs, gates = jobs) {
   if (gatePassed(gates)) return jobs;
   return hungAsFailed(a, cache, repo, jobs, async (j, notes) => {
     if (notes.hangCounts !== undefined) return notes.hangCounts;
+    // A workflow that couldn't be read may say the job is report-only: the hang waits for a tick that can tell.
     let whole = true;
     const read = async (path) => {
       try {
-        const file = await a.get(`/repos/${repo}/contents/${path}?ref=${run.head_sha}`);
-        return typeof file?.content === "string" ? Buffer.from(file.content, "base64").toString("utf8") : null;
+        return await fileAt(a, repo, run.head_sha, path);
       } catch (e) {
         if (isRateLimit(e)) throw e;
         whole = false;
@@ -1206,7 +1225,8 @@ async function uncoveredHangs(a, cache, repo, run, jobs, gates = jobs) {
       }
     };
     const { failures } = await runFailures(repo, { ...run, jobs: [asFailed(j)] }, { a, files: new Set(), cache, read });
-    if (whole && !failures?.some((f) => f.unread)) notes.hangCounts = Boolean(failures);
+    if (!whole) return false;
+    if (!failures?.some((f) => f.unread)) notes.hangCounts = Boolean(failures);
     return Boolean(failures);
   });
 }

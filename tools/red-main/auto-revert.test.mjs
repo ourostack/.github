@@ -118,6 +118,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       const cr = /\/commits\/(\w+)\/check-runs/.exec(p);
       if (cr) return checks[cr[1]] ?? { check_runs: [] };
       if (/\/pulls\/\d+$/.test(p)) return { node_id: "PR_node" };
+      if (p.includes("/contents/")) throw new Error(`GET ${p}: Not Found (HTTP 404)`);
       throw new Error(p);
     },
     lines: (p) => {
@@ -5733,6 +5734,31 @@ test("a hang that isn't the code's leaves its run without a verdict, so it hides
     const bounds = await ask([failed, passed, g], { [passed.id]: [unit(50, "success"), hang], [failed.id]: [unit(51, "failure")] });
     assert.deepEqual([bounds.reds.map((r) => r.id), bounds.passing.map((x) => x.run.id)], [[failed.id], [passed.id]], `${why}: what its run passed still bounds a failure`);
   }
+});
+
+test("a hang whose workflow can't be read waits for a tick that can tell, and its shards share one read", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain();
+  const shards = [1, 2, 3].map((i) => ({ ...macJob(70 + i, HUNG), name: `Mac tests (${i}/3)` }));
+  const cache = {};
+  const tick = async (answer) => {
+    const gh = fakeGitHub([red, g], {}, { jobsOf: { [red.id]: shards } });
+    const get = gh.get;
+    let reads = 0;
+    gh.get = async (p) => (p.includes("/contents/") ? (reads++, answer(p)) : get(p));
+    const [v] = verdicts(await markPartial("o/r", [red, g], gh, null, cache));
+    return [v.state, reads];
+  };
+  const fails = (status) => (p) => {
+    throw new Error(`GET ${p}: gh: no (HTTP ${status})`);
+  };
+  assert.equal((await tick(fails(503)))[0], "green", "unread: no verdict yet");
+  assert.deepEqual(await tick(() => ({ content: Buffer.from(MAC_YML).toString("base64") })), ["red", 1], "read once for three shards");
+  const gone = cancelledMain();
+  const gh = fakeGitHub([gone], {}, { jobsOf: { [gone.id]: shards } });
+  const get = gh.get;
+  gh.get = async (p) => (p.includes("/contents/") ? fails(404)(p) : get(p));
+  assert.equal(verdicts(await markPartial("o/r", [gone], gh))[0].state, "red", "a workflow that isn't there is an answer");
 });
 
 test("a second attempt that hangs has failed again", async () => {
