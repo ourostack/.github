@@ -1639,9 +1639,10 @@ check "gh's own output stays on standard output" grep -qx "merged by gh" "$work/
 check "and its warnings don't join it" sh -c '! grep -q "warning from gh" "$1"' _ "$work/stdout"
 merges_by '{"id":"queue1"}'
 in_stack '[{"number":9,"state":"open"},{"number":10,"state":"open"}]' enqueued "" 9
+rm "$work/stub/pr" # so it opens a new one, number 9
 expect 0 "publishing a stacked pull request adds it to the queue" published stacked "What it does."
 check "with the same request to the queue" logged "pulls/9/merge-async -f sha=head1 -f merge_action=merge_queue"
-rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"; waiting_pr
 for command in merge wait claim release; do
   stub ""
   case $command in
