@@ -31,7 +31,8 @@ jobs:
     concurrency:
       group: auto-revert-shared-${{ github.repository }}
       cancel-in-progress: false
-    runs-on: ubuntu-latest
+    # A pinned image: a caller whose rule is to pin every image (factory) can't see or test this one.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
