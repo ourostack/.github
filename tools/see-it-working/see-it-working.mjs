@@ -236,8 +236,8 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
       const c = (linked.oid && home === repo && pullOf(linked.oid)) || linked;
       const oid = c.oid ?? c.mergeCommit?.oid;
       // A commit counts from when it closed the issue: it can have been written long before it was pushed.
-      const date = Date.parse(c.mergedAt ?? n.createdAt ?? c.committedDate);
-      if (!(date > Date.parse(issue.createdAt))) continue;
+      const date = Date.parse(c.oid ? n.createdAt ?? c.committedDate : c.mergedAt);
+      if (!oid || !(date > Date.parse(issue.createdAt))) continue;
       const change = { repo: home, oid, pull: c.number, ref: c.number ? `${home === repo ? "" : home}#${c.number}` : `commit/${oid}`, date, named: !!c.number && names(c, repo, issue.number),
         closer: !!n.closer && home === repo, seen: Math.max(date, Date.parse(n.createdAt) || 0) };
       const same = all.get(oid);

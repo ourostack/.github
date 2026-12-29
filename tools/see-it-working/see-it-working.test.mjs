@@ -362,6 +362,8 @@ test("what GitHub records as closing an issue again is listed once, whether or n
   listsOnce("written before the list, pushed after it", { lists, issues: [nine([...first, closed(commit("abc", 9), 12)], { closedAt: at(12) })] }, ["- commit/abc for #9 in v2"]);
   const second = pr(12, { mergedAt: at(11) });
   listsOnce("a merge commit and its pull request", { lists, merged: [second], issues: [nine([...first, linked(second, 11), closed(commit("c12", 11), 11, 1)], { closedAt: at(11) })] }, ["- #12 for #9 in v2"]);
+  const unmerged = part(12, { mergedAt: null, mergeCommit: null });
+  listsOnce("a pull request that isn't merged", { lists, issues: [nine([...first, linked(unmerged, 11)], { closedAt: at(12) })] }, []);
   listsOnce("only linked", { lists, issues: [nine([...first, linked(second, 11)], { closedAt: at(12) })] }, []);
   listsOnce("merged before it was closed by hand", { lists, issues: [nine([...first, closed(null, 12)], { closedAt: at(12) })] }, []);
 });
