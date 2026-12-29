@@ -91,6 +91,9 @@ awk 'body { print } /^\r?$/ { body = 1 }' <<<"$raw" >"$body"
 CURL
 chmod +x "$STUB_DIR/bin/gh" "$STUB_DIR/bin/curl"
 fails=0
+# The later of two functions with one name silently replaces the earlier, as two changes that each passed alone once did here.
+twice=$(grep -oE '^[a-z_]+\(\)' "$here/../watch.sh" | sort | uniq -d)
+if [ -z "$twice" ]; then echo "ok   no function is defined twice"; else echo "FAIL defined twice: $twice"; fails=1; fi
 fresh() { find "$STUB_DIR" -maxdepth 1 -type f -delete; rm -rf "$HOME/.cache/ouro-pr-watch"; }
 answer() { echo "$3" >"$STUB_DIR/repos_o_r_${1//\//_}.$2"; }
 pull() { answer "pulls/$1" "$2" "{\"state\":\"${3}\",\"merged\":${4},\"mergeable_state\":\"${5}\",\"head\":{\"sha\":\"${6:-aaa}\"},\"auto_merge\":${7:-null}}"; }
