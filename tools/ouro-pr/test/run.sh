@@ -927,8 +927,10 @@ check "it says it has the issue" outputs "claimed #7 as session-a."
 check "the comment reads as a renewal (#933)" logged "Claim renewed by session-a: still working on this."
 check "and not as somebody starting" lacks "building this now"
 check "it says to name who has any added or passed-on part" outputs "comment on the issue who has that part, or that it is free."
+same "it asks once where else the cause fits, before anything is built" 1 "$(grep -c "Then look for every other place that sentence is true" "$work/out")"
 expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
 check "it says so" outputs "#7 is already claimed by session-a, until"
+check "a worker whose issue was claimed for it is asked too" outputs "Then look for every other place that sentence is true"
 expect 1 "so another session can't take the issue" ouro "$work/c1/clone" session-b claim 7
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$((NOW-3600))|2027-01-15T07:00:00Z"
@@ -1129,6 +1131,7 @@ check "the takeover is printed, not posted" outputs "[dry-run] gh api --method P
 check "nothing is pushed" not_pushed "$work/t2" feature
 stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+check "whoever takes it over is asked where else the cause fits" outputs "Then look for every other place that sentence is true"
 check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 same "a takeover assigns in the very next call too" "api --method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice --jq [.assignees[].login] | join(\",\")" "$(after_claim session-b)"
