@@ -256,14 +256,14 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   for (const issue of scanned) {
     const isOpen = issue.state === "OPEN";
     if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || askedWhole(issue, Date.parse(issue.closedAt))))) continue;
+    const before = askedWhole(issue), parts = asked.some((a) => a.part && a.number === issue.number);
     // Half of all fixes are closed by hand, so any pull request here that's linked to a closed issue counts, not only one that closed it.
     const all = changesOf(issue).filter((c) => (!isOpen && c.repo === repo) ||
-      ((c.named || c.closer) && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)));
+      ((c.named || (c.closer && (c.repo === repo || isOpen || before || parts))) && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)));
     // An open issue may have more to come, so each change is listed by itself, and still is once the issue closes or if any of it was
-    // listed before. Any other closed one is tried whole, once all of it is out.
-    const before = askedWhole(issue);
+    // listed before. Any other closed one is tried whole, once all of it is out. It doesn't wait for another repository's change that never names it.
     const rest = !isOpen && !before && all.some(askedAlone);
-    const each = isOpen || before || rest || asked.some((a) => a.part && a.number === issue.number);
+    const each = isOpen || before || rest || parts;
     const changes = all.filter((c) => {
       if (askedWhole(issue, c.seen) || askedAsPart(c, issue) || askedAlone(c)) return false;
       // By itself, a link doesn't show that a change fixes the issue. It's enough only for the rest of a fix that was never listed as this issue's.
