@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, main } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, main } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -14,7 +14,7 @@ const removedBy = (login, createdAt, reason = "manual") => ({ __typename: "Remov
 const note = (head, createdAt, login = "ouro-merge-keeper") => ({ body: `Moving.\n<!-- queue-fixes-first: ${head} -->`, createdAt, author: { login } });
 const fix = (number, position, extra = {}) => ({
   id: `pr${number}`, number, headRefOid: `head${number}`, baseRefName: "main", isInMergeQueue: true,
-  repository: { owner: { login: "ourostack" }, name: "app" },
+  repository: { owner: { login: "ourostack" }, name: "app" }, labels: { nodes: [] },
   mergeQueueEntry: { position, jump: false }, mergeable: "MERGEABLE",
   comments: { totalCount: 0, nodes: [] }, timelineItems: { nodes: [added(ago(HOUR))] },
   commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] },
@@ -280,6 +280,98 @@ test("only a build that failed in the queue right after the move earns a second 
   }
 });
 
+const forQueue = { labels: { nodes: [{ name: "fixes-the-queue" }] } };
+// A fix for the queue that isn't queued yet, with auto-merge on.
+const onItsWay = (extra = {}) => fix(9, 0, { ...forQueue, isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
+  commits: { nodes: [{ commit: { statusCheckRollup: { state: "PENDING" } } }] }, ...extra });
+
+test("a fix labelled for the queue goes in front of the other fixes, wherever it was queued", async () => {
+  const g = github({ fixes: [fix(8, 61), fix(7, 56), fix(9, 140, forQueue)], builds: [build(1, 0)] });
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7", "out pr8", "front pr8"]);
+});
+
+test("when GitHub fails the move of a fix labelled for the queue, no other fix gets in front of it", async () => {
+  for (const kind of ["note", "out"]) {
+    const fixes = [fix(7, 56), fix(9, 140, forQueue)];
+    let failures = 1;
+    const answer = (k) => (k === kind && failures-- > 0 ? "HTTP 502" : null);
+    await main(nine, github({ fixes, builds: [build(1, 0)], answer }).deps);
+    assert.equal(fixes[0].mergeQueueEntry.jump, false, kind);
+    const next = github({ fixes, builds: [build(1, 0)] });
+    await main(nine, next.deps);
+    assert.deepEqual(next.calls, ["out pr9", "front pr9", "out pr7", "front pr7"], kind);
+  }
+});
+
+test("a fix labelled for the queue that has waited in it for too long still goes in front, in the same look", async () => {
+  const g = github({ fixes: [fix(7, 56), fix(9, 140, { ...forQueue, timelineItems: { nodes: [added(ago(LEAD_MS))] } })], builds: [build(1, 0)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("of two fixes labelled for the queue, the one that is ready doesn't wait for the other", async () => {
+  const g = github({ fixes: [fix(7, 56), fix(8, 61, forQueue), onItsWay()], builds: [build(1, 0)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
+});
+
+test("a fix whose issue links a failed queue run waits for a labelled one too", async () => {
+  const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } } };
+  const lead = onItsWay();
+  const g = github({ fixes: [fix(7, 56), lead], labelled: [lead], queued: [closes(7, `${RUN}1`)], ran, builds: [build(1, 0)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, []);
+  assert.match(g.logs.join(), /app#7 waits for ourostack\/app#9/);
+});
+
+test("the other fixes wait for a fix for the queue that is on its way, then go behind it", async () => {
+  const lead = onItsWay();
+  const g = github({ fixes: [fix(7, 56, movedBefore(["github-merge-queue", "failed_checks"])), lead], builds: [build(1, 0)] });
+  assert.equal(await main([], g.deps), true, "a run that ends meanwhile is followed by another");
+  assert.deepEqual(g.calls, []);
+  assert.match(g.logs.join("\n"), /app#7 waits for ourostack\/app#9, which fixes the queue/);
+  Object.assign(lead, { isInMergeQueue: true, mergeQueueEntry: { position: 141, jump: false }, autoMergeRequest: null, commits: fix(9, 0).commits });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("a fix for the queue that is stuck, can't join or is for another queue doesn't keep the others waiting", async () => {
+  const state = (s) => ({ commits: { nodes: [{ commit: { statusCheckRollup: { state: s } } }] } });
+  const queued = (addedAgo) => ({ isInMergeQueue: true, mergeQueueEntry: { position: 141, jump: false }, autoMergeRequest: null, timelineItems: { nodes: [added(ago(addedAgo))] } });
+  const hold = { body: "Waiting on a test, because it is new.", authorAssociation: "OWNER", author: { login: "owner" } };
+  const refused = { comments: { totalCount: 1, nodes: [note("head9", ago(HOUR))] }, timelineItems: { nodes: [removedBy(KEEPER, ago(HOUR)), added(ago(HOUR), "someone"), removedBy("someone", ago(HOUR))] } };
+  const dropped = (addedAgo, reason = "failed_checks") => ({ ...state("SUCCESS"), autoMergeRequest: null, timelineItems: { nodes: [added(ago(9 * HOUR)), removedBy("github-merge-queue", ago(addedAgo), reason)] } });
+  const [moves, stays] = [["out pr7", "front pr7"], []];
+  const cases = {
+    "its checks run": [onItsWay(), stays],
+    "its checks passed and GitHub hasn't queued it yet": [onItsWay(state("SUCCESS")), stays],
+    "it is queued and an optional check runs": [onItsWay(queued(HOUR)), stays],
+    "it is queued and an optional check has run for too long": [onItsWay(queued(LEAD_MS)), moves],
+    "its checks have run for too long": [onItsWay({ autoMergeRequest: { enabledAt: ago(LEAD_MS) } }), moves],
+    "its checks failed": [onItsWay(state("FAILURE")), moves],
+    "it conflicts": [onItsWay({ mergeable: "CONFLICTING" }), moves],
+    "it is on hold": [onItsWay({ comments: { totalCount: 1, nodes: [hold] } }), moves],
+    "nobody turned auto-merge on": [onItsWay({ autoMergeRequest: null }), moves],
+    "it has no go left": [onItsWay(refused), moves],
+    "it is first in the queue, however long that took": [onItsWay({ ...queued(9 * HOUR), ...state("SUCCESS"), mergeQueueEntry: { position: 1, jump: false } }), stays],
+    "its build in the queue just failed": [onItsWay(dropped(HOUR)), stays],
+    "its build in the queue failed long ago": [onItsWay(dropped(LEAD_MS)), moves],
+    "its build in the queue failed a second time after a move": [onItsWay({ ...dropped(HOUR), comments: { totalCount: 2, nodes: [note("head9", ago(4 * HOUR)), note("head9", ago(2 * HOUR))] } }), moves],
+    "somebody took it out": [onItsWay(dropped(HOUR, "manual")), moves],
+    "this job moved it, and it is first now": [onItsWay({ ...queued(HOUR), ...state("SUCCESS"), mergeQueueEntry: { position: 1, jump: true } }), moves],
+    "it is behind only fixes this job moved": [onItsWay({ ...queued(HOUR), mergeQueueEntry: { position: 2, jump: true } }), moves],
+    "it is for another branch": [onItsWay({ baseRefName: "next" }), moves],
+    "it is for another repository": [onItsWay({ repository: { owner: { login: "ourostack" }, name: "other" } }), moves],
+    "it isn't for the queue": [onItsWay({ labels: { nodes: [{ name: "priority" }] } }), moves],
+  };
+  for (const [name, [lead, calls]] of Object.entries(cases)) {
+    const g = github({ fixes: [fix(7, 56), lead], builds: [build(1, 0)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, name);
+  }
+});
+
 test("a second go that GitHub refuses halfway is settled like the first", async () => {
   // Out, and refused both the front and the end: the next run puts it back.
   let pr = fix(7, 0, movedBefore(buildFailed));
@@ -304,6 +396,7 @@ test("the read asks who moved each entry, and why it left", async () => {
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   const read = asked.find((q) => q.startsWith("query{nodes"));
   assert.match(read, /timelineItems\(last:5,/);
+  assert.match(read, /labels\(first:20\)\{nodes\{name\}\}/);
   assert.match(read, /on AddedToMergeQueueEvent\{createdAt actor\{login\}\}/);
   assert.match(read, /on RemovedFromMergeQueueEvent\{createdAt reason actor\{login\}\}/);
 });
