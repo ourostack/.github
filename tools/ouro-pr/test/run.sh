@@ -93,6 +93,8 @@ same "a ready line beside a wait is held" "ready|held" \
   "$(ready_comment MEMBER "Waiting for review corrections.\\nReady for review: https://github.com/ourostack/example/commit/$sha" | events_of | head -n 1 | cut -d'|' -f1,3)"
 same "a claim and a ready line in a code fence are an example, and the lines after it count" "note claim " \
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a claim marker still counts when a comment has lines below it" "claim|a|alice" \
+  "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | events_of | cut -d'|' -f1-3)"
 same "a passer-by's ready line is only a comment" "note" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 same "a release with handoff text has a handoff event" "release-info release " \
@@ -168,6 +170,41 @@ stub "$(claim7 session-a)"
 # .github#726: an agent had to clone a repository, 3.3 GB for this one, only to claim an issue in it.
 mkdir -p "$work/nowhere"
 export GIT_CEILING_DIRECTORIES="$work" # this scratch folder sits in a clone; without this, git finds that one
+stub "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | jq '.[].created_at = "2027-01-15T07:50:00Z"' | events_of)"
+expect 0 "status finds a claim with lines below its marker" ouro "$work/nowhere" "" status https://github.com/ourostack/example/issues/7
+check "status names the holder, time and claim comment" outputs "claimed a since 2027-01-15T07:50:00Z comment u"
+stub "$(claim7 session-a)"
+expect 0 "status accepts an issue number in a clone" ouro "$work/c1/clone" "" status 7
+check "a recent claim is live" outputs "claimed session-a since $RECENT_ISO comment https://example.test/c1"
+same "a script finds the state as the first word on standard output" claimed "$(ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1)"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; ev release session-b bob "$RECENT" "$RECENT_ISO" https://example.test/other; })"
+expect 0 "status reports a released issue" ouro "$work/nowhere" "" status 'ourostack/example#7'
+check "status names the effective release rather than an unrelated one" outputs "free released-by session-a at $RECENT_ISO comment https://example.test/release"
+stub ""
+expect 0 "status reports an issue that was never claimed" ouro "$work/c1/clone" "" status 7
+check "the absence of a release is explicit" outputs "free no-release"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
+check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
+stub "$(claim7 session-a)" closed
+expect 0 "status reports a closed issue" ouro "$work/c1/clone" "" status 7
+check "the closed state comes first" outputs "closed ourostack/example#7"
+stub "" open fail
+expect 1 "status does not report free when the issue read fails" ouro "$work/c1/clone" "" status 7
+check "the failed issue read is explained" outputs "could not read"
+stub ""; refuse '/comments'
+expect 1 "status does not report free when comments cannot be read" ouro "$work/c1/clone" "" status 7
+check "the failed comments read is explained" outputs "could not read #7's comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls\?'
+expect 1 "status refuses to call an unreadable claim lapsed" ouro "$work/c1/clone" "" status 7
+check "the failed activity read is explained" outputs "could not read #7's claim activity"
+stub "$(claim7 session-a)"; refuse '/pulls\?'
+expect 0 "a fresh claim stands when its pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the fresh claim is still reported" outputs "claimed session-a since $RECENT_ISO"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"; refuse '/pulls\?'
+expect 0 "a released issue stays free when pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the release is still reported" outputs "free released-by session-a"
+stub "$(claim7 session-a)"
 expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
 check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"
 for link in https://github.com/ourostack/example/issues/7 ourostack/example#7 "https://github.com/ourostack/example/issues/7#issuecomment-1"; do
@@ -1599,6 +1636,10 @@ stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
+touch "$work/stub/status-pull"
+expect 0 "status recognizes a repository-qualified pull request" ouro "$clone" s status 'ourostack/example#5'
+check "the qualified pull request still shows its queue position" outputs "position 2"
+rm -f "$work/stub/status-pull"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
 check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
 check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
