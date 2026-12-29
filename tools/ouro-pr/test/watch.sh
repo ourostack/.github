@@ -610,19 +610,19 @@ short() { OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=${SHARED:-25} OURO_WATC
 # The calls GitHub answered with something other than "unchanged", which are those that count.
 paid() { echo $(($(grep -c '^200 ' "$STUB_DIR/log") + $(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + $(cat "$STUB_DIR/asks" 2>/dev/null | wc -l))); }
 atmost() { if [ "$2" -le "$3" ]; then echo "ok   $1 ($2, against $3)"; else echo "FAIL $1: $2 calls that count, wanted $3 at most"; fails=1; fi; }
-# Two pull requests in the merge queue and a run, with nothing moving.
+# Two pull requests in the merge queue and a run, with nothing moving. The shared answer stays fresh throughout, however slow the machine.
 waits_on() {
   fresh; pull 1 1 open false blocked; pull 2 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
   one=$(is_told OPEN BLOCKED queue aaa SUCCESS:1); shared 1 "$one" "$one"
   answer actions/runs/5 1 '{"status":"in_progress","run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress"}'
 }
 on=(o/r#1 o/r#2 https://github.com/o/r/actions/runs/5 --comments)
-waits_on; OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=25 OURO_WATCH_SO_FAR=590 run "${on[@]}" --for 10
+waits_on; OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=590 run "${on[@]}" --for 10
 is "one long wait runs out" 4 "still going after 10 minutes"
 long_paid=$(paid)
 waits_on; next=("${on[@]}" --for 1)
 for _ in 1 2 3 4 5 6 7 8 9 10; do
-  OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=25 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+  OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=59 run "${next[@]}"
   [ "$code" = 4 ] || break
   read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
 done
@@ -648,12 +648,17 @@ quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.*; no
 { echo $((now - 65)); tail -n +2 "$mine/answer"; } >"$STUB_DIR/aged"; cp "$STUB_DIR/aged" "$mine/answer"; echo "$now" >"$mine/asked"; short o/r#1
 is "and one since a shared answer that couldn't be refreshed for a minute" 1 "taken out of the merge queue"
 # One look each, so that only the first one can tell.
-glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0; }
+glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0 "$@"; }
 quiet; pull 1 1 closed true unknown; shared 1 "$(is_told OPEN BLOCKED queue aaa IN_PROGRESS:1)"; SHARED=0 glimpse
 is "and a merge since the shared answer" 0 "pull/1 merged"
-fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"
-glimpse; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
+one_look() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; glimpse; }
+one_look; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
 is "and a queue drop, by waits that look only once" 1 "taken out of the merge queue"
+one_look; answer pulls/1 1 refused; glimpse; judged 1 BLOCKED queue false "$bad"; shared 1 "$(is_told OPEN BLOCKED queue aaa FAILURE:1)"; SHARED=0 glimpse
+is "and a failure while REST refuses" 1 "failed: lint"
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 UNKNOWN "" false "$good"; judged 3 CLEAN "" false "$good"; shared 1 "$(is_told OPEN CLEAN "" aaa SUCCESS:1)"
+glimpse --checks; glimpse --checks; glimpse --checks
+is "and what GitHub hadn't worked out for the one before" 0 "its checks passed"
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"
 short o/r#1; short o/r#1; checks aaa 1 "$(check extra in_progress null)" "$(check build completed '"failure"')"; judged 1 BLOCKED auto false "$(context build '"FAILURE"' true)" "$(context extra null false)"; short o/r#1
 is "and a failure where another check failed before, and as many still run" 1 "failed: build"

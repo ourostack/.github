@@ -662,9 +662,15 @@ judge() {
   case $answer in *$'\nrun\t'*$'\nnot\t'*) after_all "$1" ;; *) answer=${answer%%$'\n'*} ;; esac
 }
 
+# told_the_same <i>: the shared answer is still the one there was at the last judgement. GitHub forgets the merge state whenever the
+# base branch moves, which is no news.
+told_the_same() { [ -n "${told[$1]:-}" ] && [ "${told[$1]/|UNKNOWN|/|${merges[$1]}|}" = "${told_last[$1]}" ]; }
 # conclude <i>: makes $news of what judge said.
 conclude() {
   local i=$1
+  told_last[i]=${told[$i]:-}; told_last[i]=${told_last[$i]/|UNKNOWN|/|${merges[$i]}|}
+  [[ $answer != *unsure ]] || told_last[i]="" # that settled nothing
+  told_at[i]=${turns[$i]}
   case $answer in
     # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
     idle*)
@@ -681,10 +687,11 @@ conclude() {
     *) news=$answer ;;
   esac
 }
-# refused_look <i>: REST wouldn't answer. GraphQL's allowance is counted apart, so ask that, at once and then every few looks.
+# refused_look <i>: REST wouldn't answer. GraphQL's allowance is counted apart, so ask that, at once and then every few looks. A wait's
+# first look also asks when the shared answer has moved.
 refused_look() {
   local i=$1 reason=$why
-  if [[ $why != *"HTTP 404"* ]] && ! not_signed_in "$why" && [ $((refused[i] % quiet_every)) -eq 0 ] && judge "${repos[$i]}" "${numbers[$i]}"; then conclude "$i"; fi
+  if [[ $why != *"HTTP 404"* ]] && ! not_signed_in "$why" && { [ $((refused[i] % quiet_every)) -eq 0 ] || { [ "$turn" -eq 0 ] && ! told_the_same "$i"; }; } && judge "${repos[$i]}" "${numbers[$i]}"; then conclude "$i"; fi
   refused[i]=$((refused[i] + 1)) why=$reason
   return 1
 }
@@ -704,16 +711,11 @@ glance() {
     else [ $((turns[i] - told_at[i])) -ge "$sure_every" ] || return 0; fi
   fi
   judge "${repos[$i]}" "${numbers[$i]}" || return 1
-  told_at[i]=${turns[$i]}
   # Then it's judged again as soon as the shared answer has a merge state, whichever it is.
   if [[ $answer == *unsure ]]; then merge=UNKNOWN merges[i]=""; fi
   told_seen[i]="$state $merge $draft $itself $out $stopped $running"
   conclude "$i"
 }
-# told_judged <i>: the shared answer as it is now has been judged. told_the_same <i>: it's still that one. GitHub forgets the merge state
-# whenever the base branch moves, which is no news.
-told_judged() { told_last[$1]=${told[$1]:-}; told_last[$1]=${told_last[$1]/|UNKNOWN|/|${merges[$1]}|}; }
-told_the_same() { [ -n "${told[$1]:-}" ] && [ "${told[$1]/|UNKNOWN|/|${merges[$1]}|}" = "${told_last[$1]}" ]; }
 # attend <i>: whether a pull request that's only listened to is still open.
 attend() {
   local i=$1 state merged
@@ -726,9 +728,9 @@ attend() {
 }
 # These set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
 pull() {
-  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known due=""
   # The first look is always its own, which finds one that isn't there, and what has happened since the shared answer.
-  if [ -n "${told[$i]:-}" ] && [ "$turn" -gt 0 ]; then glance "$i" && told_judged "$i"; return; fi
+  if [ -n "${told[$i]:-}" ] && [ "$turn" -gt 0 ]; then glance "$i"; return; fi
   if [ "$turn" -eq 0 ] || [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
      [ $((looks[i] % quiet_every)) -eq 0 ] || ! shared_pull "$i"; then
     look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
@@ -745,15 +747,17 @@ pull() {
   checks "$repo" "$head" || { refused_look "$i"; return; }
   known+=" $answer$which"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
-  # is well and something still runs, only now and then.
-  if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ] || [ -n "$extra" ]; then
+  # is well and something still runs, only now and then. On a first look, a shared answer that hasn't moved is the sign, so that comes
+  # no sooner than for a wait that goes by the shared answer throughout.
+  if [ "$turn" -eq 0 ] && told_the_same "$i"; then [ $((turns[i] - told_at[i])) -lt "$sure_every" ] || due=1
+  elif [ "${looks[$i]}" -ne 0 ] && [ $((looks[i] % quiet_every)) -eq 0 ]; then due=1; fi
+  if [ -z "$due" ] || [ -n "$extra" ]; then
     if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
     # An earlier wait's judgement isn't trusted unless the shared answer shows that nothing moved in a queue since.
     if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && { [ "$turn" -gt 0 ] || told_the_same "$i"; }; then return 0; fi
   fi
   judge "$repo" "$number" || return 1
   seen[i]=$known
-  told_judged "$i"
   conclude "$i"
 }
 waits() {

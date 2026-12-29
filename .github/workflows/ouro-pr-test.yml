@@ -16,9 +16,9 @@ jobs:
         include:
           - { script: run, os: ubuntu-latest }
           - { script: watch, os: ubuntu-latest }
-          - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
+          - { script: watch, os: macos-15, minutes: 20 } # agents run it on Macs, with their bash 3.2 and BSD tools, which takes twice as long
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: ${{ matrix.minutes || 10 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
