@@ -6817,3 +6817,54 @@ test("a verify run with every job skipped tried nothing, and isn't started again
   assert.equal(issues.length, 1, lines);
   assert.deepEqual(posts.filter((p) => /dispatches$/.test(p)), [], lines);
 });
+
+// Two red pushes (p, then d) whose failing test #21's change doesn't reach, where no run may be started.
+const refusedTwice = async ({ minutes = 90, cfg = {}, refuse = /dispatches|git\/refs/, earlier = null, open = [], passed = false } = {}) => {
+  const g = run({ ...BURST, conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
+  const p = run({ ...BURST, head_sha: sha("p"), created_at: at(minutes + 30), updated_at: at(minutes) });
+  const d = run({ ...BURST, head_sha: sha("d"), created_at: at(minutes - 20), updated_at: at(minutes - 30) });
+  // A run still going, after the two red ones, whose test job has passed.
+  const since = passed && run({ ...BURST, head_sha: sha("z"), status: "in_progress", conclusion: null, created_at: at(minutes - 40), updated_at: at(minutes - 45) });
+  const before = earlier && run({ ...BURST, head_sha: sha("g"), created_at: at(minutes + 70), updated_at: at(minutes + 65), run_number: 1 });
+  const fail = TAP(ROWS, "test/rows.test.ts");
+  const jobsOf = since ? { [since.id]: [{ id: since.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] } : {};
+  const logs = { [p.id]: fail, [d.id]: fail, ...(before ? { [before.id]: fail } : {}), ...(since ? { [since.id]: [`ok 7 - ${ROWS}`] } : {}) };
+  const gh = fakeGitHub([since, d, p, g, before].filter(Boolean), logs, { jobsOf, open, head: sha("d") });
+  const post = gh.post;
+  gh.post = async (path, body) => {
+    if (refuse.test(path)) throw new Error(`POST ${path}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(path, body);
+  };
+  const lines = await tick(gh, { ...CAUSE_CFG, minRedMinutes: 60, ...cfg }, ["release/promote.ts"], { order: async () => new Map([sha("g"), sha("p"), sha("d"), sha("z")].map((s, i) => [s, i])) });
+  const issues = gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]);
+  return { gh, issues, report: issues.find((i) => i.body.includes(REPORT_MARKER)), lines: lines.join("\n") };
+};
+
+test("two red pushes the change doesn't reach are reported after the hour where no run may be started, the cause unproven (#1027)", async () => {
+  // A repository that says it starts no runs, and the central job, whose token may make a branch but not start a run.
+  for (const how of [{ cfg: { startsRuns: false }, refuse: /^nothing$/ }, { refuse: /dispatches/ }, {}]) {
+    const { gh, report, lines } = await refusedTwice(how);
+    assert.ok(report, lines);
+    assert.match(report.body, /#21 is the likeliest cause/);
+    assert.match(report.body, /nothing #21 changed reaches it and no run could be started to check, so its cause isn't proven/);
+    assert.doesNotMatch(report.body, /broke it/);
+    assert.ok(!gh.calls.some((c) => c[0] === "post" && /dispatches$/.test(c[1])), "no run started");
+  }
+  assert.equal((await refusedTwice({ minutes: 44 })).report, undefined, "not before its hour");
+});
+
+test("where no run may be started, a failure main already had or passed since, and one with an open fix, still go unreported (#1027)", async () => {
+  assert.ok((await refusedTwice()).report, "reported with none of those");
+  const had = await refusedTwice({ earlier: true });
+  assert.equal(had.report, undefined, had.lines);
+  const passed = await refusedTwice({ passed: true });
+  assert.equal(passed.report, undefined, passed.lines);
+  assert.match(passed.lines, /main passed the failure since/);
+  const held = await refusedTwice({ open: [{ number: 71, title: "Fix the rows", body: "test/rows.test.ts", head: { ref: "lane/rows" }, labels: [{ name: "fixes-main" }] }] });
+  assert.equal(held.report, undefined, held.lines);
+  assert.match(held.lines, /a fix PR is already open|fix is open|#71/);
+  // Where runs may be started, the cause check still decides.
+  const started = await refusedTwice({ refuse: /^nothing$/ });
+  assert.equal(started.report, undefined, started.lines);
+  assert.match(started.lines, /to find the cause/);
+});

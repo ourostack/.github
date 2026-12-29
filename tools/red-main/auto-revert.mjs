@@ -3489,7 +3489,7 @@ export function reportLines(c) {
       const f = r.failure;
       const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
       const what = `${failureName(f)}${f.test && jobs ? `, job ${jobs}` : ""}`;
-      const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.unproven ? r.unproven : r.flake ? "passed when run again at the same commit" : "failed once so far";
+      const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.unproven ? r.unproven : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
       out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
     }
   }
@@ -3911,6 +3911,13 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         break;
       }
     }
+    // Whether main passed one of its failures since: then it isn't reported without a cause check.
+    const passedSince = async () => {
+      for (const x of c.failures) {
+        if (await laterPass(repo, runs, redRun, x.failure, { a, order, contains: c.sha, asOf, cache, also: c.failures.map((y) => y.failure) })) return true;
+      }
+      return false;
+    };
     const n = why || !picked ? causeRuns : 1;
     why ??= picked;
     if (!why) return null;
@@ -4078,7 +4085,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         : `its cause check ${at} has ${judged[0].length} of ${expected[0]} runs at #${c.pr}'s parent and ${judged[1].length} of ${expected[1]} at #${c.pr}: one more ${samples.length > 1 ? "pair" : `run at ${need[0] ? "its parent" : `#${c.pr}`}`} ${asOf ? "would go" : "goes"}`;
       if (asOf) return { action: "wait", reason: `${why}; ${said}` };
       if (!(await fits(redRun, samples.length))) return { action: "wait", reason: `${why}; ${said} when there is room: ${atCap(redRun)}` };
-      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache, gen: causeGen(now) } });
+      causeQueue.push({ c, redRun, samples, started, wf, opts: { n, cfg, tests: [...new Set(c.failures.map((x) => x.failure.file).filter(Boolean))], named, files: probeFiles, apply, a, log, cache, gen: causeGen(now) }, lone: lone && !flaky && !picked ? passedSince : null });
       return { action: "wait", reason: `${why}; ${said}` };
     }
     // Every run it needs has finished, or a side has had its share: the parent's runs are read for each key a culprit run
@@ -4112,13 +4119,16 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       try {
         await dispatchCause(repo, q.redRun, q.samples, q.c.pr, q.opts);
       } catch (e) {
-        log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); the next tick tries again`);
+        const none = !e.sent && !e.held && !/outcome unknown/.test(e.message);
+        const reporting = none && refusal(e) && q.refused;
+        log(`  could not dispatch ${name} (${e.message.slice(0, 120)}); ${reporting ? "no run will check its cause, so it is reported as unproven" : "the next tick tries again"}`);
         // Refused before any run went: nothing is in flight, so its place goes to the next check (#625's review). A branch
         // held, not deleted (dispatchCause), may carry a run on its way: its place stays taken.
-        if (!e.sent && !e.held && !/outcome unknown/.test(e.message)) {
+        if (none) {
           causeFlying--;
           took(q.redRun, -q.samples.length);
         }
+        if (reporting) await q.refused();
       }
     }
   }
@@ -4275,17 +4285,37 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               await suspectIssue(repo, c, d.reason, { run: r.newest, before: d.before, judged: culpritNow, apply: apply && !asOf, a, log, lists: issueLists }).catch((e) => held(e, `the issue for #${c.pr}`) || log(`  could not open the issue for #${c.pr}: ${e.message}`));
               continue;
             }
-            if (d.action !== "report") continue;
-            // Beside a confirmed one, a failure no verify run tried is named too, as unproven.
-            for (const x of culpritNow.failures) if (x.untried) x.unproven = x.untried;
-            const { earned, flaky, once } = earnedOf(culpritNow.failures, d.caused);
-            for (const x of flaky) {
-              const line = flakeLine(c.pr, x, r.newest);
-              log(`  not in #${c.pr}'s report, a flake to fix: ${line}`);
-              declined.push(line);
+            const publish = async (caused) => {
+              // Beside a confirmed one, a failure no verify run tried is named too, as unproven.
+              for (const x of culpritNow.failures) if (x.untried) x.unproven = x.untried;
+              const { earned, flaky, once } = earnedOf(culpritNow.failures, caused);
+              for (const x of flaky) {
+                const line = flakeLine(c.pr, x, r.newest);
+                log(`  not in #${c.pr}'s report, a flake to fix: ${line}`);
+                declined.push(line);
+              }
+              for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
+              if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
+            };
+            // A cause check that only asks whether a failure nothing #N changed reaches is its own, refused (issueCauses): two
+            // red runs confirm the failure, not who caused it, so it is reported as unproven rather than never (#1027).
+            const queued = causeQueue.find((q) => q.c === culpritNow);
+            if (queued?.lone) {
+              queued.refused = async () => {
+                for (const x of culpritNow.failures) if (x.confirmed) x.unproven = `${x.runs >= 2 ? `failed in ${x.runs} main runs` : "failed again at the same commit"}, but nothing #${c.pr} changed reaches it and no run could be started to check, so its cause isn't proven`;
+                try {
+                  if (await queued.lone()) return void log(`  not reporting #${c.pr}: main passed the failure since`);
+                  await publish(null);
+                } catch (err) {
+                  if (isRateLimit(err)) throw err;
+                  if (held(err, `#${c.pr}'s report`)) return;
+                  log(`::error::${repo}: ${v.workflow}: culprit #${c.pr} could not be reported: ${err.stack ?? err.message}`);
+                  judgeFailed = true;
+                  process.exitCode = 1;
+                }
+              };
             }
-            for (const x of once) log(`  not in #${c.pr}'s report, failed once so far: ${x.failure.key}`);
-            if (earned.length) await report(repo, { ...culpritNow, failures: earned }, { run: r.newest, minutes, apply: apply && !asOf, a, log, src: s, lists: issueLists, cache, now });
+            if (d.action === "report") await publish(d.caused);
           } catch (err) {
             if (isRateLimit(err)) throw err;
             if (held(err, `#${c.pr}'s report`)) continue;
