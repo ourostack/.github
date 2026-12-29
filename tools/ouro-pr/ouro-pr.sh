@@ -47,9 +47,9 @@
 #   gh ouro-pr release <issue> --to <name> "<why>"       # hands the claim to that session without releasing it
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
-# comments never count. Opening a PR for an open issue with a live claim by another
-# session is refused before anything is pushed; --take-over "<reason>" takes that claim over and proceeds. A lapsed claim
-# is said, and passed. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# comments never count. A claim never stops a pull request: opening one for an open issue with a live claim by another
+# session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
+# A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
@@ -253,9 +253,11 @@ warn_queue_replay() {
 # The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
 # body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
 closing_issues() {
-  local esc=${1//./\\.}
-  grep -Eio "(^|[^[:alnum:]_])((close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[[:space:]]+to)[[:space:]]+(${esc})?#[0-9]+)" \
-    | grep -Eo '[0-9]+$' | sort -un || true
+  local esc=${1//./\\.} text
+  text=$(cat)
+  { closes_here "$1" <<<"$text" | cut -f1
+    grep -Eio "(^|[^[:alnum:]_])(refs|relates[[:space:]]+to)(:[[:space:]]*|[[:space:]]+)((${esc})?#|https://github\.com/${esc}/issues/)[0-9]+" <<<"$text" | grep -Eo '[0-9]+$'
+  } | sort -un || true
 }
 
 # Why a pull request fixes something, or nothing when it does not: its title starts with a fix word (Fix, Fixes, Fixed,
@@ -297,6 +299,17 @@ check_caught_by() {
 # pull request n when that text merges (ouroboros#4229). It leaves code alone, so code is matched first, to step over it.
 closing_word='(?<code>(?:\A|(?<=\n))[ \t>*+-]*(?:[0-9]+[.)][ \t]+)?(?<fence>`{3,}(?=[^`\n]*(?:\n|\z))|~{3,})(?:.|\n)*?(?:\n[ \t>]*\k<fence>|\z)|``[^`\n]+``|`[^`\n]*`)|\b(?<word>close[sd]?|fix(?:e[sd])?|resolve[sd]?)(?<gap>:[ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)(?<ref>(?:[[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+|\[[^]\n]*\]\(https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+\))'
 
+# jq: what a text closes in repository $name, however it names it, as {n, ref}, where ref is what the text says.
+# shellcheck disable=SC2016 # jq variables, not shell ones
+closes_def='def closes: [match($re; "gi").captures[] | select(.name == "ref").string // empty] | unique[] | . as $ref
+  | sub("^\\[.*\\]\\((?<u>.*)\\)$"; .u) | sub("^https://github\\.com/(?<r>[^/]+/[^/]+)/[a-z]+/"; .r + "#")
+  | if startswith("#") then $name + . else . end | split("#")
+  | select((.[0] | ascii_downcase) == ($name | ascii_downcase)) | {n: .[1], ref: $ref};'
+
+# The issues in repository $1 that the text on stdin closes, as "number<tab>what the text says", one a line.
+# shellcheck disable=SC2016 # jq variables, not shell ones
+closes_here() { jq -Rrs --arg re "$closing_word" --arg name "$1" "$closes_def"' closes | "\(.n)\t\(.ref)"'; }
+
 # The open pull requests the text on stdin would close, one a line, as written there. $1 is owner/name.
 pulls_it_closes() {
   local ref at pull
@@ -323,7 +336,7 @@ now_epoch() { printf '%s' "${OURO_PR_NOW:-$(date +%s)}"; }
 # Epoch seconds $1 as 14:05, or in the form $2, in UTC, with macOS's date or Linux's.
 utc_time() { date -u -r "$1" "+${2:-%H:%M}" 2>/dev/null || date -u -d "@$1" "+${2:-%H:%M}"; }
 
-# A claim with no sign of life for this long lapses and no longer refuses. A sign of life is a push since the claim
+# A claim with no sign of life for this long lapses. A sign of life is a push since the claim
 # to an open PR that references the issue (its head commit's date).
 claim_lapse_seconds=7200
 
@@ -957,9 +970,10 @@ post_wait() {
   [ "$stopped" = 0 ]
 }
 
-# Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
-# it over. A lapsed claim is said and passed. Runs before anything is pushed. A read that fails is said and skipped: it
-# never blocks a publish.
+# Says who else has a live claim on an open issue the pull request is for, and keeps them in claimed_by_others, for
+# tell_claimants. It stops nothing: a claim shows who is on an issue, and is no lock (#786). With --take-over it takes the
+# claim over. A lapsed claim is said and passed, and so is a read that fails. Runs before anything is pushed.
+claimed_by_others="" # "issue|session" lines
 check_claims() {
   local name=$1 session=$2 body=$3 now n issue_state assigned events status claim_state who since url last
   now=$(now_epoch)
@@ -982,24 +996,38 @@ check_claims() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
       continue
     fi
-    if [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
-      say "$who claimed #$n at $since and may still be on it. Publishing anyway; ask them if this is the same work."
-      continue
-    fi
     if [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       # In its own shell: a refused assignment is said, and the pull request still goes out.
       [ "$dry" = 1 ] || (say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session") || true
       continue
     fi
-    if [ -z "$session" ]; then
-      say "#$n is claimed by $who since $since ($url), and this run has no session name. Set OURO_SESSION or pass --as <name>."
+    if [ "$claim_state" = unknown ]; then
+      say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else
-      say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or take the issue over with --take-over \"<reason>\"."
+      say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway; they hear of it on the issue."
     fi
-    say "nothing was pushed or opened."
-    exit 1
+    claimed_by_others+="$n|$who"$'\n'
   done
+}
+
+# Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name and $2 this
+# session. GitHub can take a comment and lose the answer, so it tries again only once it has seen that it isn't there.
+tell_claimants() {
+  local name=$1 session=${2:-another session} pr_url=$3 n who note try notes
+  while IFS='|' read -r n who; do
+    [ -n "$n" ] || continue
+    note="For $who: $session opened $pr_url, which names this issue too. Your claim stands. If it's the same work, agree there which of you goes on."
+    if [ "$dry" = 1 ]; then say "dry run: #$n would get the comment \"$note\""; continue; fi
+    for try in 1 2; do
+      if [ "$try" = 2 ]; then
+        notes=$(gh api --paginate "repos/$name/issues/$n/comments" --jq '.[].body' 2>/dev/null </dev/null) || break
+        if grep -F "For $who: " <<<"$notes" | grep -F " opened $pr_url, " >/dev/null; then say "$who has been told on #$n."; continue 2; fi
+      fi
+      if gh api --method POST "repos/$name/issues/$n/comments" -f body="$note" >/dev/null 2>&1 </dev/null; then say "told $who on #$n."; continue 2; fi
+    done
+    say "couldn't tell $who on #$n, or see whether the comment arrived. If it isn't there: gh issue comment https://github.com/$name/issues/$n --body \"$note\""
+  done <<<"$claimed_by_others"
 }
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
@@ -1911,9 +1939,9 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
   if [ -n "$who" ] && ! grep -qviE "$nobody" <<<"$who"; then unread=1; fi
 fi
 
-# A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
-# pushed. It reads the body as the author wrote it, so it runs before the one-writer check below rewrites closing keywords.
-# A probe builds nothing and skips it; a pull request already open has been published, so there is nothing new to refuse.
+# Who else has the issues this PR is for, or, with --take-over, taking them over. It reads the body as the author wrote it,
+# so it runs before the one-writer check below rewrites closing keywords. A probe builds nothing and skips it. So does
+# a push to a pull request already open: this session may not be the one that opened it, so it can't say who did.
 if [ -z "$url" ] && [ "$probe" != 1 ]; then
   check_claims "$name" "$session" "$body_file"
 fi
@@ -1922,18 +1950,24 @@ fi
 # duplicate that is later closed by hand. Nothing is blocked: this PR still opens, but says "Relates to #n" instead of
 # a closing keyword, and the other PR's link is printed so the two sessions can coordinate.
 if [ -z "$url" ]; then
-  closing='(close[sd]?|fix(e[sd])?|resolve[sd]?) +#[0-9]+'
-  issues=$({ cat "$body_file"; git log --format=%B "$range"; } | grep -o -i -E "$closing" | grep -o -E '[0-9]+' | sort -un || true)
-  if [ -n "$issues" ]; then
-    open_prs=$(gh pr list --state open --limit 100 --json number,url,headRefName,body 2>/dev/null || echo '[]')
-    for n in $issues; do
-      other=$(printf '%s' "$open_prs" | jq -r --arg b "$branch" --arg n "$n" '[.[] | select(.headRefName != $b) | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?) +#" + $n + "([^0-9]|$)"))] | first | .url // empty')
-      if [ -n "$other" ]; then
+  closing=$({ cat "$body_file"; echo; git log --format=%B "$range"; } | closes_here "$name" || true)
+  if [ -n "$closing" ]; then
+    open_prs=$(gh pr list --repo "$name" --state open --limit 500 --json url,headRefName,body 2>/dev/null) || open_prs=""
+    for n in $(cut -f1 <<<"$closing" | sort -un); do
+      if [ -n "$open_prs" ]; then
+        other=$(jq -r --arg re "$closing_word" --arg name "$name" --arg b "$branch" --arg n "$n" "$closes_def"'
+          first(.[] | select(.headRefName != $b) | select((.body // "") | contains($n) and (try any(closes; .n == $n) catch false)) | .url)' <<<"$open_prs" || true)
+        [ -n "$other" ] || continue
         say "$other is already open and closes #$n. This PR opens with \"Relates to #$n\" so the issue closes once, by that one. Coordinate with its writer or close one of the two."
-        relaxed=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
-        sed -E "s/(close[sd]?|fix(e[sd])?|resolve[sd]?) +#$n([^0-9]|\$)/Relates to #$n\3/Ig" "$body_file" >"$relaxed"
-        body_file=$relaxed
+      elif grep "^$n|" <<<"$claimed_by_others" >/dev/null; then
+        say "couldn't read the open pull requests. #$n is claimed, so this PR opens with \"Relates to #$n\" and leaves closing it to whoever has it. If yours is the fix, change that back."
+      else
+        say "couldn't read the open pull requests, so check yourself that no other one closes #$n."
+        continue
       fi
+      relaxed=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+      relate_to "$(awk -F'\t' -v n="$n" '$1 == n { print $2 }' <<<"$closing")" <"$body_file" >"$relaxed"
+      body_file=$relaxed
     done
   fi
 fi
@@ -2035,6 +2069,8 @@ else
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
+
+tell_claimants "$name" "$session" "$url"
 
 if [ -z "$(standing "$held")" ]; then
   description=""

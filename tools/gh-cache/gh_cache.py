@@ -116,6 +116,20 @@ def note(charged, method, path, *counter):
         pass  # a reading is never worth an answer
 
 
+def note_helper(by, pid, gh):
+    """When, the helper's process id, gh's, which of the two wrote this, and the folder gh ran in. A crash report has only the
+    id, and says no more about which Python it was. Both write one, because either can be gone before it gets here."""
+    try:
+        folder = os.getcwd()
+    except OSError:
+        folder = "?"  # deleted since; gh runs there all the same
+    try:
+        with open(os.path.join(STORE, time.strftime("helpers-%Y-%m-%d.tsv", time.gmtime())), "a", encoding="utf-8", errors="replace") as f:
+            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), str(pid), str(gh), by, folder]) + "\n")
+    except Exception:
+        pass  # gh runs all the same
+
+
 class Between(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     last = None  # the connection to GitHub this one uses, and its answer
@@ -306,10 +320,12 @@ def main(real, args):
             shutil.rmtree(folder, ignore_errors=True)
         os.execv(real, [real] + args)
     if child:
+        note_helper("gh", child, gh)
         os.environ["GH_CONFIG_DIR"] = folder
         os.execv(real, [real] + args)
     # The child. It lets go of gh's output, or whoever reads that would wait for this process too.
     try:
+        note_helper("helper", os.getpid(), gh)
         nothing = os.open(os.devnull, os.O_RDWR)
         for fd in range(3):
             os.dup2(nothing, fd)
