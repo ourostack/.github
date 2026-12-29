@@ -46,7 +46,10 @@ def security(*args):
 STATUS = """import ctypes
 state = ctypes.c_uint32()
 err = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security").SecKeychainGetStatus(None, ctypes.byref(state))
-print("locked" if err == 0 and not state.value & 1 else "open")"""
+if err == 0:
+    print("open" if state.value & 1 else "locked")
+elif err in (-25307, -25294):
+    print("open")  # there is no login keychain"""
 
 
 def locked():
