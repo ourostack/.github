@@ -1503,6 +1503,10 @@ stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
+touch "$work/stub/status-pull"
+expect 0 "status recognizes a repository-qualified pull request" ouro "$clone" s status 'ourostack/example#5'
+check "the qualified pull request still shows its queue position" outputs "position 2"
+rm -f "$work/stub/status-pull"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
 check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
 check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"

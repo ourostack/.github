@@ -1304,7 +1304,7 @@ if [ "${1:-}" = status ]; then
     { say "could not read $status_repo#$status_number."; exit 1; }
   case $status_type in
     open|closed) issue_status "$status_repo" "$status_number" "$status_type"; exit $? ;;
-    pull) merge_status "$target"; exit $? ;;
+    pull) merge_status "https://github.com/$status_repo/pull/$status_number"; exit $? ;;
     *) say "could not read $status_repo#$status_number."; exit 1 ;;
   esac
 fi
