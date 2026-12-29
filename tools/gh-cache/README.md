@@ -64,4 +64,14 @@ cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn
 
 `charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. These lines are kept for 14 days.
 
+## When a Python crashes
+
+macOS's crash report gives a process id and a time, and every script of ours is just "Python" there. Each helper leaves a line with its process id, so this says whether it was one:
+
+```sh
+grep -h "$(printf '\t')<process id>$(printf '\t')" ~/.cache/gh-cache/helpers-*.tsv
+```
+
+The line has when it started (UTC), its process id, `gh`'s and the folder `gh` ran in. Process ids are used again, so compare the time too. These lines are also kept for 14 days.
+
 Tests: `bash tools/gh-cache/test/run.sh`.

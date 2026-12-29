@@ -62,6 +62,11 @@ class Cache(unittest.TestCase):
         self.assertIn("answer 200 1 yes 5 first", a); self.assertIn("answer 200 2 yes 5 first", b)
         self.assertEqual([x[2] for x in asked], [None, '"first"']); self.assertEqual(self.notes(), ["charged", "free"])
 
+    def test_every_helper_leaves_its_process_id(self):
+        r = subprocess.Popen(["gh", "api", "/thing"], env=self.env, cwd=self.home, stdout=subprocess.PIPE, text=True, executable=self.cache_gh); r.communicate(timeout=60)
+        [line] = [l.rstrip("\n").split("\t") for f in glob.glob(self.home + "/.cache/gh-cache/helpers-*.tsv") for l in open(f)]
+        self.assertEqual((int(line[2]), os.path.realpath(line[3])), (r.pid, os.path.realpath(self.home))); self.assertNotIn(int(line[1]), (0, r.pid))
+
     def test_a_change_is_seen_at_once(self):
         self.gh("run", "view", "/thing"); thing["value"] = "second"
         self.assertIn("6 second", self.gh("run", "view", "/thing")); self.assertIn("6 second", self.gh("run", "view", "/thing"))

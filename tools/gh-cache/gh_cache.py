@@ -116,6 +116,16 @@ def note(charged, method, path, *counter):
         pass  # a reading is never worth an answer
 
 
+def note_helper(pid):
+    """One line a helper: when, its process id, gh's, and the folder gh ran in. A crash report has only the id, and says no
+    more about which Python it was."""
+    try:
+        with open(os.path.join(STORE, time.strftime("helpers-%Y-%m-%d.tsv", time.gmtime())), "a", encoding="utf-8", errors="replace") as f:
+            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), str(pid), str(os.getpid()), os.getcwd()]) + "\n")
+    except Exception:
+        pass  # gh runs all the same
+
+
 class Between(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     last = None  # the connection to GitHub this one uses, and its answer
@@ -306,6 +316,7 @@ def main(real, args):
             shutil.rmtree(folder, ignore_errors=True)
         os.execv(real, [real] + args)
     if child:
+        note_helper(child)  # here, so that a helper that dies at once has its line too
         os.environ["GH_CONFIG_DIR"] = folder
         os.execv(real, [real] + args)
     # The child. It lets go of gh's output, or whoever reads that would wait for this process too.
