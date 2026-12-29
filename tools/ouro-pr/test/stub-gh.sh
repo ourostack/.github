@@ -136,13 +136,16 @@ case "$*" in
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
-  "api repos/ourostack/example/pulls/5")
+  "api repos/ourostack/example/pulls/"[59]" --jq .stack.number"*)
+    [ -f "$STUB_DIR/stack-pr" ] || exit 0
+    jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
+  "api repos/ourostack/example/pulls/"[59])
     cat "$STUB_DIR/stack-pr" ;;
   "api repos/ourostack/example/stacks/"*)
     cat "$STUB_DIR/stack" ;;
-  "api --method PUT repos/ourostack/example/pulls/5/merge-async "*)
+  "api --method PUT repos/ourostack/example/pulls/"[59]"/merge-async "*)
     cat "$STUB_DIR/async-result" ;;
-  "api repos/ourostack/example/pulls/5/merge-async/"*)
+  "api repos/ourostack/example/pulls/"[59]"/merge-async/"*)
     cat "$STUB_DIR/async-poll" ;;
   "api --paginate --slurp repos/ourostack/example/pulls/5/files?per_page=100")
     if [ -f "$STUB_DIR/diff-timeout" ]; then echo "diff timed out" >&2; exit 1; fi
@@ -218,6 +221,9 @@ case "$*" in
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: Auto-merge is not supported for stacked pull requests." >&2; exit 1; fi
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
+  "pr merge --squash "*)
+    if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
+    echo "merged by gh"; echo "warning from gh" >&2 ;;
   "pr create "*)
     while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
     echo "https://github.com/ourostack/example/pull/9" ;;

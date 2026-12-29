@@ -1316,8 +1316,8 @@ command_help() {
 gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
   Merges it when its checks pass, with a clean message. A number uses -R, GH_REPO, or this folder's repository.
   On a checkless merge, a check nobody requires can still arrive after the merge.
-  Stacks wait for checks and use the merge queue, which sets the merge method and message.
-  Open pull requests below the target must be merged separately first.
+  GitHub has no auto-merge for a pull request in a stack, so this waits for its checks and then merges it, or adds it to the
+  merge queue where there is one. Open pull requests below it must be merged first.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
   Ends the wait on it first. --hold says which comment, when more than one holds it.
 HELP
@@ -1556,7 +1556,7 @@ merge_message() {
 }
 # gh pr merge <flags> <pr> with that message.
 merge_with_message() {
-  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0 err
+  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0
   case " ${flags[*]} " in *" --auto "*) auto=1 ;; esac
   if ! merge_message "$pr" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
     # Auto-merge left on would merge with an older message.
@@ -1568,10 +1568,7 @@ merge_with_message() {
   if [ "$auto" = 0 ]; then run "${ask[@]}"; return; fi
   # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
   run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
-  if err=$(run "${ask[@]}" 2>&1); then printf '%s\n' "$err"; return 0; fi
-  if [[ $err == *"Auto-merge is not supported for stacked pull requests"* ]]; then printf '%s\n' "$err" >&2; return 1; fi
-  printf '%s\n' "$err" >&2
-  run "${ask[@]}" || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
+  run "${ask[@]}" || { ! is_stacked "$pr" && run "${ask[@]}"; } || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
 # gh pr merge with a message already prepared by merge_with_message's caller.
 merge_with_prepared_message() {
@@ -1620,6 +1617,14 @@ query($owner:String!,$repo:String!,$base:String!,$ref:String!){repository(owner:
 }
 nothing_merges_it() { say "not merged, and nothing will merge it until you run: gh ouro-pr merge $1"; }
 
+# Whether pull request $1 (its URL) is in a stack, which GitHub merges only through its asynchronous merge. Asked after a refused
+# merge, so an ordinary one costs no extra call.
+is_stacked() {
+  local repo=${1#https://github.com/}
+  [ "$(gh api "repos/${repo%/pull/*}/pulls/${1##*/}" --jq '.stack.number // empty | "stack"' 2>/dev/null)" = stack ]
+}
+# The head of pull request <number> in <owner/repo>, when nothing open is below it in its stack: GitHub merges those with it.
+# It fails with 3 when something is, and with 1 when it can't tell.
 stack_snapshot() {
   local repo=$1 number=$2 pr stack n lower head
   pr=$(gh api "repos/$repo/pulls/$number") || return 1
@@ -1636,35 +1641,42 @@ stack_snapshot() {
       [$p[:$i][] | select(.state == "open") | "#\(.number)"] | join(" ")
     end' <<<"$stack") || return 1
   if [ -n "$lower" ]; then
-    say "not merged: GitHub would also merge these open pull requests below it: $lower. Merge them separately first."
-    return 1
+    say "not merged: GitHub would also merge these open pull requests below it: $lower. Merge them first."
+    return 3
   fi
   printf '%s\n' "$head"
 }
 
+# merge_stacked <pr url> <has a queue> <method flag>: wait for its checks, then merge it or add it to the queue.
 merge_stacked() {
-  local pr=$1 repo=${1#https://github.com/} number head current result status uuid message attempt
+  local pr=$1 queue=$2 method=$3 repo=${1#https://github.com/} number head current result status uuid message ask
   repo=${repo%/pull/*}; number=${pr##*/}
-  if ! head=$(stack_snapshot "$repo" "$number"); then
-    say "could not safely confirm the stack; no asynchronous merge was requested."
-    return 1
-  fi
-  say "auto-merge is unavailable for this stack: waiting for its checks, then requesting a merge queue entry."
-  watch_them --merge-checks "$pr" >&2 || { say "checks have not passed; no asynchronous merge was requested."; return 1; }
+  head=$(stack_snapshot "$repo" "$number") || { [ $? = 3 ] || say "not merged: couldn't read its stack."; return 1; }
+  if [ "$queue" = true ]; then say "GitHub has no auto-merge for a stack: waiting for its checks, then adding it to the merge queue."
+  else say "GitHub has no auto-merge for a stack: waiting for its checks, then merging."; fi
+  watch_them --merge-checks "$pr" >&2 || { say "not merged: its checks haven't passed. After that, run: gh ouro-pr merge $pr"; return 1; }
   unheld "$pr" || return 1
-  current=$(stack_snapshot "$repo" "$number") || { say "could not safely confirm the stack; no asynchronous merge was requested."; return 1; }
-  [ "$head" = "$current" ] || { say "the head changed while waiting; no asynchronous merge was requested."; return 1; }
-  if ! result=$(gh api --method PUT "repos/$repo/pulls/$number/merge-async" -f "sha=$head" -f merge_action=merge_queue); then
-    say "the asynchronous merge queue request failed or its outcome is unknown; inspect $pr before retrying. A merge queue is required for this stack."
+  ask=(-f "sha=$head")
+  if [ "$queue" = true ]; then ask+=(-f merge_action=merge_queue)
+  else
+    if ! merge_message "$pr" || { [ "$method" = --squash ] && ! add_cloud_line "$pr"; }; then say "not merged."; return 1; fi
+    ask+=(-f merge_action=direct_merge -f "merge_method=${method#--}" -f "commit_title=$msg_subject" -f "commit_message=$msg_body")
+  fi
+  # Read last. A lower pull request reopened between this and the merge would go with it, under the same branch rules.
+  current=$(stack_snapshot "$repo" "$number") || { [ $? = 3 ] || say "not merged: couldn't read its stack."; return 1; }
+  [ "$head" = "$current" ] || { say "not merged: it was pushed to while waiting. Run: gh ouro-pr merge $pr"; return 1; }
+  if ! result=$(gh api --method PUT "repos/$repo/pulls/$number/merge-async" "${ask[@]}"); then
+    message=$(jq -r '.details.message // .message // empty' <<<"$result" 2>/dev/null) || message=""
+    say "GitHub refused the merge or didn't answer${message:+: $message}. Look at $pr before trying again."
     return 1
   fi
-  for attempt in {1..12}; do
+  for _ in {1..30}; do
     status=$(jq -r '.status // empty' <<<"$result")
     message=$(jq -r '.details.message // empty' <<<"$result")
     case "$status" in
       merged) say "merged: $message"; return 0 ;;
       enqueued) say "queued, not yet merged: $message"; say_watch "$pr"; return 0 ;;
-      failed) say "asynchronous merge failed: $message"; return 1 ;;
+      failed) say "not merged: $message"; return 1 ;;
       pending)
         uuid=$(jq -r '.details.uuid // empty' <<<"$result")
         [[ $uuid =~ ^[A-Za-z0-9-]+$ ]] || break
@@ -1673,7 +1685,7 @@ merge_stacked() {
       *) break ;;
     esac
   done
-  say "asynchronous merge is not confirmed; inspect $pr${uuid:+ and request $uuid} before retrying."
+  say "GitHub hasn't said whether it merged. Look at $pr${uuid:+ and merge request $uuid} before trying again."
   return 1
 }
 # Whether nothing holds pull request $1 now: one may have been put on while its checks ran. $hold is the one just ended.
@@ -1852,9 +1864,7 @@ merge_after_checks() {
   case $code in
     0)
       unheld "$pr" || return 1
-      if command=$(merge_with_message "$@" "$pr" 2>&1); then printf '%s\n' "$command"
-      elif [[ $command == *"stacked pull request"* ]]; then merge_stacked "$pr"
-      else printf '%s\n' "$command" >&2; return 1; fi ;;
+      merge_with_message "$@" "$pr" || { code=$?; is_stacked "$pr" || return "$code"; merge_stacked "$pr" false "$1"; } ;;
     3)
       repo=${pr#https://github.com/}; repo=${repo%/pull/*}
       state=$(gh pr view "$pr" --json baseRefName,baseRefOid --jq '"\(.baseRefName) \(.baseRefOid)"' 2>/dev/null) || state=""
@@ -1939,18 +1949,13 @@ if [ "${merge_pr:-}" ]; then
   if [ "$dry" = 1 ]; then
     merge_with_message --auto "$method" "$pr_url"
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
-    stack_info=$(gh api "repos/$pr_repo/pulls/${pr_url##*/}" 2>/dev/null) || stack_info=""
-    if jq -e '.stack.number | type == "number"' <<<"$stack_info" >/dev/null 2>&1; then
-      merge_stacked "$pr_url" || exit 1
-    else
-      say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
-      merge_after_checks "$pr_url" "$method" || exit 1
-    fi
+    say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
+    merge_after_checks "$pr_url" "$method" || exit 1
   elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$pr_url"
-  elif [[ $err == *"Auto-merge is not supported for stacked pull requests"* ]]; then
-    merge_stacked "$pr_url" || exit 1
+  elif is_stacked "$pr_url"; then
+    merge_stacked "$pr_url" "$queue" "$method" || exit 1
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     merge_with_message "$method" --delete-branch "$pr_url"
   else
@@ -2245,9 +2250,10 @@ if [ "$auto" != true ]; then
   exit 0
 fi
 if [ "$queue" = true ]; then
-  run gh pr merge --auto "$url" || { say_unread; echo "$url"; exit 1; }
-  say "auto-merge on: it joins the merge queue when its checks pass."
-  say_watch "$url"
+  if run gh pr merge --auto "$url"; then
+    say "auto-merge on: it joins the merge queue when its checks pass."
+    say_watch "$url"
+  elif ! is_stacked "$url" || ! merge_stacked "$url" true "$method"; then say_unread; echo "$url"; exit 1; fi
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
@@ -2256,6 +2262,8 @@ else
   elif [ "$required" -gt 0 ] && err=$(merge_with_message --auto "$method" "$url" 2>&1); then
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$url"
+  elif [ "$required" -gt 0 ] && is_stacked "$url"; then
+    merge_stacked "$url" false "$method" || { say_unread; echo "$url"; exit 1; }
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     say "could not turn on auto-merge: $err"
     say_unread; echo "$url"

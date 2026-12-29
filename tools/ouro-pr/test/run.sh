@@ -1591,49 +1591,57 @@ check "the merge is sent to the resolved URL" logged "pr merge --auto --squash -
 check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
-stub ""; waiting_pr
-echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
-echo '{"number":5,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
-echo '{"pull_requests":[{"number":5,"state":"open"},{"number":6,"state":"open"}]}' >"$work/stub/stack"
-echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
-echo '{"status":"enqueued","details":{"message":"queued"}}' >"$work/stub/async-poll"
-expect 0 "a green stacked pull request enters the queue" ouro "$clone" s merge 5
-check "the stack merge pins the head and uses the queue" logged "api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=merge_queue"
-check "the asynchronous result is checked" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
-check "queueing is not reported as a completed merge" outputs "queued"
-check "the wait explains what happens after checks pass" outputs "waiting for its checks, then requesting a merge queue entry"
-touch "$work/stub/pending-check"
-rm -f "$work/stub/pending-reads"
-: >"$work/stub/log"
-expect 0 "a running check finishes before the stack is queued" ouro "$clone" s merge 5
-check "the running check is polled again" test "$(cat "$work/stub/pending-reads" 2>/dev/null || echo 0)" -gt 1
-check "the finished stack is sent to the queue" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+required='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
+direct="api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=direct_merge -f merge_method=squash -f commit_title=A change (#12) -f commit_message=What it does"
+in_stack() { # in_stack <the pull requests, lowest first>: 5 is one of them, and GitHub's merge takes a moment
+  echo '{"number":5,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
+  echo "{\"pull_requests\":$1}" >"$work/stub/stack"
+  echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
+  echo "{\"status\":\"$2\",\"details\":{\"message\":\"${3:-GitHub says so}\"}}" >"$work/stub/async-poll"
+  : >"$work/stub/log"
+}
+bottom='[{"number":3,"state":"closed"},{"number":5,"state":"open"},{"number":6,"state":"open"}]'
+stub ""; waiting_pr; echo "$required" >"$work/stub/rules"
+in_stack "$bottom" merged
+expect 0 "the lowest open pull request of a stack merges" ouro "$clone" s merge 5
+check "it keeps the head it checked and the clean message" logged "$direct"
+check "it waits for GitHub's answer" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
+check "it says it merged" outputs "merged: GitHub says so"
+touch "$work/stub/pending-check"; rm -f "$work/stub/pending-reads"; in_stack "$bottom" merged
+expect 0 "a stack waits for a running check" ouro "$clone" s merge 5
+check "the running check is looked at again" test "$(cat "$work/stub/pending-reads" 2>/dev/null || echo 0)" -gt 1
 rm -f "$work/stub/pending-check" "$work/stub/pending-reads"
-echo '{"status":"failed","details":{"message":"rules blocked the request"}}' >"$work/stub/async-poll"
-expect 1 "an asynchronous rule failure is reported" ouro "$clone" s merge 5
-check "the failure is not called a queue entry" outputs "rules blocked the request"
-echo '{"status":"enqueued","details":{"message":"queued"}}' >"$work/stub/async-poll"
-rm -f "$work/stub/rules"
-: >"$work/stub/log"
-expect 0 "a checkless stack is detected before a legacy merge" ouro "$clone" s merge 5
-check "the checkless stack uses the queue" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
-check "the checkless stack never tries a legacy merge" lacks "pr merge --auto"
-echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]' >"$work/stub/rules"
-touch "$work/stub/checks-fail"
-: >"$work/stub/log"
-expect 1 "failed checks stop a stacked merge" ouro "$clone" s merge 5
-check "failed checks never request a queue entry" lacks "merge-async -f"
+in_stack "$bottom" failed "a rule refused it"
+expect 1 "a merge GitHub refuses later fails" ouro "$clone" s merge 5
+check "it says why" outputs "not merged: a rule refused it"
+touch "$work/stub/checks-fail"; in_stack "$bottom" merged
+expect 1 "failed checks stop a stack's merge" ouro "$clone" s merge 5
+check "and ask GitHub for nothing" lacks "--method PUT"
 rm -f "$work/stub/checks-fail"
-echo '{"pull_requests":[{"number":3,"state":"open"},{"number":4,"state":"open"},{"number":5,"state":"open"}]}' >"$work/stub/stack"
-: >"$work/stub/log"
-expect 1 "a stack with open lower pull requests stops before merging" ouro "$clone" s merge 5
-check "the lower pull requests are named" outputs "#3 #4"
-check "no asynchronous merge is requested" lacks "merge-async -f"
-echo '{"pull_requests":[]}' >"$work/stub/stack"
-: >"$work/stub/log"
-expect 1 "an incomplete stack stops before merging" ouro "$clone" s merge 5
-check "an incomplete stack requests no merge" lacks "merge-async -f"
-rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules"
+in_stack '[{"number":3,"state":"open"},{"number":4,"state":"open"},{"number":5,"state":"open"}]' merged
+expect 1 "open pull requests below it stop its merge" ouro "$clone" s merge 5
+check "they are named" outputs "#3 #4"
+check "and none is merged with it" lacks "--method PUT"
+in_stack '[]' merged
+expect 1 "a stack that can't be read isn't merged" ouro "$clone" s merge 5
+check "and nothing is asked of GitHub" lacks "--method PUT"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "a stack joins the merge queue where there is one" ouro "$clone" s merge 5
+check "the queue decides the method and message" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+check "it isn't called merged" outputs "queued, not yet merged"
+rm -f "$work/stub/queue" "$work/stub/rules"; in_stack "$bottom" merged
+expect 0 "a stack merges where no check is required" ouro "$clone" s merge 5
+check "with the same request" logged "$direct"
+rm -f "$work/stub/stack-pr"; : >"$work/stub/log"
+(ouro "$clone" s merge 5) >"$work/stdout" 2>/dev/null
+check "an ordinary merge asks nothing about stacks" lacks "merge-async"
+check "gh's own output stays on standard output" grep -qx "merged by gh" "$work/stdout"
+check "and its warnings don't join it" sh -c '! grep -q "warning from gh" "$1"' _ "$work/stdout"
+merges_by '{"id":"queue1"}'
+echo '{"number":9,"head":{"sha":"head1"},"stack":{"number":7}}' >"$work/stub/stack-pr"
+expect 0 "publishing a stacked pull request adds it to the queue" published stacked "What it does."
+check "with the same request to the queue" logged "pulls/9/merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"
 for command in merge wait claim release; do
   stub ""
   case $command in
