@@ -8,7 +8,7 @@ fi
 if [ -n "${ZSH_VERSION:-}" ]; then
   emulate sh
   setopt BASH_REMATCH
-  zmodload zsh/datetime 2>/dev/null
+  zmodload zsh/datetime 2>/dev/null && cache_clock=1
   zmodload zsh/files 2>/dev/null && cache_mkdir=1
 fi
 
@@ -54,6 +54,7 @@ note_command() {
     fi
   fi
   if [ -n "${ZSH_VERSION:-}" ]; then
+    [ -n "${cache_clock:-}" ] || return 0
     local TZ=UTC0
     export TZ
     strftime -s now '%Y-%m-%dT%H:%M:%SZ' "$EPOCHSECONDS" 2>/dev/null || return 0
