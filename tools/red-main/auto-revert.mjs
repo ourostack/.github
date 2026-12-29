@@ -677,7 +677,7 @@ export async function firstTry(reader, cache, repo, run) {
 export async function markPartial(repo, runs, reader, order = null, cache = null, asOf = null) {
   const groups = [...groupBy(runs, wfKey).values()].map((rs) => [...rs].sort(newestFirst(order)));
   const a = typeof reader === "function" ? { get: reader } : reader;
-  const ranOut = (jobs, gates) => uncoveredHangs(a, cache, repo, jobs, gates);
+  const ranOut = (r, jobs, gates) => uncoveredHangs(a, cache, repo, r, jobs, gates);
   // The runs read below (each workflow's down to its newest green, at their latest attempt), in as few reads as GraphQL takes.
   const latest = (r) => (r.run_attempt ?? 1) === 1 && (r.bisect || r.status !== "completed" || (r.conclusion === "cancelled" && ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) >= 3 * 60000));
   const green = (r) => isGreen(r) && !r.bisect;
@@ -700,7 +700,7 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       // A bisect run judges only the jobs it ran: dispatched with the red run's failed jobs (verifyInput), it skips the rest,
       // and says nothing of their failures (unjudged), so one that passed is never the workflow's green (verdicts).
       if (r.bisect) {
-        r.judged = new Set((r.jobs = await ranOut(await allJobs(reader, cache, repo, r))).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
+        r.judged = new Set((r.jobs = await ranOut(r, await allJobs(reader, cache, repo, r))).filter((j) => j.status === "completed" && !["skipped", "cancelled"].includes(j.conclusion)).map((j) => jobKey(j.name)));
         r.judgedFiles = branchFiles(r.head_branch);
       }
       if (green(r)) break;
@@ -709,11 +709,11 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       if ((r.status !== "completed" || r.conclusion === "cancelled") && !(await firstTry(reader, cache, repo, r))) {
         const rerun = r.status === "completed" ? await allJobs(reader, cache, repo, r) : [];
         const prior = await allJobs(reader, cache, repo, r, { attempt: r.run_attempt - 1 });
-        r.jobs = await ranOut(prior, [...prior, ...rerun]);
+        r.jobs = await ranOut(r, prior, [...prior, ...rerun]);
         // Re-running one job of a cancelled run leaves the run cancelled, whatever that job does (rerunFailed): what a job did
         // in the new attempt stands over what it did before. GitHub lists a job it didn't run again with its old start.
         if (r.status === "completed") {
-          const now = new Map((await ranOut(rerun)).filter((j) => ["success", "failure"].includes(j.conclusion)).map((j) => [j.name, j]));
+          const now = new Map((await ranOut(r, rerun)).filter((j) => ["success", "failure"].includes(j.conclusion)).map((j) => [j.name, j]));
           const ranAgain = (j) => now.has(j.name) && now.get(j.name).started_at !== j.started_at;
           const before = r.jobs;
           // One that only the new attempt has (it needs the job that ran again) counts too.
@@ -740,7 +740,7 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
       const last = !over.length || (over.some((x) => x.status === "completed") && over.every((x) => !x.partial && (x.status !== "completed" || x.conclusion === "cancelled")));
       const quick = ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000;
       if (r.conclusion !== "cancelled" || (!last && quick)) continue;
-      r.jobs = await ranOut(await allJobs(reader, cache, repo, r));
+      r.jobs = await ranOut(r, await allJobs(reader, cache, repo, r));
       r.partial = r.jobs.some((j) => j.conclusion === "failure");
       if (quick && r.partial) brief.push(r);
       // Cancelled, yet its gate job passed and no job failed: the retry covered the cancelled job, so the run is green.
@@ -1175,18 +1175,41 @@ async function timedOutRun(a, repo, run, cache) {
   const jobs = await hungAsFailed(a, cache, repo, await allJobs(a, cache, repo, run));
   return jobs.some((j) => j.timedOut) ? { ...run, conclusion: "failure", jobs } : run;
 }
-// `jobs` with each one that ran out of time as a failed job (asFailed).
-async function hungAsFailed(a, cache, repo, jobs) {
+// `jobs` with each one that ran out of time, and that `counts` accepts, as a failed job (asFailed).
+async function hungAsFailed(a, cache, repo, jobs, counts = () => true) {
   const out = [];
   for (const j of jobs) {
     // A job cancelled while it waited has no cancelled step, so its annotations aren't read.
     const ran = j.conclusion === "cancelled" && j.steps?.some((s) => s.conclusion === "cancelled");
-    out.push(ran && hitLimit(j, await readNotes(a, repo, j, cache)) ? asFailed(j) : j);
+    const notes = ran ? await readNotes(a, repo, j, cache) : null;
+    out.push(notes && hitLimit(j, notes) && (await counts(j, notes)) ? asFailed(j) : j);
   }
   return out;
 }
-// The same for a main run's jobs (#1077), except where a gate job passed (in `gates`): an in-run retry covered the hang.
-const uncoveredHangs = async (a, cache, repo, jobs, gates = jobs) => (gatePassed(gates) ? jobs : hungAsFailed(a, cache, repo, jobs));
+// The same for a main run's jobs (#1077), except where a gate job passed (in `gates`): an in-run retry covered the hang. Only
+// a hang that is a failure of the code's (runFailures) counts. A report-only job's, or one in a checkout, would make its run
+// red with nothing to judge: that hid the real failure of a run cancelled within minutes, and lost the jobs its own run
+// passed, so a pull request from before them was blamed. The answer is kept with the job's notes.
+async function uncoveredHangs(a, cache, repo, run, jobs, gates = jobs) {
+  if (gatePassed(gates)) return jobs;
+  return hungAsFailed(a, cache, repo, jobs, async (j, notes) => {
+    if (notes.hangCounts !== undefined) return notes.hangCounts;
+    let whole = true;
+    const read = async (path) => {
+      try {
+        const file = await a.get(`/repos/${repo}/contents/${path}?ref=${run.head_sha}`);
+        return typeof file?.content === "string" ? Buffer.from(file.content, "base64").toString("utf8") : null;
+      } catch (e) {
+        if (isRateLimit(e)) throw e;
+        whole = false;
+        return null;
+      }
+    };
+    const { failures } = await runFailures(repo, { ...run, jobs: [asFailed(j)] }, { a, files: new Set(), cache, read });
+    if (whole && !failures?.some((f) => f.unread)) notes.hangCounts = Boolean(failures);
+    return Boolean(failures);
+  });
+}
 
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs(a, cache, repo, run));
@@ -2466,7 +2489,7 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
   let path = `/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`;
   let what = "the failed jobs";
   if (run.conclusion === "cancelled") {
-    const failed = (await uncoveredHangs(a, cache, repo, await allJobs(a, cache, repo, run))).filter((j) => j.conclusion === "failure");
+    const failed = (await uncoveredHangs(a, cache, repo, run, await allJobs(a, cache, repo, run))).filter((j) => j.conclusion === "failure");
     if (failed.length !== 1) {
       log(`  not re-running run ${run.id}: it was cancelled with ${failed.length} failed jobs, and re-running them would run its cancelled jobs too`);
       return { refused: "more than one failed job in a cancelled run" };

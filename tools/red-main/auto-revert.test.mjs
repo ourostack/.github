@@ -5693,6 +5693,48 @@ test("a main run that a person or a newer push cancelled, or whose retry covered
   assert.equal(red.partial, false, "lost runner");
 });
 
+test("a hang that isn't the code's leaves its run without a verdict, so it hides and widens nothing", async () => {
+  const unit = (id, conclusion) => ({ id, name: "Unit", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion }] });
+  const soft = "jobs:\n  mac:\n    name: Mac tests\n    continue-on-error: true\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+  const kinds = {
+    "named report-only": [{ ...macJob(71, HUNG), name: "Mac tests (report-only)" }, MAC_YML],
+    "continue-on-error": [macJob(71, HUNG), soft],
+    "hung in checkout": [{ ...macJob(71, HUNG), steps: [{ name: "Run actions/checkout@v4", status: "completed", conclusion: "cancelled" }] }, MAC_YML],
+  };
+  for (const [why, [hang, yml]] of Object.entries(kinds)) {
+    const ask = async (runs, jobsOf) => {
+      const gh = fakeGitHub(runs, {}, { jobsOf });
+      const get = gh.get;
+      gh.get = async (p) => (p.includes("/contents/") ? (gh.calls.push(["get", p]), { content: Buffer.from(yml).toString("base64") }) : get(p));
+      const cache = {};
+      const [v] = verdicts(await markPartial("o/r", runs, gh, null, cache));
+      const contents = () => gh.calls.filter(([, p]) => p.includes("/contents/")).length;
+      const first = contents();
+      await markPartial("o/r", runs, gh, null, cache);
+      assert.equal(contents(), first, `${why}: its workflow isn't read again next tick`);
+      return v;
+    };
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const path = ".github/workflows/ci.yml";
+    const brief = () => cancelledMain({ path, run_started_at: at(9), updated_at: at(8) });
+
+    const alone = cancelledMain({ path });
+    assert.equal((await ask([alone, g], { [alone.id]: [hang] })).state, "green", `${why}: alone`);
+
+    const [oldBrief, newHang] = [brief(), cancelledMain({ path })];
+    const over = await ask([newHang, oldBrief, g], { [newHang.id]: [hang], [oldBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(over.reds.map((r) => r.id), [oldBrief.id], `${why}: newer than a brief run's failure`);
+
+    const [oldHang, newBrief] = [cancelledMain({ path }), brief()];
+    const under = await ask([newBrief, oldHang, g], { [oldHang.id]: [hang], [newBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(under.reds.map((r) => r.id), [newBrief.id], `${why}: older than a brief run's failure`);
+
+    const [passed, failed] = [cancelledMain({ path }), run({ path })];
+    const bounds = await ask([failed, passed, g], { [passed.id]: [unit(50, "success"), hang], [failed.id]: [unit(51, "failure")] });
+    assert.deepEqual([bounds.reds.map((r) => r.id), bounds.passing.map((x) => x.run.id)], [[failed.id], [passed.id]], `${why}: what its run passed still bounds a failure`);
+  }
+});
+
 test("a second attempt that hangs has failed again", async () => {
   const attempts = async (first, second, ...others) => {
     const red = cancelledMain({ run_attempt: 2 });
