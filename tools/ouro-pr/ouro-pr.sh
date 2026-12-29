@@ -338,7 +338,7 @@ claim_lapse_seconds=7200
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A claim that was handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:", and counts from
-# the last of those, but never from after its last edit. A line in a code fence is an example is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# the last of those, but never from after its last edit. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
 claim_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -652,6 +652,7 @@ hand_on_claim() {
   who=$(awk -F'|' -v OFS='|' -v url="$url" -v to="$to" '$6 == url && $1 ~ /^(claim|takeover|by)$/ { $2 = to } 1' <<<"$events" | claim_status "$now" "$claim_lapse_seconds")
   [[ $who == "live|$to|"*"|$url|"* ]] || return 1
   read_user
+  # shellcheck disable=SC2016 # jq variables, not shell ones
   got=$(gh api "repos/$name/issues/comments/$id" --jq '
     "<!-- ouro-claim: '"$session"' -->" as $mark | "Claimed by '"$session"': " as $claimed | "Taken over by '"$session"' from " as $taken
     | (.body | gsub("\r"; "")) as $b | ($b | split("\n")) as $lines
@@ -671,6 +672,7 @@ hand_on_claim() {
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
     # A session that took the claim over just before the edit has read that it has the issue, so the claim goes back to what it took.
+    # shellcheck disable=SC2016 # awk fields, not shell ones
     other=$(awk -F'|' -v url="$url" -v from="$session" -v to="$to" -v at="${edited:-$now}" '$6 == url { seen = 1; next } seen && $1 == "takeover" && $3 == from && $2 != to && $4 <= at { print $2 " took #'"$n"' over (" $6 ")"; exit }' <<<"$events")
     if [ -n "$other" ]; then
       if gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="$old"; then say "$other just before you handed it on, so it was not handed to $to."
@@ -1263,7 +1265,8 @@ HELP
 gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--take-over "<reason>" [--from <holder>]]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
-  To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It usually posts no new comment, and --take-over always does.
+  To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It usually posts no new comment.
+  Taking another session's claim always posts one: gh ouro-pr claim <issue> --as <name> --take-over "<why>".
   With --from, take over only if that session still holds the claim; otherwise say who holds it and stop.
   When two sessions claim together, the first has it: the second is told so, and its claim comment is deleted.
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
