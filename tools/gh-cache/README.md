@@ -45,7 +45,7 @@ Agents file issues that an open one already covers, because nothing shows them t
 - **It's something to read, not a verdict.** GitHub's search by meaning finds them, and most won't fit.
 - **It looks across all of ourostack.** When fewer than three of the five are from the repository you're filing in, the next closest from there follow, up to three in all. In any other organization it looks only in that repository.
 - **GitHub allows 10 of these searches a minute, and our agents share them.** When they're used up, or GitHub takes over 15 seconds, the issue is filed without a list.
-- **It doesn't see** an issue filed through `gh api`, in the browser, by a command without `--title`, or with a flag before `create`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
+- **It doesn't see** an issue filed through `gh api`, in the browser, or by a command without `--title`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
 
 ## A rerun shows what failed and where to report it
 
