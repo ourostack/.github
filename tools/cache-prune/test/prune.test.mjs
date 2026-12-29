@@ -170,7 +170,7 @@ test("quota on the first read and during a delete retries the incomplete pass", 
       if (!deleteRefused && args.includes("DELETE") && args.at(-1).endsWith(`/${second.id}`)) { deleteRefused = true; return quota; }
       return gh(args);
     },
-  }, { delays: [1, 1], sleep: () => {
+  }, { sleep: () => {
     waits += 1;
     if (waits === 1) assert.deepEqual(lines, []);
     assert.match(errors.at(-1), /pass is incomplete/);

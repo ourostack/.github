@@ -26,7 +26,7 @@ permissions:
 jobs:
   prune:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: write
       pull-requests: read
