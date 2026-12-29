@@ -9,7 +9,7 @@ import {
   pruneVerify,
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
+import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 // A cause branch this tool made, without its generation (each one it makes carries one: asserted), so a test reads which index
@@ -118,6 +118,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       const cr = /\/commits\/(\w+)\/check-runs/.exec(p);
       if (cr) return checks[cr[1]] ?? { check_runs: [] };
       if (/\/pulls\/\d+$/.test(p)) return { node_id: "PR_node" };
+      if (p.includes("/contents/")) throw new Error(`GET ${p}: Not Found (HTTP 404)`);
       throw new Error(p);
     },
     lines: (p) => {
@@ -5653,6 +5654,167 @@ test("cause: a run at the culprit that ran out of time failed there, as one that
   assert.deepEqual([hung.reported, hung.dispatched], [true, 0], hung.said);
   const stopped = await judged([{ annotation_level: "failure", message: "The operation was canceled." }]);
   assert.deepEqual([stopped.reported, stopped.dispatched], [false, 1], stopped.said);
+});
+
+// A main run whose only bad job ran out of time ends `cancelled` as a whole (#1077).
+const MAC_YML = "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+const macSrc = () => src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? MAC_YML : SRC[p] ?? null) });
+const cancelledMain = (over = {}) => run({ head_sha: sha("n"), conclusion: "cancelled", run_started_at: at(70), updated_at: at(8), ...over });
+const lintJob = { id: 73, name: "Lint", status: "completed", conclusion: "success", runner_id: 1, steps: [{ name: "Lint", status: "completed", conclusion: "success" }] };
+const BY_HAND = [{ annotation_level: "failure", message: "The operation was canceled." }];
+const BY_PUSH = [{ annotation_level: "failure", message: "Canceling since a higher priority waiting request for main exists" }, ...BY_HAND];
+
+test("a main run whose only bad job ran out of time is red at the step that hung", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain();
+  const jobsOf = { [red.id]: [macJob(71, null), lintJob], [g.id]: [macJob(61, null, "success"), lintJob] };
+  const gh = fakeGitHub([red, g], { "job:71": ["##[error]The operation was canceled."] }, { jobsOf, annotations: { 71: HUNG } });
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => macSrc() });
+  assert.ok(lines.some((l) => l.startsWith(`o/r: ci red at ${sha("n").slice(0, 7)}`)), lines.join("\n"));
+  assert.equal(gh.calls.filter(([m, p]) => m === "post" && /\/dispatches$/.test(p)).length, 1, "a verify run is started");
+  const [v] = verdicts(await markPartial("o/r", [red, g], gh));
+  const { results } = await analyse("o/r", v, { a: gh, src: macSrc() });
+  assert.deepEqual(results.map((x) => [x.failure.job, x.failure.step]), [["Mac tests", "Test"]]);
+});
+
+test("a main run that a person or a newer push cancelled, or whose retry covered the hang, is still not red", async () => {
+  const gate = { ...lintJob, id: 74, name: "Real unfold" };
+  for (const [why, notes, others] of [["by hand", BY_HAND, []], ["by a newer push", BY_PUSH, []], ["gate passed", HUNG, [gate]]]) {
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const red = cancelledMain();
+    const gh = fakeGitHub([red, g], {}, { jobsOf: { [red.id]: [macJob(71, notes), ...others] } });
+    const [v] = verdicts(await markPartial("o/r", [red, g], gh));
+    assert.deepEqual([v.state, red.partial], ["green", false], why);
+  }
+  // A runner that died gets the time-limit annotation too, but its step is never closed: that is no hung step.
+  const lost = { ...macJob(71, HUNG), steps: [{ name: "Test", status: "in_progress", conclusion: null }] };
+  const red = cancelledMain();
+  await markPartial("o/r", [red], fakeGitHub([red], {}, { jobsOf: { [red.id]: [lost] } }));
+  assert.equal(red.partial, false, "lost runner");
+});
+
+test("a hang that isn't the code's leaves its run without a verdict, so it hides and widens nothing", async () => {
+  const unit = (id, conclusion) => ({ id, name: "Unit", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion }] });
+  const soft = "jobs:\n  mac:\n    name: Mac tests\n    continue-on-error: true\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+  const kinds = {
+    "named report-only": [{ ...macJob(71, HUNG), name: "Mac tests (report-only)" }, MAC_YML],
+    "continue-on-error": [macJob(71, HUNG), soft],
+    "hung in checkout": [{ ...macJob(71, HUNG), steps: [{ name: "Run actions/checkout@v4", status: "completed", conclusion: "cancelled" }] }, MAC_YML],
+  };
+  for (const [why, [hang, yml]] of Object.entries(kinds)) {
+    const ask = async (runs, jobsOf) => {
+      const gh = fakeGitHub(runs, {}, { jobsOf });
+      const get = gh.get;
+      gh.get = async (p) => (p.includes("/contents/") ? (gh.calls.push(["get", p]), { content: Buffer.from(yml).toString("base64") }) : get(p));
+      const cache = {};
+      const [v] = verdicts(await markPartial("o/r", runs, gh, null, cache));
+      const contents = () => gh.calls.filter(([, p]) => p.includes("/contents/")).length;
+      const first = contents();
+      await markPartial("o/r", runs, gh, null, cache);
+      assert.equal(contents(), first, `${why}: its workflow isn't read again next tick`);
+      return v;
+    };
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const path = ".github/workflows/ci.yml";
+    const brief = () => cancelledMain({ path, run_started_at: at(9), updated_at: at(8) });
+
+    const alone = cancelledMain({ path });
+    assert.equal((await ask([alone, g], { [alone.id]: [hang] })).state, "green", `${why}: alone`);
+
+    const [oldBrief, newHang] = [brief(), cancelledMain({ path })];
+    const over = await ask([newHang, oldBrief, g], { [newHang.id]: [hang], [oldBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(over.reds.map((r) => r.id), [oldBrief.id], `${why}: newer than a brief run's failure`);
+
+    const [oldHang, newBrief] = [cancelledMain({ path }), brief()];
+    const under = await ask([newBrief, oldHang, g], { [oldHang.id]: [hang], [newBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(under.reds.map((r) => r.id), [newBrief.id], `${why}: older than a brief run's failure`);
+
+    const [passed, failed] = [cancelledMain({ path }), run({ path })];
+    const bounds = await ask([failed, passed, g], { [passed.id]: [unit(50, "success"), hang], [failed.id]: [unit(51, "failure")] });
+    assert.deepEqual([bounds.reds.map((r) => r.id), bounds.passing.map((x) => x.run.id)], [[failed.id], [passed.id]], `${why}: what its run passed still bounds a failure`);
+  }
+});
+
+test("a hang whose workflow can't be read waits for a tick that can tell, and its shards share one read", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain();
+  const shards = [1, 2, 3].map((i) => ({ ...macJob(70 + i, HUNG), name: `Mac tests (${i}/3)` }));
+  const cache = {};
+  const tick = async (answer) => {
+    const gh = fakeGitHub([red, g], {}, { jobsOf: { [red.id]: shards } });
+    const get = gh.get;
+    let reads = 0;
+    gh.get = async (p) => (p.includes("/contents/") ? (reads++, answer(p)) : get(p));
+    const [v] = verdicts(await markPartial("o/r", [red, g], gh, null, cache));
+    return [v.state, reads];
+  };
+  const fails = (status) => (p) => {
+    throw new Error(`GET ${p}: gh: no (HTTP ${status})`);
+  };
+  assert.equal((await tick(fails(503)))[0], "green", "unread: no verdict yet");
+  assert.deepEqual(await tick(() => ({ content: Buffer.from(MAC_YML).toString("base64") })), ["red", 1], "read once for three shards");
+  const gone = cancelledMain();
+  const gh = fakeGitHub([gone], {}, { jobsOf: { [gone.id]: shards } });
+  const get = gh.get;
+  gh.get = async (p) => (p.includes("/contents/") ? fails(404)(p) : get(p));
+  assert.equal(verdicts(await markPartial("o/r", [gone], gh))[0].state, "red", "a workflow that isn't there is an answer");
+});
+
+test("a second attempt that hangs has failed again", async () => {
+  const attempts = async (first, second, ...others) => {
+    const red = cancelledMain({ run_attempt: 2 });
+    const jobsOf = {
+      [`${red.id}/1`]: [{ ...macJob(71, first[0], first[1]), started_at: at(70) }],
+      [red.id]: [{ ...macJob(81, second), started_at: at(30) }, ...others],
+    };
+    await markPartial("o/r", [red], fakeGitHub([red], {}, { jobsOf }));
+    return [red.partial, red.failedAgain];
+  };
+  assert.deepEqual(await attempts([null, "failure"], HUNG), [true, true], "failed, then hung");
+  assert.deepEqual(await attempts([HUNG, "cancelled"], HUNG), [true, true], "hung both times");
+  assert.deepEqual(await attempts([HUNG, "cancelled"], BY_HAND), [true, false], "hung, and its re-run was cancelled");
+  assert.deepEqual(await attempts([BY_HAND, "cancelled"], BY_HAND), [false, false], "cancelled both times");
+  const gate = { ...lintJob, id: 74, name: "Real unfold", started_at: at(30) };
+  assert.deepEqual(await attempts([HUNG, "cancelled"], HUNG, gate), [false, false], "the second attempt's retry covered the hang");
+});
+
+test("a job that ran out of time again when it was re-run is reported as having failed again", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain({ run_attempt: 2 });
+  const jobsOf = {
+    [`${red.id}/1`]: [{ ...macJob(71, HUNG), started_at: at(70) }],
+    [red.id]: [{ ...macJob(81, HUNG), started_at: at(30) }],
+    [g.id]: [macJob(61, null, "success")],
+  };
+  const gh = fakeGitHub([red, g], {}, { jobsOf });
+  // No verify run can be started, so the two attempts are all the proof there is.
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (/dispatches|git\/refs/.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => macSrc() });
+  const said = gh.calls.filter(([m, p]) => m === "post" && /\/issues$/.test(p)).map(([, , b]) => b.body).join("\n");
+  assert.match(said, /failed again when its jobs were re-run/, lines.join("\n"));
+});
+
+test("a bisect run judges a job that ran out of time, and fails it there", async () => {
+  const judged = async (notes) => {
+    const b = cancelledMain({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"b".repeat(12)}`, head_sha: sha("b"), bisect: true });
+    await markPartial("o/r", [b], fakeGitHub([b], {}, { jobsOf: { [b.id]: [macJob(71, notes)] } }));
+    return [[...b.judged], b.partial];
+  };
+  assert.deepEqual(await judged(HUNG), [["Mac tests"], true]);
+  assert.deepEqual(await judged(BY_HAND), [[], false]);
+});
+
+test("rerunFailed: the job that ran out of time in a cancelled run is the one re-run", async () => {
+  const red = cancelledMain();
+  const gh = fakeGitHub([red], {}, { jobsOf: { [red.id]: [macJob(71, HUNG), lintJob] } });
+  assert.equal(await rerunFailed("o/r", red, { apply: true, a: gh, cancelled: true, log() {} }), true);
+  assert.deepEqual(gh.calls.filter(([m]) => m === "post").map(([, p]) => p), ["/repos/o/r/actions/jobs/71/rerun"]);
 });
 
 test("yieldTo (waitingFor) is lazy: a red tick that dispatches nothing or is already at maxProbes reads no yieldTo workflow runs or jobs", async () => {
