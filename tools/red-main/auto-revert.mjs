@@ -729,8 +729,8 @@ export async function markPartial(repo, runs, reader, order = null, cache = null
         continue;
       }
       // One cancelled within minutes is read only where no newer run will judge what it failed: it is the newest, or a newer
-      // one was cancelled too and none has a verdict (#1027).
-      const over = sorted.slice(0, sorted.indexOf(r));
+      // one was cancelled too and none has a verdict (#1027). One GitHub skipped whole changes nothing here (newerPush).
+      const over = sorted.slice(0, sorted.indexOf(r)).filter((x) => x.conclusion !== "skipped");
       const last = !over.length || (over.some((x) => x.status === "completed") && over.every((x) => !x.partial && (x.status !== "completed" || x.conclusion === "cancelled")));
       const quick = ms(r.updated_at) - ms(r.run_started_at ?? r.created_at) < 3 * 60000;
       if (r.conclusion !== "cancelled" || (!last && quick)) continue;
@@ -2567,10 +2567,11 @@ export function culprits(results) {
 // order), that ran the failure and passed it: its job passed whole (skipped shards aside, one at least green) and, for a
 // test, a log of that job shows the test passing (passedIn). A skipped or cancelled job, or a run that didn't run the test,
 // counts as nothing. Reads up to `max` newer runs, newest first, running or done: a run still going counts for its finished jobs.
+// One GitHub skipped whole takes none of those places: desk's Main tests has one for every push.
 export async function laterPass(repo, runs, red, f, { a, order = null, contains = null, max = 3, asOf = null, cache = null, also = [] }) {
   const pos = (sha) => order?.get(sha);
   const newer = runs
-    .filter((r) => wfKey(r) === wfKey(red) && r.id !== red.id && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0)
+    .filter((r) => wfKey(r) === wfKey(red) && r.conclusion !== "skipped" && r.id !== red.id && r.head_sha !== red.head_sha && newestFirst(order)(r, red) < 0)
     .filter((r) => !order?.size || !contains || pos(r.head_sha) >= pos(contains))
     .sort(newestFirst(order))
     .slice(0, max);

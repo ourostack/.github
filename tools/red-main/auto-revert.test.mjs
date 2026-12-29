@@ -7005,6 +7005,35 @@ test("a newer push whose run was skipped whole decides nothing: a failure is re-
   }
 });
 
+test("skipped newer pushes hide neither a later pass nor a failure in a run cancelled early (#997)", async () => {
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const fill = (n) => Array.from({ length: n }, (_, i) => run({ conclusion: "skipped", head_sha: String(i + 1).repeat(40), created_at: at(4), updated_at: at(4) }));
+  const publish = { job: "publish", step: "publish", key: "job publish :: publish" };
+  for (const n of [0, 2, 3, 4, 30]) for (const [ended, found] of [["success", true], ["failure", false]]) {
+    const red = run({ head_sha: sha("b") });
+    const going = run({ head_sha: sha("n"), status: "in_progress", conclusion: null });
+    const more = fill(n);
+    const gh = fakeGitHub([...more, going, red], {}, { jobsOf: { [going.id]: [PUSHED(going, 2, "publish", ended)], ...Object.fromEntries(more.map((r) => [r.id, []])) } });
+    const pass = await laterPass("o/r", [...more, going, red], red, publish, { a: gh });
+    assert.equal(pass?.id, found ? going.id : undefined, `${n} skipped, ${ended}`);
+  }
+  // Runs that really ran still fill the places read.
+  const red = run({ head_sha: sha("b") });
+  const real = [..."nopq"].map((c, i) => run({ head_sha: sha(c), conclusion: i ? "failure" : "success" }));
+  const jobsOf = Object.fromEntries(real.map((r) => [r.id, [PUSHED(r, 2, "publish", r.conclusion)]]));
+  assert.equal(await laterPass("o/r", [...real, red], red, publish, { a: fakeGitHub([...real, red], {}, { jobsOf }) }), null);
+
+  // `ran: 2`: cancelled two minutes after it started, its publish job failed by then.
+  for (const newer of [[], [skipped], [skipped, skipped]]) {
+    const soon = await cut({ ran: 2, minutes: 5, newer });
+    assert.equal(reruns(soon.posts).length, 1, `${newer.length} skipped: re-run\n${soon.lines}`);
+    const late = await cut({ ran: 2, minutes: 90, newer, refuse: /rerun$|dispatches|git\/refs/ });
+    assert.equal(late.issues.length, 1, `${newer.length} skipped: reported\n${late.lines}`);
+  }
+  const passed = await cut({ ran: 2, minutes: 5, newer: [{ conclusion: "success", publish: "success" }, skipped] });
+  assert.equal(reruns(passed.posts).length + passed.issues.length, 0, passed.lines);
+});
+
 test("a failure seen once whose re-run was cancelled waits an hour, whatever minRedMinutes says (#1027)", async () => {
   const none = { minRedMinutes: 0 };
   for (const how of [{ refuse: /dispatches|git\/refs/ }, { verify: "success" }, { newer: { conclusion: "cancelled" } }]) {
