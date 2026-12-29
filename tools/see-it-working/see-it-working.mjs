@@ -54,7 +54,7 @@ const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name
 const CLOSED = ISSUES("CLOSED", ",$since:DateTime!", ",filterBy:{since:$since}");
 const OPEN = ISSUES("OPEN");
 const MERGED = `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${PULL}}}}`;
-// Every list, oldest first: a fix whose list is left out is asked for again.
+// Every list ever made: a fix on one that isn't read looks new, and is listed again.
 const LISTS = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
   nodes{number state createdAt body assignees{totalCount} labels(first:50){nodes{name}} comments(last:100){nodes{createdAt body}}}}}}`;
 
@@ -203,10 +203,11 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
   const text = entries.map((e) => e.body).join("\n");
-  const listedIssues = [...text.matchAll(/^- (?:\S+ for )?#(\d+) in /gm)].map((m) => m[1]);
+  // A list made before a pull request merged can't be asking anybody to try it.
+  const listedIssues = (after) => entries.filter((e) => Date.parse(e.createdAt) > after).flatMap((e) => [...e.body.matchAll(/^- (?:\S+ for )?#(\d+) in /gm)].map((m) => m[1]));
   const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
   for (const p of lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l))) {
-    if (!p.mergeCommit || !UNTRIED.test(p.body) || named.has(p.mergeCommit.oid) || listedIssues.some((n) => names(p, repo, n)) || new RegExp(`^- pull request #${p.number} in `, "m").test(text)) continue;
+    if (!p.mergeCommit || !UNTRIED.test(p.body) || named.has(p.mergeCommit.oid) || listedIssues(Date.parse(p.mergedAt)).some((n) => names(p, repo, n)) || new RegExp(`^- pull request #${p.number} in `, "m").test(text)) continue;
     const tags = outIn({ repo, oid: p.mergeCommit.oid, pull: p.number });
     if (tags?.length) fixes.push({ number: p.number, alone: true, line: `- pull request #${p.number} in ${[...new Set(tags)].join(" and ")}` });
   }

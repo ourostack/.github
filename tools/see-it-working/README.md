@@ -54,7 +54,7 @@ Pick the one that means a person can get it: a TestFlight build testers can inst
 
 Name everything a release is built from. The run's summary lists the fixes that touch none of it, and nobody is asked to try those. `from` leaves out what was closed before you added this.
 
-It finds a closed issue's fix through the commit that closed it, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither. It reads every list, so a fix isn't listed again because its list is old. When an issue was listed and a newer pull request that names it is released, that one gets a line of its own, `- #15 for #9 in v3`.
+It finds a closed issue's fix through the commit that closed it, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither. When an issue was listed and a newer pull request that names it is released, that one gets a line of its own, `- #15 for #9 in v3`.
 
 **An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. That includes a pull request that only mentions the issue, so the list says to pass over a line whose pull request fixes no part of it. This started with what merged after 06:00Z on 26 December 2026.
 

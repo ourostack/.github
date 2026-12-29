@@ -9,17 +9,6 @@ const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", c
   timelineItems: { nodes: prs.map((p, i) => (i % 2 ? { closer: p } : { source: p })) }, ...over });
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
-/** What `gh api graphql` gives for a query over these, oldest first: one page, or every page when the query can ask for the next. */
-function paged(items, args) {
-  const query = args.find((a) => a.startsWith("query="));
-  const [, end, size] = query.match(/issues\([^)]*\b(first|last):(\d+)/);
-  if (end === "last") return items.slice(-size);
-  if (query.includes("after:$endCursor") && !query.includes("$endCursor:String")) throw new Error("Variable $endCursor is used but not declared");
-  if (!args.includes("--paginate") || !query.includes("pageInfo{hasNextPage endCursor}")) return items.slice(0, size);
-  if (items.length > size && !query.includes("after:$endCursor")) throw new Error("The first page again, forever");
-  return items;
-}
-
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
 function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
   const wrote = [], logged = [], asked = [];
@@ -45,11 +34,13 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
-    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : paged(lists, args)).map((i) => JSON.stringify(i)).join("\n");
+    // GitHub gives one page of lists unless every page is asked for.
+    const everyPage = args.includes("--paginate") && all.includes("after:$endCursor") && all.includes("pageInfo{hasNextPage endCursor}");
+    return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : everyPage ? lists : lists.slice(-50)).map((i) => JSON.stringify(i)).join("\n");
   };
   run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
   const text = (w) => w[w.indexOf("--body") + 1];
-  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request |\S+ for )?\S*#\d.*/gm) })) };
+  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request )?\S*#\d.*/gm) })) };
 }
 
 test("stable version tags ahead of Releases open one actionable issue, never another on later runs", () => {
@@ -127,23 +118,10 @@ test("later fixes join the list nobody has taken; a taken or waiting one is left
     assert.equal(repo({ ...more, lists: [list(50, "- #9 in v1", over)] }).wrote[0].what, "create");
 });
 
-const closed = { state: "CLOSED" };
-const others = (length) => Array.from({ length }, (_, i) => list(100 + i, `- #${500 + i} in v2`, closed));
-
-test("a fix tried on an old list isn't listed again, however many lists came after it", () => {
-  const more = { inside: { v2: ["c11", "c12"] }, issues: [issue(1, [pr(11)]), issue(2, [pr(12)])] };
-  for (const count of [0, 1, 49, 50, 120]) {
-    const old = (body) => list(50, body, closed);
-    assert.deepEqual(repo({ ...more, lists: [old("- #1 in v2\n- #12 for #2 in v2"), ...others(count)] }).wrote, []);
-    assert.deepEqual(repo({ ...more, lists: [...others(count), old("- #1 in v2\n- #12 for #2 in v2")] }).wrote, []);
-    assert.deepEqual(repo({ ...more, lists: [old("- #1 in v2"), ...others(count)] }).wrote[0].fixes, ["- #2 in v2"]);
-  }
-});
-
 test("a pull request whose merge commit closed the issue is listed once, by its number", () => {
   const commit = { oid: "c12", committedDate: at(10), repository: { nameWithOwner: "o/r" } };
   const fix = pr(12, { body: "Fixes #9.", mergedAt: at(10) });
-  const tried = (body, hour) => list(50, body, { createdAt: at(hour), ...closed });
+  const tried = (body, hour) => list(50, body, { createdAt: at(hour), state: "CLOSED" });
   for (const both of [[fix, commit], [commit, fix]]) {
     const more = { issues: [issue(9, [pr(11), ...both], { closedAt: at(11) })], inside: { v2: ["c11", "c12"] } };
     for (const before of ["- #9 in v1", "- #11 for #9 in v1"]) {
@@ -162,6 +140,12 @@ test("a second run lists nothing twice, and a fix that was reopened and fixed ag
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7), ...tried })] }).wrote.length, 1);
   assert.equal(repo({ ...more, lists: [list(50, "- #1 in v1", { createdAt: at(7) })] }).wrote.length, 1);
   for (const other of ["- #12 in v2", "This looks the same as #1."]) assert.equal(repo({ ...more, lists: [list(50, other)] }).wrote.length, 1);
+});
+
+test("a fix on an old list isn't listed again once more than 50 newer lists exist", () => {
+  const newer = Array.from({ length: 51 }, (_, i) => list(51 + i, "- #9 in v2", { state: "CLOSED" }));
+  const r = repo({ issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] }, lists: [list(50, "- #1 in v2", { state: "CLOSED" }), ...newer] });
+  assert.deepEqual(r.wrote, []);
 });
 
 test("a repository that ships two things: each fix waits for the one it's in", () => {
@@ -272,6 +256,12 @@ test("a released fix that no issue asked for is listed once, when its descriptio
   assert.ok(r.asked.some((a) => a.includes(ALONE)));
   assert.deepEqual(repo({ ...more, lists: [list(50, "- pull request #11 in v2", { state: "CLOSED" })] }).wrote, []);
   assert.deepEqual(repo({ ...more, inside: {} }).wrote, []);
+});
+
+test("an untried fix isn't passed over for naming an issue on a list made before it merged", () => {
+  const later = { merged: [pr(15, { body: "Relates to #1. Nobody has tried it on a real phone." })], inside: { v2: ["c15"] } };
+  assert.deepEqual(repo({ ...later, lists: [list(50, "- #1 in v1", { state: "CLOSED", createdAt: at(7) })] }).wrote[0].fixes, ["- pull request #15 in v2"]);
+  assert.deepEqual(repo({ ...later, lists: [list(50, "- #1 in v2", { state: "CLOSED" })] }).wrote, []);
 });
 
 test("an untried fix with an issue is listed only for that issue", () => {

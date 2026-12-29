@@ -66,7 +66,7 @@ test("a caller that can't report is named with why, and one that works or that t
   await assert.rejects(brokenCallers(async () => { throw new Error("HTTP 502"); }, NOW, [file("works")], () => false), /502/, "a fault is no finding");
 });
 
-test("no repository is reported on twice: one in CALLERS has no row that is on, except m365crawl, whose caller only re-runs", () => {
+test("no repository is reported on twice: one in CALLERS has no row that is on", () => {
   const both = CALLERS.map(repoOf).filter((r) => CONFIG.repos[r]?.enabled === true);
-  assert.deepEqual(both, ["ourostack/m365crawl"]);
+  assert.deepEqual(both, []);
 });

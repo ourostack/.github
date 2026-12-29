@@ -93,6 +93,8 @@ same "a ready line beside a wait is held" "ready|held" \
   "$(ready_comment MEMBER "Waiting for review corrections.\\nReady for review: https://github.com/ourostack/example/commit/$sha" | events_of | head -n 1 | cut -d'|' -f1,3)"
 same "a claim and a ready line in a code fence are an example, and the lines after it count" "note claim " \
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a claim marker still counts when a comment has lines below it" "claim|a|alice" \
+  "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | events_of | cut -d'|' -f1-3)"
 same "a passer-by's ready line is only a comment" "note" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 same "a release with handoff text has a handoff event" "release-info release " \
@@ -168,6 +170,41 @@ stub "$(claim7 session-a)"
 # .github#726: an agent had to clone a repository, 3.3 GB for this one, only to claim an issue in it.
 mkdir -p "$work/nowhere"
 export GIT_CEILING_DIRECTORIES="$work" # this scratch folder sits in a clone; without this, git finds that one
+stub "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | jq '.[].created_at = "2027-01-15T07:50:00Z"' | events_of)"
+expect 0 "status finds a claim with lines below its marker" ouro "$work/nowhere" "" status https://github.com/ourostack/example/issues/7
+check "status names the holder, time and claim comment" outputs "claimed a since 2027-01-15T07:50:00Z comment u"
+stub "$(claim7 session-a)"
+expect 0 "status accepts an issue number in a clone" ouro "$work/c1/clone" "" status 7
+check "a recent claim is live" outputs "claimed session-a since $RECENT_ISO comment https://example.test/c1"
+same "a script finds the state as the first word on standard output" claimed "$(ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1)"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; ev release session-b bob "$RECENT" "$RECENT_ISO" https://example.test/other; })"
+expect 0 "status reports a released issue" ouro "$work/nowhere" "" status 'ourostack/example#7'
+check "status names the effective release rather than an unrelated one" outputs "free released-by session-a at $RECENT_ISO comment https://example.test/release"
+stub ""
+expect 0 "status reports an issue that was never claimed" ouro "$work/c1/clone" "" status 7
+check "the absence of a release is explicit" outputs "free no-release"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
+check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
+stub "$(claim7 session-a)" closed
+expect 0 "status reports a closed issue" ouro "$work/c1/clone" "" status 7
+check "the closed state comes first" outputs "closed ourostack/example#7"
+stub "" open fail
+expect 1 "status does not report free when the issue read fails" ouro "$work/c1/clone" "" status 7
+check "the failed issue read is explained" outputs "could not read"
+stub ""; refuse '/comments'
+expect 1 "status does not report free when comments cannot be read" ouro "$work/c1/clone" "" status 7
+check "the failed comments read is explained" outputs "could not read #7's comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls\?'
+expect 1 "status refuses to call an unreadable claim lapsed" ouro "$work/c1/clone" "" status 7
+check "the failed activity read is explained" outputs "could not read #7's claim activity"
+stub "$(claim7 session-a)"; refuse '/pulls\?'
+expect 0 "a fresh claim stands when its pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the fresh claim is still reported" outputs "claimed session-a since $RECENT_ISO"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"; refuse '/pulls\?'
+expect 0 "a released issue stays free when pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the release is still reported" outputs "free released-by session-a"
+stub "$(claim7 session-a)"
 expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
 check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"
 for link in https://github.com/ourostack/example/issues/7 ourostack/example#7 "https://github.com/ourostack/example/issues/7#issuecomment-1"; do
@@ -1554,6 +1591,58 @@ check "the merge is sent to the resolved URL" logged "pr merge --auto --squash -
 check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
+required='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
+direct="api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=direct_merge -f merge_method=squash -f commit_title=A change (#5) -f commit_message=What it does"
+in_stack() { # in_stack <the pull requests, lowest first> <how GitHub's merge ends> [its message] [which one is asked about, else 5]
+  echo "{\"number\":${4:-5},\"head\":{\"sha\":\"head1\"},\"stack\":{\"number\":7}}" >"$work/stub/stack-pr"
+  echo "{\"pull_requests\":$1}" >"$work/stub/stack"
+  echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
+  echo "{\"status\":\"$2\",\"details\":{\"message\":\"${3:-GitHub says so}\"}}" >"$work/stub/async-poll"
+  : >"$work/stub/log"
+}
+bottom='[{"number":3,"state":"closed"},{"number":5,"state":"open"},{"number":6,"state":"open"}]'
+stub ""; waiting_pr; echo "$required" >"$work/stub/rules"
+in_stack "$bottom" merged
+expect 0 "the lowest open pull request of a stack merges" ouro "$clone" s merge 5
+check "it keeps the head it checked and the clean message" logged "$direct"
+check "it waits for GitHub's answer" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
+check "it says it merged" outputs "merged: GitHub says so"
+touch "$work/stub/pending-check"; rm -f "$work/stub/pending-reads"; in_stack "$bottom" merged
+expect 0 "a stack waits for a running check" ouro "$clone" s merge 5
+check "the running check is looked at again" test "$(cat "$work/stub/pending-reads" 2>/dev/null || echo 0)" -gt 1
+rm -f "$work/stub/pending-check" "$work/stub/pending-reads"
+in_stack "$bottom" failed "a rule refused it"
+expect 1 "a merge GitHub refuses later fails" ouro "$clone" s merge 5
+check "it says why" outputs "not merged: a rule refused it"
+touch "$work/stub/checks-fail"; in_stack "$bottom" merged
+expect 1 "failed checks stop a stack's merge" ouro "$clone" s merge 5
+check "and ask GitHub for nothing" lacks "--method PUT"
+rm -f "$work/stub/checks-fail"
+in_stack '[{"number":3,"state":"open"},{"number":4,"state":"open"},{"number":5,"state":"open"}]' merged
+expect 1 "open pull requests below it stop its merge" ouro "$clone" s merge 5
+check "they are named" outputs "#3 #4"
+check "and none is merged with it" lacks "--method PUT"
+in_stack '[]' merged
+expect 1 "a stack that can't be read isn't merged" ouro "$clone" s merge 5
+check "and nothing is asked of GitHub" lacks "--method PUT"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "a stack joins the merge queue where there is one" ouro "$clone" s merge 5
+check "the queue decides the method and message" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+check "it isn't called merged" outputs "queued, not yet merged"
+rm -f "$work/stub/queue" "$work/stub/rules"; in_stack "$bottom" merged
+expect 0 "a stack merges where no check is required" ouro "$clone" s merge 5
+check "with the same request" logged "$direct"
+rm -f "$work/stub/stack-pr"; : >"$work/stub/log"
+(ouro "$clone" s merge 5) >"$work/stdout" 2>/dev/null
+check "an ordinary merge asks nothing about stacks" lacks ".stack.number"
+check "gh's own output stays on standard output" grep -qx "merged by gh" "$work/stdout"
+check "and its warnings don't join it" sh -c '! grep -q "warning from gh" "$1"' _ "$work/stdout"
+merges_by '{"id":"queue1"}'
+in_stack '[{"number":9,"state":"open"},{"number":10,"state":"open"}]' enqueued "" 9
+rm "$work/stub/pr" # so it opens a new one, number 9
+expect 0 "publishing a stacked pull request adds it to the queue" published stacked "What it does."
+check "with the same request to the queue" logged "pulls/9/merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"; waiting_pr
 for command in merge wait claim release; do
   stub ""
   case $command in
@@ -1599,6 +1688,10 @@ stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
+touch "$work/stub/status-pull"
+expect 0 "status recognizes a repository-qualified pull request" ouro "$clone" s status 'ourostack/example#5'
+check "the qualified pull request still shows its queue position" outputs "position 2"
+rm -f "$work/stub/status-pull"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
 check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
 check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
@@ -1879,6 +1972,13 @@ stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
 check "and says no checks run" outputs "no checks run on this pull request"
+in_stack "$bottom" merged
+expect 0 "so does one at the bottom of a stack" ouro "$clone" s merge 5
+check "through GitHub's merge for stacks" logged "$direct"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "and it joins the merge queue where there is one" ouro "$clone" s merge 5
+check "which runs the checks it requires" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/queue"; stub ""
 : >"$work/stub/workflows-missing"
 echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
 echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
