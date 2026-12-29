@@ -37,6 +37,12 @@ Then find where the minutes go, and keep the numbers honest:
 - Work one repository at a time, one PR per step, published as [every PR merges fast](prs-merge-within-30-minutes.md) says.
 - Your organization may restrict GitHub Actions from outside it. Then copy the script in, and don't call it from here.
 
+## Adding or changing a workflow
+
+- **Don't use `pull_request_target` in a public repository.** GitHub [blocks it there by default](https://docs.github.com/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target) since 2 December 2026: every run ends in `startup_failure`, starts no job and turns no check red. Use `pull_request`, which starts nothing while the pull request conflicts with its base. When the job has to write or needs a secret, use `schedule`, `push` to the default branch, or `workflow_run`, and never run a pull request's code there.
+- **See it run once for real before you call it done,** started by its own event and doing its job, not only dispatched by hand. One that only runs from the default branch can't run before it merges, so look at its first run after the merge.
+- The daily [never-starts scan](../tools/red-main/never-starts.mjs) lists a workflow GitHub keeps refusing to start in an issue in `ourostack/.github`. It reads public repositories only.
+
 ## The steps, per repository
 
 1. **A fast linter with a baseline.** If the repo has no linter, add oxlint (TypeScript) or the language's fast equivalent, run in CI's existing quality step. Record the hits that already exist per file and rule, so only new hits fail and a PR can't raise its own baseline. It should add seconds, not minutes. Example: [spoonjoy-v2#740](https://github.com/spoonjoy/spoonjoy-v2/pull/740).
