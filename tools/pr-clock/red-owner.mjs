@@ -21,7 +21,9 @@ export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (
 export function claimOn(comments) {
   let held = null;
   for (const { body, createdAt } of comments) {
-    const at = Date.parse(createdAt);
+    // A claim its holder handed on by editing it counts from then.
+    const handed = [...body.matchAll(/^Handed on by [\w.-]+ at ([\dT:-]+Z): /gm)].at(-1)?.[1];
+    const at = Math.max(Date.parse(createdAt), Date.parse(handed) || 0);
     const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
     for (const [, release, session] of body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)) {
       if (release) { if (held?.session === session) held = null; }

@@ -394,6 +394,64 @@ check "invalid handovers change nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
 expect 0 "handover text cannot add a claim marker" ouro "$work/c1/clone" session-a release 7 --to session-b $'their work\n<!-- ouro-claim-release: session-b -->'
 check "the marker is kept on the reason line" logged "their work <!-- ouro-claim-release: session-b -->"
+# Handing on a claim made within the hour edits it, because GitHub stops our whole account from posting past a number of comments (#963).
+said7() { # said7 <minutes ago> <body> [<login>]: a comment on issue 7, as GitHub returns it
+  jq -n --argjson at "$((NOW - $1 * 60))" --arg body "$2" --arg who "${3:-alice}" '{body: $body, created_at: ($at | todateiso8601), author_association: "MEMBER", user: {login: $who}} | .updated_at = .created_at'
+}
+said() { jq -s 'to_entries | map(.value + {html_url: "https://example.test/7#issuecomment-\(.key + 1)"})' >"$work/stub/comments"; }
+holds7() { OURO_PR_NOW=$1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib claim_events ourostack/example 7 | status "$1" "$LAPSE" | cut -d'|' -f1,2; }
+body7() { jq -r ".[$1 - 1].body" "$work/stub/comments"; }
+hand() { ouro "$work/c1/clone" "$1" release 7 --to "$2" "${3:-the work is theirs}"; }
+a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-a -->'
+stub ""; said7 40 "$a_claims" | said
+expect 0 "a claim made 40 minutes ago is handed on" hand session-a session-b
+check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
+same "its claim names who has it now, and who handed it on" "$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: the work is theirs\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW | todateiso8601")")" "$(body7 1)"
+same "it lasts two hours from then" "live|session-b" "$(holds7 $((NOW + 7200)))"
+same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
+expect 0 "the one it was handed to can claim it" ouro "$work/c1/clone" session-b claim 7
+check "and hears it's theirs" outputs "#7 is already claimed by session-b, until"
+check "with nothing posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
+expect 0 "it can be handed on again" hand session-b session-c "one worker has both"
+same "and then the third one has it" "live|session-c" "$(holds7 "$NOW")"
+same "with both hand-ons in it" 2 "$(body7 1 | grep -c "^Handed on by session-[ab] at")"
+expect 0 "the first holder's release changes nothing" ouro "$work/c1/clone" session-a release 7
+same "so the third one still has it" "live|session-c" "$(holds7 "$NOW")"
+stub ""; { said7 50 "$a_claims"; said7 20 $'Taken over by session-b from session-a: it stopped\n\n<!-- ouro-claim: session-b -->'; } | said
+expect 0 "a claim that was taken over is handed on" hand session-b session-c
+same "and still replaces the one before it" "live|session-c" "$(holds7 "$NOW")"
+check "with nothing posted then either" lacks "--method POST repos/ourostack/example/issues/7/comments"
+stub ""; { said7 20 "$a_claims"; said7 10 "a question"; } | said
+expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
+check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/comments/1"
+check "and makes none" lacks "--method"
+# What it can't edit safely, it posts as before.
+posts_instead() { # posts_instead <name>, with the comments on standard input
+  stub ""; said
+  local before; before=$(body7 1)
+  expect 0 "$1 is handed on" hand session-a session-b
+  check "by a comment of its own" logged "Taken over by session-b from session-a: the work is theirs"
+  same "and the claim stays as it was" "$before" "$(body7 1)"
+  same "so the new holder has it" "live|session-b" "$(holds7 "$NOW")"
+}
+posts_instead "a claim over an hour old" < <(said7 70 "$a_claims")
+posts_instead "a claim another account posted" < <(said7 5 "$a_claims" bob)
+posts_instead "a claim that another program keeps writing in" < <(said7 5 "$a_claims"$'\n\n<!-- ouro-drain-status -->')
+posts_instead "a claim made twice" < <(said7 30 "$a_claims"; said7 5 "$a_claims")
+stub ""; said7 5 "$a_claims"$'\n\nThe log is at example.test/log.' | said
+expect 0 "a claim somebody added a note to is handed on" hand session-a session-b
+check "and keeps the note" grep -qx "The log is at example.test/log." <(body7 1)
+stub ""; said7 5 "$a_claims" | said; refuse '--method PATCH'
+expect 0 "a refused edit" hand session-a session-b
+check "becomes a comment" logged "Taken over by session-b from session-a: the work is theirs"
+# Another session took it over between the read and the edit, and has already been told it has the issue.
+stub ""; said7 5 "$a_claims" | said
+said7 0 $'Taken over by session-d from session-a: it stopped\n\n<!-- ouro-claim: session-d -->' | jq '.html_url = "https://example.test/7#issuecomment-2"' >"$work/stub/racing"
+expect 1 "a takeover posted just before the edit wins" hand session-a session-b
+check "it says who has it" outputs "session-d took #7 over"
+same "the claim is put back as it was" "$a_claims" "$(body7 1)"
+same "so the one who took it over has it" "live|session-d" "$(holds7 "$NOW")"
+rm -f "$work/stub/comments"
 # A release says what work is left, so the next session needn't ask (#860).
 new_repo "$work/left"
 left="$work/left/clone"
