@@ -1,0 +1,93 @@
+name: npm advisories on main
+
+# A new npm advisory for a package already on ouroboros's main was noticed only when it failed pull requests, and
+# Dependabot can't fix a version package.json's overrides hold (ourostack/ouroboros#4700). Every hour this audits main
+# and opens the pull request that fixes what it finds, or lists in an issue there what it couldn't fix. A run fails
+# when npm's audit service doesn't answer.
+#
+# It signs in as the Ouro Merge Keeper app: a pull request opened by a workflow's own token starts no checks.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Say what it would do for another commit of ouroboros, and change nothing
+        default: ""
+  pull_request:
+    paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-advisories-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Test how it picks a fix
+        run: node --test tools/npm-advisories/npm-advisories.test.mjs
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        if: github.event_name != 'pull_request'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          repositories: ouroboros
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      # A pull request tries the last commit whose overrides held a vulnerable node-forge, and changes nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: ouroboros
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repository: ourostack/ouroboros
+          ref: ${{ github.event_name == 'pull_request' && '37f0d99a46a4661bbd59d64bba660e0b13c4008b' || inputs.ref || 'main' }}
+          path: ouroboros
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.ouroboros.outcome != 'success'
+        run: if [ -e ouroboros ]; then mv ouroboros ouroboros-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ouroboros.outcome != 'success'
+        timeout-minutes: 2
+        with:
+          repository: ourostack/ouroboros
+          ref: ${{ github.event_name == 'pull_request' && '37f0d99a46a4661bbd59d64bba660e0b13c4008b' || inputs.ref || 'main' }}
+          path: ouroboros
+          token: ${{ steps.app.outputs.token || github.token }}
+      # ouroboros's own Node, whose npm writes the lockfile its checks expect.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - name: Fix main's advisories
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          APPLY: ${{ (github.event_name == 'pull_request' || inputs.ref) && ' ' || '--apply' }}
+        shell: bash
+        run: |
+          git -C ouroboros config user.name "ouro-merge-keeper[bot]"
+          git -C ouroboros config user.email "372926578+ouro-merge-keeper[bot]@users.noreply.github.com"
+          node tools/npm-advisories/npm-advisories.mjs --repo ourostack/ouroboros --dir ouroboros $APPLY 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

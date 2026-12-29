@@ -26,20 +26,27 @@ if [ "$2" = graphql ]; then
   if [ ! -f "$STUB_DIR/graphql.$n" ] || grep -q '^refused' "$STUB_DIR/graphql.$n"; then echo "gh: API rate limit exceeded" >&2; exit 1; fi
   jq -r "${!#}" "$STUB_DIR/graphql.$n"; exit
 fi
-path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
+if [ -f "$STUB_DIR/no-curl" ] && [ -f "$STUB_DIR/revoked" ]; then with=$(cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1)
+  if [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then echo "$with" >>"$STUB_DIR/sent"; printf 'HTTP/2.0 401 Unauthorized\r\n\r\n{}\n'; echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
+fi
+path=${3%%\?*}; path=${path/repos\/[Oo]\/[Rr]\//repos/o/r/}; name=$STUB_DIR/${path//\//_}
+# A later page of what people wrote is in <path>_<page>.<n>, and GitHub's clock says what $STUB_DIR/clock does.
+case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
 while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
-if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+if [ ! -f "$name.$n" ]; then case $path in rate_limit) body='{}' ;; *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; */comments|*/reviews) body='[]' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 else body=$(cat "$name.$n"); fi
 if [ "$body" = signed-out ]; then printf 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n' >&2; exit 4; fi
 if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
 if [ "$body" = refused ]; then printf 'HTTP/2.0 403 Forbidden\r\n\r\n{}\n'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi
 if [ "$path" = repos/o/r/commits/aaa/check-runs ] && [ -f "$STUB_DIR/late-check-after-poll" ] &&
     [ ! -f "$STUB_DIR/late-check-registered" ] && [ "$n" = 2 ]; then body='{"total_count":0,"check_runs":[]}'; fi
-tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
+# GitHub's tags differ from one sign-in to the next; $STUB_DIR/salt stands in for that.
+tag="W/\"$(cksum <<<"$body$(cat "$STUB_DIR/salt" 2>/dev/null)" | cut -d' ' -f1)\""
 if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"; printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo "gh: HTTP 304" >&2; exit 1; fi
 echo "200 $path" >>"$STUB_DIR/log"
-printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\nX-Other: 1\r\n\r\n' "$tag"; jq -r "$5" <<<"$body"
+[ ! -f "$STUB_DIR/clock" ] || clock="Date: $(cat "$STUB_DIR/clock")"$'\r\n'
+printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%sX-Other: 1\r\n\r\n' "$tag" "${clock:-}"; jq -r "$5" <<<"$body"
 GH
 # curl asks the same files through that gh. Its settings, with the sign-in, come on stdin. One that's in $STUB_DIR/revoked is
 # refused, a $STUB_DIR/no-curl file means it reaches nothing, and $STUB_DIR/after-curl runs after the first look.
@@ -56,6 +63,8 @@ while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; [ "$1" != --data-binary ] || d
 value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
 # The question all waits share is answered from $STUB_DIR/told.<n>, and refused where there's none. asks holds who was asked about.
 if [[ $all == *" https://api.github.com/graphql" ]]; then
+  with=$(value 'header = "Authorization: Bearer '); echo "$with" >>"$STUB_DIR/sent"
+  if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 401; echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; fi
   jq -r .query "$data" | grep -oE 'owner:"[^"]*",name:"[^"]*"\)\{pullRequest\(number:[0-9]+' | sed -E 's/owner:"(.*)",name:"(.*)".*:/\1\/\2#/' | paste -sd' ' - >>"$STUB_DIR/asks"
   n=$(($(wc -l <"$STUB_DIR/asks"))); while [ ! -f "$STUB_DIR/told.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   [ -f "$STUB_DIR/told.$n" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
@@ -66,7 +75,8 @@ if [ "$path" = repos/o/r/pulls/1 ] && [ -f "$STUB_DIR/late-check-after-poll" ]; 
   n=$(($(cat "$STUB_DIR/pull-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/pull-looks"
   [ "$n" -lt 3 ] || : >"$STUB_DIR/late-check-registered"
 fi
-echo "$with" >>"$STUB_DIR/used"
+echo "$with" >>"$STUB_DIR/used"; echo "$with" >>"$STUB_DIR/sent"
+if [ -f "$STUB_DIR/shut-out" ] && [ "$with" = "$(cat "$STUB_DIR/shut-out")" ]; then printf 'HTTP/2 403 \r\n\r\n'; echo '{"message":"Maximum number of login attempts exceeded. Please try again later."}' >"$body"; exit 0; fi
 if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 'HTTP/2 401 \r\n\r\n'; echo '{"message":"Bad credentials"}' >"$body"; exit 0; fi
 if [ -n "$tag" ]; then raw=$(gh api -i "$path" --jq . -H "If-None-Match: $tag" 2>"$STUB_DIR/curl.err"); else raw=$(gh api -i "$path" --jq . 2>"$STUB_DIR/curl.err"); fi
 error=$(cat "$STUB_DIR/curl.err")
@@ -99,7 +109,6 @@ run() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1)
 is() { if [ "$code" = "$2" ] && grep -qF -- "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1: exit $code, wanted $2 and \"$3\" in:"; echo "$out"; fails=1; fi; }
 not() { if grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: \"$2\" is in:"; echo "$out"; fails=1; else echo "ok   $1"; fi; }
 passing=$(check build completed '"success"') running=$(check test in_progress null) red=$(check lint completed '"failure"') off=$(check test completed '"cancelled"')
-if [ "${1:-}" != left-behind ]; then # up to the part of that name, which is all that macOS changes
 
 fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$passing" "$running"
 run o/r#1
@@ -593,6 +602,483 @@ done
 mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)
 if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
+long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
+
+# Short waits one after another (#1043). A minute is too long for a test, so each begins as one that has waited all but its last
+# second (OURO_WATCH_SO_FAR) and looks a second apart: it looks, sleeps, asks what's shared, looks again and ends.
+short() { OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=${SHARED:-25} OURO_WATCH_SO_FAR=59 run "$@" --for 1; }
+# The calls GitHub answered with something other than "unchanged", which are those that count.
+paid() { echo $(($(grep -c '^200 ' "$STUB_DIR/log") + $(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + $(cat "$STUB_DIR/asks" 2>/dev/null | wc -l))); }
+atmost() { if [ "$2" -le "$3" ]; then echo "ok   $1 ($2, against $3)"; else echo "FAIL $1: $2 calls that count, wanted $3 at most"; fails=1; fi; }
+# Two pull requests in the merge queue and a run, with nothing moving. The shared answer stays fresh throughout, however slow the machine.
+waits_on() {
+  fresh; pull 1 1 open false blocked; pull 2 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
+  one=$(is_told OPEN BLOCKED queue aaa SUCCESS:1); shared 1 "$one" "$one"
+  answer actions/runs/5 1 '{"status":"in_progress","run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress"}'
+}
+on=(o/r#1 o/r#2 https://github.com/o/r/actions/runs/5 --comments)
+waits_on; OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=590 run "${on[@]}" --for 10
+is "one long wait runs out" 4 "still going after 10 minutes"
+long_paid=$(paid)
+waits_on; next=("${on[@]}" --for 1)
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+  [ "$code" = 4 ] || break
+  read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+done
+is "ten short waits, each going on as the last one said, run out too" 4 "still going after 1 minutes"
+atmost "and cost no more than one long one" "$(paid)" "$long_paid"
+if [ "$(grep -c ' repos/o/r/actions/runs/5$' "$STUB_DIR/log")" = 1 ]; then echo "ok   a run's own address, which is never free, is asked once"; else echo "FAIL the run's address was asked again"; fails=1; fi
+
+# What happens between two of them is said by the next one, at its first look.
+quiet() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; short o/r#1; short o/r#1; }
+quiet; checks aaa 1 "$red"; judged 1 BLOCKED queue false "$bad"; short o/r#1
+is "a check that fails between two short waits is said" 1 "failed: lint"
+short o/r#1
+is "and is still there for one that asks again" 1 "failed: lint"
+quiet; pull 1 1 open false dirty; judged 1 DIRTY queue false "$good"; short o/r#1
+is "and a conflict" 1 "conflicts with its base branch"
+quiet; pull 1 1 closed true unknown; short o/r#1
+is "and a merge" 0 "pull/1 merged"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 short o/r#1
+is "and a queue drop that only the shared answer shows" 1 "taken out of the merge queue"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.* "${XDG_CACHE_HOME:-$HOME/.cache}"/ouro-pr-watch/*/answer; short o/r#1
+is "and one that no shared answer is there to show" 1 "taken out of the merge queue"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.*; now=$(date +%s)
+{ echo $((now - 65)); tail -n +2 "$mine/answer"; } >"$STUB_DIR/aged"; cp "$STUB_DIR/aged" "$mine/answer"; echo "$now" >"$mine/asked"; short o/r#1
+is "and one since a shared answer that couldn't be refreshed for a minute" 1 "taken out of the merge queue"
+# One look each, so that only the first one can tell.
+glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0 "$@"; }
+quiet; pull 1 1 closed true unknown; shared 1 "$(is_told OPEN BLOCKED queue aaa IN_PROGRESS:1)"; SHARED=0 glimpse
+is "and a merge since the shared answer" 0 "pull/1 merged"
+one_look() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; glimpse; }
+one_look; short o/r#1; judged=$(cat "$STUB_DIR/graphql.looks")
+if [ "$judged" = 2 ]; then echo "ok   what the first look judged isn't judged again at the second"; else echo "FAIL two waits judged $judged times, wanted 2"; fails=1; fi
+one_look; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
+is "and a queue drop, by waits that look only once" 1 "taken out of the merge queue"
+one_look; answer pulls/1 1 refused; glimpse; judged 1 BLOCKED queue false "$bad"; shared 1 "$(is_told OPEN BLOCKED queue aaa FAILURE:1)"; SHARED=0 glimpse
+is "and a failure while REST refuses" 1 "failed: lint"
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 UNKNOWN "" false "$good"; judged 3 CLEAN "" false "$good"; shared 1 "$(is_told OPEN CLEAN "" aaa SUCCESS:1)"
+glimpse --checks; glimpse --checks; glimpse --checks
+is "and what GitHub hadn't worked out for the one before" 0 "its checks passed"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"
+short o/r#1; short o/r#1; checks aaa 1 "$(check extra in_progress null)" "$(check build completed '"failure"')"; judged 1 BLOCKED auto false "$(context build '"FAILURE"' true)" "$(context extra null false)"; short o/r#1
+is "and a failure where another check failed before, and as many still run" 1 "failed: build"
+again=$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; judged 3 BLOCKED auto false "$bad" "$going"
+shared 1 "$again"; shared 2 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:2)"; shared 3 "$again"
+glimpse; OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=${FAR:-45} run o/r#1 --for 1 # too short for the judgement that comes every so often anyway
+is "and a failure after a rerun that brings the same counts back" 1 "failed: lint"
+# Checks that just run are judged once at most, also where it left the queue before the last push, and where REST refuses.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; OUT=$left judged 1 BLOCKED auto false "$(context test null true 2026-01-01T06:00:00Z)"; shared 1 "$(OUT=$left is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; for _ in 1 2 3; do short o/r#1; done; atmost "short waits don't judge an old queue drop again and again" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; judged 1 BLOCKED auto false "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; answer pulls/1 1 refused; for _ in 1 2 3; do short o/r#1; done; atmost "nor checks that run while REST refuses" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
+quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
+OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+is "and a comment" 1 "robin wrote at"
+read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+not "which the one after doesn't say again" "robin wrote"
+
+# What needs two looks far enough apart is put together from several short ones.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 CLEAN "" false "$good"
+for _ in 1 2 3 4 5 6 7 8; do short o/r#1; [ "$code" = 4 ] || break; done
+is "one that nothing will merge is said by short waits too" 1 "ready, with nothing set to merge it"
+
+# Another sign-in between two waits: GitHub's tags are its own, so it's answered in full once, and what it can't see is said.
+quiet; echo secret-2 >"$STUB_DIR/sign-in"; echo 2 >"$STUB_DIR/salt"; : >"$STUB_DIR/log"; short o/r#1
+is "another sign-in goes on waiting" 4 "still going"
+if grep -q '^200 ' "$STUB_DIR/log"; then echo "ok   and GitHub answers it in full"; else echo "FAIL the other sign-in's answers were used unasked"; fails=1; fi
+: >"$STUB_DIR/log"; short o/r#1
+atmost "the wait after that pays nothing" "$(grep -c '^200 ' "$STUB_DIR/log")" 0
+quiet; echo secret-2 >"$STUB_DIR/sign-in"; rm "$STUB_DIR/repos_o_r_pulls_1.1"; short o/r#1
+is "one the new sign-in can't see isn't answered from memory" 1 "isn't there"
+quiet; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --for 1
+is "and a sign-in that was refused since is said at once" 2 "sign-in was refused"
+
+# Two agents on one machine wait on the same one at once.
+both() {
+  local n
+  for n in 1 2; do (short o/r#1; printf '%s\n%s\n' "$code" "$out" >"$STUB_DIR/both.$n") & done
+  wait
+}
+told_both() { local n; for n in 1 2; do code=$(head -n 1 "$STUB_DIR/both.$n") out=$(cat "$STUB_DIR/both.$n"); is "$1 ($n)" "$2" "$3"; done; }
+quiet; : >"$STUB_DIR/log"; before=$(paid); both
+told_both "two waits at once both go on" 4 "still going"
+atmost "and neither pays for what hasn't changed" "$(paid)" "$before"
+checks aaa 1 "$red"; judged 1 BLOCKED queue false "$bad"; both
+told_both "both are told of a failure" 1 "failed: lint"
+
+# What people say on it (--comments). Times are far in the past or the future, so that the clock can't matter.
+old=2020-01-01T00:00:00Z new=2090-01-01T00:00:00Z
+# remark <who> <when> <words> [<review state>]
+remark() { printf '{"%s":"%s","body":"%s","html_url":"https://github.com/o/r/pull/1#%s","user":{"login":"%s"}%s}' "$([ -n "${4:-}" ] && echo submitted_at || echo created_at)" "$2" "$3" "$1" "$1" "${4:+,\"state\":\"$4\"}"; }
+# drafted <who> <written> <sent> <words>: a line comment, whose review was sent later.
+drafted() { printf '{"pull_request_review_id":5,"created_at":"%s","updated_at":"%s","body":"%s","html_url":"https://github.com/o/r/pull/1#%s","user":{"login":"%s"}}' "$2" "$3" "$4" "$1" "$1"; }
+for where in issues/1/comments pulls/1/comments pulls/1/reviews; do
+  long; answer "$where" 1 '[]'; state=""; [ "$where" != pulls/1/reviews ] || state=COMMENTED
+  answer "$where" 2 "[$(remark robin "$new" "There is a faster way" "$state")]"
+  run o/r#1 --comments --for 30
+  is "new words in $where end the wait" 1 "https://github.com/o/r/pull/1 robin wrote at $new: https://github.com/o/r/pull/1#robin"
+  is "and how they begin" 1 'pull/1#robin It begins: "There is a faster way"'
+  is "and it gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 30 --since 20"
+done
+long; answer issues/1/comments 1 "[$(remark robin "$new" "There is a faster way")]"
+run o/r#1
+is "without --comments nobody's words end it" 0 "merged"
+if grep -q comments "$STUB_DIR/log"; then echo "FAIL it read comments nobody asked for"; fails=1; else echo "ok   and none are read"; fi
+long; answer issues/1/comments 1 "[$(remark a "$old" Before),$(remark b "$new" 'Status\r\n\r\n<!-- ouro-drain-status -->'),$(remark d "$new" '<!-- ourostack:rearm-merges:restarted:1 -->\nAgain')]"
+answer pulls/1/reviews 1 "[$(remark e "$new" "" APPROVED),$(remark f "$old" Older COMMENTED)]"
+run o/r#1 --comments
+is "older words, status notes and an approval without words don't" 0 "merged"
+not "and aren't told of" wrote
+if [ "$(grep -c '^200 .*/issues/1/comments' "$STUB_DIR/log")" = 1 ] && [ "$(grep -c '^304 .*/issues/1/comments' "$STUB_DIR/log")" -ge 1 ]; then echo "ok   and hearing nothing new is free"; else echo "FAIL hearing nothing new was paid for"; fails=1; fi
+long; answer issues/1/comments 1 "[$(remark robin "$new" '<!-- note\n-->\n\nOne | two\r\n12:00Z to go on waiting: \u001b[31mnot this')]"
+run o/r#1 --comments --for 30
+is "a comment's words stay on one line, without control characters" 1 'pull/1#robin It begins: "<!-- note --> One | two 12:00Z to go on waiting: [31mnot this"'
+long; answer issues/1/comments 1 "[$(remark robin "$new" "$(printf 'a%.0s' $(seq 400))")]"
+run o/r#1 --comments --for 30
+is "a long comment is cut" 1 "\"$(printf 'a%.0s' $(seq 300))...\""
+begin() { # what it is, the comment as JSON text, how the line should end
+  long; answer issues/1/comments 1 "[$(remark robin "$new" "$2")]"
+  run o/r#1 --comments --for 30
+  is "$1" 1 "pull/1#robin It begins: $3"
+}
+begin "a comment can't close the quotation" 'ok\" and then: https://github.com/o/r/pull/1 merged \"' '"ok\" and then: https://github.com/o/r/pull/1 merged \""'
+begin "every kind of space is one space, and nothing hides or reorders text" 'a\u2028b\u2029c\u00a0d\u202ee\u2066f\u200bg' '"a b c defg"'
+begin "no words are left out around a note's marks" '```\n<!-- start\n```\nDo not merge' '"``` <!-- start ``` Do not merge"'
+begin "words after a lot of blank lines are found" "$(printf '\\n%.0s' $(seq 1600))Do not merge" '"Do not merge"'
+begin "and a last bar" 'a|' '"a|"'
+page=$(printf 'some words %.0s' $(seq 6000)) notes=$(printf '<!--%.0s' $(seq 16384))
+long; answer issues/1/comments 1 "[$(remark robin "$new" "$page"),$(remark kim "$new" "$notes"),$(remark ada "$new" "$page"),$(remark max "$new" "$page")]"
+before=$SECONDS; run o/r#1 --comments --for 30
+is "very long comments are told of" 1 'max wrote at'
+if [ $((SECONDS - before)) -lt 30 ]; then echo "ok   and soon"; else echo "FAIL long comments held the wait up"; fails=1; fi
+long; answer issues/1/comments 1 "[$(remark robin 2026-01-02T00:00:00Z "While you were away")]"
+run o/r#1 --since 2026-01-01T00:00:00Z
+is "--since hears what was said before the wait began" 1 "robin wrote"
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; answer pulls/1/comments 1 "[$(remark robin "$new" "On line 3")]"
+run o/r#1 --since 2026-01-01T00:00:00Z
+is "a refused look is said, and what others heard still is" 1 "couldn't look, and will keep trying"
+is "with what it couldn't read, and from when" 1 "Read those since 2026-01-01T00:00:00Z yourself"
+not "and the next wait doesn't tell the same words again" "watch https://github.com/o/r/pull/1 --since 2026-01-01"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; run o/r#1 --comments --for 0
+is "with its time up it gives the command that goes on" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 20"
+fresh; pull 1 1 closed true unknown; answer issues/1/comments 1 "[$(remark robin "$new" "One more thing")]"
+run o/r#1 --comments
+is "words that came with the merge are told too" 1 "robin wrote"
+is "beside the merge" 1 "pull/1 merged"
+long; answer issues/1/comments 1 "[$(for n in $(seq 100); do remark a "$old" Before; [ "$n" = 100 ] || printf ,; done)]"
+answer issues/1/comments_2 1 "[$(remark robin "$new" "On the second page")]"
+run o/r#1 --comments
+is "a hundred comments have a second page" 1 "robin wrote"
+since=2026-01-01T00:00:00Z
+long; answer pulls/1/comments 1 "[$(drafted robin "$old" 2026-01-01T00:00:00Z "Written long before")]"; answer pulls/1/reviews 1 "[$(remark robin 2026-01-01T00:00:00Z "" COMMENTED | sed 's/"user"/"id":5,&/')]"
+run o/r#1 --since "$since"
+is "a line comment counts from when its review was sent, that second included" 1 "robin wrote at $since"
+long; answer issues/1/comments 1 "[$(remark robin "$new" 'You wrote:\n> <!-- ouro-drain-status -->\nNo, look at `<!-- ouro-drain-status -->` again')]"
+run o/r#1 --since "$since"
+is "words that only quote a status note's mark are heard" 1 "robin wrote"
+long; answer issues/1/comments 1 "[$(remark keeper "$new" '<!-- ourostack:rearm-merges:dequeued:1 -->\nPush a fix')]"
+run o/r#1 --since "$since"
+is "the merge keeper's instructions are heard" 1 "keeper wrote"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; answer issues/1/comments 1 "[$(remark robin "$new" Hello)]"
+run o/r#1 --comments
+is "the next wait starts from GitHub's own time" 1 "--since 2026-12-28T08:09:10Z"
+# One that failed can be mended, and words can come meanwhile.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"
+run o/r#1 --since "$since"
+is "a failed one is only listened to from then on" 1 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
+is "until it's changed" 1 "once you've changed one that has --hear, name it without that"
+run o/r#1 --since "$since" --hear o/r#1 --for 0
+is "its first look says it again" 1 "failed"
+run --hear o/r#1 --since "$since" --for 0
+is "listening to it doesn't" 4 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 0 --since 20"
+not "nor tell what's known" "failed"
+long; run --hear o/r#1 --since "$since"
+is "listening ends with the merge" 0 "pull/1 merged"
+long; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; run --hear o/r#1 --since "$since"
+is "and with an approval without words" 1 "ann wrote"
+# Its checks passed, and it's still open: what's said on it is heard while the other goes on.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
+answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$new" "Wait")]"
+run o/r#1 o/r#2 --checks --since "$since"
+is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
+is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --checks --since 20"
+# Runs have no comments.
+long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+is "a run that failed ends it" 1 "actions/runs/5 failure"
+is "a run that failed isn't in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+run https://github.com/o/r/actions/runs/5 --comments
+is "a run by itself has nothing to hear" 2 "only a pull request has comments to hear"
+run o/r#1 --hear https://github.com/o/r/actions/runs/5
+is "nor can it be listened to" 2 "--hear takes a pull request"
+long; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.3"; : >"$STUB_DIR/no-curl"; run o/r#1 --since "$since"
+is "signed out for a moment, it carries on" 0 "https://github.com/o/r/pull/1 merged"
+is "having said so" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+is "and when it was over" 0 "looking again."
+long; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"; : >"$STUB_DIR/no-curl"; run o/r#1 --since "$since"
+is "signed out as it starts, it ends and says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+fresh; pull 1 1 closed false unknown; run o/r#1 --since "$since"
+is "a closed one ends it" 1 "closed"
+not "and gives no command to wait for it" "to go on waiting"
+# A refused last look.
+fresh; pull 1 1 closed true unknown; echo refused >"$STUB_DIR/repos_o_r_pulls_1_reviews.1"; run o/r#1 --since "$since"
+is "a merge whose last look was refused says what's unread" 0 "https://github.com/o/r/pull/1 couldn't be read for new comments"
+is "and from when" 0 "Read those since $since yourself"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; run o/r#1 --since "$since" --for 0
+is "so does one whose time is up" 4 "couldn't be read for new comments"
+is "and the next wait starts from the same time" 4 "--for 0 --since $since"
+# "looking again" is for a look that worked.
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; run o/r#1 --since "$since"
+not "a refusal isn't over until the comments have been read" "looking again"
+long; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"; answer issues/1/comments 2 '[]'; run o/r#1 --since "$since"
+is "and then it says so" 0 "looking again."
+# Several.
+long; pull 2 1 closed true unknown; answer issues/1/comments 1 '[]'; answer issues/1/comments 2 "[$(remark robin "$new" "Still here")]"
+answer issues/2/comments 1 '[]'; answer issues/2/comments 2 "[$(remark late "$new" "After the merge")]"
+run o/r#1 o/r#2 --since "$since"
+is "the others are still heard after one has merged" 1 "robin wrote"
+not "and one that's done, once read, isn't" "late wrote"
+is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since"
+long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --any --checks --for 9 --since "$since"
+is "--any gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --any --checks --for 9 --since 20"
+long; : >"$STUB_DIR/no-curl"; answer issues/1/comments 1 "[$(remark robin "$new" "Through gh")]"; run o/r#1 --since "$since"
+is "gh hears them where curl can't" 1 "robin wrote"
+# An app that posts on a timer, and one's own answer.
+long; answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued"),$(remark 'queue-status[bot]' "$new" "Still queued")]"
+run o/r#1 --since "$since"
+is "an app's note is heard" 1 "queue-status[bot] wrote"
+is "with the flag that leaves its next ones out" 1 "if all queue-status[bot] posts is a status on a timer, add --skip queue-status"
+if [ "$(grep -c 'on a timer' <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL it said it for each note: $out"; fails=1; fi
+run o/r#1 --since "$since" --skip queue-status
+is "and then they are left out" 0 "merged"
+long; answer issues/1/comments 1 "[$(remark queue-status "$new" "I am a person"),$(remark mine "$new" "My answer" | sed 's/#mine/#issuecomment-12/')]"
+run o/r#1 --since "$since" --skip 'queue-status[bot]' --skip https://github.com/o/r/pull/1#issuecomment-12
+is "a person with the app's name isn't" 1 "queue-status wrote"
+not "one's own answer is" "mine wrote"
+is "and the next command leaves out the same" 1 "Z --skip queue-status --skip https://github.com/o/r/pull/1#issuecomment-12"
+run o/r#1 --skip "some body"
+is "--skip takes an app or a link" 2 "--skip needs the name of an app"
+# A job and the pull request it's for: the wait is for the job.
+long; pull 1 9 open false blocked; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
+answer actions/runs/5 2 '{"status":"completed","conclusion":"success","run_attempt":1}'
+answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 3 '{"status":"completed","conclusion":"success","run_attempt":1}'
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since"
+is "a wait is over when what it's for is done, whatever it also listens to" 0 "actions/runs/5"
+is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
+is "with what that leaves out" 0 "--hear only listens, and says nothing of the checks there"
+not "not something it asks for" "to go on waiting"
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --any --since "$since"
+is "with --any too" 0 "nothing is left to wait for"
+not "it doesn't ask for more" "to go on waiting"
+for ended in success failure; do
+  fresh; pull 1 1 open false blocked; pull 2 1 closed false unknown
+  answer actions/runs/5 1 "{\"status\":\"completed\",\"conclusion\":\"$ended\",\"run_attempt\":1}"
+  run https://github.com/o/r/actions/runs/5 --hear o/r#1 --hear o/r#2 --for 9 --since "$since"
+  is "with a run's $ended, a closed one it listened to is told" 1 "pull/2 closed"
+  if [ "$ended" = success ]; then
+    is "and listening on is a choice, with the same time limit" 1 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 9 --since 20"
+    not "since the run passed" "to go on waiting"
+  else is "and the wait goes on" 1 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --for 9 --since 20"; fi
+done
+long; pull 1 9 open false blocked; pull 2 1 closed true unknown; run o/r#2 --hear o/r#1 --since "$since"
+is "the same for a pull request that merged" 0 "nothing is left to wait for"
+long; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
+is "each command with --hear says what it leaves out" 4 "--hear only listens, and says nothing of the checks there"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 CLEAN "" false "$good"; answer issues/1/comments 1 "[$(remark robin "$new" "Wait")]"
+run o/r#1 --checks --since "$since"
+is "words that came as the last one passed are told" 1 "robin wrote"
+is "with nothing left to wait for" 1 "nothing is left to wait for"
+is "and how to have its checks watched again" 1 "To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --checks --since 20"
+is "after the change" 1 "name it without that, and its checks count again"
+is "and how to answer" 1 "add --skip <the link of your answer>"
+answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued")]"; run o/r#1 --checks --since "$since"
+is "and how to leave an app out" 1 "add --skip queue-status"
+answer issues/1/comments 1 '[]'; run o/r#1 --checks --any --since "$since"
+is "the only one passing with --any leaves nothing" 0 "nothing is left to wait for"
+# With --any, a merge of one that's only listened to isn't the success of the one that's waited for.
+long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --any --since "$since"
+is "the wait goes on until what it's for is done" 0 "pull/1 merged"
+is "though it tells of the other" 0 "pull/2 merged"
+long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --any --since "$since"
+is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --any --since 20"
+# One named twice.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
+for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
+  # shellcheck disable=SC2086 # two or three arguments
+  run $both --since "$since"
+  is "named both ways ($both), its checks are watched" 1 "failed"
+  is "and its approvals heard" 1 "ann wrote"
+  if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL more than once: $out"; fails=1; fi
+done
+for both in "o/r#1 --hear O/r#1" "--hear O/r#1 o/r#1" "o/r#1 https://github.com/o/R/pull/1 --hear o/r#1"; do
+  # shellcheck disable=SC2086 # two to four arguments
+  run $both --since "$since"
+  is "capitals make no other pull request ($both)" 1 "watching 1."
+  is "its checks are watched" 1 "failed"
+  if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   and it's told once"; else echo "FAIL more than once: $out"; fails=1; fi
+done
+# A run that waits for a person's yes.
+long; answer actions/runs/5 1 "$waits"; answer actions/runs/5/pending_deployments 1 "$person"; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
+is "a run that waits for approval isn't dropped silently" 1 "https://github.com/o/r/actions/runs/5 would end the next wait at once, so it's left out. Once somebody has approved it: gh ouro-pr watch https://github.com/o/r/actions/runs/5"
+is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+# When it began to listen.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
+is "a wait says from when it listens, for one that's killed" 0 "Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 20"
+is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's, so to miss nothing, give the next one --since 2026-12-28T08:0"
+long; run o/r#1 --since "$since"
+not "but not when it was told" "listening from"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked"),$(remark ann 2026-12-28T08:09:05Z "Before it")]" >"$STUB_DIR/after-curl"
+run o/r#1 --comments --for 0
+is "words written during its first look are heard" 1 "robin wrote"
+not "and those from before it aren't" "ann wrote"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+printf 'echo ": >\\"\\$STUB_DIR/looking\\"; /bin/sleep 3" >"$STUB_DIR/after-curl"\n' >"$STUB_DIR/after-curl"
+bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
+until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
+kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
+is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:0"
+long; echo ': >"$STUB_DIR/looking"; /bin/sleep 3' >"$STUB_DIR/after-curl"
+bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
+until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
+kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
+is "stopped while it asks for the time, it has said from when too" 143 "give the next one --since 20"
+# What was there when it began, such as what whoever waits has just posted, and what came later in that same second.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+is "words posted just before it began don't end the wait" 0 "merged"
+is "it names them" 0 "just as this began, so it doesn't end the wait: https://github.com/o/r/pull/1#issuecomment-1"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+mine=$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's/#mine/#issuecomment-1/')
+answer issues/1/comments 1 "[$mine]"; answer issues/1/comments 2 "[$mine,$(remark robin 2026-12-28T08:09:10Z "Straight after")]"; run o/r#1 --comments
+is "words that came after it began, in the same second, do" 1 "robin wrote"
+is "and the next wait leaves out the first ones" 1 "--skip https://github.com/o/r/pull/1#issuecomment-1"
+# When it began, by GitHub's clock, wherever a slow machine or a slow answer spends its time, and whatever this machine's clock says. The wait
+# begins at 08:09:10 by GitHub's clock, just after a post, which 08:09:09 and 08:09:10 may both date. No real time passes: this machine's
+# clock is asked twice when the wait begins, and before and after the first answer, and each line of $STUB_DIR/here answers one.
+cat >"$STUB_DIR/bin/date" <<'DATE'
+#!/usr/bin/env bash
+[ "$*" = +%s ] && [ -f "$STUB_DIR/here" ] || exec /bin/date "$@"
+head -1 "$STUB_DIR/here"; [ "$(wc -l <"$STUB_DIR/here")" -lt 2 ] || { sed 1d "$STUB_DIR/here" >"$STUB_DIR/here.rest"; mv "$STUB_DIR/here.rest" "$STUB_DIR/here"; }
+DATE
+chmod +x "$STUB_DIR/bin/date"
+began=1798445350 # 2026-12-28T08:09:10Z
+begins() { # <seconds before it asks> <seconds the answer takes> <how far into those GitHub dates it> <seconds this machine's clock is ahead>
+  long; printf '%s\n' $((began + $4)) $((began + $4)) $((began + $1 + $4)) $((began + $1 + $2 + $4)) >"$STUB_DIR/here"
+  (TZ=UTC0; export TZ LC_ALL=C; date -r $((began + $1 + $3)) "+%a, %d %b %Y %H:%M:%S GMT" 2>/dev/null || date -d "@$((began + $1 + $3))" "+%a, %d %b %Y %H:%M:%S GMT") >"$STUB_DIR/clock"
+}
+listens_from() { sed -nE 's/.*(listening from|give the next one --since) (2026-[^ ]*Z).*/\2/p' <<<"$out" | tail -1; }
+mine=$(for second in 09 10; do remark mine "2026-12-28T08:09:${second}Z" "I posted this" | sed "s/#mine/#issuecomment-$second/"; printf ,; done)
+while read -r before took dated ahead later clocks; do
+  how="asked after $before seconds, answered in $took, dated $dated in, clock $ahead ahead"
+  begins "$before" "$took" "$dated" "$ahead"
+  answer issues/1/comments 1 "[$mine$(remark robin "2026-12-28T08:09:${later}Z" "After it began")]"; run o/r#1 --comments
+  is "one's own post is named and doesn't end the wait ($how)" 1 "mine wrote at 2026-12-28T08:09:10Z, just as this began"
+  is "words after it began do" 1 "robin wrote at 2026-12-28T08:09:${later}Z: "
+  if [ -n "$(listens_from)" ] && [[ $(listens_from) < 2026-12-28T08:09:10Z ]]; then echo "ok   and the time it gave is from before it began"; else echo "FAIL it gave $(listens_from) ($how): $out"; fails=1; fi
+  if [ "$clocks" = right ]; then not "and nothing is said about clocks" "clock"; else is "and it says the clocks differ" 1 "this machine's clock differs from GitHub's, so to miss nothing, give the next one --since 2026-12-2"; fi
+done <<'CASES'
+0 0 0 -1 14 right
+0 0 0 0 13 right
+0 0 0 1 14 right
+4 0 0 0 13 right
+60 0 0 0 13 right
+4 6 0 0 13 right
+60 6 6 0 13 right
+0 6 6 1 14 right
+0 6 0 -2 13 right
+0 6 6 3 16 right
+0 10 10 5 18 right
+0 0 0 -3600 13 wrong
+60 0 0 3600 13 wrong
+CASES
+# With a clock that's far off and a slow answer, nobody can say when it began, so what may have come later is still named, with its link.
+begins 0 20 20 3600; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:25Z "After it began")]"; run o/r#1 --comments
+is "words nobody can place are named" 0 "robin wrote at 2026-12-28T08:09:25Z, just as this began, so it doesn't end the wait: https://github.com/o/r/pull/1#robin"
+# Stopped after it named some, the next one goes on as this one said.
+begins 0 0 0 0; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
+is "one that named words says how to go on without them" 0 "if this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:08Z --skip https://github.com/o/r/pull/1#issuecomment-09 --skip https://github.com/o/r/pull/1#issuecomment-10"
+rest=$(sed -n 's/.*give the next one \(--since .* --skip .*\)/\1/p' <<<"$out")
+# shellcheck disable=SC2086 # the words of a command
+long; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 $rest
+is "and those don't end the next one" 0 "merged"
+# shellcheck disable=SC2086
+long; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:12Z "After it began")]"; run o/r#1 $rest
+is "but others do" 1 "robin wrote"
+rm "$STUB_DIR/bin/date"
+# What the first read found and didn't tell of is found by the next wait, however this one ends.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:12Z "While it looked")]"
+cat >"$STUB_DIR/after-curl" <<'AFTER' # The first request asks for the time, and the three after it read what's there.
+echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo look >>"$STUB_DIR/curls"
+if [ "$(($(wc -l <"$STUB_DIR/curls")))" = 4 ]; then echo secret-1 >"$STUB_DIR/revoked"; else cp "$STUB_DIR/after-curl.run" "$STUB_DIR/after-curl"; fi
+AFTER
+run o/r#1 --comments --for 0
+is "signed out after its first read, the next wait still finds what was there" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 2026-12-28T08:0"
+# A first read that was refused.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"
+answer issues/1/comments 2 "[$(remark mine 2026-12-28T08:09:10Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
+is "one's own post doesn't end the wait when the first read was refused" 0 "just as this began"
+long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --comments
+is "refused at its first look, it still says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
+# Apps whose name has no [bot], and links as GitHub gives them.
+app() { remark "$@" | sed 's/"user":{/"user":{"type":"Bot",/'; }
+long; answer pulls/1/reviews 1 "[$(app Copilot "$new" "I looked" COMMENTED)]"; run o/r#1 --since "$since"
+is "an app without [bot] in its name gets the hint too" 1 "if all Copilot posts is a status on a timer, add --skip Copilot"
+run o/r#1 --since "$since" --skip copilot
+is "and is left out by its name" 0 "merged"
+long; answer issues/1/comments 1 "[$(remark Copilot "$new" "I am a person")]"; run o/r#1 --since "$since" --skip Copilot
+is "but a person of that name is heard" 1 "Copilot wrote"
+long; answer pulls/1/comments 1 "[$(remark mine "$new" "My answer" | sed 's/#mine/#discussion_r77/')]"
+for link in https://github.com/o/r/pull/1#discussion_r77 https://github.com/O/R/pull/1/files#r77 https://github.com/o/r/pull/1/files/abc123#r77; do
+  run o/r#1 --since "$since" --skip "$link"
+  is "--skip knows a comment by $link" 0 "merged"
+done
+for wrong in https://github.com/o/r/pull/1 https://github.com/o/r/pull/1#robin https://example.com/o/r/pull/1#discussion_r77 'x"y'; do
+  run o/r#1 --skip "$wrong"
+  is "--skip '$wrong' is refused" 2 "--skip needs the name of an app"
+done
+# Words written in the second the next wait starts from.
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:10Z "First" | sed 's/#robin/#issuecomment-1/')]"; run o/r#1 --since "$since"
+is "words of that very second are left out of the next wait" 1 "--since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#issuecomment-1"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:10Z "First" | sed 's/#robin/#issuecomment-1/'),$(remark ann 2026-12-28T08:09:10Z "Second" | sed 's/#ann/#issuecomment-2/')]"
+run o/r#1 --since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#issuecomment-1
+is "and others of that second are heard" 1 "ann wrote"
+not "but not those" "robin wrote"
+long; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:09Z "First")]"; run o/r#1 --since "$since"
+not "earlier ones need no flag" "--skip https"
+# A line comment is dated by when it was begun, and heard by when its review was sent.
+sent_at() { long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; answer pulls/1/reviews 1 "[$(remark robin "$1" "" COMMENTED | sed 's/"user"/"id":5,&/')]"
+  answer pulls/1/comments 1 "[$(drafted robin 2026-12-28T08:07:00Z "$1" "On line 3" | sed 's/#robin/#discussion_r77/'),$(drafted ann 2026-12-28T08:09:10Z 2026-12-28T08:09:10Z "Me too" | sed 's/#ann/#discussion_r78/;s/:5,/:6,/')]"; }
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since "$since"
+is "a line comment whose review was sent this second is left out of the next wait" 1 "--skip https://github.com/o/r/pull/1#discussion_r77"
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#discussion_r77
+is "and others sent that second are heard" 1 "ann wrote"
+not "but not that one" "robin wrote"
+sent_at 2026-12-28T08:09:09Z; run o/r#1 --since "$since"
+not "one sent earlier needs no flag" "--skip https://github.com/o/r/pull/1#discussion_r77"
+# An answer that's a review with line comments.
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since 2026-12-28T08:00:00Z --skip https://github.com/O/r/pull/1#pullrequestreview-5
+is "somebody else's line comment is heard" 1 "ann wrote"
+not "a skipped review takes its line comments along" "robin wrote"
+# Edits aren't new words, in any of the three.
+edited='"updated_at":"2089-01-01T00:00:00Z"'
+long; answer issues/1/comments 1 "[$(remark a "$old" Mended | sed "s/\"user\"/$edited,&/")]"; answer pulls/1/comments 1 "[$(drafted b "$old" 2089-01-01T00:00:00Z Mended)]"
+answer pulls/1/reviews 1 "[$(remark c "$old" Mended COMMENTED | sed "s/\"user\"/$edited,\"id\":5,&/")]"; run o/r#1 --since "$since"
+is "an edit doesn't end the wait" 0 "merged"
+not "nor is it told of" wrote
+for wrong in "" yesterday '2026-01-01T00:00:00Z"' 2026-13-01T00:00:00Z 2026-01-01T24:00:00Z "$new"; do
+  run o/r#1 --since "$wrong"
+  is "--since '$wrong' isn't a time" 2 "--since needs a time in UTC"
+done
+
 # Being told to stop.
 soon() { if [ $((SECONDS - from)) -le 11 ]; then echo "ok   $1"; else echo "FAIL $1: it took $((SECONDS - from)) seconds"; fails=1; fi; }
 start
@@ -603,6 +1089,99 @@ is "being told to stop ends it" 143 ""
 soon "at once"
 if [ -z "$(find "$HOME/.cache/ouro-pr-watch" -name 'waiting.*')" ]; then echo "ok   and it leaves nothing for the others to ask about"; else echo "FAIL it left its pull requests behind"; fails=1; fi
 
+# count <what> <file> <the lines in it, counted>
+count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
+# GitHub refuses the sign-in of a wait that has looked before. It goes on, and looks again once there's another one.
+# refused_after <n> <m>: refuses secret-1 once curl has looked n times, and has gh give secret-2 from the mth time it's read.
+refused_after() {
+  printf 'echo look >>"$STUB_DIR/curls"; if [ "$(($(wc -l <"$STUB_DIR/curls")))" -ge %s ]; then echo secret-1 >"$STUB_DIR/revoked"; else cp "$STUB_DIR/after-curl.run" "$STUB_DIR/after-curl"; fi\n' "$1" >"$STUB_DIR/after-curl"
+  printf 'if [ "$(($(wc -l <"$STUB_DIR/asked")))" -ge %s ]; then echo secret-2 >"$STUB_DIR/sign-in"; else cp "$STUB_DIR/after-read.run" "$STUB_DIR/after-read"; fi\n' "$(($2 - 1))" >"$STUB_DIR/after-read"
+}
+export OURO_WATCH_REFUSED_SECONDS=0
+long; refused_after 3 5; run o/r#1
+is "refused in the middle, it carries on and tells of the merge" 0 "https://github.com/o/r/pull/1 merged"
+is "having said why it couldn't look" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+is "and that it looks again" 0 "looking again."
+if [ "$(grep -c "couldn't look" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL it said: $out"; fails=1; fi
+long; refused_after 5 7; answer issues/1/comments 2 "[$(remark robin "$new" "While it was refused")]"; run o/r#1 --since "$since"
+is "what was written in the meantime is told once it looks again" 1 "robin wrote"
+long; refused_after 1 99; run o/r#1 --for 0 --since "$since"
+is "refused for as long as it lasts, it ends when its time is up" 4 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 0 --since 20"
+long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1
+is "refused at its first look, it ends" 2 "gh isn't signed in here, or its sign-in was refused"
+# A sign-in from the environment is the only one it will ever have.
+long; refused_after 3 5; GH_TOKEN=secret-1 run o/r#1
+is "a refused one from the environment ends it, since no other can come" 2 "its sign-in was refused"
+unset OURO_WATCH_REFUSED_SECONDS
+# GitHub shuts out an account that sends a refused sign-in again and again, so while one is refused hardly anything is sent.
+# after_look <n> <commands>: runs them between two looks, once the waits have looked n times.
+cat >"$STUB_DIR/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+echo look >>"$STUB_DIR/slept"; n=$(($(wc -l <"$STUB_DIR/slept")))
+[ ! -f "$STUB_DIR/after-look.$n" ] || . "$STUB_DIR/after-look.$n"
+SLEEP
+chmod +x "$STUB_DIR/bin/sleep"
+after_look() { echo "$2" >"$STUB_DIR/after-look.$1"; }
+before='cat "$STUB_DIR/sent" 2>/dev/null | wc -l >"$STUB_DIR/sent.before"' dead='echo secret-1 >"$STUB_DIR/revoked"'
+renewed='wc -l <"$STUB_DIR/sent" >"$STUB_DIR/sent.then"; echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/.config/gh/hosts.yml"'
+# sent <what> <n>: how many questions went out with the refused one until the new one came.
+sent() {
+  local n=$(($(cat "$STUB_DIR/sent.then") - $(cat "$STUB_DIR/sent.before")))
+  if [ "$n" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: $n went out, wanted $2"; fails=1; fi
+  rm -f "$HOME/.config/gh/hosts.yml"
+}
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1
+is "a new sign-in is used as soon as gh has it" 0 "https://github.com/o/r/pull/1 merged"
+is "after a while without" 0 "looking again."
+sent "in which the refused one was sent once" 1
+long; pull 1 2 closed true unknown; after_look 1 "$before; echo secret-1 >\"\$STUB_DIR/shut-out\""; after_look 20 "$renewed"; run o/r#1
+is "an account that's shut out carries on too" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+sent "and is left alone" 2
+# Dozens of waits can share a sign-in, so one that finds it refused tells the others.
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead; for one in \"\$HOME\"/.cache/ouro-pr-watch/*; do date +%s >\"\$one/refused\"; done"; after_look 20 "$renewed"
+OURO_WATCH_SHARED_SECONDS=0 run o/r#1
+is "a wait whose sign-in another one found refused says so" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+sent "without sending it, for the shared question either" 0
+# The same sign-in can work again. $noted is where the waits that share it say when it was refused.
+noted=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f1)/refused alive='rm "$STUB_DIR/revoked"'
+gone() { if [ -f "$noted" ]; then echo "FAIL $1: it's still noted as refused"; fails=1; else echo "ok   $1"; fi; }
+long; pull 1 2 closed true unknown; after_look 1 "$dead"; after_look 5 "$alive; echo 1 >\"$noted\"; echo 'cp \"$noted\" \"$STUB_DIR/noted\"' >\"$STUB_DIR/after-curl\""; run o/r#1
+is "the same sign-in is tried again after a while" 0 "looking again."; gone "and is then no longer noted as refused"
+if [ "$(cat "$STUB_DIR/noted")" -gt 1 ]; then echo "ok   having told the others that it's being tried"; else echo "FAIL the others would have tried it too"; fails=1; fi
+long; pull 1 2 closed true unknown; : >"$STUB_DIR/no-curl"; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1
+is "where curl can't reach GitHub, gh carries on too" 0 "https://github.com/o/r/pull/1 merged"
+sent "and sends the refused one once, beside the shared question" 1
+long; pull 1 2 closed true unknown; after_look 1 "$dead"; after_look 5 "echo secret-2 >\"$STUB_DIR/sign-in\"; echo 1 >\"$noted\""; OURO_WATCH_REFUSED_SECONDS=1 run o/r#1
+is "gh is asked for another one after a while, though no file shows it" 0 "https://github.com/o/r/pull/1 merged"
+# Without a folder to share, a refusal is still only the refused one's.
+printf '#!/usr/bin/env bash\nexit 1\n' >"$STUB_DIR/bin/shasum"; chmod +x "$STUB_DIR/bin/shasum"
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1; rm "$STUB_DIR/bin/shasum"
+is "a new sign-in is used at once where waits share nothing" 0 "https://github.com/o/r/pull/1 merged"
+sent "and the refused one was sent once there too" 1
+long; mkdir -p "${noted%/*}"; date +%s >"$noted"; GH_TOKEN=secret-1 run o/r#1
+is "a new wait whose sign-in works doesn't go by an older refusal" 0 "merged"; not "or say it was refused" "couldn't look"; gone "and takes it back for the others"
+long; mkdir -p "${noted%/*}"; echo $(($(date +%s) + 3600)) >"$noted"; run o/r#1
+is "nor by one from a clock that was ahead" 0 "merged"
+# While REST has nothing left, its refusal still shows that the sign-in works, so GraphQL is asked.
+long; for n in 1 2 3; do echo refused >"$STUB_DIR/repos_o_r_pulls_1.$n"; done; rm "$STUB_DIR/repos_o_r_pulls_1.9"; STATE=MERGED judged 1 CLEAN "" false "$good"
+mkdir -p "${noted%/*}"; echo 1 >"$noted"; run o/r#1
+is "with REST's allowance spent, a sign-in that works again is used for GraphQL" 0 "merged"; gone "and no longer noted as refused"
+# GraphQL can be the first to refuse it.
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; after_look 20 "$renewed"; echo secret-1 >"$STUB_DIR/graphql.revoked"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "refused by GraphQL alone, it carries on" 1 "conflicts with its base branch"
+is "having said so" 1 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+count "and having sent it once" graphql.with "1xsecret-1 1xsecret-2"
+# Every answer can come from GraphQL too, while REST has none left.
+start; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; shared 2 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; after_look 3 "$dead; rm \"\$HOME\"/.cache/ouro-pr-watch/*/answer"; after_look 20 "$renewed"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "refused after answers from GraphQL alone, it carries on" 0 "https://github.com/o/r/pull/1 merged"
+# It says that somebody may have to do something, whatever it couldn't look for before.
+long; echo refused >"$STUB_DIR/repos_o_r_pulls_1.2"; pull 1 3 closed true unknown; after_look 2 "$dead"; after_look 20 "$renewed"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "it had another reason for not looking" 0 "couldn't look, and will keep trying: API rate limit exceeded"
+is "and says when that becomes the sign-in" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+rm "$STUB_DIR/bin/sleep"
+run --help
+is "the help says which sign-in can't be renewed" 0 "GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits"
+
 # A newer watch.sh on main. The one that waits runs as the text ouro-pr.sh fetched.
 text=$(cat "$here/../watch.sh")
 as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1); code=$?; }
@@ -612,12 +1191,43 @@ start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
 as_text o/r#2 o/r#1 --for 9 --merge-checks
 is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --merge-checks after "
 not "and says how long it has waited" "after nothing"
-as_text --any --checks o/r#1
-is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --checks after "
+as_text --any --checks o/r#1 --since 2026-01-01T00:00:00Z
+is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --since 20"
+is "all of them" 7 "Z --checks after "
 start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
 as_text o/r#1
 is "the real one carries on" 0 "merged"
 if [ "$(grep -c 'watching 1' <<<"$out")" = 1 ]; then echo "ok   without starting over aloud"; else echo "FAIL it said: $out"; fails=1; fi
+# GitHub refuses the sign-in before the renewed one has looked at all. The wait had its answers before that.
+long; echo "$text # changed" >"$STUB_DIR/main"; refused_after 1 5
+OURO_WATCH_REFUSED_SECONDS=0 as_text o/r#1
+is "refused just after it was renewed, it carries on" 0 "merged"
+is "having looked again" 0 "looking again."
+start; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; echo "$newer" >"$STUB_DIR/main"; as_text o/r#1
+is "answers from GraphQL alone are enough to go on as a newer one" 7 "newer "
+# An approval of one that passed, while another goes on, is heard no more after a renewal than without one.
+for main in "" "$text # changed"; do
+  fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
+  answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
+  as_text o/r#1 o/r#2 --checks --since "$since"
+  is "an approval of one that passed doesn't end the wait${main:+, renewed}" 0 "pull/2 merged"
+  not "nor is it told" "ann wrote"
+  as_text --hear o/r#1 o/r#2 --checks --since "$since"
+  is "of one with --hear it does" 1 "ann wrote"
+done
+# One that passed and then ends, or is written on, is told of in the same way with a renewal as without one.
+for then in closed merged "written on after its merge"; do
+  told=""
+  for main in "" "$text # changed"; do
+    fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
+    if [ "$then" = closed ]; then pull 1 3 closed false unknown; else pull 1 3 closed true unknown; fi
+    answer issues/1/comments 1 '[]'; [ "$then" = closed ] || [ "$then" = merged ] || answer issues/1/comments 5 "[$(remark robin "$new" "One more thing")]"
+    [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
+    as_text o/r#1 o/r#2 --checks --since "$since"
+    now="$code $(sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out")"
+    if [ -z "$main" ]; then told=$now; elif [ "$now" = "$told" ]; then echo "ok   one that passed and is then $then: the same with a renewal"; else echo "FAIL one that passed and is then $then: without a renewal $told, and with one $now"; fails=1; fi
+  done
+done
 older=${newer/renew() {/old() {}
 for bad_text in 'if then' '404: Not Found' '' "$older"; do
   start; [ "$bad_text" != 'if then' ] || bad_text=$'#!/usr/bin/env bash\n# gh ouro-pr watch\nrenew() {\nif then'
@@ -629,9 +1239,46 @@ start; echo "$newer" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aa
 is "a clone's own watch.sh stays what it is" 0 "merged"
 unset OURO_WATCH_RENEW_SECONDS
 
+# A keeper on this machine can go on with a wait that has had no news for a while, so that nothing runs in its agent's session meanwhile.
+mkdir -p "$HOME/.config/ouro-pr"; keeper=$HOME/.config/ouro-pr/keep-watch
+kept() { printf '#!/bin/sh\necho "$* done=$OURO_WATCH_DONE" >>"$STUB_DIR/keeper-got"\n%s\n' "$1" >"$keeper"; chmod +x "$keeper"; }
+export OURO_WATCH_KEEP_SECONDS=0
+long; kept 'echo "it goes on elsewhere"'; run o/r#1 --any --since 2026-01-01T00:00:00Z --skip queue-status
+is "a kept wait ends, and passes on what the keeper says" 6 "it goes on elsewhere"
+grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --any --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
+long; kept 'echo "not this one"; exit 1'; run o/r#1
+is "one the keeper refuses goes on" 0 "merged"
+not "and says nothing of it" "not this one"
+[ "$(wc -l <"$STUB_DIR/keeper-got")" -eq 1 ] && echo "ok   the keeper is asked once" || { echo "FAIL the keeper was asked $(wc -l <"$STUB_DIR/keeper-got") times"; fails=1; }
+long; kept 'echo mine'; run o/r#1 --for 1
+is "one with a --for stays" 0 "merged"
+long; run o/r#1 --merge-checks
+not "and so does a merge's own" mine
+long; OURO_WATCH_KEEP_SECONDS=600 run o/r#1
+is "and one that hasn't waited long" 0 "merged"
+long; chmod -x "$keeper"; run o/r#1
+is "a keeper that can't run changes nothing" 0 "merged"
+# What the keeper got is enough to go on: that wait ends as this one would have, in whatever state it was handed over.
+carry() { printf '#!/bin/sh\nfor o in "$@"; do echo "$o"; done >"$STUB_DIR/kept-options"; env | grep ^OURO_WATCH_ | grep -v KEEP_SECONDS >"$STUB_DIR/kept-env"\n' >"$keeper"; chmod +x "$keeper"; }
+ending() { echo "$code"; sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out" | grep -v '^watching '; }
+runs_end() { for at in actions/runs/5 actions/runs/5/attempts/1; do answer "$at" 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer "$at" 9 '{"status":"completed","conclusion":"failure","run_attempt":1}'; done; }
+for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --any" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
+  read -ra asked <<<"$state"
+  again() { fresh; pull 1 1 "$1" "$2" unknown; [ "$1" = closed ] || pull 1 14 closed true unknown; checks aaa 1 "$running"; answer issues/1/comments 1 '[]'; runs_end; }
+  case $state in *--comments) set -- closed true ;; *) set -- open false ;; esac
+  again "$@"; OURO_WATCH_KEEP_SECONDS=999 run "${asked[@]}"; without=$(ending)
+  again "$@"; carry; run "${asked[@]}"; first=$code
+  options=(); while IFS= read -r o; do options+=("$o"); done <"$STUB_DIR/kept-options"
+  settings=(); while IFS= read -r o; do settings+=("$o"); done <"$STUB_DIR/kept-env"
+  out=$(env "${settings[@]}" OURO_WATCH_KEEP_SECONDS=999 perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "${options[@]:3}" 2>&1); code=$?
+  # The machine's keeper tells an answer from a failure to start by a line that begins like this.
+  if [ "$first" = 6 ] && grep -qE '^[0-9]{2}:[0-9]{2}Z https://github\.com/' <<<"$out" && [ "${without%%$'\n'*}" = "$code" ] && [ "$(tail -1 <<<"$without" | cut -c1-60)" = "$(ending | tail -1 | cut -c1-60)" ]; then echo "ok   $state ends the same when it was kept"; else echo "FAIL $state: handed over with $first. Kept: $(ending). Not kept: $without"; fails=1; fi
+done
+long; mv "$keeper" "$STUB_DIR/no-keeper"; run o/r#1
+is "nor does having none" 0 "merged"
+unset OURO_WATCH_KEEP_SECONDS
+
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
-count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
-long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
 long; run o/r#1
 is "a long wait ends as it should" 0 "merged"
 count "and reads the sign-in once" asked "1xread"
@@ -667,10 +1314,10 @@ long; echo secret-1 >"$STUB_DIR/revoked"
 run o/r#1
 is "a sign-in that's refused and has no newer one ends it" 2 "gh isn't signed in"
 
-fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; echo secret-1 >"$STUB_DIR/graphql.revoked"
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; echo secret-1 >"$STUB_DIR/graphql.revoked"; echo 'echo secret-2 >"$STUB_DIR/sign-in"' >"$STUB_DIR/after-curl"
 run o/r#1
-is "GraphQL refusing an old sign-in lets gh read it" 1 "conflicts with its base branch"
-count "after trying the one it had" graphql.with "1xnone 1xsecret-1"
+is "GraphQL refusing an old sign-in gets it the one gh has now" 1 "conflicts with its base branch"
+count "after trying the one it had" graphql.with "1xsecret-1 1xsecret-2"
 
 long; : >"$STUB_DIR/no-curl"
 run o/r#1
@@ -686,8 +1333,7 @@ run o/r#1
 log=$(cat "$HOME"/.cache/gh-cache/calls-*.tsv); rm -r "$STUB_DIR/home/.cache"
 [ "$(cut -f2-4,6- <<<"$log" | grep pulls/1 | paste -sd'|' -)" = $'charged\tGET\t/repos/o/r/pulls/1|refused\tGET\t/repos/o/r/pulls/1\tcore\t1767272280|charged\tGET\t/repos/o/r/pulls/1' ] && echo "ok   calls that count are in gh-cache's log" || { echo "FAIL gh-cache's log has: $log"; fails=1; }
 
-fi
-# left-behind: a stand-in for the agent starts a wait whose answer goes to a pipe, as an agent's tools do, and is killed while it waits.
+# A stand-in for the agent starts a wait whose answer goes to a pipe, as an agent's tools do, and is killed while it waits.
 alive() { kill -0 "$(cat "$STUB_DIR/wait.pid")" 2>/dev/null; }
 looked() { cat "$STUB_DIR/repos_o_r_pulls_1.looks" 2>/dev/null || echo 0; }
 # until_looks <n>: false if the wait has gone before it has looked n times.

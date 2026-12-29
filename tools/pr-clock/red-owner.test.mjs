@@ -23,9 +23,13 @@ test("a claim is released by its own session, and taken over only by name or aft
   const a = claim("a", "2026-12-27T03:00:00Z"), b = claim("b", "2026-12-27T03:01:00Z");
   assert.equal(claimOn([a, b]).session, "a");
   assert.equal(claimOn([a, said("Released by b.\n\n<!-- ouro-claim-release: b -->")]).session, "a");
-  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->")]), null);
+  assert.equal(claimOn([a, said("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-27T03:05:00Z")]), null);
   assert.equal(claimOn([a, said("Taken over by b from a: stopped\n\n<!-- ouro-claim: b -->", "2026-12-27T03:02:00Z")]).session, "b");
   assert.equal(claimOn([a, claim("b", "2026-12-27T05:30:00Z")]).session, "b");
+  const handedOn = { ...said("Claimed by c: building this now.\n\nHanded on by a at 2026-12-27T03:50:00Z: it has room\n\n<!-- ouro-claim: c -->", "2026-12-27T03:00:00Z"), updatedAt: "2026-12-27T03:50:01Z" };
+  assert.equal(claimOn([{ ...handedOn, updatedAt: "2026-12-27T03:30:00Z" }]).at, Date.parse("2026-12-27T03:30:00Z"), "a hand-on is never after the edit that made it");
+  assert.equal(claimOn([handedOn, claim("b", "2026-12-27T05:30:00Z")]).session, "c", "its two hours count from the hand-on");
+  assert.equal(claimOn([handedOn, said("Taken over by d from a: stopped\n\n<!-- ouro-claim: d -->", "2026-12-27T03:40:00Z")]).session, "d", "a takeover before the hand-on stands");
 });
 
 test("a current wait says until when, what for and who looks", () => {
@@ -73,6 +77,17 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
+});
+
+test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
+  const rest = async () => [{ timestamp: "2026-12-27T03:30:00Z" }];
+  const who = async (body) => {
+    const m = main();
+    await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
+    return m.who;
+  };
+  for (const body of ["Part of #26.", "Part of:#26", "Part\tof #26", "part of: ourostack/x#26", "Part of https://github.com/ourostack/x/issues/26", "Relates to ourostack/x#26"]) assert.equal(await who(body), `\`drain-1\` has it: ${LINK}`, body);
+  for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
 });
 
 test("issues it can't read are said, never called nobody's", async () => {

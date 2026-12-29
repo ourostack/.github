@@ -9,7 +9,7 @@ import {
   pruneVerify,
   CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
-import { probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
+import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
 // A cause branch this tool made, without its generation (each one it makes carries one: asserted), so a test reads which index
@@ -100,7 +100,9 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       }
       if (p.includes("head_sha=")) return { workflow_runs: atHead.filter((r) => p.includes(`head_sha=${r.head_sha}`)) };
       if (/\/actions\/(workflows\/[^/]+\/)?runs\?/.test(p)) return { workflow_runs: runs.filter((r) => !/created=/.test(p) || true) };
-      const jobs = /\/runs\/(\d+)\/jobs/.exec(p);
+      const jobs = /\/runs\/(\d+)\/(?:attempts\/(\d+)\/)?jobs/.exec(p);
+      // An earlier attempt's jobs are jobsOf["<run>/<attempt>"], or the run's own when a fixture gives none.
+      if (jobs?.[2] && jobsOf[`${jobs[1]}/${jobs[2]}`]) return { jobs: jobsOf[`${jobs[1]}/${jobs[2]}`] };
       // A function in jobsOf answers each page of the run's jobs (page 1 when the path names none).
       if (jobs && typeof jobsOf[jobs[1]] === "function") return { jobs: jobsOf[jobs[1]](Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1)) };
       if (jobs && jobsOf[jobs[1]]) return { jobs: jobsOf[jobs[1]] };
@@ -116,6 +118,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       const cr = /\/commits\/(\w+)\/check-runs/.exec(p);
       if (cr) return checks[cr[1]] ?? { check_runs: [] };
       if (/\/pulls\/\d+$/.test(p)) return { node_id: "PR_node" };
+      if (p.includes("/contents/")) throw new Error(`GET ${p}: Not Found (HTTP 404)`);
       throw new Error(p);
     },
     lines: (p) => {
@@ -1586,8 +1589,8 @@ test("check: a confirmed culprit gets one fixes-main issue, assigned to its auth
     assert.ok(body.includes("- `x works` in `test/x.test.ts`, job `npm test (ubuntu-latest)`: failed in 2 main runs. #11 changed src/y.ts") && body.includes("fix it forward") && body.endsWith(`${REPORT_MARKER}.`), body);
   }
   assert.ok(comment.body.includes("Tracked in https://x/issues/500"), comment.body);
-  // An open report for #11, whatever workflow it named, is never repeated.
-  const open = [{ number: 500, html_url: "https://x/issues/500", title: "Main red: #11 broke main's soaks", body: `x\n${REPORT_MARKER}` }];
+  // An open report for #11, whatever workflow it named, is never repeated for what it lists.
+  const open = [{ number: 500, html_url: "https://x/issues/500", title: "Main red: #11 broke main's soaks", body: issue.body }];
   const again = live(open, false, [{ body: `Tracked in https://x/issues/500.\n\n${REPORT_MARKER}.` }]);
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.deepEqual(writes(again), []);
@@ -2153,6 +2156,10 @@ test("check: a red is not re-run when main's ref is at a newer commit its workfl
   gh = stale({ atHead: [] });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "no run at main's head: re-run");
+  // GitHub skipped the run at main's head whole: it decides nothing either (#997).
+  gh = stale({ atHead: [{ ...newer, status: "completed", conclusion: "skipped" }] });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "a skipped run at main's head: re-run");
   // Main still at the red run's commit: re-run, and the head's runs aren't read.
   gh = stale({ head: sha("n") });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
@@ -2203,6 +2210,38 @@ test("check: rerunOnly re-runs the failed jobs of a first red and does nothing e
   const gh = fakeGitHub([n, g], {});
   await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
   assert.deepEqual(gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), [`/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`]);
+});
+
+// ourostack/desk's Main tests, run 52441638416: attempt 1 skipped every job, and attempt 2 ran them (ourostack/.github#985).
+const SKIPPED = ["Windows", "Find the last tested commit", "Linux"].map((name, i) => ({ id: 7000 + i, name, status: "completed", conclusion: "skipped" }));
+test("check: a run whose first attempt skipped every job has its second attempt's failed jobs re-run, once", async () => {
+  const reruns = async (attempt, first) => {
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const n = run({ head_sha: sha("n"), run_attempt: attempt });
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") }, { jobsOf: { [`${n.id}/1`]: first } });
+    await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: true, log() {}, source: async () => assert.fail("no clone"), rerunOnly: true });
+    return gh.calls.filter((c) => /rerun-failed-jobs/.test(c[1])).length;
+  };
+  assert.equal(await reruns(2, SKIPPED), 1);
+  assert.equal(await reruns(3, SKIPPED), 0, "its one re-run is spent");
+  assert.equal(await reruns(2, [...SKIPPED.slice(1), { ...SKIPPED[0], conclusion: "failure" }]), 0, "a job of attempt 1 ran");
+  assert.equal(await reruns(2, []), 0, "no job listed proves nothing");
+});
+
+test("markPartial: a second attempt still going is judged by the jobs it failed when the first skipped every job", async () => {
+  const judged = async (first, over = {}) => {
+    const n = run({ run_attempt: 2, status: "in_progress", conclusion: null, ...over });
+    const now = [{ id: 1, name: "Linux", status: "completed", conclusion: "failure", completed_at: at(5) }, { id: 2, name: "Windows", status: "in_progress", conclusion: null }];
+    await markPartial("o/r", [n], fakeGitHub([n], {}, { jobsOf: { [n.id]: now, [`${n.id}/1`]: first } }));
+    return n;
+  };
+  const second = await judged(SKIPPED);
+  assert.equal(second.partial, true);
+  assert.equal(second.rerunning, undefined, "it isn't a re-run");
+  assert.equal(second.failedAt, at(5));
+  assert.equal((await judged(SKIPPED, { status: "completed", conclusion: "cancelled", run_started_at: at(40), updated_at: at(8) })).partial, true, "nor when it was cancelled later");
+  const real = await judged([{ id: 3, name: "Linux", status: "completed", conclusion: "success" }]);
+  assert.equal(real.partial, false, "after a real first attempt, that attempt's jobs stand");
 });
 
 test("check: a newer completed green run means main is not red, in one call and a read of the open issues", async () => {
@@ -2310,6 +2349,62 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
+test("main: a caller only re-runs while the central cron still reports for its repository, and reports once its row is gone (#997)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const rerun = `/repos/o/r/actions/runs/${n.id}/rerun-failed-jobs`;
+  const tick = async () => {
+    const gh = fakeGitHub([n, g], { [n.id]: TAP("x works", "test/x.test.ts") });
+    const lines = [];
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    let cloned = false;
+    try {
+      await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => { cloned = true; return src(); } });
+    } finally {
+      console.log = orig;
+    }
+    return { writes: gh.calls.filter((c) => c[0] !== "get" && c[0] !== "lines").map((c) => c[1]), cloned, lines };
+  };
+  CONFIG.repos["o/r"] = { enabled: true, workflows: ["ci"] };
+  try {
+    const both = await tick();
+    assert.deepEqual(both.writes, [rerun]);
+    assert.equal(both.cloned, false, "it judges nothing");
+    assert.match(both.lines.join("\n"), /the central cron still reports here/);
+    const file = /\/([^/]+)\.yml/.exec(n.path)[1];
+    CONFIG.repos["o/r"] = { enabled: true, workflows: ["ci"], ownRerun: [file] };
+    assert.deepEqual((await tick()).writes, [], "the repository's own workflow decides what runs again");
+    CONFIG.repos["o/r"] = { workflows: ["ci"], ownRerun: [file] };
+    assert.ok(!(await tick()).writes.includes(rerun), "nor once it reports");
+    CONFIG.repos["o/r"] = { workflows: ["ci"], ownRerun: ["another"] };
+    assert.ok((await tick()).writes.includes(rerun), "another workflow's rule holds nothing here");
+    CONFIG.repos["o/r"] = { workflows: ["ci"] };
+    const alone = await tick();
+    assert.ok(alone.writes.includes(rerun));
+    assert.equal(alone.cloned, true, "it judges main itself");
+  } finally {
+    delete CONFIG.repos["o/r"];
+  }
+});
+
+test("the shared workflow starts a machine only for an ending that can change a verdict (#997)", () => {
+  const text = readFileSync(new URL("../../.github/workflows/auto-revert-reusable.yml", import.meta.url), "utf8");
+  const condition = /^    if: >-\n((?:      .+\n)+)/m.exec(text)[1];
+  const starts = new Function("github", "contains", "fromJSON", "startsWith", `return (${condition})`);
+  const ask = (github) => starts(github, (list, x) => list.includes(x), JSON.parse, (x, y) => x.startsWith(y));
+  const after = (event, conclusion, display_title = "CI") => ask({ event_name: "workflow_run", event: { workflow_run: { event, conclusion, display_title } } });
+  assert.equal(after("push", "failure"), true);
+  assert.equal(after("push", "cancelled"), true, "a job may have failed before it was cancelled");
+  assert.equal(after("workflow_dispatch", "success", `Verify ${sha("n")}`), true, "a verify run on main that passes shows a flake");
+  for (const [event, conclusion] of [["push", "success"], ["push", "skipped"], ["schedule", "success"], ["schedule", "failure"], ["workflow_dispatch", "success"]]) assert.equal(after(event, conclusion), false, `${event} ${conclusion}`);
+  assert.equal(ask({ event_name: "schedule", event: {} }), true);
+  const central = readFileSync(new URL("../../.github/workflows/auto-revert.yml", import.meta.url), "utf8");
+  const restores = (y) => /restore-keys: (\S+)/.exec(y)[1];
+  assert.deepEqual([...text.matchAll(/^\s*runs-on: (.+)$/gm)].map((m) => m[1]), ["ubuntu-24.04"], "factory pins every image, and its own test can't read this one");
+  assert.ok(!restores(text).startsWith(restores(central)) && !restores(central).startsWith(restores(text)), "neither restores the other's records");
+});
+
 test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-commit gates, acts at once and runs as its own caller; ourostack repos keep the hour", () => {
   const t = CONFIG.repos["teams-microsoft/tandem"];
   assert.equal(t.enabled, false);
@@ -2319,7 +2414,7 @@ test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-
   assert.equal(t.minRedMinutes, 0);
   assert.equal(CONFIG.minRedMinutes, 60);
   assert.deepEqual(CONFIG.repos["ourostack/poopalz"].ignoreJobs, ["Duo tour / "], "its own workflow runs a spoiled tour again");
-  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled));
+  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled || c.startsRuns === false), "one moved off the central cron starts no runs");
   for (const r of ["hackamore", "ouro-ui-core", "m365crawl", "ouro-ui", "ouro-ui-apple", "anyhoo"]) assert.ok(OWNERS.repos[`ourostack/${r}`], `${r} has an owner`);
 });
 
@@ -2480,6 +2575,75 @@ test("probeRuns: a commit's probe runs, every one finished, are read once across
   assert.equal(reads.length, 10);
   forgetProbes(cache, b, NOW);
   assert.deepEqual(cache.probes, {});
+});
+
+test("earlierReds finds earlier failures through skipped runs without reading old failures", async (t) => {
+  for (const skipped of [0, 60, 99, 120, 220]) {
+    for (const useHistory of [false, true]) {
+      await t.test(`${skipped} skipped, ${useHistory ? "truncated history" : "list read"}`, async () => {
+        const n = run({ created_at: at(0) });
+        const g = run({ conclusion: "success", created_at: at(15) });
+        const skips = Array.from({ length: skipped }, (_, i) => run({ conclusion: "skipped", created_at: at(20 + i) }));
+        const e = run({ created_at: at(600), updated_at: at(600) });
+        const old = run({ created_at: at(1500), updated_at: at(1500) });
+        const listed = [n, g, ...skips, e, old];
+        const gh = fakeGitHub(listed, { [e.id]: TAP("x works", "test/x.test.ts"), [old.id]: TAP("x works", "test/x.test.ts") });
+        const get = gh.get;
+        gh.get = async (p) => {
+          if (!p.includes("created=")) return get(p);
+          gh.calls.push(["get", p]);
+          const query = new URL(p, "https://example.test").searchParams;
+          const [from, to] = query.get("created").split("..").map(Date.parse);
+          const eligible = listed.filter((r) => Date.parse(r.created_at) >= from && Date.parse(r.created_at) <= to);
+          const page = Number(query.get("page") ?? 1);
+          return { workflow_runs: eligible.slice((page - 1) * 100, page * 100) };
+        };
+        const history = [];
+        history.rawByWf = new Map([["1|push", { runs: listed.slice(0, 100), complete: false }]]);
+        const ask = (before) => earlierReds("o/r", n, before, { a: gh, files: FILES, until: new Date(NOW).toISOString(), history: useHistory ? history : null });
+        assert.deepEqual((await ask(g.created_at)).map((x) => x.run.id), [e.id]);
+        assert.deepEqual((await ask(at(16))).map((x) => x.run.id), [e.id]);
+        const reads = gh.calls.filter((c) => c[0] === "get" && c[1].includes("created="));
+        assert.equal(reads.length, useHistory && skipped < 99 ? 0 : Math.floor((skipped + 3) / 100) + 1);
+      });
+    }
+  }
+});
+
+test("earlierReds keeps its cap on failed runs after paging past skipped runs", async () => {
+  const n = run({ created_at: at(0) });
+  const g = run({ conclusion: "success", created_at: at(15) });
+  const skips = Array.from({ length: 120 }, (_, i) => run({ conclusion: "skipped", created_at: at(20 + i) }));
+  const failures = Array.from({ length: 15 }, (_, i) => run({ created_at: at(200 + i), updated_at: at(200 + i) }));
+  const listed = [n, g, ...skips, ...failures];
+  const gh = fakeGitHub(listed, Object.fromEntries(failures.map((r) => [r.id, TAP("x works", "test/x.test.ts")])));
+  const get = gh.get;
+  gh.get = async (p) => {
+    if (!p.includes("created=")) return get(p);
+    gh.calls.push(["get", p]);
+    const page = Number(new URL(p, "https://example.test").searchParams.get("page") ?? 1);
+    return { workflow_runs: listed.slice((page - 1) * 100, page * 100) };
+  };
+  const reds = await earlierReds("o/r", n, g.created_at, { a: gh, files: FILES, until: new Date(NOW).toISOString() });
+  assert.deepEqual(reds.map((x) => x.run.id), failures.slice(0, 12).map((r) => r.id));
+  assert.equal(gh.calls.filter((c) => c[0] === "get" && /\/jobs\?/.test(c[1])).length, 12);
+  assert.equal(gh.calls.filter((c) => c[0] === "get" && c[1].includes("created=")).length, 2);
+});
+
+test("earlierReds counts a run once that moved onto the next page between reads", async () => {
+  const n = run({ created_at: at(0) });
+  const skips = Array.from({ length: 120 }, (_, i) => run({ conclusion: "skipped", created_at: at(20 + i) }));
+  const e = run({ created_at: at(600), updated_at: at(600) });
+  const listed = [n, ...skips, e];
+  const gh = fakeGitHub(listed, { [e.id]: TAP("x works", "test/x.test.ts") });
+  const get = gh.get;
+  gh.get = async (p) => {
+    if (!p.includes("created=")) return get(p);
+    const page = Number(new URL(p, "https://example.test").searchParams.get("page") ?? 1);
+    return { workflow_runs: page === 1 ? listed.slice(0, 100) : listed.slice(99) };
+  };
+  const reds = await earlierReds("o/r", n, at(15), { a: gh, files: FILES, until: new Date(NOW).toISOString() });
+  assert.deepEqual(reds.map((x) => x.run.id), [e.id]);
 });
 
 test("earlierReds: a tick reads a workflow's runs once for every range, and each range gets the runs a read of its own would", async () => {
@@ -2739,7 +2903,7 @@ test("laterPass: a log that couldn't be read counts as nothing and is read again
 test("main: a red job's log that can't be read on one tick is read again on the next, and its failing test is found", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-"));
   try {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
     const cache = join(dir, "c.json");
     const redLogs = new Set(w.ci.filter((r) => r.conclusion === "failure").map((r) => String(r.id * 10 + 2)));
     w.before = (m, p) => {
@@ -5368,6 +5532,291 @@ test("runFailures: a red job whose own annotations name its failing tests is jud
   assert.deepEqual(named.failures, read.failures, "the same failures, keys, roots, texts and order either way");
 });
 
+test("runFailures: stopped jobs do not hide a cancelled job that exceeded its time limit", async () => {
+  for (const attached of [false, true]) {
+    const timed = { id: 71, name: "Mac tests", status: "completed", conclusion: "cancelled", runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion: "cancelled" }] };
+    const stopped = { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", status: "completed", conclusion: "failure" }] };
+    const annotations = {
+      71: [{ annotation_level: "failure", message: "The job running on runner has exceeded the maximum execution time of 30 minutes." }, { annotation_level: "failure", message: "The operation was canceled." }],
+      72: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests), so it can't be released. Main's next run tests this." }],
+    };
+    if (attached) for (const j of [timed, stopped]) j.annotations = annotations[j.id];
+    const red = run({ jobs: [stopped, timed] });
+    const a = fakeGitHub([red], { "job:71": ["##[error]The operation was canceled."] }, { annotations });
+    const cache = { jobs: { 71: { v: 3, tests: [], errors: [] } } };
+    const read = async () => "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+    const got = await runFailures("o/r", red, { a, files: FILES, cache, read });
+    assert.deepEqual(got.failures?.map((f) => ({ job: f.job, step: f.step, roots: f.roots })), [
+      { job: "Mac tests", step: "Test", roots: ["test/x.test.ts"] },
+    ], attached ? "GraphQL annotations" : "REST annotations");
+    assert.ok(!a.calls.some(([method, path]) => method === "lines" && path.includes("/72/")), "the stopped job's log is not read");
+    assert.equal(timed.conclusion, "cancelled", "the API job is not mutated");
+    assert.equal(timed.steps[0].conclusion, "cancelled");
+  }
+});
+
+test("runFailures: manual and superseding cancellations are not failures, even beside a stopped job", async () => {
+  for (const message of ["The operation was canceled.", "Cancelled by a newer run"]) {
+    const red = run({ jobs: [
+      { id: 71, name: "Mac tests", status: "completed", conclusion: "cancelled", runner_id: 1, steps: [{ name: "Test", conclusion: "cancelled" }], annotations: [{ annotation_level: "failure", message }] },
+      { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests)" }] },
+    ] });
+    const a = fakeGitHub([red], {});
+    const got = await runFailures("o/r", red, { a, files: FILES });
+    assert.equal(got.failures, undefined, message);
+    assert.ok(!a.calls.some(([method]) => method === "lines"), "neither cancellation nor stopped job needs a log");
+  }
+});
+
+test("runFailures: an ordinary failed job is still judged beside stopped jobs with either annotation title", async () => {
+  for (const title of ["", "infra"]) {
+    const red = run({ jobs: [
+      { id: 71, name: "Tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test", conclusion: "failure" }] },
+      { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", title, message: "Not run: this main run had already failed (Tests)" }] },
+    ] });
+    const a = fakeGitHub([red], { "job:71": TAP("x works", "test/x.test.ts") });
+    const got = await runFailures("o/r", red, { a, files: FILES });
+    assert.deepEqual(got.failures?.map((f) => [f.job, f.test]), [["Tests", "x works"]]);
+  }
+});
+
+// GitHub ends a run `cancelled` when the only job that didn't pass ran out of time, as it does one a person stopped.
+const HUNG = [{ annotation_level: "failure", message: "The job has exceeded the maximum execution time of 1h0m0s" }, { annotation_level: "failure", message: "The operation was canceled." }];
+const macJob = (id, notes, conclusion = "cancelled") => ({ id, name: "Mac tests", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion }], ...(notes ? { annotations: notes } : {}) });
+const hungMain = async (notes, conclusion, cfg = {}, logs = {}) => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = run({ head_sha: sha("n") });
+  const vr = run({ event: "workflow_dispatch", head_branch: verifyBranch(sha("n")), head_sha: sha("n"), conclusion });
+  const stopped = { id: 72, name: "Waiting tests", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop failed run", conclusion: "failure" }], annotations: [{ annotation_level: "failure", message: "Not run: this main run had already failed (Mac tests)" }] };
+  const jobsOf = { [red.id]: [macJob(71, HUNG), stopped], [vr.id]: [macJob(81, notes, conclusion)], [g.id]: [macJob(61, null, "success")] };
+  const gh = fakeGitHub([red, g], { "job:71": ["##[error]The operation was canceled."], "job:81": ["##[error]The operation was canceled."], ...logs }, { dispatched: [vr], jobsOf });
+  const s = src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n" : SRC[p] ?? null) });
+  const { results } = await analyse("o/r", verdicts([red, g])[0], { a: gh, src: s, cfg });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false, ...cfg }, { a: gh, now: NOW, apply: true, log() {}, source: async () => s });
+  return { results: results.map((x) => [x.failure.job, x.confirmed, x.flake]), verifies: gh.calls.filter(([m, p, b]) => m === "post" && /\/dispatches$/.test(p) && b.ref === verifyBranch(sha("n"))).length };
+};
+test("a verify run that ran out of time as main's did confirms the hang, and isn't started again", async () => {
+  for (const cfg of [{}, { verifyInput: { ci: { input: "jobs" } } }]) {
+    const mode = cfg.verifyInput ? "verifyInput" : "whole";
+    assert.deepEqual(await hungMain(HUNG, "cancelled", cfg), { results: [["Mac tests", true, false]], verifies: 0 }, `${mode}: hung again`);
+    assert.deepEqual(await hungMain([{ annotation_level: "failure", message: "The operation was canceled." }], "cancelled", cfg), { results: [["Mac tests", false, false]], verifies: 1 }, `${mode}: one somebody stopped says nothing, and runs again`);
+    for (const why of ["The operation was canceled.", "Cancelled by a newer run"]) {
+      const quoting = [{ annotation_level: "failure", message: `Expected output to contain:\n${HUNG[0].message}` }, { annotation_level: "failure", message: why }];
+      assert.deepEqual(await hungMain(quoting, "cancelled", cfg), { results: [["Mac tests", false, false]], verifies: 1 }, `${mode}: nor does one whose failed test quotes GitHub`);
+    }
+    assert.deepEqual(await hungMain(null, "success", cfg), { results: [["Mac tests", false, true]], verifies: 0 }, `${mode}: one that passed is a flake`);
+  }
+});
+
+test("a job that failed a test and then ran out of time is judged on both", async () => {
+  const main = { "job:71": TAP("x works", "test/x.test.ts") };
+  const passed = ["2026-12-29T10:00:00.0Z ok 1 - x works"];
+  const both = async (...args) => (await hungMain(...args)).results.map(([, confirmed, flake]) => [confirmed, flake]);
+  assert.deepEqual(await both(HUNG, "cancelled", {}, { ...main, "job:81": passed }), [[false, true], [true, false]], "the test passed, and the job hung again");
+  assert.deepEqual(await both(null, "success", {}, { ...main, "job:81": passed }), [[false, true], [false, true]], "both passed");
+  assert.deepEqual(await both(null, "failure", {}, { ...main, "job:81": main["job:71"] }), [[true, false], [false, false]], "the test failed again, with no hang");
+});
+
+test("runFailures: only GitHub's and the stop step's own words count, never a test's that quotes them", async () => {
+  const STOP = "Not run: this main run had already failed";
+  const quoting = { annotation_level: "failure", message: `Expected output to contain:\n${STOP} (Mac tests)` };
+  for (const message of [STOP, `${STOP} (Tests), so it can't be released.`]) {
+    const red = run({ jobs: [{ ...macJob(71, null, "failure"), name: "Tests" }, { ...macJob(72, null, "failure"), name: "Waiting tests" }] });
+    const a = fakeGitHub([red], { "job:71": TAP("x works", "test/x.test.ts"), "job:72": ["##[error]stopped"] }, { annotations: { 71: [quoting], 72: [{ annotation_level: "failure", message }] } });
+    // What the version before kept of them: joined, with nothing to tell a quote's line from an annotation's first.
+    const before = { notes: { 71: { notes: quoting.message, paths: [] }, 72: { notes: message, paths: [] } } };
+    for (const [kept, cache] of [["none", null], ["the version before's", before], ["this version's", before]]) {
+      const got = await runFailures("o/r", red, { a, files: FILES, cache });
+      assert.deepEqual(got.failures?.map((f) => [f.job, f.test]), [["Tests", "x works"]], `${message}, cache: ${kept}`);
+    }
+  }
+  const quoted = [{ annotation_level: "failure", message: 'Expected output to contain:\nThe job has exceeded the maximum execution time of 1h0m0s' }, { annotation_level: "failure", message: "The operation was canceled." }];
+  const red = run({ jobs: [macJob(71, quoted)] });
+  assert.equal((await runFailures("o/r", red, { a: fakeGitHub([red], {}), files: FILES })).failures, undefined, "a person cancelled it");
+});
+
+test("cause: a run at the culprit that ran out of time failed there, as one that ended red did", async () => {
+  const cause = [...Array.from({ length: 5 }, () => ["g", false]), ...Array.from({ length: 5 }, () => ["p", true, "completed", "cancelled"])];
+  const judged = async (notes) => {
+    const jobsOf = {};
+    const { gh, g, d, red, verify, causeRuns } = rowsCase({ cause, jobsOf });
+    const hung = (id) => [{ ...macJob(id * 10, notes), name: "npm test" }];
+    jobsOf[red.id] = hung(red.id).map((j) => ({ ...j, annotations: HUNG }));
+    jobsOf[verify.id] = [{ ...hung(verify.id)[0], annotations: HUNG }];
+    jobsOf[red.id].push({ id: 72, name: "stopped", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Stop", conclusion: "failure" }], annotations: [{ annotation_level: "failure", message: "Not run: this main run had already failed (npm test)" }] });
+    verify.conclusion = "cancelled";
+    for (const r of [g, d]) jobsOf[r.id] = [{ ...macJob(r.id * 10, null, "success"), name: "npm test" }];
+    for (const r of causeRuns) jobsOf[r.id] = r.conclusion === "cancelled" ? hung(r.id) : [{ ...macJob(r.id * 10, null, "success"), name: "npm test" }];
+    const lines = await tick(gh);
+    return { said: lines.join("\n"), reported: writes(gh).some(isReport), dispatched: writes(gh).filter((c) => /\/dispatches$/.test(c[1])).length };
+  };
+  const hung = await judged(HUNG);
+  assert.deepEqual([hung.reported, hung.dispatched], [true, 0], hung.said);
+  const stopped = await judged([{ annotation_level: "failure", message: "The operation was canceled." }]);
+  assert.deepEqual([stopped.reported, stopped.dispatched], [false, 1], stopped.said);
+});
+
+// A main run whose only bad job ran out of time ends `cancelled` as a whole (#1077).
+const MAC_YML = "jobs:\n  mac:\n    name: Mac tests\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+const macSrc = () => src({ read: async (_, p) => (p === ".github/workflows/ci.yml" ? MAC_YML : SRC[p] ?? null) });
+const cancelledMain = (over = {}) => run({ head_sha: sha("n"), conclusion: "cancelled", run_started_at: at(70), updated_at: at(8), ...over });
+const lintJob = { id: 73, name: "Lint", status: "completed", conclusion: "success", runner_id: 1, steps: [{ name: "Lint", status: "completed", conclusion: "success" }] };
+const BY_HAND = [{ annotation_level: "failure", message: "The operation was canceled." }];
+const BY_PUSH = [{ annotation_level: "failure", message: "Canceling since a higher priority waiting request for main exists" }, ...BY_HAND];
+
+test("a main run whose only bad job ran out of time is red at the step that hung", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain();
+  const jobsOf = { [red.id]: [macJob(71, null), lintJob], [g.id]: [macJob(61, null, "success"), lintJob] };
+  const gh = fakeGitHub([red, g], { "job:71": ["##[error]The operation was canceled."] }, { jobsOf, annotations: { 71: HUNG } });
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0, rerun: false }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => macSrc() });
+  assert.ok(lines.some((l) => l.startsWith(`o/r: ci red at ${sha("n").slice(0, 7)}`)), lines.join("\n"));
+  assert.equal(gh.calls.filter(([m, p]) => m === "post" && /\/dispatches$/.test(p)).length, 1, "a verify run is started");
+  const [v] = verdicts(await markPartial("o/r", [red, g], gh));
+  const { results } = await analyse("o/r", v, { a: gh, src: macSrc() });
+  assert.deepEqual(results.map((x) => [x.failure.job, x.failure.step]), [["Mac tests", "Test"]]);
+});
+
+test("a main run that a person or a newer push cancelled, or whose retry covered the hang, is still not red", async () => {
+  const gate = { ...lintJob, id: 74, name: "Real unfold" };
+  for (const [why, notes, others] of [["by hand", BY_HAND, []], ["by a newer push", BY_PUSH, []], ["gate passed", HUNG, [gate]]]) {
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const red = cancelledMain();
+    const gh = fakeGitHub([red, g], {}, { jobsOf: { [red.id]: [macJob(71, notes), ...others] } });
+    const [v] = verdicts(await markPartial("o/r", [red, g], gh));
+    assert.deepEqual([v.state, red.partial], ["green", false], why);
+  }
+  // A runner that died gets the time-limit annotation too, but its step is never closed: that is no hung step.
+  const lost = { ...macJob(71, HUNG), steps: [{ name: "Test", status: "in_progress", conclusion: null }] };
+  const red = cancelledMain();
+  await markPartial("o/r", [red], fakeGitHub([red], {}, { jobsOf: { [red.id]: [lost] } }));
+  assert.equal(red.partial, false, "lost runner");
+});
+
+test("a hang that isn't the code's leaves its run without a verdict, so it hides and widens nothing", async () => {
+  const unit = (id, conclusion) => ({ id, name: "Unit", status: "completed", conclusion, runner_id: 1, steps: [{ name: "Test", status: "completed", conclusion }] });
+  const soft = "jobs:\n  mac:\n    name: Mac tests\n    continue-on-error: true\n    steps:\n      - name: Test\n        run: node test/x.test.ts\n";
+  const kinds = {
+    "named report-only": [{ ...macJob(71, HUNG), name: "Mac tests (report-only)" }, MAC_YML],
+    "continue-on-error": [macJob(71, HUNG), soft],
+    "hung in checkout": [{ ...macJob(71, HUNG), steps: [{ name: "Run actions/checkout@v4", status: "completed", conclusion: "cancelled" }] }, MAC_YML],
+  };
+  for (const [why, [hang, yml]] of Object.entries(kinds)) {
+    const ask = async (runs, jobsOf) => {
+      const gh = fakeGitHub(runs, {}, { jobsOf });
+      const get = gh.get;
+      gh.get = async (p) => (p.includes("/contents/") ? (gh.calls.push(["get", p]), { content: Buffer.from(yml).toString("base64") }) : get(p));
+      const cache = {};
+      const [v] = verdicts(await markPartial("o/r", runs, gh, null, cache));
+      const contents = () => gh.calls.filter(([, p]) => p.includes("/contents/")).length;
+      const first = contents();
+      await markPartial("o/r", runs, gh, null, cache);
+      assert.equal(contents(), first, `${why}: its workflow isn't read again next tick`);
+      return v;
+    };
+    const g = run({ conclusion: "success", head_sha: sha("g") });
+    const path = ".github/workflows/ci.yml";
+    const brief = () => cancelledMain({ path, run_started_at: at(9), updated_at: at(8) });
+
+    const alone = cancelledMain({ path });
+    assert.equal((await ask([alone, g], { [alone.id]: [hang] })).state, "green", `${why}: alone`);
+
+    const [oldBrief, newHang] = [brief(), cancelledMain({ path })];
+    const over = await ask([newHang, oldBrief, g], { [newHang.id]: [hang], [oldBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(over.reds.map((r) => r.id), [oldBrief.id], `${why}: newer than a brief run's failure`);
+
+    const [oldHang, newBrief] = [cancelledMain({ path }), brief()];
+    const under = await ask([newBrief, oldHang, g], { [oldHang.id]: [hang], [newBrief.id]: [unit(51, "failure")] });
+    assert.deepEqual(under.reds.map((r) => r.id), [newBrief.id], `${why}: older than a brief run's failure`);
+
+    const [passed, failed] = [cancelledMain({ path }), run({ path })];
+    const bounds = await ask([failed, passed, g], { [passed.id]: [unit(50, "success"), hang], [failed.id]: [unit(51, "failure")] });
+    assert.deepEqual([bounds.reds.map((r) => r.id), bounds.passing.map((x) => x.run.id)], [[failed.id], [passed.id]], `${why}: what its run passed still bounds a failure`);
+  }
+});
+
+test("a hang whose workflow can't be read waits for a tick that can tell, and its shards share one read", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain();
+  const shards = [1, 2, 3].map((i) => ({ ...macJob(70 + i, HUNG), name: `Mac tests (${i}/3)` }));
+  const cache = {};
+  const tick = async (answer) => {
+    const gh = fakeGitHub([red, g], {}, { jobsOf: { [red.id]: shards } });
+    const get = gh.get;
+    let reads = 0;
+    gh.get = async (p) => (p.includes("/contents/") ? (reads++, answer(p)) : get(p));
+    const [v] = verdicts(await markPartial("o/r", [red, g], gh, null, cache));
+    return [v.state, reads];
+  };
+  const fails = (status) => (p) => {
+    throw new Error(`GET ${p}: gh: no (HTTP ${status})`);
+  };
+  assert.equal((await tick(fails(503)))[0], "green", "unread: no verdict yet");
+  assert.deepEqual(await tick(() => ({ content: Buffer.from(MAC_YML).toString("base64") })), ["red", 1], "read once for three shards");
+  const gone = cancelledMain();
+  const gh = fakeGitHub([gone], {}, { jobsOf: { [gone.id]: shards } });
+  const get = gh.get;
+  gh.get = async (p) => (p.includes("/contents/") ? fails(404)(p) : get(p));
+  assert.equal(verdicts(await markPartial("o/r", [gone], gh))[0].state, "red", "a workflow that isn't there is an answer");
+});
+
+test("a second attempt that hangs has failed again", async () => {
+  const attempts = async (first, second, ...others) => {
+    const red = cancelledMain({ run_attempt: 2 });
+    const jobsOf = {
+      [`${red.id}/1`]: [{ ...macJob(71, first[0], first[1]), started_at: at(70) }],
+      [red.id]: [{ ...macJob(81, second), started_at: at(30) }, ...others],
+    };
+    await markPartial("o/r", [red], fakeGitHub([red], {}, { jobsOf }));
+    return [red.partial, red.failedAgain];
+  };
+  assert.deepEqual(await attempts([null, "failure"], HUNG), [true, true], "failed, then hung");
+  assert.deepEqual(await attempts([HUNG, "cancelled"], HUNG), [true, true], "hung both times");
+  assert.deepEqual(await attempts([HUNG, "cancelled"], BY_HAND), [true, false], "hung, and its re-run was cancelled");
+  assert.deepEqual(await attempts([BY_HAND, "cancelled"], BY_HAND), [false, false], "cancelled both times");
+  const gate = { ...lintJob, id: 74, name: "Real unfold", started_at: at(30) };
+  assert.deepEqual(await attempts([HUNG, "cancelled"], HUNG, gate), [false, false], "the second attempt's retry covered the hang");
+});
+
+test("a job that ran out of time again when it was re-run is reported as having failed again", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const red = cancelledMain({ run_attempt: 2 });
+  const jobsOf = {
+    [`${red.id}/1`]: [{ ...macJob(71, HUNG), started_at: at(70) }],
+    [red.id]: [{ ...macJob(81, HUNG), started_at: at(30) }],
+    [g.id]: [macJob(61, null, "success")],
+  };
+  const gh = fakeGitHub([red, g], {}, { jobsOf });
+  // No verify run can be started, so the two attempts are all the proof there is.
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (/dispatches|git\/refs/.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => macSrc() });
+  const said = gh.calls.filter(([m, p]) => m === "post" && /\/issues$/.test(p)).map(([, , b]) => b.body).join("\n");
+  assert.match(said, /failed again when its jobs were re-run/, lines.join("\n"));
+});
+
+test("a bisect run judges a job that ran out of time, and fails it there", async () => {
+  const judged = async (notes) => {
+    const b = cancelledMain({ event: "workflow_dispatch", head_branch: `auto-revert/bisect-${"b".repeat(12)}`, head_sha: sha("b"), bisect: true });
+    await markPartial("o/r", [b], fakeGitHub([b], {}, { jobsOf: { [b.id]: [macJob(71, notes)] } }));
+    return [[...b.judged], b.partial];
+  };
+  assert.deepEqual(await judged(HUNG), [["Mac tests"], true]);
+  assert.deepEqual(await judged(BY_HAND), [[], false]);
+});
+
+test("rerunFailed: the job that ran out of time in a cancelled run is the one re-run", async () => {
+  const red = cancelledMain();
+  const gh = fakeGitHub([red], {}, { jobsOf: { [red.id]: [macJob(71, HUNG), lintJob] } });
+  assert.equal(await rerunFailed("o/r", red, { apply: true, a: gh, cancelled: true, log() {} }), true);
+  assert.deepEqual(gh.calls.filter(([m]) => m === "post").map(([, p]) => p), ["/repos/o/r/actions/jobs/71/rerun"]);
+});
+
 test("yieldTo (waitingFor) is lazy: a red tick that dispatches nothing or is already at maxProbes reads no yieldTo workflow runs or jobs", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const n = run({ head_sha: sha("n") });
@@ -5829,7 +6278,7 @@ const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
 const TICK_WORLDS = {
   green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
   tandem: ["teams-microsoft/tandem", twoCulprits],
-  plain: ["ourostack/desk", twoCulprits],
+  plain: ["ourostack/flow-review", twoCulprits],
 };
 // `between(w, world)` changes the world after the first tick; `second` is the second tick's options.
 const ticked = async (name, { between = () => {}, second = {} } = {}) => {
@@ -5922,7 +6371,7 @@ test("main: a report GitHub made without its labels is opened once; a green run 
   await inTmp(async (dir) => {
     const world = tandemMain();
     const suspect = (number, wf) => ({ number, title: `Main red: #7 is one suspect of several for main's ${wf}`, body: `x ${SUSPECT_MARKER}`, labels: [] });
-    const w = tickWorld({ ...world, repo: "ourostack/desk", issues: [suspect(1, "ci"), suspect(2, "other ci"), { ...suspect(3, "ci"), body: "a person's" }] });
+    const w = tickWorld({ ...world, repo: "ourostack/flow-review", issues: [suspect(1, "ci"), suspect(2, "other ci"), { ...suspect(3, "ci"), body: "a person's" }] });
     w.after = () => w.issues.forEach((i) => (i.labels = []));
     const cache = join(dir, "c.json");
     await tickOf(w, cache);
@@ -5965,7 +6414,7 @@ test("tick spend (#583): a green main reads its verify branches until a read fin
     assert.equal(green.calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
     assert.deepEqual(t.writes.at(-1), ["DELETE", "/git/refs/heads/auto-revert/verify-nnnnnnnnnnnn", null]);
     // Kept by repository: another repository in the same cache (the central cron's) still reads its own.
-    const other = tickWorld({ ...world(), repo: "ourostack/desk" });
+    const other = tickWorld({ ...world(), repo: "ourostack/flow-review" });
     assert.equal((await tickOf(other, join(dir, "c.json"), { now: NOW + 6 * 60000 })).calls["GET git/matching-refs/heads/auto-revert/verify-"], 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -6012,7 +6461,7 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
     for (const unread of [null, {}, "a malformed list"]) {
       const dir = mkdtempSync(join(tmpdir(), "tick-"));
       try {
-        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
         const cache = join(dir, "c.json");
         stop(w);
         await tickOf(w, cache);
@@ -6043,7 +6492,7 @@ test("main: a report whose issue landed but whose comment didn't gets the commen
 test("main: a report's comment GitHub refuses on reconciling is logged and kept, not sent every tick nor failing it", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tick-"));
   try {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
     const cache = join(dir, "c.json");
     let tried = 0;
     w.before = (m, p) => {
@@ -6070,11 +6519,11 @@ test("main: a malformed run list is no green: the tick can't check, and no verif
     const dir = mkdtempSync(join(tmpdir(), "tick-"));
     try {
       const ref = { ref: `refs/heads/auto-revert/verify-${"n".repeat(12)}`, object: { sha: sha("n") } };
-      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [ref] });
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review", refs: [ref] });
       w.before = (m, p) => (m === "GET" && /\/actions\/runs\?branch=main&event=push/.test(p) ? body : undefined);
       const t = await tickOf(w, join(dir, "c.json"));
       assert.ok(!t.lines.some((l) => /main is not red/.test(l)), `${why}: not green\n${t.lines.join("\n")}`);
-      assert.ok(t.lines.some((l) => /ourostack\/desk: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
+      assert.ok(t.lines.some((l) => /ourostack\/flow-review: could not check/.test(l)), `${why}\n${t.lines.join("\n")}`);
       assert.deepEqual(w.writes.filter(([m]) => m === "DELETE"), [], `${why}: nothing pruned`);
       assert.deepEqual(w.refs, [ref]);
     } finally {
@@ -6107,7 +6556,7 @@ const STRAY = { ref: "refs/heads/auto-revert/verify-zzzzzzzzzzzz" };
 
 test("main: after a report issue's lost answer, a next tick's null or malformed open-issues list opens no second issue and prunes nothing", async () => {
   await inTmp(async (dir) => {
-    const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk", refs: [STRAY] });
+    const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review", refs: [STRAY] });
     const cache = join(dir, "c.json");
     // The issue lands, its answer is lost, and the lookup for it fails: its outcome is unknown.
     lostOnce(w, (m, p) => m === "POST" && p.endsWith("/issues"));
@@ -6142,7 +6591,7 @@ test("main: a reported culprit read with a cold comment cache gets no second com
   };
   for (const [why, shape] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+      const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
       await tickOf(w, join(dir, "c.json"));
       assert.deepEqual([reportsIn(w).length, reportCommentsIn(w).length], [1, 1]);
       w.before = (m, p) => (m === "GET" && /\/issues\/11\/comments\?/.test(p) ? shape(Number(/[?&]page=(\d+)/.exec(p)?.[1] ?? 1), structuredClone(w.comments["11"])) : undefined);
@@ -6182,7 +6631,7 @@ test("main: a lost dispatch whose confirmation lists a total_count without its r
   };
   for (const [why, [shape, sends]] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk" });
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/flow-review" });
       lostOnce(w, (m, p) => m === "POST" && p.endsWith("/dispatches"));
       w.before = (m, p) => (m === "GET" && p.includes(`/actions/workflows/ci.yml/runs?event=workflow_dispatch&branch=${encodeURIComponent(ref)}`) ? shape() : undefined);
       const t = await tickOf(w, join(dir, "c.json"));
@@ -6200,11 +6649,11 @@ test("main: a lost report issue or comment whose confirmation lists records with
   ]) {
     for (const [why, shape] of Object.entries(shapes)) {
       await inTmp(async (dir) => {
-        const w = tickWorld({ ...tandemMain(), repo: "ourostack/desk" });
+        const w = tickWorld({ ...tandemMain(), repo: "ourostack/flow-review" });
         lostOnce(w, write);
         w.before = (m, p) => (m === "GET" && lookup.test(p) && w.writes.length ? shape() : undefined);
         const t = await tickOf(w, join(dir, "c.json"));
-        const sent = w.writes.filter(([m, p]) => write(m, `/repos/ourostack/desk${p}`)).length;
+        const sent = w.writes.filter(([m, p]) => write(m, `/repos/${w.repo}${p}`)).length;
         assert.equal(sent, 1, `${what}, ${why}: one effect\n${t.lines.join("\n")}`);
         assert.ok(t.lines.some((l) => /outcome unknown/.test(l)), t.lines.join("\n"));
       });
@@ -6246,7 +6695,7 @@ test("main: a verify run listed without its head_branch or workflow_id holds the
   };
   for (const [why, [listed, sends, unsure]] of Object.entries(cases)) {
     await inTmp(async (dir) => {
-      const w = tickWorld({ ...onceRed(), repo: "ourostack/desk", refs: [STRAY], lists: { verify: listed } });
+      const w = tickWorld({ ...onceRed(), repo: "ourostack/flow-review", refs: [STRAY], lists: { verify: listed } });
       w.before = (m, p) => {
         if (m === "POST" && p.endsWith("/git/refs") && listed.length) throw new Error(`POST ${p}: HTTP 422: Reference already exists`);
       };
@@ -6512,13 +6961,14 @@ test("fixed forward (#465): a culprit whose report was closed is reported again 
   const bodyOf = (failures, id = 5) => [`Main's \`ci\` in o/r has been red for 30 minutes ([run](${url(id)})), and #7 broke it.`, ...reportLines({ pr: 7, failures }), REPORT_MARKER].join("\n");
   const closed = (over = {}) => ({ number: 8, state: "closed", html_url: "https://github.com/o/r/issues/8", title: reportTitle(7, { name: "ci" }), body: bodyOf([fail]), ...over });
   const fixed = (body) => [{ sha: sha("f"), subject: "Fix t (#21)", body }];
-  const again = async ({ comments = [said], issue = closed(), later = fixed("Fixes #8"), failures = [fail], name = "ci", id = 9, cache = {} } = {}) => {
+  const again = async ({ comments = [said], issue = closed(), later = fixed("Fixes #8"), failures = [fail], name = "ci", id = 9, cache = {}, added = [] } = {}) => {
     const posts = [];
     let reads = 0;
     const a = {
       get: async (p) => {
         if (/\/issues\/(7|8)(\/comments|$)/.test(p)) reads++;
         if (/\/issues\/7\/comments/.test(p)) return comments;
+        if (/\/issues\/8\/comments/.test(p)) return added;
         if (/\/issues\/8$/.test(p)) {
           if (issue instanceof Error) throw issue;
           return issue;
@@ -6549,6 +6999,7 @@ test("fixed forward (#465): a culprit whose report was closed is reported again 
   // The closed report says nothing of another failure, or of another workflow; past the 20 it lists, it says how many more.
   const nth = (k) => ({ ...fail, failure: { ...fail.failure, key: `k${k}`, test: `t${k}` } });
   assert.equal((await again({ failures: [fail, nth(2)], cache })).posts, 2, "a failure it never named");
+  assert.equal((await again({ failures: [fail, nth(2)], added: [{ body: [...reportLines({ pr: 7, failures: [nth(2)] }), REPORT_MARKER].join("\n") }] })).posts, 0, "one a comment added to it (#1041)");
   assert.equal((await again({ name: "mac-guards" })).posts, 2, "another workflow");
   const many = Array.from({ length: 21 }, (_, k) => nth(k));
   assert.equal((await again({ issue: closed({ body: bodyOf(many) }), failures: many })).posts, 0, "21, one left out of its list");
@@ -6596,7 +7047,7 @@ const hsSrc = (commits = HS_RANGE) => src({
   commits: async (base) => (base === sha("g") ? commits : []),
   order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
 });
-async function hsTick({ minutes = 90, attempt = 1, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure" } = {}) {
+async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure", cfg = {} } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
   const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
@@ -6606,10 +7057,10 @@ async function hsTick({ minutes = 90, attempt = 1, refuse = /rerun-failed-jobs|d
     return post(p, body);
   };
   const get = gh.get;
-  gh.get = (p) => get(p.replace(/\/attempts\/\d+/, ""));
+  gh.get = async (p) => (first && /\/attempts\/1\/jobs/.test(p) ? { jobs: first } : get(p.replace(/\/attempts\/\d+/, "")));
   const lines = [];
-  await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
-  return { issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
+  await check("o/r", { minRedMinutes: 60, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
+  return { posts: gh.calls.filter((c) => c[0] === "post").map((c) => c[1]), issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
 }
 
 test("a dependency bump in the failing test's project is blamed when nothing closer is (#770)", async () => {
@@ -6637,6 +7088,22 @@ test("a red whose re-run failed too is reported when its workflow can't be start
   assert.match(issue.body, /failed again when its jobs were re-run/);
   const cut = await hsTick({ attempt: 2, conclusion: "cancelled", refuse: /dispatches|git\/refs/ });
   assert.match(cut.issue?.body ?? cut.lines, /failed once, its re-run was cancelled and GitHub refused another/, "still reported, and it failed nothing again");
+  const once = await hsTick({ attempt: 2, first: SKIPPED });
+  assert.match(once.issue?.body ?? once.lines, /failed once, and GitHub refused to run it again/, "a skipped first attempt failed nothing");
+});
+
+test("a repository that starts no runs has a red re-run once, reported after its hour when it stays, and no run started (#997)", async () => {
+  const cfg = { startsRuns: false };
+  const refuse = /^nothing$/;
+  const started = (posts) => posts.filter((p) => /dispatches|git\/refs/.test(p));
+  assert.ok(started((await hsTick({ attempt: 2, refuse })).posts).length, "without it, a run is started");
+  const first = await hsTick({ refuse, cfg });
+  assert.equal(first.posts.filter((p) => /rerun-failed-jobs$/.test(p)).length, 1, first.lines);
+  assert.equal(first.issue, undefined, "the re-run decides first");
+  const again = await hsTick({ attempt: 2, refuse, cfg });
+  assert.match(again.issue?.body ?? again.lines, /failed again when its jobs were re-run/);
+  assert.equal((await hsTick({ attempt: 2, minutes: 44, refuse, cfg })).issue, undefined, "not before its hour");
+  assert.deepEqual(started([...first.posts, ...again.posts]), []);
 });
 
 test("pinned: only a pin of the test's own language and nearest project counts", () => {
@@ -6648,4 +7115,563 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("package.json", "app/T.swift"), null, "another language");
   assert.equal(by("app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "app/T.swift"), 1);
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
+});
+
+// #1027: a job that runs only on a push to main is skipped in the verify run, which then passes without having tried it.
+const PUSHED = (r, k, name, conclusion) => ({ id: r.id * 10 + k, name, status: "completed", conclusion, runner_id: 1, steps: conclusion === "skipped" ? [] : [{ name, conclusion }] });
+async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", failed: ended = rerun === "success" ? "success" : "failure", refuse = /^nothing$/, cfg = {}, also = () => [], again = null, newer = null, bare = false, redBuild = false, after = null, ran = 20, before = {}, tests = null, log = null, open = [], said = [], cache = null } = {}) {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
+  const b = run({ head_sha: sha("b"), conclusion: rerun, run_attempt: attempt, created_at: at(minutes + 20), run_started_at: at(minutes + ran), updated_at: at(minutes) });
+  const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"b".repeat(12)}`, head_sha: sha("b"), status: verify ? "completed" : "in_progress", conclusion: verify, created_at: at(minutes - 1), updated_at: at(minutes - 10) });
+  const failed = [PUSHED(b, 1, "build", redBuild ? "failure" : "success"), PUSHED(b, 2, "publish", ended)];
+  // `again`: how publish ended when it alone ran again, its run cancelled as before. `also`: more jobs of the red run.
+  const first = [...failed, ...also(b)].map((j) => ({ ...j, started_at: at(minutes + 15) }));
+  const latest = first.map((j) => ({ ...j, ...(again && j.name === "publish" ? { conclusion: again, started_at: at(minutes + 2), steps: [{ name: "publish", conclusion: again }] } : {}) }));
+  if (after) latest.push({ ...PUSHED(b, 4, "deploy", after), started_at: at(minutes + 1) });
+  // `newer`: how each newer push's run ended, oldest first.
+  const ns = [newer ?? []].flat().map((o, i) => [run({ head_sha: sha("nopqr"[i]), created_at: at(minutes - 2 - 2 * i), run_started_at: at(minutes - 2 - 2 * i), updated_at: at(minutes - 3 - 2 * i), ...o }), o.publish ?? "cancelled"]).reverse();
+  const jobsOf = { ...Object.fromEntries(ns.map(([n, ended]) => [n.id, [PUSHED(n, 1, "build", "cancelled"), PUSHED(n, 2, "publish", ended)]])), [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: latest, [`${b.id}/1`]: first.map((j) => (before[j.name] ? { ...j, ...PUSHED(b, j.id % 10, j.name, before[j.name]) } : j)), [v.id]: [PUSHED(v, 1, "build", build), { ...PUSHED(v, 2, "publish", publish), ...(bare ? { steps: [], runner_id: 0 } : {}) }] };
+  const logs = Object.fromEntries([b.id * 10 + 1, b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
+  // `tests`: publish's log in the first attempt (null: it can't be read), and in the second.
+  if (tests) {
+    logs[`job:${b.id * 10 + 2}`] = tests[1];
+    logs[`job:${b.id * 10 + 7}`] = tests[0];
+    jobsOf[`${b.id}/1`] = jobsOf[`${b.id}/1`].map((j) => (j.name === "publish" ? { ...j, id: b.id * 10 + 7 } : j));
+  }
+  // `log`: publish's in the verify run (an Error: it can't be read). `open`: open issues; `said`: comments on #11 and them.
+  if (Array.isArray(log)) logs[`job:${v.id * 10 + 2}`] = log;
+  const gh = fakeGitHub([...ns.map(([n]) => n), b, g], logs, { jobsOf, dispatched: verify === false ? [] : [v], issues: open, comments: said });
+  const read = gh.lines;
+  if (log instanceof Error) gh.lines = (p) => (p.includes(`/jobs/${v.id * 10 + 2}/`) ? (async function* () { throw log; })() : read(p));
+  if (tests && !tests[0]) gh.lines = (p) => (p.includes(`/jobs/${b.id * 10 + 7}/`) ? (async function* () { throw new Error("HTTP 503"); })() : read(p));
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (refuse.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { minRedMinutes: 60, ...cfg }, { a: gh, now: NOW, apply: true, cache, log: (l) => lines.push(l), source: async () => src() });
+  const issues = gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]);
+  const added = gh.calls.filter((c) => c[0] === "post" && /\/issues\/5\d\d\/comments$/.test(c[1])).map((c) => c[2].body);
+  return { issues, added, calls: gh.calls, posts: gh.calls.filter((c) => c[0] === "post").map((c) => c[1]), lines: lines.join("\n") };
+}
+
+test("a push-only job that failed again is reported after its hour, though the verify run passed without it (#1027)", async () => {
+  const { issues, posts, lines } = await pushOnly();
+  assert.equal(issues.length, 1, lines);
+  assert.match(issues[0].body, /#11 is the likeliest cause/);
+  assert.match(issues[0].body, /job `publish`/);
+  assert.match(issues[0].body, /failed again when its jobs were re-run, and no verify run at the same commit ran what failed/);
+  assert.doesNotMatch(issues[0].body, /broke it/);
+  assert.deepEqual(posts.filter((p) => /dispatches$/.test(p)), [], "the verify run it had is enough");
+  assert.equal((await pushOnly({ minutes: 44 })).issues.length, 0, "not before its hour");
+});
+
+test("a verify run that ran the failed step decides, one still going holds, and a re-run that passes ends it (#1027)", async () => {
+  const passed = await pushOnly({ publish: "success" });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  assert.match(passed.lines, /passed at the same commit \(flake\)/);
+  const failed = await pushOnly({ publish: "failure", verify: "failure" });
+  assert.match(failed.lines, /to find the cause/, "confirmed, and nothing reaches it: a cause check, as before");
+  assert.equal(failed.issues.length, 0, failed.lines);
+  const going = await pushOnly({ verify: null });
+  assert.equal(going.issues.length, 0, going.lines);
+  const green = await pushOnly({ rerun: "success" });
+  assert.equal(green.issues.length, 0, green.lines);
+  const skipped = await pushOnly();
+  assert.equal(skipped.issues.length, 1, `the one difference from the quiet cases: nothing ran publish\n${skipped.lines}`);
+});
+
+test("a push-only job whose first re-run can't come is reported as maybe a flake; one GitHub took decides first (#1027)", async () => {
+  const first = await pushOnly({ attempt: 1 });
+  assert.equal(first.issues.length, 0, first.lines);
+  assert.ok(first.posts.some((p) => /rerun-failed-jobs$/.test(p)), first.lines);
+  for (const given of [{ refuse: /rerun-failed-jobs/ }, { cfg: { rerun: false } }]) {
+    const { issues, lines } = await pushOnly({ attempt: 1, ...given });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /failed once, and no verify run at the same commit ran what failed, so it could be a flake/);
+  }
+});
+
+test("a verify run with every job skipped tried nothing, and isn't started again (#1027)", async () => {
+  const { issues, posts, lines } = await pushOnly({ verify: "skipped", build: "skipped" });
+  assert.equal(issues.length, 1, lines);
+  assert.deepEqual(posts.filter((p) => /dispatches$/.test(p)), [], lines);
+});
+
+// Two red pushes (p, then d) whose failing test #21's change doesn't reach, where no run may be started.
+const refusedTwice = async ({ minutes = 90, cfg = {}, refuse = /dispatches|git\/refs/, earlier = null, open = [], passed = false, older = false } = {}) => {
+  // `older`: another test, red since before #21, fails beside its test.
+  const f = older && run({ ...BURST, conclusion: "success", head_sha: sha("f"), created_at: at(minutes + 190), updated_at: at(minutes + 180) });
+  const g = run({ ...BURST, conclusion: older ? "failure" : "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
+  const p = run({ ...BURST, head_sha: sha("p"), created_at: at(minutes + 30), updated_at: at(minutes) });
+  const d = run({ ...BURST, head_sha: sha("d"), created_at: at(minutes - 20), updated_at: at(minutes - 30) });
+  // A run still going, after the two red ones, whose test job has passed.
+  const since = passed && run({ ...BURST, head_sha: sha("z"), status: "in_progress", conclusion: null, created_at: at(minutes - 40), updated_at: at(minutes - 45) });
+  const before = earlier && run({ ...BURST, head_sha: sha("g"), created_at: at(minutes + 70), updated_at: at(minutes + 65), run_number: 1 });
+  const old = TAP("an older one", "test/older.test.ts");
+  const fail = [...TAP(ROWS, "test/rows.test.ts"), ...(older ? old : [])];
+  const jobsOf = since ? { [since.id]: [{ id: since.id * 10, name: "npm test (ubuntu-latest, 3/14)", status: "completed", conclusion: "success" }] } : {};
+  const logs = { [p.id]: fail, [d.id]: fail, ...(older ? { [g.id]: [`ok 7 - ${ROWS}`, ...old] } : {}), ...(before ? { [before.id]: fail } : {}), ...(since ? { [since.id]: [`ok 7 - ${ROWS}`] } : {}) };
+  const gh = fakeGitHub([since, d, p, g, f, before].filter(Boolean), logs, { jobsOf, open, head: sha("d") });
+  const post = gh.post;
+  gh.post = async (path, body) => {
+    if (refuse.test(path)) throw new Error(`POST ${path}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(path, body);
+  };
+  const lines = await tick(gh, { ...CAUSE_CFG, minRedMinutes: 60, ...cfg }, ["release/promote.ts"], { order: async () => new Map([sha("f"), sha("g"), sha("p"), sha("d"), sha("z")].map((s, i) => [s, i])) });
+  const issues = gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]);
+  return { gh, issues, report: issues.find((i) => i.body.includes(REPORT_MARKER)), lines: lines.join("\n") };
+};
+
+test("two red pushes the change doesn't reach are reported after the hour where no run may be started, the cause unproven (#1027)", async () => {
+  // A repository that says it starts no runs, and the central job, whose token may make a branch but not start a run.
+  for (const how of [{ cfg: { startsRuns: false }, refuse: /^nothing$/ }, { refuse: /dispatches/ }, {}]) {
+    const { gh, report, lines } = await refusedTwice(how);
+    assert.ok(report, lines);
+    assert.match(report.body, /#21 is the likeliest cause/);
+    assert.match(report.body, /nothing #21 changed reaches it and no run could be started to check, so its cause isn't proven/);
+    assert.doesNotMatch(report.body, /broke it/);
+    assert.ok(!gh.calls.some((c) => c[0] === "post" && /dispatches$/.test(c[1])), "no run started");
+  }
+  assert.equal((await refusedTwice({ minutes: 44 })).report, undefined, "not before its hour");
+  const beside = await refusedTwice({ minutes: 44, older: true });
+  assert.match(beside.lines, /red 94m/);
+  assert.equal(beside.report, undefined, `an older failure's hour isn't its own\n${beside.lines}`);
+});
+
+test("where no run may be started, a failure main already had or passed since, and one with an open fix, still go unreported (#1027)", async () => {
+  assert.ok((await refusedTwice()).report, "reported with none of those");
+  const had = await refusedTwice({ earlier: true });
+  assert.equal(had.report, undefined, had.lines);
+  const passed = await refusedTwice({ passed: true });
+  assert.equal(passed.report, undefined, passed.lines);
+  assert.match(passed.lines, /main passed the failure since/);
+  const held = await refusedTwice({ open: [{ number: 71, title: "Fix the rows", body: "test/rows.test.ts", head: { ref: "lane/rows" }, labels: [{ name: "fixes-main" }] }] });
+  assert.equal(held.report, undefined, held.lines);
+  assert.match(held.lines, /a fix PR is already open|fix is open|#71/);
+  // Where runs may be started, the cause check still decides.
+  const started = await refusedTwice({ refuse: /^nothing$/ });
+  assert.equal(started.report, undefined, started.lines);
+  assert.match(started.lines, /to find the cause/);
+});
+
+// A first attempt cancelled after its publish job had failed.
+const cut = (o = {}) => pushOnly({ attempt: 1, rerun: "cancelled", verify: false, refuse: /dispatches|git\/refs/, ...o });
+const reruns = (posts) => posts.filter((p) => /rerun(-failed-jobs)?$/.test(p));
+
+test("where no run may be started, a first attempt cancelled after a job failed has that job run again once (#1027)", async () => {
+  const deploy = (b) => [PUSHED(b, 3, "deploy", "cancelled")];
+  for (const how of [{}, { also: deploy }, { cfg: { startsRuns: false }, refuse: /^nothing$/ }, { verify: "success", refuse: /^nothing$/ }]) {
+    const { issues, posts, lines } = await cut(how);
+    // Never "rerun-failed-jobs", which runs a cancelled run's cancelled jobs too: a deploy somebody stopped (run 52510300876).
+    assert.equal(reruns(posts).length, 1, lines);
+    assert.match(reruns(posts)[0], /\/actions\/jobs\/\d+2\/rerun$/, "publish, the one that failed");
+    assert.equal(issues.length, 0, lines);
+  }
+  const none = await cut({ failed: "cancelled" });
+  assert.equal(none.issues.length + reruns(none.posts).length, 0, none.lines);
+});
+
+test("a cancelled first attempt that can't be run again is reported after its hour as unproven (#1027)", async () => {
+  const lint = (b) => [PUSHED(b, 3, "lint", "failure")];
+  for (const how of [{ refuse: /rerun$|dispatches|git\/refs/ }, { cfg: { rerun: false }, refuse: /dispatches|git\/refs/ }, { cfg: { rerun: false, minRedMinutes: 0 } }, { verify: "success", refuse: /rerun$/ }, { also: lint }]) {
+    const { issues, posts, lines } = await cut(how);
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /#11 is the likeliest cause/);
+    assert.match(issues[0].body, /failed once, .*so it could be a flake/);
+    assert.doesNotMatch(issues[0].body, /broke it/);
+    if (how.cfg || how.also) assert.equal(reruns(posts).length, 0, "it re-runs its own or never, or more than one job failed");
+    assert.equal((await cut({ ...how, minutes: 44 })).issues.length, 0, "not before its hour");
+  }
+  const none = await cut({ failed: "cancelled", refuse: /rerun$|dispatches|git\/refs/ });
+  assert.equal(none.issues.length, 0, none.lines);
+});
+
+test("one job run again in a cancelled run leaves the run cancelled: what that job did decides (#1027)", async () => {
+  const passed = await cut({ attempt: 2, again: "success" });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  assert.doesNotMatch(passed.lines, /ci red at/);
+  const failed = await cut({ attempt: 2, again: "failure" });
+  assert.equal(failed.issues.length, 1, failed.lines);
+  assert.match(failed.issues[0].body, /failed again when its jobs were re-run/);
+  // A job that needs publish, which only the new attempt has.
+  const next = await cut({ attempt: 2, again: "success", after: "failure" });
+  assert.match(next.lines, /ci red at .*1 failure:\n  job "deploy"/);
+  const lost = await cut({ attempt: 2 });
+  assert.match(lost.issues[0]?.body ?? lost.lines, /failed once, its re-run was cancelled/);
+});
+
+test("a cancelled run whose newer pushes were all cancelled too is reported after its hour, and never run again (#1027)", async () => {
+  for (const how of [{}, { verify: "success" }]) {
+    const { issues, posts, lines } = await cut({ ...how, newer: { conclusion: "cancelled" } });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /failed once, .*so it could be a flake/);
+    assert.equal(reruns(posts).length, 0, "an older commit's job could publish over a newer one");
+    assert.equal((await cut({ ...how, minutes: 44, newer: { conclusion: "cancelled" } })).issues.length, 0, "not before its hour");
+    assert.equal((await cut({ ...how, newer: { conclusion: "cancelled", publish: "success" } })).issues.length, 0, "a newer run passed it");
+    assert.equal((await cut({ ...how, newer: { status: "in_progress", conclusion: null } })).issues.length, 0, "a newer run still going decides");
+  }
+});
+
+test("a failed run whose newer pushes were all cancelled is reported after its hour, unless one passed it (#1027)", async () => {
+  const cancelled = { conclusion: "cancelled" };
+  for (const [how, said] of [[{ attempt: 2, verify: false }, /failed again when its jobs were re-run, and no newer run judged it/], [{ attempt: 1, verify: false }, /failed once, and no newer run judged it, so it could be a flake/], [{ attempt: 1 }, /failed once, and no verify run/], [{ attempt: 2 }, /failed again when/]]) {
+    const { issues, lines } = await pushOnly({ ...how, newer: cancelled });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, said);
+    for (const newer of [{ ...cancelled, publish: "success" }, { status: "in_progress", conclusion: null, publish: "success" }]) {
+      const passed = await pushOnly({ ...how, newer });
+      assert.equal(passed.issues.length, 0, passed.lines);
+    }
+  }
+});
+
+test("a run of cancelled newer pushes hides neither a later pass nor a failure that waits for one (#1027)", async () => {
+  const cancelled = { conclusion: "cancelled" };
+  const passed = await pushOnly({ attempt: 2, verify: false, newer: [{ ...cancelled, publish: "success" }, cancelled, cancelled, cancelled] });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  const busy = await pushOnly({ attempt: 2, verify: false, newer: [cancelled, { status: "in_progress", conclusion: null }] });
+  assert.equal(busy.issues.length, 1, `a busy main always has a run going\n${busy.lines}`);
+  for (const newer of [cancelled, [cancelled, { status: "in_progress", conclusion: null }]]) {
+    const quick = await cut({ ran: 2, newer });
+    assert.equal(quick.issues.length, 1, quick.lines);
+  }
+});
+
+test("a newer push whose run was skipped whole decides nothing: a failure is re-run once, and waits for a run that will judge it (#997)", async () => {
+  // ourostack/desk's Main tests, run 52528722128 (2026-12-29): attempt 1 of every push is skipped, attempt 2 tests it when its
+  // turn comes. Its failure was never re-run, as run 52538331477, skipped and never started again, was newer.
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const queued = { status: "queued", conclusion: null, run_attempt: 2 };
+  const desk = (o) => pushOnly({ attempt: 2, before: { build: "skipped", publish: "skipped" }, verify: false, refuse: /dispatches|git\/refs/, ...o });
+  for (const [why, how, again, reported] of [
+    ["skipped only, just failed", { minutes: 5, newer: skipped }, 1, 0],
+    ["several skipped, over an hour", { minutes: 65, newer: [skipped, skipped] }, 1, 0],
+    ["skipped, and one queued for its turn", { minutes: 65, newer: [skipped, queued] }, 0, 0],
+    ["queued for its turn, and a later one skipped", { minutes: 65, newer: [queued, skipped] }, 0, 0],
+    ["cancelled after it started", { minutes: 65, newer: { conclusion: "cancelled" } }, 0, 1],
+    ["running", { minutes: 65, newer: { status: "in_progress", conclusion: null } }, 0, 0],
+    ["its re-run failed too", { minutes: 65, attempt: 3, before: {}, newer: skipped }, 0, 1],
+  ]) {
+    const { issues, posts, lines } = await desk(how);
+    assert.equal(posts.filter((p) => /rerun/.test(p)).length, again, `${why}: re-runs\n${lines}`);
+    assert.equal(issues.length, reported, `${why}: reports\n${lines}`);
+  }
+});
+
+test("skipped newer pushes hide neither a later pass nor a failure in a run cancelled early (#997)", async () => {
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const fill = (n) => Array.from({ length: n }, (_, i) => run({ conclusion: "skipped", head_sha: String(i + 1).repeat(40), created_at: at(4), updated_at: at(4) }));
+  const publish = { job: "publish", step: "publish", key: "job publish :: publish" };
+  for (const n of [0, 2, 3, 4, 30]) for (const [ended, found] of [["success", true], ["failure", false]]) {
+    const red = run({ head_sha: sha("b") });
+    const going = run({ head_sha: sha("n"), status: "in_progress", conclusion: null });
+    const more = fill(n);
+    const gh = fakeGitHub([...more, going, red], {}, { jobsOf: { [going.id]: [PUSHED(going, 2, "publish", ended)], ...Object.fromEntries(more.map((r) => [r.id, []])) } });
+    const pass = await laterPass("o/r", [...more, going, red], red, publish, { a: gh });
+    assert.equal(pass?.id, found ? going.id : undefined, `${n} skipped, ${ended}`);
+  }
+  // Runs that really ran still fill the places read.
+  const red = run({ head_sha: sha("b") });
+  const real = [..."nopq"].map((c, i) => run({ head_sha: sha(c), conclusion: i ? "failure" : "success" }));
+  const jobsOf = Object.fromEntries(real.map((r) => [r.id, [PUSHED(r, 2, "publish", r.conclusion)]]));
+  assert.equal(await laterPass("o/r", [...real, red], red, publish, { a: fakeGitHub([...real, red], {}, { jobsOf }) }), null);
+
+  // `ran: 2`: cancelled two minutes after it started, its publish job failed by then.
+  for (const newer of [[], [skipped], [skipped, skipped]]) {
+    const soon = await cut({ ran: 2, minutes: 5, newer });
+    assert.equal(reruns(soon.posts).length, 1, `${newer.length} skipped: re-run\n${soon.lines}`);
+    const late = await cut({ ran: 2, minutes: 90, newer, refuse: /rerun$|dispatches|git\/refs/ });
+    assert.equal(late.issues.length, 1, `${newer.length} skipped: reported\n${late.lines}`);
+  }
+  const passed = await cut({ ran: 2, minutes: 5, newer: [{ conclusion: "success", publish: "success" }, skipped] });
+  assert.equal(reruns(passed.posts).length + passed.issues.length, 0, passed.lines);
+});
+
+test("a failure seen once whose re-run was cancelled waits an hour, whatever minRedMinutes says (#1027)", async () => {
+  const none = { minRedMinutes: 0 };
+  for (const how of [{ refuse: /dispatches|git\/refs/ }, { verify: "success" }, { newer: { conclusion: "cancelled" } }]) {
+    const { issues, lines } = await cut({ ...how, attempt: 2, cfg: none });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /failed once, its re-run was cancelled/);
+    assert.equal((await cut({ ...how, attempt: 2, cfg: none, minutes: 5 })).issues.length, 0, "not before an hour");
+  }
+});
+
+test("a job that first failed when another was re-run was seen once, and waits an hour (#1027)", async () => {
+  // Attempt 1 failed build, so publish was skipped; attempt 2 passed build, and publish failed.
+  const next = (o) => pushOnly({ attempt: 2, before: { build: "failure", publish: "skipped" }, cfg: { minRedMinutes: 0 }, ...o });
+  for (const how of [{}, { verify: false, newer: { conclusion: "cancelled" } }, { verify: false, refuse: /dispatches|git\/refs/ }]) {
+    const { issues, lines } = await next(how);
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /failed once, when other jobs were re-run/);
+    assert.equal((await next({ ...how, minutes: 5 })).issues.length, 0, "not before an hour");
+  }
+});
+
+test("a job that fails another test when it is re-run has failed each once (#1027)", async () => {
+  const [z, x] = ["z", "x"].map((n) => TAP(`${n} works`, `${n}.test.ts`));
+  for (const [first, said] of [[z, /failed once, when other jobs were re-run/], [x, /failed again when its jobs were re-run/], [null, /failed again when its jobs were re-run/]]) {
+    const at5 = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, minutes: 5, cfg: { minRedMinutes: 0 } });
+    assert.equal(at5.issues.length, first === z ? 0 : 1, at5.lines);
+    const late = await pushOnly({ attempt: 2, tests: [first, x], verify: false, refuse: /dispatches|git\/refs/, cfg: { minRedMinutes: 0 } });
+    assert.equal(late.issues.length, 1, late.lines);
+    assert.match(late.issues[0].body, said);
+  }
+});
+
+test("a quickly cancelled run doesn't take the place of an older red (#1027)", async () => {
+  const green = run({ conclusion: "success", head_sha: sha("g"), created_at: at(300), updated_at: at(290) });
+  const older = run({ head_sha: sha("b"), created_at: at(180), updated_at: at(170) });
+  const quick = run({ head_sha: sha("n"), conclusion: "cancelled", created_at: at(90), run_started_at: at(90), updated_at: at(88) });
+  const jobs = async () => ({ jobs: [{ name: "lint", conclusion: "failure" }] });
+  await markPartial("o/r", [quick, older, green], jobs);
+  assert.deepEqual(verdicts([quick, older, green])[0].reds.map((r) => r.id), [older.id]);
+  await markPartial("o/r", [quick, green], jobs);
+  assert.deepEqual(verdicts([quick, green])[0].reds.map((r) => r.id), [quick.id], "with no older red, it is read");
+});
+
+test("a flake beside a failure no run can try again is judged as a flake (#1027)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g") });
+  const n = run({ head_sha: sha("n") });
+  const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"n".repeat(12)}`, head_sha: sha("n"), conclusion: "success", created_at: at(5) });
+  const jobsOf = { [g.id]: [PUSHED(g, 1, "unit", "success"), PUSHED(g, 2, "publish", "success")], [n.id]: [PUSHED(n, 1, "unit", "failure"), PUSHED(n, 2, "publish", "failure")], [v.id]: [PUSHED(v, 1, "unit", "success"), PUSHED(v, 2, "publish", "skipped")] };
+  const logs = { [`job:${n.id * 10 + 1}`]: TAP("x works", "test/x.test.ts"), [`job:${n.id * 10 + 2}`]: ["##[error]Process completed with exit code 1."], [`job:${v.id * 10 + 1}`]: ["ok 7 - x works"], [`job:${g.id * 10 + 1}`]: ["ok 7 - x works"] };
+  const gh = fakeGitHub([n, g], logs, { jobsOf, dispatched: [v] });
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (/dispatches|git\/refs/.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { minRedMinutes: 0, rerun: false, verifyInput: { ci: { input: "jobs" } } }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  assert.doesNotMatch(lines.join("\n"), /could not be judged/);
+  assert.match(lines.join("\n"), /culprit #11 .*not reporting/);
+});
+
+test("a verify run whose job failed before its first step tried nothing (#1027)", async () => {
+  const lost = await pushOnly({ verify: "failure", publish: "failure", bare: true });
+  assert.equal(lost.issues.length, 1, lost.lines);
+  assert.match(lost.issues[0].body, /no verify run at the same commit ran what failed/);
+});
+
+// A job that runs only on a push, red on two pushes in a row: the cause check's runs skip it too.
+test("a push-only job red on two pushes is reported once a cause check's runs have skipped it (#1027)", async () => {
+  const twice = async ({ runs: ended = "success", passed = false, tried = "skipped", flaked = false, redBuild = false, all = false, deploy = null } = {}) => {
+    const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(200), updated_at: at(190) });
+    const b = run({ head_sha: sha("b"), created_at: at(150), updated_at: at(140) });
+    const d = run({ head_sha: sha("d"), created_at: at(120), updated_at: at(110) });
+    const z = passed && run({ head_sha: sha("z"), status: "in_progress", conclusion: null, created_at: at(50), updated_at: at(40) });
+    const probe = (at_, side) => run({ event: "workflow_dispatch", head_branch: causeBranch(sha(side), 11, 1, "ci"), head_sha: sha(side), conclusion: ended, created_at: at(at_), updated_at: at(at_ - 5) });
+    const probes = [probe(80, "g"), probe(79, "b")];
+    // `flaked`: build failed in the parent's run. `redBuild`: build is red on both pushes too. `all`: every run of the check's.
+    if (flaked) probes[0].conclusion = "failure";
+    if (all) for (let k = 2; k <= 5; k++) for (const side of ["g", "b"]) probes.push(another(probe(80 - k * 4, side), { head_branch: causeBranch(sha(side), 11, k, "ci") }));
+    const build = (x, publish) => (ended === "skipped" && publish === "skipped" ? "skipped" : (flaked && x === probes[0]) || (redBuild && (x === b || x === d)) ? "failure" : "success");
+    const of = (x, publish) => [PUSHED(x, 1, "build", build(x, publish)), PUSHED(x, 2, "publish", publish)];
+    // `deploy`: a second push-only job, red with publish; how the newer run ended it (publish cancelled there).
+    const jobsOf = Object.fromEntries([[g, "success"], [b, "failure"], [d, "failure"], ...(z ? [[z, deploy ? "cancelled" : "success"]] : []), ...probes.map((x) => [x, tried])].map(([x, how]) => [x.id, [...of(x, how), ...(deploy ? [PUSHED(x, 3, "deploy", x === z ? deploy : how)] : [])]]));
+    const logs = Object.fromEntries([b, d, ...probes].flatMap((x) => [1, 2, 3].map((k) => [`job:${x.id * 10 + k}`, ["##[error]Process completed with exit code 1."]])));
+    const gh = fakeGitHub([z, d, b, g].filter(Boolean), logs, { jobsOf, dispatched: probes });
+    const lines = [];
+    await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return { issues: gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]).filter((i) => i.body.includes(REPORT_MARKER)), sent: gh.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])).length, lines: lines.join("\n") };
+  };
+  for (const how of [{}, { runs: "skipped" }]) {
+    const { issues, sent, lines } = await twice(how);
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /#11 is the likeliest cause/);
+    assert.match(issues[0].body, /failed in 2 main runs, but nothing #11 changed reaches it and no run started to check ran what failed, so its cause isn't proven/);
+    assert.equal(sent, 0, "no more runs that would skip it too");
+  }
+  const tried = await twice({ tried: "success" });
+  assert.equal(tried.issues.length, 0, `one that ran it: the cause check goes on\n${tried.lines}`);
+  assert.equal(tried.sent, 2);
+  const passed = await twice({ passed: true });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  const one = await twice({ passed: true, deploy: "success" });
+  assert.equal(one.issues.length, 1, `deploy passed since, publish didn't\n${one.lines}`);
+  assert.match(one.issues[0].body, /job `publish`/);
+  assert.doesNotMatch(one.issues[0].body, /job `deploy`/);
+  // A run in which something else failed may have skipped publish for that: the next pair says.
+  const flaked = await twice({ flaked: true });
+  assert.equal(flaked.issues.length, 0, flaked.lines);
+  assert.equal(flaked.sent, 2, flaked.lines);
+  // Once the check has had every run it gets, what none of them tried is reported, beside what they cleared.
+  for (const how of [{ flaked: true, all: true }, { redBuild: true, all: true }]) {
+    const { issues, sent, lines } = await twice(how);
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /job `publish`/);
+    assert.doesNotMatch(issues[0].body, /job `build`/);
+    assert.equal(sent, 0, lines);
+  }
+});
+
+test("a failure seen once waits its own hour beside an older or a confirmed one (#1027)", async () => {
+  // build, red for longer, is confirmed by the verify run; publish failed once, a few minutes ago.
+  const beside = (minutes) => pushOnly({ minutes, attempt: 1, verify: "failure", build: "failure", redBuild: true, refuse: /dispatches|git\/refs/, cfg: { rerun: false, minRedMinutes: 0 } });
+  const early = await beside(12);
+  assert.ok(early.issues.some((i) => /job `build`/.test(i.body)), early.lines);
+  assert.ok(!early.issues.some((i) => /job `publish`/.test(i.body)), early.lines);
+  assert.match(early.lines, /failed once so far: .*publish/);
+  const late = await beside(90);
+  assert.ok(late.issues.some((i) => /job `publish`/.test(i.body)), late.lines);
+});
+
+test("a failed first attempt its repository re-runs itself, and hasn't, is reported after an hour where no verify run may start (#1027)", async () => {
+  const own = { attempt: 1, verify: false, refuse: /dispatches|git\/refs/, cfg: { ownRerun: ["ci"], minRedMinutes: 0 } };
+  const { issues, posts, lines } = await pushOnly(own);
+  assert.equal(issues.length, 1, lines);
+  assert.match(issues[0].body, /failed once and was not run again, so it could be a flake/);
+  assert.equal(reruns(posts).length, 0);
+  assert.equal((await pushOnly({ ...own, minutes: 44 })).issues.length, 0, "not before an hour");
+});
+
+test("a test its verify run passed without showing it ran is reported as unproven (#1040)", async () => {
+  const x = TAP("x works", "x.test.ts");
+  const tick = (o) => pushOnly({ tests: [x, x], publish: "success", ...o });
+  for (const log of [["ok 4 - x works # SKIP"], ["ok 5 - next"]]) {
+    const { issues, lines } = await tick({ log });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /#11 is the likeliest cause/);
+    assert.match(issues[0].body, /failed again when its jobs were re-run, and a verify run at the same commit passed without showing that this test ran/);
+    assert.equal((await tick({ log, minutes: 44 })).issues.length, 0, "not before its hour");
+  }
+  const passed = await tick({ log: ["ok 4 - x works"] });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  assert.match(passed.lines, /passed at the same commit \(flake\)/);
+  const unread = await tick({ log: new Error("HTTP 503") });
+  assert.equal(unread.issues.length, 0, `its log may show it passing\n${unread.lines}`);
+  const newer = await tick({ log: ["ok 5 - next"], newer: { conclusion: "success", publish: "success" } });
+  assert.equal(newer.issues.length, 0, newer.lines);
+  const whole = TAP("x.test.ts", "x.test.ts");
+  const file = await tick({ tests: [whole, whole], log: ["ok 1 - x works"] });
+  assert.equal(file.issues.length, 0, `a file that loads has no row of its own\n${file.lines}`);
+});
+
+test("a failure that becomes due after its pull request's issue was opened is added to it once (#1041)", async () => {
+  const beside = (minutes, o = {}) => pushOnly({ minutes, attempt: 1, verify: "failure", build: "failure", redBuild: true, refuse: /dispatches|git\/refs/, cfg: { rerun: false, minRedMinutes: 0 }, ...o });
+  const [issue] = (await beside(12)).issues;
+  assert.match(issue.body, /job `build`/);
+  const open = [{ number: 500, html_url: "https://x/issues/500", ...issue }];
+  const said = [{ body: `Tracked in https://x/issues/500.\n\n${REPORT_MARKER}.` }];
+  const early = await beside(12, { open, said });
+  assert.deepEqual(early.added, [], "nothing new yet");
+  const cache = {};
+  const late = await beside(90, { open, said, cache });
+  assert.equal(late.issues.length, 0, late.lines);
+  assert.equal(late.added.length, 1, late.lines);
+  assert.match(late.added[0], /job `publish`/);
+  assert.match(late.added[0], /#11 is the likeliest cause/);
+  assert.doesNotMatch(late.added[0], /job `build`/);
+  assert.deepEqual((await beside(90, { open, said: [...said, { body: late.added[0] }] })).added, [], "a later tick reads it there");
+  const kept = await beside(90, { open, said, cache });
+  assert.deepEqual(kept.added, [], "and a kept cache doesn't ask");
+  assert.ok(!kept.calls.some((c) => c[0] === "get" && /\/issues\/500\/comments/.test(c[1])));
+  const refused = {};
+  const locked = await beside(90, { open, said, cache: refused, refuse: /dispatches|git\/refs|issues\/500/ });
+  assert.match(locked.lines, /could not add to #500/);
+  assert.deepEqual((await beside(90, { open, said, cache: refused })).added, [], "refused, it isn't sent each tick");
+});
+
+test("an open report is added to only for a failure it doesn't cover (#1041)", async () => {
+  const at = { first: { id: 1, head_sha: sha("f"), html_url: "https://x/run/1" }, base: { id: 0, head_sha: sha("e"), html_url: "https://x/run/0" }, prs: 1, runs: 2, confirmed: true, blame: { how: "changed a.ts" } };
+  const t = (n, job = "publish") => ({ ...at, failure: { key: `t${n}`, test: `t${n}`, file: "a.test.ts", job } });
+  const j = (over = {}) => ({ ...at, failure: { key: "job publish :: run", test: null, job: "publish", step: "run", ...over } });
+  const unread = j({ unread: true });
+  // Reports `opened` in `ci`, then `later` in `name` with that issue open; the comments the second tick put on the issue.
+  const added = async (opened, later, { name = "ci", edit = (b) => b, cache = {} } = {}) => {
+    const posts = [];
+    const a = (issues) => ({ get: async (p) => (/\/pulls\/7$/.test(p) ? { labels: [] } : /\/issues\?/.test(p) ? issues : []), post: async (p, b) => (posts.push([p, b]), { number: 500, html_url: "https://x/issues/500" }) });
+    const go = (failures, name, issues) => report("o/r", { pr: 7, sha: sha("7"), failures }, { run: { id: 5, name, head_sha: sha("n"), html_url: "https://x/run/5" }, minutes: 90, apply: true, a: a(issues), cache, log: () => {} });
+    await go(opened, "ci", []);
+    const { title, body } = posts[0][1];
+    posts.length = 0;
+    await go(later, name, [{ number: 500, html_url: "https://x/issues/500", title, body: edit(body) }]);
+    return posts.filter(([p]) => p.endsWith("/500/comments")).map(([, b]) => b.body);
+  };
+  assert.deepEqual(await added([t(1)], [unread]), [], "its log unreadable now, it goes by its job");
+  assert.deepEqual(await added([unread], [t(1)]), [], "its log unreadable then");
+  assert.equal((await added([j()], [t(1)])).length, 1, "a job listed for itself says nothing of a test");
+  assert.equal((await added([t(1, "build")], [unread])).length, 1, "another job");
+  assert.equal((await added([j()], [j({ key: "job publish :: check", step: "check", unread: true })])).length, 1, "another step of a listed job");
+  const release = await added([j()], [j()], { name: "release" });
+  assert.equal(release.length, 1, "the same job and step in another workflow");
+  assert.match(release[0], /Main's `release` is red[^]*job `publish`, step "run"/);
+  assert.deepEqual(await added([t(1)], [t(1)], { name: "release" }), [], "the same test there is the same failure");
+  const many = Array.from({ length: 23 }, (_, n) => t(n));
+  assert.deepEqual(await added(many, many), [], "those it left out");
+  const more = await added(many, [...many, t(30)]);
+  assert.equal(more.length, 1);
+  assert.match(more[0], /`t30`/);
+  assert.doesNotMatch(more[0], /`t22`/);
+  assert.deepEqual(await added(many, many, { edit: (b) => b.replace(/^<!-- left out.*$/m, "") }), [], "a report from before it kept them");
+});
+
+test("a release whose newest run on main failed is re-run once, only if its repository names it (#1009)", async () => {
+  // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
+  const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
+  const names = { rerunReleases: ["pages"] };
+  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, then = null, status = "queued", lost = false } = {}) => {
+    const sent = [], lines = [];
+    const gh = fakeGitHub([run({ conclusion: "success" })], {});
+    const get = gh.get;
+    gh.get = async (p) => {
+      if (p.includes("/workflows/pages.yml/runs")) {
+        if (sent.length && lost) throw new Error("HTTP 502: Bad Gateway");
+        const now = sent.length && then ? [then, ...runs] : runs;
+        return { total_count: now.length, workflow_runs: now };
+      }
+      const id = p.match(/\/runs\/(\d+)/)?.[1];
+      if (id && p.endsWith(`/runs/${id}`)) return { id: Number(id), status };
+      return get(p);
+    };
+    gh.post = async (p) => { if (refuse) throw new Error("HTTP 403: Resource not accessible by integration"); sent.push(p); };
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    CONFIG.repos["o/r"] = cfg;
+    try {
+      await main(["--self", "o/r", ...args], NOW, gh, { source: async () => src() });
+    } finally {
+      console.log = orig;
+      delete CONFIG.repos["o/r"];
+    }
+    return { sent, said: lines.join("\n") };
+  };
+  const failed = release();
+  const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
+  const newer = (conclusion, over = {}) => release({ conclusion, ...over });
+  assert.deepEqual((await tick([failed, newer("success", { id: 1 })])).sent, again);
+  assert.deepEqual((await tick([failed], { cfg: { enabled: true, ...names } })).sent, again, "while the central job still reports, too");
+  const byHour = release({ event: "schedule" });
+  assert.deepEqual((await tick([byHour])).sent, [`/repos/o/r/actions/runs/${byHour.id}/rerun-failed-jobs`], "started by its schedule");
+  for (const [why, n] of [["a skipped run", newer("skipped")], ["a pull request's run", newer("success", { event: "pull_request" })]])
+    assert.deepEqual((await tick([n, failed])).sent, again, why);
+  for (const [why, n] of [
+    ["a newer one passed, whether it released or found the failed one's change taken back", newer("success")],
+    ["a newer one was started by hand", newer("success", { event: "workflow_dispatch" })],
+    ["a newer one is going", newer(null, { status: "in_progress" })],
+    ["a newer one is waiting", newer(null, { status: "pending" })],
+    ["a newer one was cancelled", newer("cancelled")],
+    ["a newer one failed twice", newer("failure", { run_attempt: 2 })],
+  ]) assert.deepEqual((await tick([n, failed])).sent, [], why);
+  for (const [why, r] of [["it failed again", release({ run_attempt: 2 })], ["it was cancelled", release({ conclusion: "cancelled" })], ["it failed yesterday", release({ updated_at: at(24 * 60) })]])
+    assert.deepEqual((await tick([r])).sent, [], why);
+
+  // One that starts between the read and the re-run.
+  const late = release({ status: "in_progress", conclusion: null });
+  assert.deepEqual((await tick([failed], { then: late, status: "pending" })).sent, [...again, `/repos/o/r/actions/runs/${failed.id}/cancel`], "the older one would go after it");
+  assert.deepEqual((await tick([failed], { then: late, status: "in_progress" })).sent, again, "the older one is ahead of it");
+
+  const blind = await tick([failed], { lost: true });
+  assert.deepEqual(blind.sent, again);
+  assert.match(blind.said, /could not check that nothing newer started/);
+
+  assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
+  assert.deepEqual((await tick([failed], { cfg: { rerun: false, ...names } })).sent, [], "a repository that re-runs nothing");
+  const dry = await tick([failed], { args: [] });
+  assert.deepEqual(dry.sent, []);
+  assert.match(dry.said, /would re-run its failed jobs once/);
+  assert.match((await tick([failed], { refuse: true })).said, /could not re-run run/);
 });

@@ -24,6 +24,11 @@ class GitHub(BaseHTTPRequestHandler):
         used = str(len(asked)); tag = '"%s"' % (thing["value"] + str(thing["size"] or "")); body = thing["value"].encode() + b"x" * thing["size"]
         if self.path == "/moved": self.send_response(302); self.send_header("Location", "https://elsewhere/x"); self.send_header("Content-Length", "0"); self.end_headers(); return
         if self.path == "/refused": self.send_response(403); self.send_header("X-RateLimit-Remaining", "0"); self.send_header("X-RateLimit-Resource", "core"); self.send_header("X-RateLimit-Reset", "1798369093"); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"no"); return
+        if self.path == "/ended": self.send_response(401); self.send_header("Content-Length", "15"); self.end_headers(); self.wfile.write(b"Bad credentials"); return
+        if self.path == "/ended-as-githubs": self.send_response(401); self.end_headers(); self.wfile.write(b"Bad credentials"); self.close_connection = True; return # it gives no length
+        if self.path == "/ended-zipped": body = gzip.compress(b"Bad credentials"); self.send_response(401); self.send_header("Content-Encoding", "gzip"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
+        if self.path == "/ended-cut": self.send_response(401); self.send_header("Transfer-Encoding", "chunked"); self.end_headers(); self.wfile.write(b"f\r\nBad"); self.close_connection = True; return
+        if self.path == "/app": self.send_response(401); self.send_header("Content-Length", "11"); self.end_headers(); self.wfile.write(b"A JWT, please"[:11]); return
         if self.headers.get("If-None-Match") == tag: self.send_response(304); self.send_header("ETag", tag); self.send_header("X-RateLimit-Used", used); self.end_headers(); return
         self.send_response(200); self.send_header("X-RateLimit-Used", used); self.send_header("X-Kept", "yes")
         if self.command == "GET" and self.path != "/untagged": self.send_header("ETag", tag)
@@ -61,6 +66,22 @@ class Cache(unittest.TestCase):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")
         self.assertIn("answer 200 1 yes 5 first", a); self.assertIn("answer 200 2 yes 5 first", b)
         self.assertEqual([x[2] for x in asked], [None, '"first"']); self.assertEqual(self.notes(), ["charged", "free"])
+
+    def helpers(self, store=".cache"): return [l.rstrip("\n").split("\t")[1:] for f in glob.glob(self.home + "/" + store + "/gh-cache/helpers-*.tsv") for l in open(f)]
+
+    def test_a_helper_and_gh_each_write_down_the_helpers_process_id(self):
+        r = subprocess.Popen(["gh", "api", "/thing"], env=self.env, cwd=self.home, stdout=subprocess.PIPE, text=True, executable=self.cache_gh); r.communicate(timeout=60)
+        one, two = self.helpers(); self.assertEqual({one[2], two[2]}, {"gh", "helper"}) # so either one is enough when the other is killed
+        self.assertEqual(one[:2], two[:2]); self.assertEqual(int(one[1]), r.pid); self.assertNotIn(int(one[0]), (0, r.pid)); self.assertEqual(os.path.realpath(one[3]), os.path.realpath(self.home))
+
+    def test_a_helper_is_written_down_from_a_deleted_folder_and_in_another_store(self):
+        gone = self.home + "/gone"; os.makedirs(gone)
+        r = subprocess.run(["/bin/sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" api /thing', "sh", gone, self.cache_gh], env={**self.env, "XDG_CACHE_HOME": self.home + "/elsewhere"}, capture_output=True, text=True, timeout=60)
+        self.assertIn("5 first", r.stdout); self.assertEqual([x[3] for x in self.helpers("elsewhere")], ["?", "?"]); self.assertEqual(self.helpers(), [])
+
+    def test_gh_runs_when_a_helper_cant_be_written_down(self):
+        for day in (0, 86400): os.makedirs(self.home + "/.cache/gh-cache/" + time.strftime("helpers-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
+        self.assertIn("5 first", self.gh("api", "/thing")); self.assertEqual((self.code, self.err), (0, ""))
 
     def test_a_change_is_seen_at_once(self):
         self.gh("run", "view", "/thing"); thing["value"] = "second"
@@ -169,6 +190,47 @@ class Cache(unittest.TestCase):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))
         self.assertIn("args run rerun 5 pid", self.gh("run", "rerun", "5"))
 
+    def lines(self): return [l.rstrip("\n").split("\t") for f in sorted(glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv")) for l in open(f)]
+
+    def test_what_passes_the_cache_by_is_written_down_without_its_values(self):
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True)
+        asked_for = (
+            (("pr", "view", "secret"), "gh pr view"), (("search", "issues", "secret"), "gh search issues"), (("project", "item-list", "5"), "gh project item-list"),
+            (("-R", "secret/r", "pr", "checks"), "gh pr checks"), (("pr", "--repo", "secret/r", "view"), "gh pr view"), (("pr", "-Rsecret/r", "update-branch"), "gh pr update-branch"),
+            (("ouro-pr", "watch", "secret"), "gh ouro-pr watch"), (("secret-word", "secret"), "gh other other"), (("browse", "secret"), "gh browse other"), (("--version",), "gh"), ((), "gh"),
+            (("api", "graphql", "-f", "query=query GetThings($v: String!) { x }", "-f", "v=secret"), "gh api graphql GetThings"),
+            (("api", "-X", "POST", "-t", "secret", "graphql", "-f", "query=# secret\n mutation Update { x }"), "gh api graphql Update"),
+            (("api", "graphql", "-f", "query={secret}"), "gh api graphql"), (("api", "-iX", "POST", "graphql"), "gh api graphql"), (("pr", "ls"), "gh pr ls"))
+        for args, _ in asked_for: self.gh(*args); self.assertEqual(self.err, "", args)
+        self.assertEqual([l[1:] for l in self.lines()], [["invoked", "GH", said, os.getcwd()] for _, said in asked_for])
+        r = subprocess.run([self.cache_gh, "api", "graphql", "-f", b"query=\xff query A"], env={**self.env, "LC_ALL": "en_US.UTF-8", "FAKE_ECHO": "1"}, capture_output=True); self.assertEqual(r.stderr, b"")
+        for l in self.lines(): time.strptime(l[0], "%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(os.stat(self.home + "/.cache/gh-cache").st_mode & 0o777, 0o700)
+
+    def test_each_command_is_written_down_once(self):
+        self.gh("api", "/thing", GH_CACHE_OFF="1"); self.gh("issue", "create", FAKE_NO_LINK="1"); self.gh("run", "rerun", "5", GH_CACHE_OFF="1")
+        picker = self.home + "/.local/bin/gh"; open(picker, "w").write('#!/bin/bash\nexec gh "$@"\n'); os.chmod(picker, 0o755)
+        self.gh("pr", "view", "1"); self.gh("api", "/thing")
+        os.makedirs(self.home + "/.config/gh", exist_ok=True); open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.gh("api", "/thing")
+        self.assertNotIn("GH_CACHE_NOTED", str(self.gh("run", "view", "5", FAKE_ECHO="1"))); os.unlink(picker); self.gh("api", "/thing")
+        self.assertEqual([l[1:4] for l in self.lines()], [["invoked", "GH", "gh api"], ["invoked", "GH", "gh issue create"], ["invoked", "GH", "gh run rerun"],
+                                                          ["invoked", "GH", "gh pr view"], ["charged", "GET", "/thing"], ["invoked", "GH", "gh api"], ["invoked", "GH", "gh run view"], ["invoked", "GH", "gh api"]])
+
+    def test_gh_gets_the_same_call_whether_or_not_it_can_be_written_down(self):
+        store = self.home + "/.cache/gh-cache"; args = ["api", "graphql", "-f", "query=query A { x }", "-f", "", "-f", "two\nlines *", "--input", "-"]
+        env = {**self.env, "FAKE_ECHO": "1", "FAKE_EXIT": "37", "a.b": "1", "INPUT_MY-NAME": "x", "status": "1", "USERNAME": "x", "FUNCNEST": "1", "TZ": "Asia/Tokyo", "BASH_FUNC_x%%": "() {  :\n}"}
+        def run(gh, **more):
+            r = subprocess.run([gh, *args], input=b"in\x00put\n", env={k: v for k, v in {**env, **more}.items() if v is not None}, capture_output=True, timeout=60); return json.loads(r.stdout), r.stderr, r.returncode
+        def same(**more):
+            a, b = run(self.home + "/real/gh", **more), run(self.cache_gh, **more)
+            for r in (a, b): [r[0][2].pop(k, None) for k in ("SHLVL", "PWD", "OLDPWD")] # any shell script changes these
+            self.assertEqual(sorted(a[0][2].items() ^ b[0][2].items()), []); self.assertEqual(a, b)
+        same(); same(HOME=None, XDG_CACHE_HOME=None)
+        self.assertEqual([l[3] for l in self.lines()], ["gh api graphql A"]); shutil.rmtree(store); os.makedirs(store)
+        for day in (0, 86400): os.mkfifo(store + "/" + time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
+        os.makedirs(self.home + "/.config/gh", exist_ok=True); open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n")
+        same(); args = ["api", "/thing"]; same(); shutil.rmtree(store); open(store, "w").close(); same(); os.unlink(store)
+
     def run5(self, *jobs, status="queued", attempt=2):
         """GitHub's answers about run 5 of o/r, whose first attempt had these jobs. A job is (name, conclusion, start, [(step, conclusion, seconds)])."""
         when = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + t))
@@ -253,8 +315,62 @@ class Cache(unittest.TestCase):
             a = self.run5(self.FAILED, ("lint", "failure", 10, [("Lint", "failure", 9)])); answers.update({a + "jobs/2": {"run_id": 5}, a + "jobs/2/logs": b"##[error]unused name"})
             self.gh(*command, FAKE_RERUN="1"); self.assertIn('  lint failed in "Lint": unused name\n', self.err); self.assertNotIn("build", self.err)
 
+    SECRET = "gho_MADEUPMADEUPMADEUPMADEUPMADEUPMADEUP"
+
+    def sign_in(self, **more):
+        """gh's own list of its sign-ins, with one GitHub refused. The made-up token stands where gh says it puts none."""
+        account = {"state": "error", "error": "HTTP 401: Bad credentials", "active": True, "login": "someone", "tokenSource": self.home + "/.config/gh/hosts.yml", "token": self.SECRET, **more}
+        return json.dumps({"hosts": {"github.com": [account]}})
+
+    def test_a_refused_sign_in_says_when_it_was_written_when_it_ends_and_its_kind(self):
+        hosts = self.home + "/.config/gh/hosts.yml"; now = time.time(); os.utime(hosts, (now, now - 1900)); at = lambda t, form="%Y-%m-%dT%H:%M:%S": time.strftime(form, time.gmtime(now + t))
+        plain = self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(), GH_CACHE_OFF="1"); self.assertEqual((self.code, self.err), (1, "The token is invalid.\n"))
+        for more, told in (({"refreshable": True, "tokenExpiresAt": at(25300) + ".123456789Z", "refreshTokenExpiresAt": at(-90000) + "Z"},
+                            ("`refreshable_oauth_token`", "last changed %s (32 minutes ago)" % at(-1900, "%Y-%m-%d %H:%MZ"), "access token %s (in 7 hours), refresh token %s (1 day ago)" % (at(25300, "%Y-%m-%d %H:%MZ"), at(-90000, "%Y-%m-%d %H:%MZ")), "running out isn't why")),
+                           ({}, ("`oauth_token`", "no end date", "(32 minutes ago)")), ({"tokenSource": "keyring"}, ("keychain, not hosts.yml",)), ({"tokenSource": "GH_TOKEN", "login": ""}, ("The token in GH_TOKEN",))):
+            with self.subTest(more=more):
+                self.assertEqual((self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(**more)), self.code), (plain, 1)); self.assertTrue(self.err.startswith("The token is invalid.\n"))
+                for said in told + ("leave that file closed", "`refresh` and `logout` alone"): self.assertIn(said, self.err)
+
+    def test_nothing_from_the_sign_in_but_what_is_named_can_be_shown(self):
+        for name in ("error", "login", "tokenSource", "tokenExpiresAt", "refreshTokenExpiresAt", "refreshable", "scopes"):
+            self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(**{"refreshable": True, name: "HTTP 401: Bad credentials " + self.SECRET if name == "error" else self.SECRET}))
+            self.assertIn("What's safe to know", self.err, name); self.assertNotIn("MADEUP", self.err, name)
+
+    def test_a_sign_in_status_with_nothing_refused_is_ghs_own(self):
+        for env in ({"FAKE_SIGN_IN": self.sign_in(), "FAKE_EXIT": "0"}, {"FAKE_SIGN_IN": self.sign_in(error="dial tcp: no such host")}, {"FAKE_SIGN_IN": self.sign_in(error="HTTP 401: Requires authentication")}, {"FAKE_SIGN_IN": self.sign_in(state="success")}, {"FAKE_SIGN_IN": '{"hosts":{}}'}, {"FAKE_SIGN_IN": "not json"}):
+            with self.subTest(env=env): self.assertEqual((self.gh("auth", "status", **env), self.err, self.code), ("said on output\n", "The token is invalid.\n", int(env.get("FAKE_EXIT", 1))))
+        self.assertEqual((self.gh("auth", "status", "--json", "hosts", "--no-refresh", FAKE_SIGN_IN=self.sign_in()), self.err), (self.sign_in() + "\n", ""))
+        p = subprocess.Popen(["gh", "auth", "status"], executable=self.cache_gh, env={**self.env, "FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "30"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline(), "said on output\n"); p.send_signal(signal.SIGTERM); self.assertEqual(p.communicate(timeout=20), ("got 15\n", "The token is invalid.\n")); self.assertEqual(p.returncode, -signal.SIGTERM)
+
+    def test_a_refused_call_says_so_once_and_changes_nothing_else(self):
+        out = self.gh("api", "/ended", FAKE_FIRST="/ended", FAKE_EXIT="1"); self.assertIn("answer 401 None None 15 Bad credentials", out); self.assertEqual((self.code, self.err.count("GitHub refused this sign-in (401).")), (1, 1))
+        for said in ("`gh auth status`", "leave that file closed", "`refresh` and `logout` alone"): self.assertIn(said, self.err)
+        for path in ("/ended-as-githubs", "/ended-zipped"): self.assertIn("answer 401 None None 15 Bad credentials", self.gh("api", path)); self.assertIn("(401)", self.err)
+        self.assertIn("cut off IncompleteRead", self.gh("api", "/ended-cut")); self.assertEqual((self.code, self.notes()[-1]), (1, "charged"))
+        self.gh("api", "/ended", GH_TOKEN=self.SECRET); self.assertIn("the token in GH_TOKEN", self.err); self.assertNotIn("MADEUP", self.err)
+        for path in ("/thing", "/refused", "/app"): self.gh("api", path); self.assertEqual(self.err, "")
+        self.assertIn("answer 401 None None 11 A JWT, plea", self.gh("api", "/app")); self.gh("api", "-H", "Authorization: Bearer x", "/ended"); self.assertEqual(self.err, "")
+        os.unlink(self.home + "/.local/share/gh-cache/current/signin.py"); self.assertIn("answer 401", self.gh("api", "/ended")); self.assertEqual(self.err, "")
+
+    def test_a_sign_in_status_never_costs_gh_itself(self):
+        share = self.home + "/.local/share/gh-cache/current/"; env = {**self.env, "FAKE_SIGN_IN": self.sign_in()}
+        r = subprocess.run(["bash", "-c", "set -o pipefail; gh auth status 2>&1 | head -1; exit $?"], env={**env, "FAKE_SLEEP": "1"}, capture_output=True, text=True, timeout=60); self.assertEqual((r.returncode, r.stdout), (1, "said on output\n")) # the reader has gone by then
+        closed = [subprocess.run(["bash", "-c", "gh auth status 2>&-"], env={**env, "GH_CACHE_OFF": off}, capture_output=True, text=True, timeout=60) for off in ("", "1")]; self.assertEqual(closed[0].returncode, 1); self.assertEqual(closed[0].stdout, closed[1].stdout)
+        picker = self.home + "/.local/bin/gh"; open(picker, "w").write('#!/bin/bash\nIFS=:\nfor d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then "$d/gh" "$@"; exit; fi; done\n'); os.chmod(picker, 0o755)
+        self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in()); self.assertEqual((self.code, self.err.count("GitHub refused a sign-in")), (1, 1)); os.unlink(picker)
+        for older in ("", None): # as when a version changes just then
+            open(share + "rerun.py", "w").write(older) if older is not None else os.unlink(share + "rerun.py")
+            self.assertEqual((self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in()), self.err, self.code), ("said on output\n", "The token is invalid.\n", 1))
+
+    def test_a_long_gh_lets_go_of_its_errors_once_github_answers(self):
+        p = subprocess.Popen(["gh", "api", "/thing"], executable=self.cache_gh, env={**self.env, "FAKE_CLOSE_ERRORS": "1", "FAKE_AFTER": "5"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stderr.read(), ""); self.assertIsNone(p.poll()); p.kill(); p.communicate()
+
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True) # the two before wrote themselves down there
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()
         self.assertIn("through nothing", self.gh("api", "/thing")); os.unlink(self.home + "/.cache/gh-cache")
         open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.assertIn("through nothing", self.gh("api", "/thing"))
@@ -264,7 +380,7 @@ class Cache(unittest.TestCase):
         items = [{"title": "about\x1b\n" + f, "html_url": "https://github.com/%s/issues/%s" % tuple(f.rsplit("/", 1)), "repository_url": "https://api.github.com/repos/" + f.rsplit("/", 1)[0]} for f in found]
         self.addCleanup(lambda: os.path.exists(self.home + "/searched") and os.unlink(self.home + "/searched"))
         r = subprocess.run(["gh", "issue", "create", *args], env={**self.env, "FAKE_FOUND": json.dumps({"items": items}), **env}, cwd=cwd or self.home, input="", capture_output=True, text=True, timeout=60, executable=self.cache_gh)
-        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr
+        self.assertIn("args issue create", r.stdout); self.assertNotIn("closest", r.stdout); self.err = r.stderr; self.code = r.returncode
         return [l.strip()[19:] for l in r.stderr.splitlines() if "/issues/" in l]
 
     def searched(self):
@@ -275,6 +391,31 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.file("-R", "o/r", "--title", "a thing"), ["o/x/issues/1", "o/r/issues/2", "o/x/issues/3", "o/r/issues/4", "o/x/issues/5", "o/r/issues/6"])
         self.assertIn("  about  o/r/2\n", self.err); self.assertEqual(self.file("-R", "o/r", "-t", "a thing", found=()), []); self.assertEqual(self.err, "")
         self.assertEqual(len(self.file("-R", "o/r", "-t", "the graphql allowance", "-b", "a graphql call", HTTPS_PROXY="http://127.0.0.1:1")), 6)
+
+    def test_an_issue_github_gave_no_link_for_is_not_filed(self):
+        for body in (("-b", "words"), ("--body-file=-",)):
+            self.file("-R", "o/r", "-t", "x", *body, found=()); self.assertEqual((self.err, self.code), ("", 0))
+            self.file("-R", "o/r", "-t", "x", *body, found=(), FAKE_NO_LINK="1"); self.assertIn("NOT FILED", self.err); self.assertEqual(self.code, 1)
+        self.file("-R", "o/r", "-t", "x", "-b", "words", found=(), FAKE_EXIT="4", FAKE_NO_LINK="1"); self.assertEqual((self.err, self.code), ("", 4))
+        run = {"env": {**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_NO_LINK": "1"}, "executable": self.cache_gh}
+        for before in (("-R", "o/r", "issue", "create"), ("issue", "--repo", "o/r", "new"), ("--repo=o/r", "issue", "create")):
+            r = subprocess.run(["gh", *before, "-t", "x", "-b", "words"], capture_output=True, text=True, **run); self.assertEqual((r.returncode, "NOT FILED" in r.stderr), (1, True), before)
+        near, far = os.openpty(); self.addCleanup(os.close, near); self.addCleanup(os.close, far)
+        r = subprocess.run(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], stdin=far, stdout=far, stderr=subprocess.PIPE, text=True, **run); self.assertEqual((r.returncode, r.stderr), (0, "")) # a person's terminal
+        r = subprocess.run(["bash", "-c", "gh issue create -R o/r -t x -F <(echo words)"], env={**self.env, "FAKE_FOUND": '{"items": []}'}, capture_output=True, text=True); self.assertEqual((r.returncode, "words" in r.stdout), (0, True))
+
+    def test_killing_a_filing_stops_gh_too(self):
+        p = subprocess.Popen(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], env={**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, executable=self.cache_gh)
+        started = self.home + "/filing"
+        for _ in range(300):
+            if os.path.exists(started) and open(started).read(): break
+            time.sleep(0.1)
+        time.sleep(1); p.kill(); p.wait(); p.stdout.close(); gh = int(open(started).read())
+        for _ in range(100):
+            try: os.kill(gh, 0)
+            except ProcessLookupError: return
+            time.sleep(0.1)
+        os.kill(gh, signal.SIGKILL); self.fail("gh went on after its caller was killed")
 
     def test_the_title_is_searched_as_words(self):
         for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)

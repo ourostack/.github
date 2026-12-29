@@ -26,7 +26,7 @@ jobs:
 
 Tags pushed by a person or an app can start it too, with `on: push`. `on: release` starts nothing when a workflow published the release with its own `GITHUB_TOKEN`, which is how most of ours are published. `on: workflow_run` starts nothing either when a workflow started the release with that token. Then have the release's last step run `gh workflow run see-it-working.yml --ref main` (it needs `actions: write`), as `ouro-ui` does. After the next release, check that a run started by itself.
 
-Where every action must be pinned, use the commit of the newest `see-it-working/` tag. That also pins the tool, so move the pin when a new tag comes out.
+Where every action must be pinned, use the commit of the newest `see-it-working/` tag. That also pins the tool. When a new tag comes out, [an issue here](https://github.com/ourostack/.github/blob/main/tools/pins/pins.mjs) names every public repository in ourostack and spoonjoy still on an older one, with the change to make.
 
 ## Say what you ship
 
@@ -57,6 +57,8 @@ Name everything a release is built from. The run's summary lists the fixes that 
 It finds a closed issue's fix through the commit that closed it, or any pull request in the same repository that names it and merged after it was opened. The run's summary names the closed issues that have neither.
 
 **An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. That includes a pull request that only mentions the issue, so the list says to pass over a line whose pull request fixes no part of it. This started with what merged after 06:00Z on 26 December 2026.
+
+**An issue that was listed before** gets a line for each later change that names it or that GitHub records as closing it, once it has been reopened or closed again: `- #15 for #9 in v3`, or `- commit/<sha> for #9 in v3` for a commit with no pull request. A pull request that's only linked to it doesn't count. If a pull request was listed alone before its issue closed, the rest of what's linked to the issue is listed the same way. Nothing already on a list is listed again under another name.
 
 **A fix that no issue asked for** gets a line too, `- pull request #15 in v3`, once, when its description says nobody has tried it on the real thing: "Nobody has tried it on a real phone", or "Not tried yet: a real upload". It has to have merged on or after 25 December 2026. Without those words it isn't listed.
 

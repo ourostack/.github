@@ -1,42 +1,67 @@
-// The checkouts in the workflows other repositories call. A guard's hung checkout dropped a pull request from a merge
-// queue (ourostack/ouroboros#3779), and each run was downloading this repository's 686 MB of art to use 2 MB of scripts.
+// Every checkout in this repository's workflows, the ones other repositories call included. GitHub sometimes leaves a
+// checkout hanging until its job's limit (#1016, #1017), and a hung guard dropped a pull request from a merge queue
+// (ourostack/ouroboros#3779). So each checkout has a short limit and a second try in a fresh folder, since a stopped git
+// can still be writing to the old one. Each run was also downloading this repository's 686 MB of art to use 2 MB of scripts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync } from "node:fs";
 
 const dir = new URL("../../.github/workflows/", import.meta.url);
 const files = readdirSync(dir).filter((f) => f.endsWith(".yml"));
-const steps = (file) => readFileSync(new URL(file, dir), "utf8").replace(/^\s*#.*\n/gm, "").split(/\n(?= {6}- )/).slice(1);
-const checkouts = (file) => steps(file).map((text, i, all) => ({ text, before: all[i - 1] ?? "" })).filter((s) => s.text.includes("uses: actions/checkout@"));
+const source = (file) => readFileSync(new URL(file, dir), "utf8").replace(/^\s*#.*\n/gm, "");
+const jobs = (file) => source(file).split(/^jobs:\n/m)[1].split(/\n(?= {2}[\w-]+:\n)/);
+const steps = (job) => job.split(/\n(?= {6}- )/).slice(1);
+const checkouts = (job) => steps(job).map((text, i, all) => ({ text, before: all[i - 1] ?? "" })).filter((s) => s.text.includes("uses: actions/checkout@"));
 const line = (text, key) => new RegExp(`^ +(?:- )?${key}: (.*)$`, "m").exec(text)?.[1];
 const inputs = (text) => text.split(/\n +with:\n/)[1]?.replace(/\n(?! {10}).*/gs, "").trimEnd();
 
 test("a workflow that fetches this repository's scripts fetches only those", () => {
-  const found = files.flatMap((f) => checkouts(f).filter((s) => line(s.text, "repository") === "ourostack/.github").map((s) => [f, line(s.text, "sparse-checkout")]));
+  const found = files.flatMap((f) => checkouts(source(f)).filter((s) => line(s.text, "repository") === "ourostack/.github").map((s) => [f, line(s.text, "sparse-checkout")]));
   assert.ok(found.length >= 13, `found only ${found.length}`);
   assert.deepEqual(found.filter(([, only]) => !["tools", "tools/see-it-working", "tools/ax-feel-findings"].includes(only)), []);
 });
 
-for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
-  test(`${file}: a checkout that hangs is stopped and tried once more, and a second failure fails the check`, () => {
-    const all = checkouts(file);
-    assert.equal(all.length, 4);
-    for (const [first, retry] of [all.slice(0, 2), all.slice(2)]) {
-      const id = line(first.text, "id"), path = line(first.text, "path");
-      assert.equal(line(first.text, "continue-on-error"), "true");
-      assert.equal(line(retry.text, "if"), `steps.${id}.outcome != 'success'`);
-      assert.equal(line(retry.text, "continue-on-error"), undefined);
-      assert.equal(inputs(retry.text), inputs(first.text), "the second try fetches the same thing");
-      assert.equal(line(retry.before, "if"), `steps.${id}.outcome != 'success'`);
-      assert.equal(line(retry.before, "run"), `if [ -e ${path} ]; then mv ${path} ${path}-stalled; fi`, "the second try starts in a fresh folder");
+// These read or hash the pictures.
+const needsArt = ["brand-audit.yml audit", "brand-audit.yml converge", "brand-audit.yml upscale-tests", "brand-audit.yml pending-tests"];
+
+test("only the jobs that read the art fetch it", () => {
+  const all = files.filter((f) => !/-(pr|reusable)\.yml$|^no-ai-trailer\.yml$/.test(f)).flatMap((f) => jobs(f).flatMap((job) => checkouts(job)
+    .filter((s) => !line(s.text, "repository") && !line(s.text, "sparse-checkout")).map(() => `${f} ${/^ {2}([\w-]+):/.exec(job)[1]}`)));
+  assert.deepEqual([...new Set(all)].sort(), [...needsArt].sort());
+});
+
+for (const file of files.filter((f) => checkouts(source(f)).length)) {
+  test(`${file}: a checkout that hangs is stopped and tried once more, and a second failure fails the job`, () => {
+    for (const job of jobs(file)) {
+      const all = checkouts(job);
+      assert.equal(all.length % 2, 0, "every checkout has a second try");
+      for (let i = 0; i < all.length; i += 2) {
+        const [first, retry] = [all[i], all[i + 1]];
+        const id = line(first.text, "id"), path = line(first.text, "path"), when = line(first.text, "if");
+        const failed = `${when ? `${when} && ` : ""}steps.${id}.outcome != 'success'`;
+        assert.ok(id, "the first try has an id");
+        assert.equal(line(first.text, "continue-on-error"), "true");
+        assert.equal(line(retry.text, "if"), failed);
+        assert.equal(line(retry.text, "continue-on-error"), undefined);
+        assert.equal(line(retry.text, "uses"), line(first.text, "uses"));
+        assert.equal(inputs(retry.text), inputs(first.text), "the second try fetches the same thing");
+        assert.equal(line(retry.before, "if"), failed);
+        assert.equal(line(retry.before, "run"), path ? `if [ -e ${path} ]; then mv ${path} ${path}-stalled; fi`
+          : 'mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \\;', "the second try starts in a fresh folder");
+      }
+      const limits = all.map((s) => Number(line(s.text, "timeout-minutes")));
+      const limit = Number(/^ {4}timeout-minutes: (\d+)/m.exec(job)?.[1]);
+      assert.ok(limits.every((m) => m > 0) && limits.reduce((a, b) => a + b, 0) + (job.includes("timeout 60") ? 2 : 0) < limit, "every try fits in the job's own limit");
     }
-    const text = readFileSync(new URL(file, dir), "utf8");
-    assert.equal(text.match(/continue-on-error/g).length, 2, "only the first tries may fail");
-    const checks = steps(file).filter((s) => s.includes("/check."));
+  });
+}
+
+for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
+  test(`${file}: a guard's checks always run, and only the first tries may fail`, () => {
+    assert.equal(checkouts(source(file)).length, 4);
+    assert.equal(source(file).match(/continue-on-error/g).length, 2);
+    const checks = steps(source(file)).filter((s) => s.includes("/check."));
     assert.equal(checks.length, 2);
     for (const s of checks) assert.ok([undefined, "github.event_name == 'pull_request'", "${{ !cancelled() }}"].includes(line(s, "if")), "a check isn't skipped");
-    const limits = all.map((s) => Number(line(s.text, "timeout-minutes")));
-    const job = Number(/^ {4}timeout-minutes: (\d+)$/m.exec(text)[1]);
-    assert.ok(limits.every((m) => m > 0) && limits.reduce((a, b) => a + b) + (text.includes("timeout 60") ? 2 : 0) < job, "every try fits in the job's own limit");
   });
 }

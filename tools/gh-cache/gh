@@ -1,7 +1,57 @@
 #!/bin/bash
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
-# and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
-# here, is the real gh untouched. README.md says why, and how to turn it off.
+# filing an issue shows the closest open ones first (closest.py), and a refused sign-in says what's safe to know about it (signin.py).
+# Everything else, and anything that goes wrong here, is the real gh untouched. README.md says why, and how to turn it off.
+# One line for a command that doesn't go through the cache: when, its first two words, a GraphQL query's name and the folder. Words it
+# doesn't know are written as "other", so nothing anyone typed as a value can end up there. Never call it from another function: with
+# FUNCNEST=1 in the environment, Bash would drop the whole command, the call to gh included.
+note_command() {
+  local now first="" second="" name="" arg log folder skip="" known
+  local operation=$'^([[:space:]]|#[^\n]*\n)*(query|mutation|subscription)[[:space:]]+([_a-zA-Z][_a-zA-Z0-9]*)'
+  [ "$passed" = : ] || return 0 # handed on by one that has written it down
+  for arg in "$@"; do
+    if [ -n "$skip" ]; then skip=""; continue; fi
+    case $first:$arg in
+      api:-H|api:--header|api:-X|api:--method|api:-F|api:--field|api:-f|api:--raw-field|api:--hostname|api:--cache|api:--input) skip=1 ;;
+      api:-q|api:--jq|api:-t|api:--template|api:-p|api:--preview|api:-i[XHFfqtp]|*:-R|*:--repo) skip=1 ;;
+      *:-*) ;;
+      :*) first=$arg ;;
+      *) second=$arg; break ;;
+    esac
+  done
+  known=" accessibility agent-task alias api attestation auth browse cache co codespace completion config cs copilot discussion event ext extension extensions
+    gist gpg-key help issue label licenses org ouro-pr pr preview project release repo ruleset run search secret skill ssh-key status
+    variable workflow "
+  case $first in ""|*[!a-z-]*) first=${first:+other} ;; *) [[ $known == *[[:space:]]"$first"[[:space:]]* ]] || first=other ;; esac
+  known=" add add-key archive artifact autolink cancel check checkout checks claim clone close code comment commits copy cp create delete delete-asset
+    deploy-key develop diff disable download edit enable exec field-create field-delete field-list fork get git-credential import init install
+    issues item-add item-archive item-create item-delete item-edit item-list link list listen lock login logout logs ls mark-template merge
+    new pin ports preview prs publish read-dir read-file ready rebuild refresh release remove rename reopen repos rerun restore revert review run search set
+    set-default setup-git ssh status stop switch sync token transfer unarchive unlink unlock unpin update update-branch upgrade upload
+    verify verify-asset view wait watch "
+  if [ "$first" = api ]; then
+    [ "$second" = graphql ] || second=""
+  else
+    case $second in ""|*[!a-z-]*) second=${second:+other} ;; *) [[ $known == *[[:space:]]"$second"[[:space:]]* ]] || second=other ;; esac
+  fi
+  if [ "$second" = graphql ]; then
+    for arg in "$@"; do
+      case $arg in query=*|-fquery=*|-Fquery=*|--field=query=*|--raw-field=query=*) ;; *) continue ;; esac
+      { [[ ${arg#*query=} =~ $operation ]]; } 2>/dev/null && name=${BASH_REMATCH[3]}
+    done
+  fi
+  [ -n "${XDG_CACHE_HOME:-}${HOME:-}" ] || return 0
+  log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache
+  # shellcheck disable=SC2174 # only this folder is ours
+  [ -d "$log" ] || mkdir -p -m 700 "$log" 2>/dev/null || return 0
+  { now=$(/bin/date -u +%Y-%m-%dT%H:%M:%SZ); } 2>/dev/null || return 0 # macOS's Bash 3.2 can't tell the time itself
+  log=$log/calls-${now%T*}.tsv
+  [ ! -e "$log" ] || [ -f "$log" ] || return 0 # writing to a pipe could wait for ever
+  folder=${PWD//[$'\t\n\r']/?}
+  { printf '%s\tinvoked\tGH\tgh%s\t%s\n' "$now" "${first:+ $first}${second:+ $second}${name:+ $name}" "$folder" >>"$log"; } 2>/dev/null
+  return 0
+}
+
 real="" first="" past="" self="" kind="" script=""
 # A program that picks the account may look for gh by name and find this one again, which then goes on to the next. GH_CACHE_PASSED
 # says how often it was handed on, which process set it and which programs it ran. It counts only when one of those called this one:
@@ -13,7 +63,7 @@ if [ -n "${GH_CACHE_PASSED:-}" ]; then
   if [ "${by%%:*}" = "$$" ] || [ "$turns" -ge 9 ]; then passed=:$ran: # 9: no script goes round for ever, whatever is in between
   else
     caller=" $(/bin/ps -ww -o args= -p "$PPID" 2>/dev/null) "
-    case $caller in *"/gh_cache.py "*|*"/closest.py "*|*"/rerun.py "*) passed=:$ran: ;; esac
+    case $caller in *"/gh_cache.py "*|*"/closest.py "*|*"/rerun.py "*|*"/signin.py "*) passed=:$ran: ;; esac
     set -f; IFS=:
     for program in $ran; do case $caller in *" $program "*) passed=:$ran: ;; esac; done
     unset IFS; set +f
@@ -38,38 +88,52 @@ unset IFS; set +f
 unset GH_CACHE_PASSED
 case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; esac
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
-helper=$(dirname "$0")/../current/gh_cache.py
+case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
+helper=$helper/../current/gh_cache.py
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
-rerun=""
+after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in
-  "run rerun") rerun=1 ;;
-  "api "*) for arg in "$@"; do case $arg in */rerun|*/rerun-failed-jobs|*/rerun\?*|*/rerun-failed-jobs\?*) rerun=1 ;; esac; done ;;
+  "run rerun") after=rerun.py ;;
+  "auth status") [ -n "${GH_CACHE_STATUS:-}" ] || after=signin.py; for arg in "$@"; do case $arg in --json*|--help*) after="" ;; esac; done ;;
+  "api "*) for arg in "$@"; do case $arg in */rerun|*/rerun-failed-jobs|*/rerun\?*|*/rerun-failed-jobs\?*) after=rerun.py ;; esac; done ;;
 esac
-if [ -n "$rerun" ]; then
-  helper=${helper%/*}/rerun.py
-  [ -z "${GH_CACHE_OFF:-}" ] && [ -f "$helper" ] || exec "$real" "$@"
+if [ -n "$after" ]; then
+  helper=${helper%/*}/$after
+  if [ -n "${GH_CACHE_OFF:-}" ] || [ ! -f "$helper" ]; then note_command "$@"; exec "$real" "$@"; fi
   python=""
   for candidate in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
     [ -x "$candidate" ] || continue
     [ "$candidate" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
     python=$candidate; break
   done
+  note_command "$@"
   [ -n "$python" ] || exec "$real" "$@"
   exec "$python" -I -S "$helper" "$real" "$@"
 fi
-case "${1:-} ${2:-}" in
+words="" value="" # the first two words, which gh lets -R come before
+for arg in "$@"; do
+  if [ -n "$value" ]; then value=""; continue; fi
+  case $arg in
+    -R|--repo) value=1 ;;
+    -R?*|--repo=*) ;;
+    *) words="$words $arg"; case $words in " issue") ;; *) break ;; esac ;;
+  esac
+done
+case $words in " issue create"|" issue new") ;; *) words=" ${1:-} ${2:-}" ;; esac
+case ${words# } in
   "issue create"|"issue new") helper=${helper%/*}/closest.py proxy="" ;;
   "run view"|"run list"|"run watch"|"workflow view"|"workflow list"|"api "?*) ;;
-  *) exec "$real" "$@" ;;
+  *) note_command "$@"; exec "$real" "$@" ;;
 esac
-case "$1 $* " in "api "*" graphql "*) exec "$real" "$@" ;; esac # one address for every question, so nothing to compare
-[ -z "${GH_CACHE_OFF:-}$proxy" ] && [ -f "$helper" ] || exec "$real" "$@"
+case "$1 $* " in "api "*" graphql "*) note_command "$@"; exec "$real" "$@" ;; esac # one address for every question, so nothing to compare
+if [ -n "${GH_CACHE_OFF:-}$proxy" ] || [ ! -f "$helper" ]; then note_command "$@"; exec "$real" "$@"; fi
 # A real Python, never a stand-in that picks one: those can fail, and by then plain gh could no longer take over. macOS's own
 # /usr/bin/python3 is such a stand-in for one of the first two.
 # shellcheck disable=SC2093 # the first one found takes over
 for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
   [ -x "$python" ] || continue
   [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
+  case ${words# } in "issue create"|"issue new") note_command "$@" ;; *) [ "$passed" = : ] || export GH_CACHE_NOTED=1 ;; esac
   exec "$python" -I -S "$helper" "$real" "$@"
 done
-exec "$real" "$@"
+note_command "$@"; exec "$real" "$@"

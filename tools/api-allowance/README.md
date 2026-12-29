@@ -28,6 +28,8 @@ It ends when all of them have merged or passed, or when one needs you, and says 
 
 A look starts `curl` and a `sleep`, not `gh`, and doesn't read the keychain. The watch keeps your sign-in in its own memory, and asks `gh` for it again as soon as the keychain or `gh`'s settings change, when GitHub refuses it, and every 10 minutes. The sign-in is never written to a file or put on a command line.
 
+On your own pull requests add `--comments`, and the wait also ends within about two minutes of a new comment or review, so advice reaches you while you wait. It prints the link and the command that goes on from there. A new wait pays for at least three reads of each pull request, and after that a read that finds nothing new is free.
+
 Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pass is charged.
 
 ## Making the reads you already have cheaper

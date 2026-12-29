@@ -9,15 +9,29 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    name: ${{ matrix.script }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { script: run, os: ubuntu-latest }
+          - { script: watch, os: ubuntu-latest }
+          - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20 # the Mac needs about 9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash tools/ouro-pr/test/run.sh
-      - run: bash tools/ouro-pr/test/watch.sh
-  watch-macos:
-    runs-on: macos-15
-    timeout-minutes: 5
-    steps:
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash tools/ouro-pr/test/watch.sh left-behind
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh

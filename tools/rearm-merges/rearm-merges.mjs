@@ -5,6 +5,8 @@
 // ruleset accepts, Copilot's cloud's own, is put in the squash message when a commit has it (#749).
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
+// A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
+// itself again (ourostack/ouro-ui#7606).
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
 //   node tools/rearm-merges/rearm-merges.mjs --dry-run   # only say what it would do
@@ -17,9 +19,10 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
-import { removeOwnFailures } from "./own-tests.mjs";
+import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
+export const KEEPER = "ouro-merge-keeper";
 // A trailer-style line ("Co-authored-by: ...") that names an AI tool or a bot.
 const AI_CREDIT = /^\s*[A-Za-z-]+-by\s*:.*(\[bot\]|(^|[^A-Za-z0-9])(copilot|claude|anthropic|openai|chatgpt|gpt|codex|gemini|cursor|devin|aider)([^A-Za-z]|$))/i;
 // Ari is a person, whatever is in front of the @ in his address (the same pattern as tools/no-ai-trailer/check.sh).
@@ -88,6 +91,66 @@ export function wantsMergeWhenGreen(pr) {
   return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
 }
 
+// Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out, unless
+// that was for failing its own tests (ourostack/ouro-ui#7606). GitHub queues it once its checks pass, however often it has
+// left. Anything somebody did to its auto-merge or its place in the queue since then stands.
+function leftToKeeper(pr, now) {
+  const last = pr.lastMove?.nodes?.[0];
+  if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return false;
+  if (last?.__typename !== "RemovedFromMergeQueueEvent" || last.actor?.login !== KEEPER) return false;
+  // tools/queue-fixes-first takes a fix out as the same app, just after writing a note for its commit, and puts it back in
+  // front. If that fails, it tries again at its next look, so this leaves the PR alone for an hour.
+  const out = Date.parse(last.createdAt);
+  const moved = keeperSaid(pr, `<!-- queue-fixes-first: ${pr.commits?.nodes?.[0]?.commit?.oid} -->`)
+    .some((c) => out >= Date.parse(c.createdAt) && out - Date.parse(c.createdAt) < 60 * 1000);
+  if (moved && now - out < 60 * 60 * 1000) return false;
+  // The own-tests comment is written just before that removal, and tells the owner to queue it again.
+  const since = out - 5 * 60 * 1000;
+  return !keeperSaid(pr, OWN_TESTS_MARKER).some((c) => Date.parse(c.createdAt) >= since);
+}
+const keeperSaid = (pr, marker) => (pr.comments?.nodes ?? []).filter((c) => c.author?.login === KEEPER && c.body?.includes(marker));
+
+export function owedAutoMerge(pr, now = Date.now()) {
+  const method = pr.mergeQueue?.configuration?.mergeMethod;
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
+}
+
+// Why the keeper can't put a PR back itself, or null.
+export function whyNotKeeper(pr, method) {
+  if (changesWorkflows(pr)) return "it changes a workflow file";
+  if (pr.files?.totalCount > 100) return "it changes more than 100 files";
+  // GitHub turns auto-merge off when an outsider pushes, but here it's off already, so somebody has to read what's new.
+  if (pr.isCrossRepository) return "it comes from a fork, so somebody who can merge here has to read any new commits first";
+  if (pr.comments?.totalCount > 100) return "it has more than 100 comments, and one of them may put it on hold";
+  if (!["MERGE", "REBASE"].includes(method)) return "this queue squashes, which would credit the bot";
+  return null;
+}
+
+const QUEUE_IT_MARKER = "<!-- ourostack:rearm-merges:queue-it -->";
+const queueIt = (pr, why) => `the merge keeper can't queue it again, because ${why}. Once it's ready and its checks pass, run \`gh ouro-pr merge ${pr.url}\``;
+
+// Says so once, also on a PR whose earlier comment promised that auto-merge would do it.
+function sayQueueIt(pr, { dryRun, now = Date.now(), log = console.log }) {
+  const method = pr.mergeQueue?.configuration?.mergeMethod;
+  const why = method && leftToKeeper(pr, now) && whyNotKeeper(pr, method);
+  if (!why || keeperSaid(pr, QUEUE_IT_MARKER).length) return;
+  if (!dryRun) gql(COMMENT, { id: pr.id, b: `This left the merge queue, and ${queueIt(pr, why)}.\n\n${QUEUE_IT_MARKER}` });
+  log(`${dryRun ? "would tell" : "told"} ${label(pr)} to queue itself again: ${why}`);
+}
+
+// The own-tests comment goes up before the removal. When GitHub refused that and the comment couldn't be taken back then, it
+// says a queued PR left, and stops the next search for a PR that fails its own tests. So it goes once it's a few minutes old.
+function unsayLeft(pr, { dryRun, now = Date.now(), log = console.log }) {
+  const last = pr.lastMove?.nodes?.[0];
+  if (!pr.isInMergeQueue || !last || last.__typename === "RemovedFromMergeQueueEvent") return;
+  for (const c of keeperSaid(pr, OWN_TESTS_MARKER)) {
+    const at = Date.parse(c.createdAt);
+    if (at <= Date.parse(last.createdAt) || now - at < 5 * 60 * 1000) continue;
+    if (!dryRun) gql(UNSAY, { id: c.id });
+    log(`${dryRun ? "would delete" : "deleted"} the comment that says ${label(pr)} left the queue: it's still in it`);
+  }
+}
+
 // PR cannot be merged due to conflicts or unmergeable state.
 export function isUnmergeable(pr) {
   return pr.mergeable === "CONFLICTING" || pr.mergeStateStatus === "CONFLICTING";
@@ -113,14 +176,15 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url isDraft isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
+  nodes{... on PullRequest{id number title body url isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
-    files(first:100){nodes{path}}
-    comments(last:100){totalCount nodes{body authorAssociation author{login} url}}
+    files(first:100){totalCount nodes{path}}
+    comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
@@ -352,6 +416,8 @@ export function processPrs(prs, args, opts = {}) {
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
     try {
+      sayQueueIt(pr, { ...opts, log });
+      unsayLeft(pr, { ...opts, log });
       if (isUnmergeable(pr)) {
         unmergeable.push(label(pr));
       } else if (blocker && needsUpdate(pr)) {
@@ -369,6 +435,14 @@ export function processPrs(prs, args, opts = {}) {
       } else if (needsRearm(pr)) {
         acted++;
         rearm(pr, opts);
+      } else if (owedAutoMerge(pr, opts.now)) {
+        acted++;
+        const { headline, body } = messageFor(pr);
+        if (opts.dryRun) log(`would turn auto-merge back on for ${label(pr)}, which this took out of the queue`);
+        else {
+          gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
+          log(`turned auto-merge back on for ${label(pr)}, which this took out of the queue`);
+        }
       } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr)) && readyWithoutAutoMerge(pr)) {
         acted++;
         mergeNow(pr, opts);
@@ -403,13 +477,13 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
   nodes{nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title mergeable mergeStateStatus headRefName headRefOid
+    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
   mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title mergeable mergeStateStatus headRefName headRefOid
+    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
@@ -492,11 +566,16 @@ export function stuckReason(entry, now = Date.now()) {
   return entry.state === "UNMERGEABLE" ? "unmergeable" : null;
 }
 
+// How a PR the keeper took out gets back in.
+const comesBack = ({ pullRequest: pr, queueMethod }) => {
+  const why = whyNotKeeper(pr, queueMethod);
+  return why ? `${queueIt(pr, why)}. ${QUEUE_IT_MARKER}` : "the merge keeper then turns auto-merge back on, which queues it once green.";
+};
+
 const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`;
 const COMMENTS = `query($id:ID!){node(id:$id){... on PullRequest{comments(last:50){nodes{body}}}}}`;
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
 const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue mergeQueueEntry{state} headRefOid baseRefName baseRef{target{oid}}}}}`;
-export const MAX_QUEUE_REMOVALS = 3;
 
 function queueOrder(entries, now) {
   const queues = new Map();
@@ -529,8 +608,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
-  let conflictsSelected = 0;
-  let unchecked = 0;
   try {
     for (const entry of queueOrder(entries, now)) {
       const pr = entry.pullRequest;
@@ -543,10 +620,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
         if (BUILDING.has(entry.state)) continue;
         const repairable = entry.state === "UNMERGEABLE" && !blocker;
-        if (conflictsSelected >= MAX_QUEUE_REMOVALS && !repairable) {
-          unchecked++;
-          continue;
-        }
         let verdict;
         try {
           verdict = checker.check(entry);
@@ -570,10 +643,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         log(`left ${name} in the queue (unmergeable): ${blocker}`);
         continue;
       }
-      if (why === "conflict" && conflictsSelected >= MAX_QUEUE_REMOVALS) {
-        log(`left ${name} in the queue: removal limit reached`);
-        continue;
-      }
       try {
         if (why === "conflict") {
           const current = gql(QUEUED_HEAD, { id: pr.id }).node;
@@ -584,7 +653,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
             continue;
           }
         }
-        if (why === "conflict") conflictsSelected++;
         if (dryRun) {
           log(`would dequeue ${name} (${why})`);
           continue;
@@ -593,10 +661,10 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         dequeued++;
         log(`dequeued ${name} (${why}) so the entries behind it can merge`);
         if (why === "failed-checks") {
-          comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; auto-merge re-queues it once green.`, log);
+          comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
         } else if (why === "conflict") {
           const action = blocker ? "Rebase onto" : "Rebase or merge";
-          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; auto-merge re-queues it once green.`, log);
+          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; ${comesBack(entry)}`, log);
         } else {
           // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
           // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
@@ -612,7 +680,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         } else if (NO_WORKFLOW_SCOPE.test(msg) && why === "unmergeable") {
           skipped.push(`${name} (behind ${entry.base} and changes a workflow file; the token lacks the workflow scope)`);
           const action = blocker ? `Rebase onto \`${entry.base}\`` : `Merge \`${entry.base}\` into the branch`;
-          comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge re-queues it once green.`, log);
+          comment(pr, `Taken out of the merge queue: it is behind \`${entry.base}\` and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); ${comesBack(entry)}`, log);
         } else if (TRANSIENT.test(msg)) {
           log(`::warning title=infra::${name}: ${msg}; the next tick tries again`);
         } else {
@@ -621,7 +689,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         }
       }
     }
-    if (unchecked) log(`removal limit reached: ${unchecked} more queued PRs wait for the next run's conflict check`);
   } finally {
     checker.close();
   }

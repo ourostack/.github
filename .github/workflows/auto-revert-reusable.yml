@@ -20,7 +20,19 @@ on:
 
 jobs:
   auto-revert:
-    runs-on: ubuntu-latest
+    # Only an ending that can change a verdict starts a machine: a push run that didn't pass (a cancelled one may have a failed
+    # job), or a verify run dispatched on main (verifySha, found by its title), which settles one by passing. The caller's
+    # schedule sees the rest, and closes a report once main is green.
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'push' && !contains(fromJSON('["success", "skipped"]'), github.event.workflow_run.conclusion))
+      || (github.event.workflow_run.event == 'workflow_dispatch' && startsWith(github.event.workflow_run.display_title, 'Verify '))
+    # One at a time in each repository, so two failures that end together never make two reports. The newest waiting one sees both.
+    concurrency:
+      group: auto-revert-shared-${{ github.repository }}
+      cancel-in-progress: false
+    # A pinned image: a caller whose rule is to pin every image (factory) can't see or test this one.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
@@ -30,6 +42,20 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e .ouro-tools ]; then mv .ouro-tools .ouro-tools-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
         with:
           repository: ourostack/.github
           ref: main
@@ -39,8 +65,9 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/auto-revert
-          key: auto-revert-${{ github.run_id }}
-          restore-keys: auto-revert-
+          # Never the central job's key (auto-revert.yml): in this repository both run, and each would restore the other's records.
+          key: main-report-${{ github.run_id }}
+          restore-keys: main-report-
       - name: Report what keeps main red
         env:
           GH_TOKEN: ${{ secrets.token || github.token }}

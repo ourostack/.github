@@ -53,23 +53,39 @@ same "a push to a referencing PR after the claim keeps it alive" "live|session-a
 same "a push before the claim does not" "lapsed|session-a|C1|u1|C1" "$({ ev push "" "" $((B-500)) P0 pr0; ev claim session-a alice $B C1 u1; } | status $((B+9000)) $LAPSE)"
 same "a later comment does not move the last sign of life past a push" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+3000)) P5 pr5; ev note "" alice $((B+6000)) N6 u6; } | status $((B+9000)) $LAPSE)"
 
+# What it suggests to an agent that is about to wait.
+mkdir -p "$work/none" "$work/desk/desk/agent-capacity/_team/scripts" "$work/copy/.local/state/ouro-team/whole-copy/abc"
+for f in "$work/desk/desk/agent-capacity/_team/scripts/park" "$work/copy/.local/state/ouro-team/whole-copy/abc/park"; do : >"$f"; chmod +x "$f"; done
+mkdir "$work/copy/.local/state/ouro-team/whole-copy/aaa"; touch -t 202601010000 "$work/copy/.local/state/ouro-team/whole-copy/aaa/park"
+offer() { HOME="$work/$1" COPILOT_CLI=$2 lib say_watch o/r#1 2>&1 | grep -o '[^ ]*/park --help' || echo none; }
+same "a Copilot is told where it can ask to be closed while it waits" "$work/desk/desk/agent-capacity/_team/scripts/park --help" "$(offer desk 1)"
+same "and where its newest copy is on a Mac whose desk is behind" "$work/copy/.local/state/ouro-team/whole-copy/abc/park --help" "$(offer copy 1)"
+same "a machine without it says nothing of it" none "$(offer none 1)"
+same "nor does another agent hear of it" none "$(offer desk "")"
+check "a machine without it still says how to watch" grep -qF 'gh ouro-pr watch o/r#1' <(HOME="$work/none" COPILOT_CLI=1 lib say_watch o/r#1 2>&1; echo "exit $?")
+same "and goes on to its next command" 0 "$(HOME="$work/none" COPILOT_CLI=1 lib say_watch o/r#1 >/dev/null 2>&1; echo $?)"
+same "and so does a machine that has no HOME" 0 "$(env -u HOME COPILOT_CLI=1 OURO_PR_LIB=1 OURO_PR_MAIN=1 bash -c 'source "$1"; say_watch o/r#1' _ "$script" >/dev/null 2>&1; echo $?)"
+
 expect 2 "a draft is refused" env OURO_PR_MAIN=1 bash "$script" --draft
 check "the refusal says how to run the checks without a pull request" grep -qF 'gh workflow run <file>.yml --ref <branch>' "$work/out"
 
 # claim_events' own filter, on comments as GitHub returns them.
 comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"MEMBER","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
-  jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
+  jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
 same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
   'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
 same "closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not" "1 2 3 4 5 9 " "$refs"
+same "part-of closes nothing" "" "$(printf 'Part of #104\nPart of: ourostack/example#2\n' | lib closes_here ourostack/example)"
+printf 'Part of #104\n' >"$work/part.md"
+same "nor is it a fix" "" "$(lib fix_reason "Add the next step" feature "$work/part.md")"
 same "a dot in the repository name is a dot, not any character" "3 " "$(printf 'Fixes ourostack/.github#3\nFixes ourostackxgithub#4\n' | lib closing_issues ourostack/.github | tr '\n' ' ')"
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
-events_of() { jq -r "$(lib declare -f claim_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
+events_of() { jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
@@ -80,6 +96,8 @@ same "a ready line beside a wait is held" "ready|held" \
   "$(ready_comment MEMBER "Waiting for review corrections.\\nReady for review: https://github.com/ourostack/example/commit/$sha" | events_of | head -n 1 | cut -d'|' -f1,3)"
 same "a claim and a ready line in a code fence are an example, and the lines after it count" "note claim " \
   "$({ ready_comment MEMBER "Like this:\\n\`\`\`\\n$ready_body\\n\`\`\`"; ready_comment MEMBER "\`\`\`sh\\nx\\n\`\`\`\\n<!-- ouro-claim: a -->"; } | events_of | cut -d'|' -f1 | tr '\n' ' ')"
+same "a claim marker still counts when a comment has lines below it" "claim|a|alice" \
+  "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | events_of | cut -d'|' -f1-3)"
 same "a passer-by's ready line is only a comment" "note" "$(ready_comment NONE "$ready_body" | events_of | cut -d'|' -f1)"
 same "a commit mentioned in a sentence isn't ready" "note" "$(ready_comment MEMBER "Not Ready for review: https://github.com/ourostack/example/commit/$sha" | events_of | cut -d'|' -f1)"
 same "a release with handoff text has a handoff event" "release-info release " \
@@ -122,7 +140,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -155,6 +173,59 @@ stub "$(claim7 session-a)"
 # .github#726: an agent had to clone a repository, 3.3 GB for this one, only to claim an issue in it.
 mkdir -p "$work/nowhere"
 export GIT_CEILING_DIRECTORIES="$work" # this scratch folder sits in a clone; without this, git finds that one
+stub "$(ready_comment MEMBER 'Claimed by a.\n<!-- ouro-claim: a -->\nMore work is underway.' | jq '.[].created_at = "2027-01-15T07:50:00Z"' | events_of)"
+expect 0 "status finds a claim with lines below its marker" ouro "$work/nowhere" "" status https://github.com/ourostack/example/issues/7
+check "status names the holder, time and claim comment" outputs "claimed a since 2027-01-15T07:50:00Z comment u"
+stub "$(claim7 session-a)"
+expect 0 "status accepts an issue number in a clone" ouro "$work/c1/clone" "" status 7
+check "a recent claim is live" outputs "claimed session-a since $RECENT_ISO comment https://example.test/c1"
+same "a script finds the state as the first word on standard output" claimed "$(ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1)"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; ev release session-b bob "$RECENT" "$RECENT_ISO" https://example.test/other; })"
+expect 0 "status reports a released issue" ouro "$work/nowhere" "" status 'ourostack/example#7'
+check "status names the effective release rather than an unrelated one" outputs "free released-by session-a at $RECENT_ISO comment https://example.test/release"
+stub ""
+expect 0 "status reports an issue that was never claimed" ouro "$work/c1/clone" "" status 7
+check "the absence of a release is explicit" outputs "free no-release"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
+check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
+# "Part of #n" says the pull request builds some of the issue: its pushes keep the claim live, and it closes nothing (#1045).
+open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
+for says in "Part of #7." "Part of:#7" "Part$(printf '\t')of #7" "part of: ourostack/example#7" "Part of https://github.com/ourostack/example/issues/7, the first step."; do
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
+  check "keeps the claim live" outputs "claimed session-a since $OLD_ISO"
+done
+for says in "Part of #70" "Apart of #7" "Part of ourostack/other#7"; do
+  stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
+  check "leaves the claim lapsed" outputs "lapsed session-a"
+done
+rm -f "$work/stub/open-pulls"
+listed() { open_pull 4 "$2" | jq -s . >"$work/stub/open-pulls"; STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib open_pr_pushes ourostack/example "$1"; }
+stub ""; pushed_at "$RECENT|$RECENT_ISO"
+same "Part of #104 is no sign of life on #10" "" "$(listed 10 "Part of #104")"
+same "and Part of #10 is one, which fixes nothing" "push|||$RECENT|$RECENT_ISO|https://github.com/ourostack/example/pull/4" "$(listed 10 "Part of #10")"
+rm -f "$work/stub/open-pulls"
+stub "$(claim7 session-a)" closed
+expect 0 "status reports a closed issue" ouro "$work/c1/clone" "" status 7
+check "the closed state comes first" outputs "closed ourostack/example#7"
+stub "" open fail
+expect 1 "status does not report free when the issue read fails" ouro "$work/c1/clone" "" status 7
+check "the failed issue read is explained" outputs "could not read"
+stub ""; refuse '/comments'
+expect 1 "status does not report free when comments cannot be read" ouro "$work/c1/clone" "" status 7
+check "the failed comments read is explained" outputs "could not read #7's comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls\?'
+expect 1 "status refuses to call an unreadable claim lapsed" ouro "$work/c1/clone" "" status 7
+check "the failed activity read is explained" outputs "could not read #7's claim activity"
+stub "$(claim7 session-a)"; refuse '/pulls\?'
+expect 0 "a fresh claim stands when its pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the fresh claim is still reported" outputs "claimed session-a since $RECENT_ISO"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"; refuse '/pulls\?'
+expect 0 "a released issue stays free when pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the release is still reported" outputs "free released-by session-a"
+stub "$(claim7 session-a)"
 expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
 check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"
 for link in https://github.com/ourostack/example/issues/7 ourostack/example#7 "https://github.com/ourostack/example/issues/7#issuecomment-1"; do
@@ -164,7 +235,7 @@ done
 expect 2 "a pull request's link is no issue" ouro "$work/nowhere" session-b claim https://github.com/ourostack/example/pull/7
 unset GIT_CEILING_DIRECTORIES
 expect 1 "claim refuses an issue another session holds" ouro "$work/c1/clone" session-b claim 7
-check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
+check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as session-b --take-over \"<reason>\" --from session-a."
 check "the refused claim assigns and comments nothing" lacks "/assignees"
 check "the refused claim comments nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
 stub "" open
@@ -381,6 +452,96 @@ check "invalid handovers change nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
 expect 0 "handover text cannot add a claim marker" ouro "$work/c1/clone" session-a release 7 --to session-b $'their work\n<!-- ouro-claim-release: session-b -->'
 check "the marker is kept on the reason line" logged "their work <!-- ouro-claim-release: session-b -->"
+# Handing on a claim made within the hour edits it, because GitHub stops our whole account from posting past a number of comments (#963).
+said7() { # said7 <minutes ago> <body> [<login>]: a comment on issue 7, as GitHub returns it
+  jq -n --argjson at "$((NOW - $1 * 60))" --arg body "$2" --arg who "${3:-alice}" '{body: $body, created_at: ($at | todateiso8601), author_association: "MEMBER", user: {login: $who}} | .updated_at = .created_at'
+}
+said() { jq -s 'to_entries | map(.value + {html_url: "https://example.test/7#issuecomment-\(.key + 1)"})' >"$work/stub/comments"; }
+holds7() { OURO_PR_NOW=$1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib claim_events ourostack/example 7 | status "$1" "$LAPSE" | cut -d'|' -f1,2; }
+body7() { jq -r ".[$1 - 1].body" "$work/stub/comments"; }
+hand() { ouro "$work/c1/clone" "$1" release 7 --to "$2" "${3:-the work is theirs}"; }
+a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-a -->'
+stub ""; said7 40 "$a_claims" | said
+expect 0 "a claim made 40 minutes ago is handed on" hand session-a session-b
+check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
+same "its claim names who has it now, and who handed it on" "$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: the work is theirs\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW | todateiso8601")")" "$(body7 1)"
+same "it lasts two hours from then" "live|session-b" "$(holds7 $((NOW + 7200)))"
+same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
+expect 0 "the one it was handed to can claim it" ouro "$work/c1/clone" session-b claim 7
+check "and hears it's theirs" outputs "#7 is already claimed by session-b, until"
+check "with nothing posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
+expect 0 "it can be handed on again" hand session-b session-c "one worker has both"
+same "and then the third one has it" "live|session-c" "$(holds7 "$NOW")"
+same "with both hand-ons in it" 2 "$(body7 1 | grep -c "^Handed on by session-[ab] at")"
+expect 0 "and handed back" hand session-c session-b
+echo 0 >"$work/stub/edits-left"; NOW=$((NOW + 60))
+expect 0 "and to the third again, when the edit is refused" hand session-b session-c
+check "which posts a comment" logged "Taken over by session-c from session-b: the work is theirs"
+rm "$work/stub/edits-left"
+expect 0 "the first holder's release changes nothing" ouro "$work/c1/clone" session-a release 7
+same "so the third one still has it" "live|session-c" "$(holds7 "$NOW")"
+NOW=$((NOW - 60)); stub ""; said7 5 "$a_claims" | said; echo 1 >"$work/stub/edits-left"
+expect 0 "a claim is handed on, but its exact time can't be written" hand session-a session-b
+rm "$work/stub/edits-left"; NOW=$((NOW + 120))
+expect 0 "it can still be handed on two minutes later" hand session-b session-c
+same "and the third one has it" "live|session-c" "$(holds7 "$NOW")"
+same "with the first hand-on's own time written in" 1 "$(body7 1 | grep -c "^Handed on by session-a at $(jq -nr "$NOW - 120 | todateiso8601"): ")"
+NOW=$((NOW - 120))
+stub ""; { said7 50 "$a_claims"; said7 20 $'Taken over by session-b from session-a: it stopped\n\n<!-- ouro-claim: session-b -->'; } | said
+expect 0 "a claim that was taken over is handed on" hand session-b session-c
+same "and still replaces the one before it" "live|session-c" "$(holds7 "$NOW")"
+check "with nothing posted then either" lacks "--method POST repos/ourostack/example/issues/7/comments"
+stub ""; { said7 20 "$a_claims"; said7 10 "a question"; } | said
+expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
+check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/comments/1"
+check "and makes none" lacks "--method"
+# What it can't edit safely, it posts as before.
+posts_instead() { # posts_instead <name>, with the comments on standard input
+  stub ""; said
+  local before; before=$(body7 1)
+  expect 0 "$1 is handed on" hand session-a session-b
+  check "by a comment of its own" logged "Taken over by session-b from session-a: the work is theirs"
+  same "and the claim stays as it was" "$before" "$(body7 1)"
+  same "so the new holder has it" "live|session-b" "$(holds7 "$NOW")"
+}
+posts_instead "a claim over an hour old" < <(said7 70 "$a_claims")
+posts_instead "a claim another account posted" < <(said7 5 "$a_claims" bob)
+posts_instead "a claim that another program keeps writing in" < <(said7 5 "$a_claims"$'\n\n<!-- ouro-drain-status -->')
+posts_instead "a claim that says where finished work is" < <(said7 5 "$a_claims"$'\n\nReady for review: https://github.com/ourostack/example/commit/0123456789012345678901234567890123456789')
+stub ""; { said7 30 "$a_claims"; said7 5 "$a_claims"; } | said
+expect 0 "a claim made twice is handed on" hand session-a session-b
+same "so the new holder has it, not the first claim" "live|session-b" "$(holds7 "$NOW")"
+stub ""; said7 5 "$a_claims"$'\n\nThe log is at example.test/log.' | said
+expect 0 "a claim somebody added a note to is handed on" hand session-a session-b
+check "and keeps the note" grep -qx "The log is at example.test/log." <(body7 1)
+stub ""; said7 5 "$a_claims" | said; refuse '--method PATCH'
+expect 0 "a refused edit" hand session-a session-b
+check "becomes a comment" logged "Taken over by session-b from session-a: the work is theirs"
+stub ""; said7 5 "$a_claims" | said; : >"$work/stub/lost-answer"
+expect 0 "an edit whose answer got lost" hand session-a session-b
+check "still hands it on, with nothing posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
+same "to the one it named" "live|session-b" "$(holds7 "$NOW")"
+# Another session took it over between the read and the edit, and has already been told it has the issue.
+d_takes=$'Taken over by session-d from session-a: it stopped\n\n<!-- ouro-claim: session-d -->'
+race() { # race <name> <seconds the edit takes> <seconds until the takeover> [lost]
+  stub ""; said7 5 "$a_claims" | said; echo "$2" >"$work/stub/slow"
+  said7 0 "$d_takes" | jq --argjson s "$3" '.html_url = "https://example.test/7#issuecomment-2" | .created_at |= (fromdateiso8601 + $s | todateiso8601) | .updated_at = .created_at' >"$work/stub/racing"
+  case "${4:-}" in lost) : >"$work/stub/lost-answer" ;; once) echo 1 >"$work/stub/edits-left" ;; esac
+  expect 1 "$1 wins" hand session-a session-b
+  check "it says who has it" outputs "session-d took #7 over"
+  same "so the one who took it over has it" "live|session-d" "$(holds7 $((NOW + 60)))"
+  check "and nothing more is posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
+}
+race "a takeover posted just before the edit" 0 0
+race "a takeover posted while a slow edit was on its way" 20 10
+race "a takeover posted while a slow edit was on its way, whose exact time was never written" 20 10 once
+race "a takeover posted just before an edit whose answer got lost" 0 0 lost
+expect 1 "the one it was handed to is refused then" ouro "$work/c1/clone" session-b claim 7
+check "and hears who has it" outputs "session-d"
+stub ""; { said7 5 "$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW - 120 | todateiso8601")")" | jq --argjson now "$NOW" '.updated_at = ($now - 120 | todateiso8601)'; said7 1 "$d_takes"; } | said
+same "a takeover from the old holder after the hand-on counts for nothing" "live|session-b" "$(holds7 "$NOW")"
+rm -f "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left"
+rm -f "$work/stub/comments"
 # A release says what work is left, so the next session needn't ask (#860).
 new_repo "$work/left"
 left="$work/left/clone"
@@ -491,22 +652,56 @@ done
 expect 0 "release help describes named handover" ouro "$work/c1/clone" session-b release --help
 check "release help names the one-step command" outputs 'gh ouro-pr release <issue> --to <name> "<why>"'
 expect 0 "claim help describes named handover" ouro "$work/c1/clone" session-b claim --help
-check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issue> --as <name> --take-over "<why>"'
+check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>'
 expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
 check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
-# Opening a pull request refuses before anything is pushed.
-new_repo "$work/r1"
-stub "$(claim7 session-a)"
-expect 1 "opening refuses an issue another session claimed" ouro "$work/r1/clone" session-b --body-file "$body"
-check "the refusal names the claim and how to resolve it" outputs "ouro-pr: #7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
-check "nothing was pushed" not_pushed "$work/r1" feature
-check "no PR was opened" lacks "pr create"
+# A claim is a note, not a lock (#786): the pull request opens, and whoever has the issue is told on it.
+note="For session-a: session-b opened https://github.com/ourostack/example/pull/9, which names this issue too."
+told() { logged "api --method POST repos/ourostack/example/issues/7/comments -f body=$note"; }
+for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/ourostack/example/issues/7' 'Relates to #7' 'Refs: https://github.com/ourostack/example/issues/7'; do
+  rm -rf "$work/r1"; new_repo "$work/r1"
+  stub "$(claim7 session-a)"
+  printf '%s\n\nCaught by: a test\n' "$words" >"$work/claimed.md"
+  expect 0 "\"$words\" opens while another session has the issue" ouro "$work/r1/clone" session-b --body-file "$work/claimed.md"
+  check "it says who has it" outputs "ouro-pr: #7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1), last active 2027-01-15T07:50:00Z. Publishing anyway; they hear of it on the issue."
+  check "the branch is pushed" pushed "$work/r1" feature
+  check "the PR is opened" logged "pr create"
+  check "it keeps its words" grep -qxF "$words" "$work/stub/created-body"
+  check "the claimant is told, with the link" told
+  check "the claim is left alone" lacks "<!-- ouro-claim: session-b -->"
+done
 new_repo "$work/r2"
 stub "$(claim7 session-a)"
-expect 1 "without a session name a claimed issue is refused too" ouro "$work/r2/clone" "" --body-file "$body"
-check "the refusal says to set one" outputs "this run has no session name. Set OURO_SESSION or pass --as <name>."
-check "nothing was pushed without a name either" not_pushed "$work/r2" feature
+expect 0 "it opens without a session name too" ouro "$work/r2/clone" "" --body-file "$body"
+check "the claimant is told without one" logged "For session-a: another session opened https://github.com/ourostack/example/pull/9"
+new_repo "$work/r2b"
+stub "$(claim7 session-a)"; refuse 'POST .*/comments'
+expect 0 "a claimant who can't be told doesn't stop it" ouro "$work/r2b/clone" session-b --body-file "$body"
+check "it says how to tell them" outputs "couldn't tell session-a on #7, or see whether the comment arrived. If it isn't there: gh issue comment https://github.com/ourostack/example/issues/7 --body \"$note"
+new_repo "$work/r2c"
+stub "$({ claim7 session-a; echo "$note Your claim stands. If it's the same work, agree there which of you goes on."; })"; refuse 'POST .*/comments'
+expect 0 "a comment that arrived though its answer was lost" ouro "$work/r2c/clone" session-b --body-file "$body"
+check "counts as told" outputs "session-a has been told on #7."
+same "and isn't posted twice" 1 "$(grep -c 'POST .*/issues/7/comments' "$work/stub/log")"
+open_pr() { echo '{"state":"OPEN","url":"https://github.com/ourostack/example/pull/9","baseRefName":"main","body":"Fixes #7"}' >"$work/stub/pr"; }
+stub "$(claim7 session-a)"; open_pr
+expect 0 "a push by another session to a pull request already open" ouro "$work/r2c/clone" session-c
+check "doesn't say that session opened it" lacks "POST repos/ourostack/example/issues/7/comments"
+rm -f "$work/stub/pr"
+same "a post is not repeated when the comments can't be read" 1 "$(
+  gh() { case "$*" in *POST*) echo post >>"$work/posts" ;; esac; return 1; }
+  : >"$work/posts"; export -f gh; export work
+  lib eval 'claimed_by_others="7|session-a"; dry=0; tell_claimants o/r session-b https://github.com/o/r/pull/9' 2>/dev/null; grep -c post "$work/posts")"
+new_repo "$work/r2d"
+stub "$(claim7 session-a)"; refuse '^pr list '
+expect 0 "with the open pull requests unreadable it still opens" ouro "$work/r2d/clone" session-b --body-file "$body"
+check "and leaves closing a claimed issue to whoever has it" grep -qxF "Relates to #7" "$work/stub/created-body"
+new_repo "$work/r2e"
+stub ""; refuse '^pr list '
+expect 0 "an unclaimed issue then" ouro "$work/r2e/clone" session-b --body-file "$body"
+check "is still closed" grep -qxF "Fixes #7" "$work/stub/created-body"
+check "and it says to look" outputs "couldn't read the open pull requests, so check yourself that no other one closes #7."
 new_repo "$work/r3"
 stub "$(claim7 session-b)"
 expect 0 "a claim this session holds passes" ouro "$work/r3/clone" session-b --body-file "$body"
@@ -696,7 +891,7 @@ replay_result=$?
 rm -f "$work/stub/queue" "$work/stub/pr" "$work/stub/fork"
 if [ "$replay_result" = 0 ]; then ok "the REBASE warning follows the PR's base and head without changing the push or merge"; else bad "queue replay warning" "$work/out"; fi
 
-# A lapsed claim (no sign of life for two hours) no longer refuses, and says so.
+# A lapsed claim (no sign of life for two hours) is said, and nobody is told.
 new_repo "$work/l1"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "a lapsed claim does not refuse a PR" ouro "$work/l1/clone" session-b --body-file "$body"
@@ -712,13 +907,15 @@ new_repo "$work/l3"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
 pushed_at "$RECENT|$RECENT_ISO"
-expect 1 "a claim with a recent push to a PR that references the issue still refuses" ouro "$work/l3/clone" session-b --body-file "$body"
-check "nothing was pushed" not_pushed "$work/l3" feature
+expect 0 "a claim with a recent push to a PR that references the issue still stands" ouro "$work/l3/clone" session-b --body-file "$body"
+check "so its session is told" told
+new_repo "$work/l3b"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature
 https://github.com/ourostack/example/pull/4	ourostack/gone	feature"
 pushed_at "$RECENT|$RECENT_ISO"; refuse 'repos/ourostack/gone/'
-expect 1 "a push that was read still counts when another PR's can't be" ouro "$work/l3/clone" session-b --body-file "$body"
+expect 0 "a push that was read still counts when another PR's can't be" ouro "$work/l3b/clone" session-b --body-file "$body"
+check "so the claim is live" outputs "#7 is claimed by session-a"
 new_repo "$work/l4"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 0 "taking over on publishing works when the pushes can't be read" ouro "$work/l4/clone" session-b --take-over "stopped" --body-file "$body"
@@ -742,6 +939,72 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "a lapsed claim can still be released by its session" ouro "$work/c1/clone" session-a release 7
 check "the release is posted" logged "<!-- ouro-claim-release: session-a -->"
 
+# A checked worker can renew its own claim in the last hour, without repeated comments.
+early=$((NOW-5400)); early_iso=2027-01-15T06:30:00Z
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "a live claim can be explicitly renewed early" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the renewal is posted" logged "Claim renewed by session-a: still working on this."
+expect 0 "status shows the renewal" ouro "$work/c1/clone" "" status 7
+check "the later activity is shown" outputs "claimed session-a since now comment https://example.test/7#issuecomment-2 last-activity now"
+: >"$work/stub/log"
+expect 0 "repeating early renewal is harmless" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the repeat posts no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+NOW=$((NOW+7201))
+expect 0 "a stopped worker's claim still lapses" ouro "$work/c1/clone" "" status 7
+check "status reports the lapse" outputs "lapsed session-a since now"
+NOW=$((NOW-7201))
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "ordinary claiming leaves a live claim alone" ouro "$work/c1/clone" session-a claim 7
+check "ordinary claiming posts no renewal" lacks "POST repos/ourostack/example/issues/7/comments"
+expect 1 "another session cannot renew the live claim" ouro "$work/c1/clone" session-b claim 7 --renew
+check "the other session posts no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a)"
+expect 0 "a fresh claim needs no renewal" ouro "$work/c1/clone" session-a claim 7 --renew
+check "a fresh claim gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+check "a renewal that is too early says when it can be made" outputs "so nothing was posted. If your worker is still going, renew it from "
+stub "$(claim7 session-a "$early" "$early_iso")"
+pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "a recent PR push makes renewal unnecessary" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the push prevents an extra comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$early" "$early_iso")"
+expect 0 "a dry early renewal posts nothing" ouro "$work/c1/clone" session-a claim 7 --renew --dry-run
+check "the dry run shows the renewal" outputs "Claim renewed by session-a: still working on this."
+check "the dry run makes no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
+expect 1 "renewal cannot replace another session's lapsed claim" ouro "$work/c1/clone" session-b claim 7 --renew
+check "the lapsed claim gets no comment from another session" lacks "POST repos/ourostack/example/issues/7/comments"
+expect 0 "the holder can explicitly renew after lapse" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the lapsed renewal is posted" logged "Claim renewed by session-a: still working on this."
+expect 2 "renewal and takeover cannot be combined" ouro "$work/c1/clone" session-b claim 7 --renew --take-over stopped --from session-a
+check "the refusal names both options" outputs "--renew cannot be combined with --take-over"
+stub ""
+expect 1 "renewal does not create a new claim" ouro "$work/c1/clone" session-a claim 7 --renew
+check "a free issue gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+stub "$(claim7 session-a "$early" "$early_iso")"
+claim7 session-a "$early" "$early_iso" >"$work/stub/after-comment"
+expect 1 "an early renewal not read back is not reported as made" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the unread renewal is reported" outputs "could not read it back"
+check "the holder is told to check status before retrying" outputs "before retrying"
+stub "$(claim7 session-a "$early" "$early_iso")"
+{ claim7 session-a "$early" "$early_iso"; ev note "" alice "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a renewal comment that is not accepted as a claim is not reported as made" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the rejected renewal is reported" outputs "could not read it back"
+stub "$(claim7 session-a "$early" "$early_iso")"
+{ claim7 session-a "$early" "$early_iso"; ev by session-b bob "$NOW" now u3; ev takeover session-b session-a "$NOW" now u3; ev claim session-a alice "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a takeover during renewal keeps the other session's claim" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the winner is named without calling it a first claim" outputs "session-b holds #7"
+check "the losing renewal is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
+stub "$(claim7 session-a "$early" "$early_iso")"
+{ claim7 session-a "$early" "$early_iso"; ev release session-a "" "$NOW" now u3; ev claim session-a alice "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a release during renewal leaves the issue free" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the renewal after the release is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
+check "the release is named" outputs "Nobody holds it now"
+stub ""; said7 90 "$a_claims" | said
+expect 0 "a renewal works with GitHub-shaped comments" ouro "$work/c1/clone" session-a claim 7 --renew
+expect 0 "status reads the renewed GitHub-shaped comment" ouro "$work/c1/clone" "" status 7
+check "status reports the actual later time" outputs "claimed session-a since 2027-01-15T08:00:00Z comment https://example.test/7#issuecomment-2 last-activity 2027-01-15T08:00:00Z"
+rm "$work/stub/comments"
+
 # Claiming again renews this session's own claim once it has lapsed (#828).
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 expect 0 "claiming again renews this session's own lapsed claim" ouro "$work/c1/clone" session-a claim 7
@@ -751,8 +1014,10 @@ check "it says it has the issue" outputs "claimed #7 as session-a."
 check "the comment reads as a renewal (#933)" logged "Claim renewed by session-a: still working on this."
 check "and not as somebody starting" lacks "building this now"
 check "it says to name who has any added or passed-on part" outputs "comment on the issue who has that part, or that it is free."
+same "it asks once where else the cause fits, before anything is built" 1 "$(grep -c "Then look for every other place that sentence is true" "$work/out")"
 expect 0 "and the renewed claim is live" ouro "$work/c1/clone" session-a claim 7
 check "it says so" outputs "#7 is already claimed by session-a, until"
+check "a worker whose issue was claimed for it is asked too" outputs "Then look for every other place that sentence is true"
 expect 1 "so another session can't take the issue" ouro "$work/c1/clone" session-b claim 7
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$((NOW-3600))|2027-01-15T07:00:00Z"
@@ -874,7 +1139,6 @@ check "says to look there first" outputs "Look at https://github.com/ourostack/e
 check "and still gives the commit" outputs "#7 is already built: $saved"
 check "and the comment says to look there first" logged "building this now. Look at https://github.com/ourostack/example/pull/4 first: it's open and mentions this issue. If it doesn't have this work: it's already built, so read https://example.test/ready for what's left, then open the pull request with $saved."
 # The saved commit is one build, and the open pull request that fixes the issue is another (#933).
-open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
 ready_stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ready7; })"; pushed_at "$((OLD-60))|2027-01-15T04:59:00Z"
 { open_pull 4 "Relates to #7."; open_pull 5 "Fixes #77."; open_pull 6 "Fixes #7, and more."; } | jq -s . >"$work/stub/open-pulls"
 expect 0 "renewing a claim on an issue that another open pull request fixes" ouro "$work/c1/clone" session-a claim 7
@@ -887,7 +1151,7 @@ for says in "Fixes https://github.com/ourostack/example/issues/7" "Closes: ouros
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "fixes it too" logged "https://github.com/ourostack/example/pull/6 is open and says it fixes this."
 done
-for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70"; do
+for says in "Fixes https://github.com/ourostack/other/issues/7" "Fixes https://github.com/ourostack/example/issues/70" "Part of #7"; do
   open_pull 6 "$says" | jq -s . >"$work/stub/open-pulls"; stub "$(ready7)"; pushed_at "$RECENT|$RECENT_ISO"
   expect 0 "one that says $says" ouro "$work/c1/clone" session-b claim 7
   check "doesn't" lacks "says it fixes this"
@@ -951,8 +1215,19 @@ stub "$(claim7 session-a)"
 expect 0 "--take-over in a dry run only prints" ouro "$work/t2/clone" session-b --take-over "plan changed" --dry-run --body-file "$body"
 check "the takeover is printed, not posted" outputs "[dry-run] gh api --method POST repos/ourostack/example/issues/7/comments"
 check "nothing is pushed" not_pushed "$work/t2" feature
+# A piece of a larger issue takes nothing from whoever holds the whole, and tells them nothing (#1045).
+printf 'Part of #7\n\nCaught by: a test\n' >"$work/piece.md"
+for how in "" "stopped"; do
+  rm -rf "$work/t5"; new_repo "$work/t5"
+  stub "$(claim7 session-a)"
+  expect 0 "publishing a piece of an issue somebody holds${how:+, with --take-over}" ouro "$work/t5/clone" session-b ${how:+--take-over "$how"} --body-file "$work/piece.md"
+  check "opens the PR" logged "pr create"
+  check "comments nothing on the issue" lacks "--method POST repos/ourostack/example/issues/7/comments"
+  check "and assigns nobody" lacks "--method POST repos/ourostack/example/issues/7/assignees"
+done
 stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
+check "whoever takes it over is asked where else the cause fits" outputs "Then look for every other place that sentence is true"
 check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "the takeover is posted, with the marker" logged "Taken over by session-b from session-a: stopped"
 same "a takeover assigns in the very next call too" "api --method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice --jq [.assignees[].login] | join(\",\")" "$(after_claim session-b)"
@@ -966,6 +1241,11 @@ check "it names the new holder and when" outputs "#7 is claimed by session-b sin
 check "the stale takeover posts nothing" lacks "--method POST"
 check "the stale takeover deletes nothing" lacks "--method DELETE"
 same "the new holder keeps the claim" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-a; ev by session-b alice "$NOW" now u2; ev takeover session-b session-a "$NOW" now u2)"
+expect 0 "whoever was taken over lets go of nothing" ouro "$work/c1/clone" session-a release 7 "not mine to do"
+check "it is told so" outputs "#7 is not claimed by session-a"
+expect 0 "the taker lets it go too" ouro "$work/c1/clone" session-b release 7 "given back"
+check "then nobody has it" logged "<!-- ouro-claim-release: session-b -->"
 stub "$(claim7 session-b "$OLD" "$OLD_ISO")"
 expect 1 "a different lapsed holder is not replaced" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
 check "the lapsed holder is named" outputs "#7 is claimed by session-b since $OLD_ISO"
@@ -993,6 +1273,16 @@ claim7 session-a >"$work/stub/after-comment"
 expect 1 "a takeover GitHub doesn't show yet is not taken for a lost one" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "it says to claim again" outputs "could not read it back. Claim it again before you build."
 check "it deletes nothing" lacks "DELETE"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-b alice "$NOW" now u2; ev takeover session-b session-a "$NOW" now u2; } >"$work/stub/after-read"
+expect 0 "a takeover another run of the same session just made is enough" ouro "$work/c1/clone" session-b claim 7 --take-over "handed to me" --from session-a
+check "it isn't posted twice" lacks "--method POST repos/ourostack/example/issues/7/comments"
+check "the taker is still assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; } >"$work/stub/after-read"
+expect 1 "a takeover another session just made stops this one" ouro "$work/c1/clone" session-b claim 7 --take-over "handed to me" --from session-a
+check "it names who has it" outputs "session-c just claimed #7"
+check "nothing is posted over it" lacks "--method POST"
 
 # A PR that fixes something names the check that now notices the break first: a "Caught by:" line, refused without one
 # before anything is pushed.
@@ -1405,6 +1695,58 @@ check "the merge is sent to the resolved URL" logged "pr merge --auto --squash -
 check "the branch rules are read from the selected repository" logged "owner=other -f repo=repo -f base=main"
 check "no merge is sent to the checkout" lacks "pr merge --auto --squash --subject A change (#12) --body What it does https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/rules"
+required='[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"ci"}]}}]'
+direct="api --method PUT repos/ourostack/example/pulls/5/merge-async -f sha=head1 -f merge_action=direct_merge -f merge_method=squash -f commit_title=A change (#5) -f commit_message=What it does"
+in_stack() { # in_stack <the pull requests, lowest first> <how GitHub's merge ends> [its message] [which one is asked about, else 5]
+  echo "{\"number\":${4:-5},\"head\":{\"sha\":\"head1\"},\"stack\":{\"number\":7}}" >"$work/stub/stack-pr"
+  echo "{\"pull_requests\":$1}" >"$work/stub/stack"
+  echo '{"status":"pending","details":{"uuid":"request-1"}}' >"$work/stub/async-result"
+  echo "{\"status\":\"$2\",\"details\":{\"message\":\"${3:-GitHub says so}\"}}" >"$work/stub/async-poll"
+  : >"$work/stub/log"
+}
+bottom='[{"number":3,"state":"closed"},{"number":5,"state":"open"},{"number":6,"state":"open"}]'
+stub ""; waiting_pr; echo "$required" >"$work/stub/rules"
+in_stack "$bottom" merged
+expect 0 "the lowest open pull request of a stack merges" ouro "$clone" s merge 5
+check "it keeps the head it checked and the clean message" logged "$direct"
+check "it waits for GitHub's answer" logged "api repos/ourostack/example/pulls/5/merge-async/request-1"
+check "it says it merged" outputs "merged: GitHub says so"
+touch "$work/stub/pending-check"; rm -f "$work/stub/pending-reads"; in_stack "$bottom" merged
+expect 0 "a stack waits for a running check" ouro "$clone" s merge 5
+check "the running check is looked at again" test "$(cat "$work/stub/pending-reads" 2>/dev/null || echo 0)" -gt 1
+rm -f "$work/stub/pending-check" "$work/stub/pending-reads"
+in_stack "$bottom" failed "a rule refused it"
+expect 1 "a merge GitHub refuses later fails" ouro "$clone" s merge 5
+check "it says why" outputs "not merged: a rule refused it"
+touch "$work/stub/checks-fail"; in_stack "$bottom" merged
+expect 1 "failed checks stop a stack's merge" ouro "$clone" s merge 5
+check "and ask GitHub for nothing" lacks "--method PUT"
+rm -f "$work/stub/checks-fail"
+in_stack '[{"number":3,"state":"open"},{"number":4,"state":"open"},{"number":5,"state":"open"}]' merged
+expect 1 "open pull requests below it stop its merge" ouro "$clone" s merge 5
+check "they are named" outputs "#3 #4"
+check "and none is merged with it" lacks "--method PUT"
+in_stack '[]' merged
+expect 1 "a stack that can't be read isn't merged" ouro "$clone" s merge 5
+check "and nothing is asked of GitHub" lacks "--method PUT"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "a stack joins the merge queue where there is one" ouro "$clone" s merge 5
+check "the queue decides the method and message" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+check "it isn't called merged" outputs "queued, not yet merged"
+rm -f "$work/stub/queue" "$work/stub/rules"; in_stack "$bottom" merged
+expect 0 "a stack merges where no check is required" ouro "$clone" s merge 5
+check "with the same request" logged "$direct"
+rm -f "$work/stub/stack-pr"; : >"$work/stub/log"
+(ouro "$clone" s merge 5) >"$work/stdout" 2>/dev/null
+check "an ordinary merge asks nothing about stacks" lacks ".stack.number"
+check "gh's own output stays on standard output" grep -qx "merged by gh" "$work/stdout"
+check "and its warnings don't join it" sh -c '! grep -q "warning from gh" "$1"' _ "$work/stdout"
+merges_by '{"id":"queue1"}'
+in_stack '[{"number":9,"state":"open"},{"number":10,"state":"open"}]' enqueued "" 9
+rm "$work/stub/pr" # so it opens a new one, number 9
+expect 0 "publishing a stacked pull request adds it to the queue" published stacked "What it does."
+check "with the same request to the queue" logged "pulls/9/merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/rules" "$work/stub/queue"; waiting_pr
 for command in merge wait claim release; do
   stub ""
   case $command in
@@ -1450,6 +1792,10 @@ stub ""; waiting_pr
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":2,"enqueuedAt":"2027-01-15T07:50:00Z","mergeQueue":{"entries":{"totalCount":5}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status recognizes a queued pull request with no auto-merge request" ouro "$clone" s status 5
 check "status says where and since when" outputs "position 2"
+touch "$work/stub/status-pull"
+expect 0 "status recognizes a repository-qualified pull request" ouro "$clone" s status 'ourostack/example#5'
+check "the qualified pull request still shows its queue position" outputs "position 2"
+rm -f "$work/stub/status-pull"
 check "status says when it joined" outputs "2027-01-15T07:50:00Z"
 check "status says how long it has waited and how many are behind" outputs "It has waited 10 minutes, and 3 are behind it now"
 check "status says where an extra goes" outputs "leave it queued and put the rest in a second pull request"
@@ -1730,6 +2076,13 @@ stub ""; : >"$work/stub/no-checks"
 expect 0 "a pull request with no checks at all merges" ouro "$clone" s merge 5
 check "for real" logged "pr merge --squash"
 check "and says no checks run" outputs "no checks run on this pull request"
+in_stack "$bottom" merged
+expect 0 "so does one at the bottom of a stack" ouro "$clone" s merge 5
+check "through GitHub's merge for stacks" logged "$direct"
+merges_by '{"id":"queue1"}'; in_stack "$bottom" enqueued
+expect 0 "and it joins the merge queue where there is one" ouro "$clone" s merge 5
+check "which runs the checks it requires" logged "merge-async -f sha=head1 -f merge_action=merge_queue"
+rm -f "$work/stub/stack-pr" "$work/stub/stack" "$work/stub/async-result" "$work/stub/async-poll" "$work/stub/queue"; stub ""
 : >"$work/stub/workflows-missing"
 echo '[{"type":"dir","name":".github","path":".github"}]' >"$work/stub/root-contents"
 echo '[{"type":"file","name":"config.yml","path":".github/config.yml"}]' >"$work/stub/github-contents"
@@ -1958,6 +2311,19 @@ GH
   grep -q "pull/3 is already open and closes #7" "$tmp/out" || fail "the other PR is not named: $(cat "$tmp/out")"
   grep -q "Relates to #7 and fixes #8" "$tmp/out" || fail "the body was not relaxed for #7 only: $(cat "$tmp/out")"
 
+  # Either may name the issue another way.
+  for theirs in 'Closes o/r#7' 'Fixes: #7' 'Resolves https://github.com/o/r/issues/7'; do
+    for ours in '#7' 'O/R#7' 'https://github.com/o/r/issues/7'; do
+      printf 'Fixes %s and fixes #8.\n\nCaught by: the one-writer test\n' "$ours" >"$tmp/body2"
+      FAKE_OPEN_PRS='[{"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"'"$theirs"'"}]' \
+        bash "$script" --dry-run --body-file "$tmp/body2" >"$tmp/out" 2>&1 || fail "dry run failed: $(cat "$tmp/out")"
+      grep -qF "Relates to $ours and fixes #8" "$tmp/out" || fail "\"$theirs\" and \"Fixes $ours\" would both close #7: $(cat "$tmp/out")"
+    done
+  done
+  FAKE_OPEN_PRS='[{"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"Closes x/y#7"}]' \
+    bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "dry run failed"
+  grep -q "Fixes #7 and fixes #8" "$tmp/out" || fail "another repository's #7 was taken for this one's"
+
   FAKE_OPEN_PRS='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"Closes #70"}]' \
     bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "dry run failed"
   grep -q "Fixes #7 and fixes #8" "$tmp/out" || fail "#70 was taken for #7"
@@ -1978,6 +2344,104 @@ GH
   echo "ok   one writer per advisory: a second PR naming the same one is refused before a push, --take-over passes"
 )
 one_writer_tests || fails=1
+
+# #964: two pairs from ourostack/ouroboros on 28 December 2026, each two fixes for one fault. The second is told of the first.
+same_files_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/same-files"; voice=engine/senses/sense-voice/tests; child=engine/crates/ouro-daemon/tests/child_registry.rs
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
+  "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  git commit -q --allow-empty -m base && git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open"
+  branch() { # branch <name> <file...>: a branch from main that changes them
+    git checkout -q -b "$1" main; shift
+    for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "$f" >"$f"; done
+    git add -A; git commit -q -m "Change some tests"
+  }
+  entry() { # entry <number> <title> <file...>: an open pull request as GitHub lists it
+    local n=$1 title=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg title "$title" '[inputs | {path: .}] as $files
+      | {number: $n, title: $title, url: "https://github.com/o/r/pull/\($n)", files: $files, changedFiles: ($files | length), headRefOid: "none", headRefName: "b\($n)", isCrossRepository: false}'
+  }
+  publish() { FAKE_NEW=$1 bash "$script" --title "$2" --body-file "$tmp/body" "${@:3}" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "mostly the same files" "$tmp/out"; then fail "$1"; fi; }
+  {
+    entry 4551 "Hold the ports the voice probe's tests rely on" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+    entry 4565 "Keep the voice tests' ports from being taken by other tests" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+    entry 4595 "Time sub-agent waits against their own timeout, not the runner" "$child"
+    entry 4606 "Stop a slow test machine from failing the unknown sub-agent wait" "$child"
+    entry 4500 "One of the three" "$voice/media_plane.rs"
+    entry 4501 "Those three and three more" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs" a b c
+  } | jq -s . >"$tmp/open"
+
+  cat >"$tmp/body" <<'BODY'
+Part of #4385, which stays open for the connect tests (#4428).
+
+Four voice tests picked a free port, let it go, and counted on it a moment later. One of them [turned #4537 red](https://github.com/o/r/actions/runs/52314898651/job/161799833586).
+
+Read by: a fresh agent.
+Caught by: the voice tests, on #4537's Linux check.
+BODY
+  branch voice "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+  publish 4565 "Keep the voice tests' ports from being taken by other tests"
+  tail -n 4 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the voice pair's end is different"
+ouro-pr: this open pull request already changes mostly the same files:
+  #4551 Hold the ports the voice probe's tests rely on (3 of your 3 files) https://github.com/o/r/pull/4551
+ouro-pr: If it fixes the same fault, comment there with what yours adds and close yours: gh pr close https://github.com/o/r/pull/4565. If yours does something else, leave both open.
+https://github.com/o/r/pull/4565
+END
+  FAKE_NO_READ=1 publish 4565 "Keep the voice tests' ports"
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  FAKE_SLOW=1 OURO_PR_FILES_WAIT=1 publish 4565 "Keep the voice tests' ports"
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/4565$" || fail "a read that hangs kept the link back"
+  publish 4565 "Keep the voice tests' ports" --probe
+  silent "a probe was told"
+
+  branch child "$child"
+  printf 'It failed on a slow Windows runner and blocked #4580.\n\nCaught by: this test.\nRead by: a fresh agent.\n' >"$tmp/body"
+  publish 4606 "Stop a slow test machine from failing the unknown sub-agent wait"
+  grep -qF "  #4595 Time sub-agent waits against their own timeout, not the runner (1 of your 1 file) " "$tmp/out" || fail "the sub-agent pair's first isn't named"
+  for says in "Replaces #4595." "Replaces https://github.com/o/r/pull/4595."; do
+    printf '%s\n\nCaught by: this test.\nRead by: a fresh agent.\n' "$says" >"$tmp/body"
+    publish 4606 "Stop a slow test machine"
+    silent "it names one that this one replaces ($says)"
+  done
+  printf 'Like other/repo#4595 and #45950.\n\nCaught by: this test.\nRead by: a fresh agent.\n' >"$tmp/body"
+  publish 4606 "Stop a slow test machine"
+  grep -qF "  #4595 " "$tmp/out" || fail "another repository's number, or a longer one, hid it"
+  jq --arg oid "$(git rev-parse HEAD)" 'map(if .number == 4595 then .headRefOid = $oid else . end)' "$tmp/open" >"$tmp/stacked"
+  git commit -q --allow-empty -m "Build on it"
+  FAKE_OPEN="$tmp/stacked" publish 4606 "Stop a slow test machine"
+  silent "it names one that this one builds on"
+  jq 'map(.headRefName = "main" | .isCrossRepository = true)' "$tmp/open" >"$tmp/forks"
+  FAKE_OPEN="$tmp/forks" publish 4606 "Stop a slow test machine"
+  grep -qF "  #4595 " "$tmp/out" || fail "one from a fork's main was taken for the base"
+  for n in 1 2 3 4; do entry "$n" "Number $n" "$child"; done | jq -s . >"$tmp/four"
+  FAKE_OPEN="$tmp/four" publish 4606 "Stop a slow test machine"
+  same "at most three are named" "#1 #2 #3 " "$(grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' ')"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not"
+)
+same_files_tests || fails=1
 
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (

@@ -15,7 +15,11 @@ Nobody keeps a list. A public repository of ourostack or spoonjoy that isn't arc
 
 Some of those have nothing anybody uses by itself, such as a package other apps build in. The agent that finds that out closes the issue as not planned, and it's asked again after three months, in case it has an app by then.
 
-Private repositories are left out, because an issue here would name them. So are repositories under a person's own account, as in our other shared jobs: only the two organizations are looked at.
+Private repositories are left out, because an issue here would name them. So are repositories under a person's own account, as in our other shared jobs.
+
+## What this one leaves out
+
+`node tools/weekly-use/weekly-use.mjs --the-rest <owner/repo> [--open]` asks for those: the two organizations' private repositories, and everything under Ari's own account. It opens its issues in the repository you name, and stops before it reads or prints anything if that isn't private. The rules above are the same. The agent on a private one is also told to name it nowhere public, and not to use a public repository's machines. Its token has to be able to read them, which a workflow's own can't, so it runs outside this repository.
 
 ## How often
 

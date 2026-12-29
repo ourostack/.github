@@ -13,10 +13,19 @@ test("samples across the day but keeps every failed and rerun attempt", () => {
   runs.push(run(200, { conclusion: "failure" }), run(201, { run_attempt: 2 }));
   const sampled = sampleRuns(runs, 10);
   assert.equal(sampled.length, 12);
-  assert.ok(sampled.some((r) => r.id === 5));
-  assert.ok(sampled.some((r) => r.id === 95));
+  const picked = sampled.map((r) => r.id).filter((id) => id < 100);
+  assert.ok(Math.min(...picked) < 25 && Math.max(...picked) >= 75);
+  // Twenty more runs later in the day replace few of the ones already read.
+  const later = sampleRuns([...runs, ...Array.from({ length: 20 }, (_, i) => run(100 + i))], 10).map((r) => r.id);
+  assert.ok(picked.filter((id) => later.includes(id)).length >= 7);
   assert.ok(sampled.some((r) => r.id === 200));
   assert.ok(sampled.some((r) => r.id === 201));
+});
+
+test("leaves out a scratch branch's runs, so a half-made push there isn't reported as a stall", () => {
+  const branches = ["probe/refused-reads", "diag/queue", "jank-hunt/scroll", "fix/probe/x", "main", undefined];
+  const sampled = sampleRuns(branches.map((head_branch, i) => run(i, { conclusion: "cancelled", run_attempt: 2, head_branch })));
+  assert.deepEqual(sampled.map((r) => r.head_branch), ["fix/probe/x", "main", undefined]);
 });
 
 test("reads earlier attempts and caches completed jobs", async () => {
@@ -32,7 +41,7 @@ test("reads earlier attempts and caches completed jobs", async () => {
   assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
   const firstCount = calls.length;
   await readRecords("example/project", now, get, cache);
-  assert.equal(calls.length - firstCount, 12);
+  assert.equal(calls.length - firstCount, 2); // yesterday and today; earlier days are settled
   assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
 });
 
@@ -49,7 +58,36 @@ test("refuses shifted pages and changes in the reported count", async () => {
       : { total_count: 101, workflow_runs: [first[99]] }), /changed/);
   await assert.rejects(runsInRange("example/project", now - 10000, now, async (path) =>
     path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
-      : { total_count: 102, workflow_runs: [run(101)] }), /changed/);
+      : { total_count: 100, workflow_runs: [run(101)] }), /changed/);
+});
+
+test("reads on when runs finish while the pages are read", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => run(i));
+  const runs = await runsInRange("example/project", now - 3600000, now, async (path) =>
+    path.endsWith("page=1") ? { total_count: 101, workflow_runs: first }
+      : { total_count: 103, workflow_runs: [first[98], first[99], run(100)] });
+  assert.equal(runs.length, 101);
+});
+
+test("does not read a skipped run unless it was rerun", () => {
+  const sampled = sampleRuns([run(1, { conclusion: "skipped" }), run(2, { conclusion: "skipped", run_attempt: 2 }), run(3, { conclusion: "cancelled" })]);
+  assert.deepEqual(sampled.map((r) => r.id), [2, 3]);
+});
+
+// The shape GitHub gave for a checkout that hung to its job's 10-minute limit: cancelled, never timed_out.
+test("counts a cancelled job as out of time only when its annotation says so", async () => {
+  const step = { name: "Checkout", status: "completed", conclusion: "cancelled", number: 2 };
+  const job = (id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step], runner_name: "x" });
+  const asked = [];
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { conclusion: "cancelled", repository: {} })] };
+    if (path.includes("/jobs?")) return { total_count: 3, jobs: [job(7), job(8), { ...job(9), steps: [] }] };
+    asked.push(path);
+    return [{ message: path.includes("/7/") ? "The job has exceeded the maximum execution time of 10m0s" : "The operation was canceled." }];
+  });
+  assert.deepEqual(records.map((r) => r.job.conclusion), ["timed_out", "cancelled", "cancelled"]);
+  assert.deepEqual(asked, [7, 8].map((id) => `/repos/example/project/check-runs/${id}/annotations?per_page=100`));
+  assert.deepEqual(Object.keys(records[0].run), ["id", "path", "created_at", "html_url"]);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {
@@ -79,14 +117,38 @@ test("does not cache incomplete jobs", async () => {
   const cache = {};
   await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
     ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 2, jobs: [{ id: 1, name: "test", status: "completed" }] }, cache), /incomplete/);
-  assert.deepEqual(cache, {});
+  assert.deepEqual(Object.keys(cache), ["lists"]);
 });
 
-test("never caches unfinished jobs", async () => {
+test("one unfinished job in a finished run doesn't stop the repository, and isn't cached while it's recent", async () => {
   const cache = {};
-  await assert.rejects(readRecords("example/project", now, async (path) => path.includes("?created=")
-    ? { total_count: 1, workflow_runs: [run(1)] } : { total_count: 1, jobs: [{ status: "in_progress" }] }, cache), /unfinished/);
-  assert.deepEqual(cache, {});
+  const listing = (runs) => ({ total_count: runs.length, workflow_runs: runs });
+  const old = run(2, { created_at: new Date(now - 3 * 86400000).toISOString() });
+  const records = await readRecords("example/project", now, async (path) => path.includes("?created=")
+    ? listing([run(1), old].filter((r) => path.includes(r.created_at.slice(0, 10))))
+    : { total_count: 2, jobs: [{ id: 1, name: "stuck", status: "queued" }, { id: 2, name: "test", status: "completed", conclusion: "success" }] }, cache);
+  assert.deepEqual(records.map((r) => r.job.name), ["test", "test"]);
+  assert.deepEqual(Object.keys(cache).filter((k) => k !== "lists"), ["example/project/2/1"]);
+});
+
+test("leaves out a failed or cancelled first attempt too short to hold a stall", () => {
+  const lasting = (seconds) => ({ run_started_at: new Date(now).toISOString(), updated_at: new Date(now + seconds * 1000).toISOString() });
+  const sampled = sampleRuns([
+    run(1, { conclusion: "cancelled", ...lasting(179) }), run(2, { conclusion: "failure", ...lasting(180) }),
+    run(3, { conclusion: "failure", run_attempt: 2, ...lasting(20) }), run(4, lasting(20)),
+  ]);
+  assert.deepEqual(sampled.map((r) => r.id).sort(), [2, 3, 4]);
+});
+
+test("lists the runs again when a rerun shortens the list mid-read", async () => {
+  const first = Array.from({ length: 100 }, (_, i) => run(i));
+  let listings = 0;
+  const runs = await runsInRange("example/project", now - 3600000, now, async (path) => {
+    if (path.endsWith("page=1")) listings++;
+    return path.endsWith("page=1") ? { total_count: listings === 1 ? 102 : 101, workflow_runs: first } : { total_count: 101, workflow_runs: [run(100)] };
+  });
+  assert.equal(listings, 2);
+  assert.equal(runs.length, 101);
 });
 
 test("never caches a duplicated job page", async () => {
@@ -96,5 +158,5 @@ test("never caches a duplicated job page", async () => {
     if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1)] };
     return { total_count: 101, jobs: path.endsWith("page=1") ? jobs : [jobs[99]] };
   }, cache), /changed/);
-  assert.deepEqual(cache, {});
+  assert.deepEqual(Object.keys(cache), ["lists"]);
 });

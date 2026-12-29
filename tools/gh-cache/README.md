@@ -26,11 +26,11 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it). Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched.
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
-- **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, and up to 20 after a rerun has started. If it can't start, plain `gh` runs instead.
-- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
+- **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, up to 20 after a rerun has started, and up to 15 after `gh auth status` has failed. If it can't start, plain `gh` runs instead.
+- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals. For `gh auth status` and a rerun it's a small program that starts the real `gh`, passes signals on and ends the way it did.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 
@@ -41,10 +41,11 @@ Searches, job logs and a repository's list of latest runs change or can't be com
 Agents file issues that an open one already covers, because nothing shows them that one. So `gh issue create --title ...` prints the five closest open issues with their links, and asks what's new about yours. Yours is filed either way. If one of the five covers your problem, comment there with whatever yours adds and close yours with `gh issue close <yours> --duplicate-of <that one>`.
 
 - **It never stops a filing.** The list goes to the error stream before `gh` runs, so the new issue's link is still the last line, and `url=$(gh issue create ...)` still gets only the link.
+- **It says so when an issue wasn't filed.** While GitHub blocks our account from posting, `gh issue create` can print no link and still exit 0. With a title and a body given, that now prints `NOT FILED` and exits 1.
 - **It's something to read, not a verdict.** GitHub's search by meaning finds them, and most won't fit.
 - **It looks across all of ourostack.** When fewer than three of the five are from the repository you're filing in, the next closest from there follow, up to three in all. In any other organization it looks only in that repository.
 - **GitHub allows 10 of these searches a minute, and our agents share them.** When they're used up, or GitHub takes over 15 seconds, the issue is filed without a list.
-- **It doesn't see** an issue filed through `gh api`, in the browser, by a command without `--title`, or with a flag before `create`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
+- **It doesn't see** an issue filed through `gh api`, in the browser, or by a command without `--title`. For no list on one command: `GH_CACHE_OFF=1 gh issue create ...`.
 
 ## A rerun shows what failed and where to report it
 
@@ -53,14 +54,47 @@ Agents rerun a run that failed through no fault of their change, and nobody else
 - **For a job that ran out of time, it names the step that used the time up**, by comparing each step with the last run that passed before it. GitHub marks only the step that was running at the end, and then fails the job that waits for the others.
 - **It says nothing** when nothing had failed, when GitHub refuses one of its questions or takes over 20 seconds, or when `gh run rerun` is given no run and asks you to pick one. For no notice on one command: `GH_CACHE_OFF=1 gh run rerun ...`.
 
+## A refused sign-in says what's safe to know
+
+When GitHub refuses a sign-in, `gh` calls its token invalid and suggests signing in again. Agents want to know why, so they open `hosts.yml` to see when it was written, when it runs out and which kind it is. That file also holds the tokens, and filters miss some: on 29 December 2026, 13 sessions on one Mac printed theirs. All of them had read what `gh auth status` said in an earlier step. So that's where it now says those three things, and why to leave the file closed and the sign-in alone while somebody may be repairing it:
+
+```
+GitHub refused a sign-in (401). What's safe to know about it:
+someone, the one gh uses now
+  Kind: a short-lived access token, and a refresh token gh renews it with (`refreshable_oauth_token`).
+  Written: hosts.yml last changed 2026-12-29 09:02Z (31 minutes ago).
+  Runs out: access token 2026-12-29 17:02Z (in 7 hours), refresh token 2027-06-29 09:02Z (in 181 days).
+  So running out isn't why GitHub refuses it.
+```
+
+- **It picks what it shows by name,** from `gh auth status --json hosts`, which leaves the tokens out. It never opens `hosts.yml`, and dates are written out again from what was read as a date, so a token in the wrong place can't get through.
+- **`gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api` say it in fewer lines** and point to `gh auth status`. That comes just before `gh`'s own error, when GitHub's first answer is "Bad credentials" and you gave no `Authorization` header yourself.
+- **It goes to the error stream.** `gh`'s output, exit code and signals stay as they were, and nothing is stopped: `gh auth login`, `refresh` and `logout` work as before. A failed `gh auth status` ends up to 15 seconds later, which counts towards a time limit of your own.
+- **It says nothing** when the sign-in works, when GitHub can't be reached, or for `gh auth status --json`. After `gh pr`, `gh issue` and `gh api graphql` there's only `gh`'s own error. For nothing on one command: `GH_CACHE_OFF=1 gh auth status`.
+- **It can't help an agent that opens the file in the same command as its first `gh auth status`.** Only the file itself could.
+
 ## What it saved
 
-It writes a line for each call to GitHub, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
+It writes a line for each call to GitHub through the cache, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Every other `gh` command gets one `invoked` line before it starts, with its first two words, the folder and, for `gh api graphql`, the query's name when the command gives the query itself and it starts with that name, not with a fragment. It leaves out values: a word it doesn't know is written as `other`. Such a line says a command was started, not what it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
 ```
 
-`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. These lines are kept for 14 days.
+`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
+
+## When a Python crashes
+
+macOS's crash report gives a process id and a time, and every script of ours is just "Python" there. Each helper is written down with its process id, so you can tell whether it was one:
+
+```sh
+awk -F'\t' -v id=<process id> '$2 == id' ~/.cache/gh-cache/helpers-*.tsv
+```
+
+- **A line from when the process started (UTC), or a few seconds after on a busy machine:** it was this helper. The line has the time, the helper's process id, `gh`'s, which of the two wrote it and the folder `gh` ran in. There are normally two lines. Process ids are used again, so a line from another time is another process.
+- **No such line, but other helpers have lines from just before and just after:** it was probably something else, but this can't prove it. A `gh` that ran with another `HOME` or with `XDG_CACHE_HOME` set wrote its lines there instead (`gh-cache` in that cache folder), and a disk that was full for a moment loses single lines.
+- **No lines from around then at all:** you can't tell. The disk may have been full, or this machine's version may be older than these lines.
+
+They are kept for 14 days.
 
 Tests: `bash tools/gh-cache/test/run.sh`.

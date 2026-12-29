@@ -1,7 +1,7 @@
 name: Every main is watched
 
-# Once a day, names each repository that runs checks on its main but has nobody told when they fail, in one issue here.
-# tools/red-main/watched.mjs says how it decides.
+# Once a day, names each repository that runs checks on its main but has nobody told when they fail, in one issue here, and
+# each workflow GitHub never starts, in another. tools/red-main/watched.mjs and never-starts.mjs say how they decide.
 on:
   schedule:
     - cron: "52 8 * * *"
@@ -17,9 +17,27 @@ concurrency:
 jobs:
   watched:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
       - env:
           GH_TOKEN: ${{ github.token }}
         run: node tools/red-main/watched.mjs --update-issue
+      - name: Name each workflow GitHub never starts
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/red-main/never-starts.mjs --update-issue

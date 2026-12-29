@@ -26,6 +26,25 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: desk
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repository: arimendelow/desk
+          ssh-key: ${{ secrets.ENG_SYSTEM_DESK_READ_KEY }}
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: |
+            eng-system
+            .github/scripts
+          path: desk
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.desk.outcome != 'success'
+        run: if [ -e desk ]; then mv desk desk-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.desk.outcome != 'success'
+        timeout-minutes: 2
         with:
           repository: arimendelow/desk
           ssh-key: ${{ secrets.ENG_SYSTEM_DESK_READ_KEY }}
