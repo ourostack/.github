@@ -83,6 +83,9 @@ quick gh auth token -h github.com --user bob575
 ok "locked: then gh gives the named account's ($out, ${took}s)" '[ "$out" = tok-bob ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
 ok "a second run changes nothing" '[ $rc = 0 ] && cmp -s "$Y" "$T/y"'
+sudo sh -c 'pkill -STOP -x securityd; sleep 170; pkill -CONT -x securityd' & frozen=$!
+sleep 2; b=$SECONDS; perl -e 'alarm 160; exec @ARGV' python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?; took=$((SECONDS-b)); wait $frozen
+ok "when securityd is frozen, it gives up and lets go of gh's lock (${took}s)" '[ $r = 1 ] && cmp -s "$Y" "$T/y"'
 
 echo "== gh, a sign-in that renews"
 open_it; printf 'github.com:\n    git_protocol: https\n    users:\n        alice575:\n    user: alice575\n' > "$Y"

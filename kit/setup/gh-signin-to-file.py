@@ -12,10 +12,10 @@ Nobody signs in again. It never runs `gh auth logout`, which cancels the sign-in
 Each account goes on one line, `<login>: {refreshable_oauth_token: {access_token: ...}}`, so that hiding what follows `oauth_token: ` hides
 every token. The braces go around the whole account, because gh keeps them when it renews the sign-in about every eight hours. Around the
 tokens alone they last only until the first renewal, which spreads the tokens over lines of their own (arimendelow/desk#645).
-No token is printed. Exit: 0 every account on the host is in the file; 1 something failed, and the sign-in is where it was.
+No token is printed. Exit: 0 every account on the host is in the file; 1 something failed, and each sign-in that works is still there.
 3 the new sign-in is in the file, but GitHub couldn't be asked about it.
 """
-import base64, calendar, ctypes, fcntl, json, os, re, subprocess, sys, tempfile, time
+import base64, calendar, fcntl, json, os, re, subprocess, sys, tempfile, time
 
 ARGS = [a for a in sys.argv[1:] if a != "--one-line"]
 ONE_LINE = len(ARGS) < len(sys.argv) - 1
@@ -43,11 +43,20 @@ def security(*args):
         stop("the keychain didn't answer in two minutes. Is it locked?")
 
 
+STATUS = """import ctypes
+state = ctypes.c_uint32()
+err = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security").SecKeychainGetStatus(None, ctypes.byref(state))
+print("locked" if err == 0 and not state.value & 1 else "open")"""
+
+
 def locked():
-    # `security` would put a password box on the screen to find out.
-    state = ctypes.c_uint32()
-    err = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security").SecKeychainGetStatus(None, ctypes.byref(state))
-    return err == 0 and not state.value & 1
+    """True, False, or None when the keychain doesn't answer. `security` would put a password box on the screen to find out. This asks in a
+    process of its own, because a frozen `securityd` never answers, and the caller may hold gh's lock."""
+    try:
+        said = subprocess.run([sys.executable, "-c", STATUS], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL).stdout.strip()
+    except subprocess.TimeoutExpired:
+        return None
+    return {"locked": True, "open": False}.get(said)
 
 
 def stored(service, user):
@@ -193,7 +202,7 @@ def in_keychain(user):
                 return None
             if code == 44:
                 break
-            if code or (ask is item and locked()):
+            if code or (ask is item and locked() is not False):
                 return None
             found = True
     return found
@@ -321,7 +330,7 @@ def clear_locked(part, names, active):
                 stop(f"couldn't take {user}'s old sign-in out of the keychain (security said {gone.returncode})")
         print(f"{user}: the sign-in in the file works, so the old one is out of the keychain")
     if kept:
-        stop(f"the keychain is locked, and the file has no sign-in that GitHub accepts and that lasts for {', '.join(kept)}, so what the keychain has for them was left. Unlock it and run this again")
+        stop(f"the keychain is locked, and GitHub didn't confirm a sign-in in the file that works and lasts for {', '.join(kept)}, so what the keychain has for them was left. If GitHub couldn't be reached, run this again. Otherwise unlock the keychain first")
 
 
 def main():
@@ -336,7 +345,10 @@ def main():
     names, active = accounts(part), in_use(part)
     if not names or active not in names:
         stop(f"can't tell which accounts gh has in {HOSTS}")
-    if locked():
+    shut = locked()
+    if shut is None:
+        stop("can't tell whether the keychain is locked: it didn't answer")
+    if shut:
         clear_locked(part, names, active)
     # The one in use first: it's the one that's tried, so if it's refused nothing has moved.
     for user in sorted(names, key=lambda n: n != active):
