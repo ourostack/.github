@@ -18,9 +18,9 @@ An open issue may already cover your problem. Where [`gh-cache`](../tools/gh-cac
 
 When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, tells the second session to take another issue, and deletes its claim, so the issue shows one owner. If GitHub refuses, or the comment was edited since and may hold notes, it says the claim is still there and gives its link.
 
-When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which changes the claim to a takeover by the named session without first releasing it. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. The equivalent takeover command is `gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>`.
+When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which posts a takeover for the named session without first releasing the claim. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. The equivalent takeover command is `gh ouro-pr claim <issue> --as <name> --take-over "<why>"`.
 
-Renewing, releasing and handing on change the claim's own comment, because agents share an account that GitHub stops from posting when it posts too often. A new comment is posted instead when that comment holds notes, belongs to another account or took the issue over from an earlier claim, and always for a first claim and for a takeover without `--from`.
+Renewing and releasing change the claim's own comment, because agents share an account that GitHub stops from posting when it posts too often. A release is a new comment instead when the claim holds notes, belongs to another account or took the issue over. A first claim, a takeover and a handover are always new comments, because two sessions can do those at once and GitHub's order decides between them.
 
 ## What `gh ouro-pr` refuses
 
