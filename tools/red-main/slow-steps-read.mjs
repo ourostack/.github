@@ -52,14 +52,17 @@ export async function runsInRange(repo, from, to, get) {
 }
 
 // Keep every rerun, and every failure or cancellation long enough to hold a stall: one that was never rerun can only be a
-// stall, never a recovered failure. A skipped run has no steps to read. Sample successful first attempts across each
+// stall, never a recovered failure. A skipped run has no steps to read, and a scratch branch's run
+// (agents/scratch-runs-end-green.md) may hang on code that never reaches main (#1018). Sample successful first attempts across each
 // workflow/day, in an order that doesn't shift as the day grows, so the next scan picks mostly the runs it already has.
 const spread = (id) => Math.imul(id | 0, 0x9e3779b1) >>> 0;
 const tooShort = (run) => Date.parse(run.updated_at) - Date.parse(run.run_started_at) < SHORT;
+const SCRATCH = /^(probe|diag|jank-hunt)\//;
 export function sampleRuns(runs, limit = 50) {
   const selected = [];
   const buckets = new Map();
   for (const run of runs) {
+    if (SCRATCH.test(run.head_branch ?? "")) continue;
     if (run.status !== "completed" || (run.conclusion === "skipped" && !(run.run_attempt > 1))) continue;
     if (run.conclusion !== "success" || run.run_attempt > 1) {
       if (run.run_attempt > 1 || !tooShort(run)) selected.push(run);
