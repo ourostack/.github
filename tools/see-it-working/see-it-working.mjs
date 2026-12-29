@@ -56,7 +56,7 @@ const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name
   nodes{number state stateReason createdAt closedAt labels(first:50){nodes{name}} ${TIMELINE.replace("after:$endCursor,", "")}}}}}`;
 const CLOSED = ISSUES("CLOSED", ",$since:DateTime!", ",filterBy:{since:$since}");
 const OPEN = ISSUES("OPEN");
-const MERGED = `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{${PULL}}}}`;
+const MERGED = `query($q:String!,$endCursor:String){search(query:$q,type:ISSUE,first:100,after:$endCursor){issueCount pageInfo{hasNextPage endCursor} nodes{${PULL}}}}`;
 // Every list ever made: a fix on one that isn't read looks new, and is listed again.
 const LISTS = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){issues(labels:["${LABEL}"],first:50,after:$endCursor){pageInfo{hasNextPage endCursor}
   nodes{number state createdAt body assignees{totalCount} labels(first:50){nodes{name}} comments(first:100){pageInfo{hasNextPage endCursor} nodes{createdAt body}}}}}}`;
@@ -213,8 +213,22 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   const askedAsPart = (c, issue) => asked.some((a) => a.part && a.number === issue.number && [c.ref, c.commit].includes(a.part));
   const askedAlone = (c) => c.repo === repo && asked.some((a) => a.pull === c.pull);
 
-  const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
-  const merged = lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l)).filter((p) => p.mergeCommit);
+  /** Pull requests merged from one time to another, both included. GitHub gives a search's first 1,000 results and no error, so a longer one is asked for in halves. */
+  const mergedIn = (from, to) => {
+    const found = [];
+    for (let after; ;) {
+      const page = JSON.parse(call(["api", "graphql", "-f", `q=repo:${repo} is:pr is:merged merged:${[from, to].map((t) => new Date(t).toISOString().replace(".000", "")).join("..")}`, ...(after ? ["-f", `endCursor=${after}`] : []), "-f", `query=${MERGED}`, "--jq", ".data.search"]));
+      if (page.issueCount > 1000 && to > from) {
+        const middle = Math.floor((from + to) / 2000) * 1000;
+        return [...mergedIn(from, middle), ...mergedIn(middle + 1000, to)];
+      }
+      found.push(...page.nodes);
+      if (!page.pageInfo.hasNextPage) return found;
+      after = page.pageInfo.endCursor;
+    }
+  };
+  const start = Math.floor(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY) / 1000) * 1000;
+  const merged = mergedIn(start, Math.ceil(now() / 1000) * 1000).filter((p) => p.mergeCommit);
   const pulls = new Map(merged.map((p) => [p.mergeCommit.oid, p]));
   let older = [...new Set(asked.map((a) => a.pull || Number(a.part?.match(/^#(\d+)$/)?.[1])).filter((n) => n && !merged.some((p) => p.number === n)))];
   /** The pull request a commit here is the merge of, if it's a recent one or was ever on a list. */

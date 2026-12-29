@@ -22,7 +22,12 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       if (failTags) throw new Error("unavailable");
       return tagNames.join("\n");
     }
-    if (all.includes("search(")) return merged.filter((p) => Date.parse(p.mergedAt) >= Date.parse(all.match(/merged:>=(\S+)/)[1])).map((p) => JSON.stringify(p)).join("\n");
+    if (all.includes("search(")) {
+      // As GitHub does: a page of 100, never past the first 1,000, and the count of all of them.
+      const [from, to] = all.match(/merged:(\S+)\.\.(\S+)/).slice(1).map(Date.parse), first = Number(all.match(/endCursor=(\d+)/)?.[1] ?? 0);
+      const found = merged.filter((p) => Date.parse(p.mergedAt) >= from && Date.parse(p.mergedAt) <= to);
+      return JSON.stringify({ issueCount: found.length, pageInfo: { hasNextPage: first + 100 < Math.min(found.length, 1000), endCursor: `${first + 100}` }, nodes: found.slice(first, Math.min(first + 100, 1000)) });
+    }
     if (all.includes("/releases?")) return args.includes("--paginate") ? releases.filter((r) => !r.draft).map((r) => r.tag_name).join("\n") :
       JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
     const way = Object.keys(out).find((k) => all.includes({ tags: "refs(", deployments: "deployments(", branch: "/commits/release ", runs: "/actions/workflows/deploy.yml/runs?" }[k]));
@@ -468,4 +473,13 @@ test("an open list gets today's wording and keeps its fixes, whoever has it", ()
   }
   assert.deepEqual(old(BODY).wrote, []);
   assert.deepEqual(old("Try each one.", { state: "CLOSED" }).wrote, []);
+});
+
+test("a pull request past the first 1,000 of GitHub's search is still listed", () => {
+  const busy = (count) => [...Array.from({ length: count }, (_, i) => pr(1000 + i, { mergedAt: moment(1, i * 20) })), pr(11, { body: UNTRIED, mergedAt: at(9) })];
+  const searches = (got) => got.asked.filter((a) => a.includes("search(")).length;
+  const few = repo({ merged: busy(999), inside: { v2: ["c11"] } }), many = repo({ merged: busy(1000), inside: { v2: ["c11"] } });
+  for (const got of [few, many]) assert.deepEqual(got.wrote.flatMap((w) => w.fixes), ["- pull request #11 in v2"]);
+  assert.equal(searches(few), 10);
+  assert.equal(searches(many), 12);
 });
