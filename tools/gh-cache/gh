@@ -57,7 +57,17 @@ if [ -n "$rerun" ]; then
   [ -n "$python" ] || exec "$real" "$@"
   exec "$python" -I -S "$helper" "$real" "$@"
 fi
-case "${1:-} ${2:-}" in
+words="" value="" # the first two words, which gh lets -R come before
+for arg in "$@"; do
+  if [ -n "$value" ]; then value=""; continue; fi
+  case $arg in
+    -R|--repo) value=1 ;;
+    -R?*|--repo=*) ;;
+    *) words="$words $arg"; case $words in " issue") ;; *) break ;; esac ;;
+  esac
+done
+case $words in " issue create"|" issue new") ;; *) words=" ${1:-} ${2:-}" ;; esac
+case ${words# } in
   "issue create"|"issue new") helper=${helper%/*}/closest.py proxy="" ;;
   "run view"|"run list"|"run watch"|"workflow view"|"workflow list"|"api "?*) ;;
   *) exec "$real" "$@" ;;

@@ -993,6 +993,16 @@ claim7 session-a >"$work/stub/after-comment"
 expect 1 "a takeover GitHub doesn't show yet is not taken for a lost one" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "it says to claim again" outputs "could not read it back. Claim it again before you build."
 check "it deletes nothing" lacks "DELETE"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-b alice "$NOW" now u2; ev takeover session-b session-a "$NOW" now u2; } >"$work/stub/after-read"
+expect 0 "a takeover another run of the same session just made is enough" ouro "$work/c1/clone" session-b claim 7 --take-over "handed to me" --from session-a
+check "it isn't posted twice" lacks "--method POST repos/ourostack/example/issues/7/comments"
+check "the taker is still assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
+stub "$(claim7 session-a)"
+{ claim7 session-a; ev by session-c bob "$NOW" now u2; ev takeover session-c session-a "$NOW" now u2; } >"$work/stub/after-read"
+expect 1 "a takeover another session just made stops this one" ouro "$work/c1/clone" session-b claim 7 --take-over "handed to me" --from session-a
+check "it names who has it" outputs "session-c just claimed #7"
+check "nothing is posted over it" lacks "--method POST"
 
 # A PR that fixes something names the check that now notices the break first: a "Caught by:" line, refused without one
 # before anything is pushed.

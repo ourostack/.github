@@ -606,7 +606,21 @@ post_claim() {
 
 # Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
 take_over_issue() {
-  local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 gap=$'\n\n'
+  local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 gap=$'\n\n' events who="" since="" url=""
+  # Everything read since the claim can take most of a minute on a busy machine, long enough for another run to have taken
+  # it over. The hand-out and the worker it hands to often both do, so a second takeover by the same session posts nothing.
+  if [ "$dry" != 1 ] && events=$(claim_events "$name" "$n"); then
+    IFS='|' read -r _ who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+    if [ "$who" = "$session" ]; then
+      read_user
+      assign_user "$name" "$n"
+      say "#$n was just taken over by $session ($url), so nothing more was posted."
+      return 0
+    elif [ -n "$who" ] && [ "$who" != "$from" ]; then
+      say "$who just claimed #$n ($since, $url), so it was not taken over. Leave it to them, or run this again to take it from them."
+      exit 1
+    fi
+  fi
   post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned"
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
   say "took #$n over from $from."
