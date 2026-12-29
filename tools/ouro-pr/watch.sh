@@ -695,6 +695,9 @@ refused_look() {
   refused[i]=$((refused[i] + 1)) why=$reason
   return 1
 }
+# all_well <i>: checks run and none has stopped, so there's nothing to judge. What was judged before no longer stands: when the same counts
+# come back, another check may have failed.
+all_well() { seen[$1]="" told_seen[$1]="" told_last[$1]="" idle[$1]="" told_at[$1]=${turns[$1]}; }
 # glance <i>: what the shared answer says of pull request i, judged when it changed and there's something to decide.
 glance() {
   local i=$1 state merge head draft itself out stopped running known
@@ -705,7 +708,7 @@ glance() {
   # GitHub forgets it whenever the base branch moves, and works it out again. That's no news.
   if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
   known="$state $merge $draft $itself $out $stopped $running"
-  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then told_seen[i]=$known idle[i]=""; return 0; fi
+  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then all_well "$i"; told_seen[i]=$known; return 0; fi
   if told_the_same "$i"; then told_seen[i]=$known; fi # the first look judged by it
   if [ "$known" = "${told_seen[$i]}" ]; then
     if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0
@@ -748,12 +751,12 @@ pull() {
   checks "$repo" "$head" || { refused_look "$i"; return; }
   known+=" $answer$which"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
-  # is well and something still runs, only now and then. On a first look, a shared answer that hasn't moved is the sign, so that comes
+  # is well and something still runs, only now and then. On a first look, the shared answer is the sign, so that comes
   # no sooner than for a wait that goes by the shared answer throughout.
-  if [ "$turn" -eq 0 ] && told_the_same "$i"; then [ $((turns[i] - told_at[i])) -lt "$sure_every" ] || due=1
+  if [ "$turn" -eq 0 ] && [ -n "${told[$i]:-}" ]; then [ $((turns[i] - told_at[i])) -lt "$sure_every" ] || due=1
   elif [ "${looks[$i]}" -ne 0 ] && [ $((looks[i] % quiet_every)) -eq 0 ]; then due=1; fi
   if [ -z "$due" ] || [ -n "$extra" ]; then
-    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
+    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then all_well "$i"; return 0; fi
     # An earlier wait's judgement isn't trusted unless the shared answer shows that nothing moved in a queue since.
     if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && { [ "$turn" -gt 0 ] || told_the_same "$i"; }; then return 0; fi
   fi

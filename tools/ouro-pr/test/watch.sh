@@ -664,6 +664,11 @@ is "and what GitHub hadn't worked out for the one before" 0 "its checks passed"
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"
 short o/r#1; short o/r#1; checks aaa 1 "$(check extra in_progress null)" "$(check build completed '"failure"')"; judged 1 BLOCKED auto false "$(context build '"FAILURE"' true)" "$(context extra null false)"; short o/r#1
 is "and a failure where another check failed before, and as many still run" 1 "failed: build"
+again=$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; judged 3 BLOCKED auto false "$bad" "$going"
+shared 1 "$again"; shared 2 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:2)"; shared 3 "$again"
+glimpse; OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=${FAR:-45} run o/r#1 --for 1 # too short for the judgement that comes every so often anyway
+is "and a failure after a rerun that brings the same counts back" 1 "failed: lint"
 quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
 answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
 OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
