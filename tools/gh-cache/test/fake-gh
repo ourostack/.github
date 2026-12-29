@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # Stands in for gh: reads its settings, asks for the last argument, prints the answer. FAKE_* change what it does.
 import gzip, http.client, json, os, re, signal, socket, sys, time
+if os.environ.get("FAKE_ECHO"):
+    print(json.dumps([sys.argv[1:], sys.stdin.buffer.read().hex(), {k: v for k, v in os.environ.items() if k not in ("_", "GH_CACHE_PASSED")}]))
+    sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
 if os.environ.get("FAKE_SIGN_IN") and sys.argv[1:3] == ["auth", "status"]:
     if "--json" in sys.argv: assert "--no-refresh" in sys.argv; time.sleep(float(os.environ.get("FAKE_SLEEP", "0"))); print(os.environ["FAKE_SIGN_IN"]); sys.exit(0)
     def stop(number, _): print("got", number, flush=True); signal.signal(number, signal.SIG_DFL); os.kill(os.getpid(), number)

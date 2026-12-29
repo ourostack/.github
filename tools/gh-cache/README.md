@@ -75,13 +75,13 @@ someone, the one gh uses now
 
 ## What it saved
 
-It writes a line for each call to GitHub, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
+It writes a line for each call to GitHub through the cache, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Every other `gh` command gets one `invoked` line before it starts, with its first two words, the folder and, for `gh api graphql`, the query's name when the command gives the query itself and it starts with that name, not with a fragment. It leaves out values: a word it doesn't know is written as `other`. Such a line says a command was started, not what it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
 ```
 
-`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. These lines are kept for 14 days.
+`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
 
 ## When a Python crashes
 
