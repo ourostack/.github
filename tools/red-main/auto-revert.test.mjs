@@ -6755,3 +6755,65 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "app/T.swift"), 1);
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
 });
+
+// #1027: a job that runs only on a push to main is skipped in the verify run, which then passes without having tried it.
+const PUSHED = (r, k, name, conclusion) => ({ id: r.id * 10 + k, name, status: "completed", conclusion, runner_id: 1, steps: conclusion === "skipped" ? [] : [{ name, conclusion }] });
+async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", refuse = /^nothing$/, cfg = {} } = {}) {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
+  const b = run({ head_sha: sha("b"), conclusion: rerun, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
+  const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"b".repeat(12)}`, head_sha: sha("b"), status: verify ? "completed" : "in_progress", conclusion: verify, created_at: at(minutes - 1), updated_at: at(minutes - 10) });
+  const failed = [PUSHED(b, 1, "build", "success"), PUSHED(b, 2, "publish", rerun === "success" ? "success" : "failure")];
+  const jobsOf = { [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: failed, [`${b.id}/1`]: failed, [v.id]: [PUSHED(v, 1, "build", build), PUSHED(v, 2, "publish", publish)] };
+  const logs = Object.fromEntries([b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
+  const gh = fakeGitHub([b, g], logs, { jobsOf, dispatched: [v] });
+  const post = gh.post;
+  gh.post = async (p, body) => {
+    if (refuse.test(p)) throw new Error(`POST ${p}: gh: Resource not accessible by integration (HTTP 403)`);
+    return post(p, body);
+  };
+  const lines = [];
+  await check("o/r", { minRedMinutes: 60, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+  const issues = gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]);
+  return { issues, posts: gh.calls.filter((c) => c[0] === "post").map((c) => c[1]), lines: lines.join("\n") };
+}
+
+test("a push-only job that failed again is reported after its hour, though the verify run passed without it (#1027)", async () => {
+  const { issues, posts, lines } = await pushOnly();
+  assert.equal(issues.length, 1, lines);
+  assert.match(issues[0].body, /#11 is the likeliest cause/);
+  assert.match(issues[0].body, /job `publish`/);
+  assert.match(issues[0].body, /failed again when its jobs were re-run, and no verify run at the same commit ran what failed/);
+  assert.doesNotMatch(issues[0].body, /broke it/);
+  assert.deepEqual(posts.filter((p) => /dispatches$/.test(p)), [], "the verify run it had is enough");
+  assert.equal((await pushOnly({ minutes: 44 })).issues.length, 0, "not before its hour");
+});
+
+test("a verify run that ran the failed step decides, one still going holds, and a re-run that passes ends it (#1027)", async () => {
+  const passed = await pushOnly({ publish: "success" });
+  assert.equal(passed.issues.length, 0, passed.lines);
+  assert.match(passed.lines, /passed at the same commit \(flake\)/);
+  const failed = await pushOnly({ publish: "failure", verify: "failure" });
+  assert.match(failed.lines, /to find the cause/, "confirmed, and nothing reaches it: a cause check, as before");
+  assert.equal(failed.issues.length, 0, failed.lines);
+  const going = await pushOnly({ verify: null });
+  assert.equal(going.issues.length, 0, going.lines);
+  const green = await pushOnly({ rerun: "success" });
+  assert.equal(green.issues.length, 0, green.lines);
+});
+
+test("a push-only job whose first re-run can't come is reported as maybe a flake; one GitHub took decides first (#1027)", async () => {
+  const first = await pushOnly({ attempt: 1 });
+  assert.equal(first.issues.length, 0, first.lines);
+  assert.ok(first.posts.some((p) => /rerun-failed-jobs$/.test(p)), first.lines);
+  for (const given of [{ refuse: /rerun-failed-jobs/ }, { cfg: { rerun: false } }]) {
+    const { issues, lines } = await pushOnly({ attempt: 1, ...given });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /failed once, and no verify run at the same commit ran what failed, so it could be a flake/);
+  }
+});
+
+test("a verify run with every job skipped tried nothing, and isn't started again (#1027)", async () => {
+  const { issues, posts, lines } = await pushOnly({ verify: "skipped", build: "skipped" });
+  assert.equal(issues.length, 1, lines);
+  assert.deepEqual(posts.filter((p) => /dispatches$/.test(p)), [], lines);
+});

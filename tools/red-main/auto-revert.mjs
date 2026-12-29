@@ -1791,6 +1791,20 @@ async function ranThere(repo, run, f, { a, cache = null, also = [], same = (n) =
   await jobSteps(a, js);
   return js.some((j) => (j.steps ?? []).some((s) => s.name === f.step && s.conclusion === "success"));
 }
+// Whether the verify run `run` tried `f`: its job ran to an end there, and so did a step that failed (the failure's own, or
+// for a test's, those its job failed in the red run `red`). A job that runs only on a push is skipped in a verify run, which
+// then passes without it (#1027). A job whose steps can't be read counts as tried.
+async function triedThere(repo, run, f, red, { a, cache = null, same = (n) => n }) {
+  const names = new Set((f.jobs ?? [f.job]).map(same));
+  const named = async (r) => {
+    const js = (r.jobs ?? (await allJobs(a, cache, repo, r))).filter((j) => names.has(same(jobKey(j.name))));
+    await jobSteps(a, js);
+    return js;
+  };
+  const steps = new Set(f.step ? [f.step] : (await named(red)).flatMap((j) => (j.steps ?? []).filter((s) => s.conclusion === "failure").map((s) => s.name)));
+  const ended = ["success", "failure", "timed_out"];
+  return (await named(run)).some((j) => j.status === "completed" && ended.includes(j.conclusion) && (!steps.size || !j.steps?.length || j.steps.some((s) => steps.has(s.name) && ended.includes(s.conclusion))));
+}
 // Each failure with the newest red that judged its job: a running run's failures, and an older red's in the jobs it is
 // still running. [{ f, from }]
 function heads(reds) {
@@ -1927,6 +1941,10 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   // `dropped`: verify runs at the commit that ended with no verdict (cancelled, skipped or stale).
   // `tries`: every attempt of every verify run at the commit, those with no verdict too.
   const n = { count: mine.length, dropped: ours.length - mine.length, tries: ours.reduce((t, r) => t + (r.run_attempt ?? 1), 0) };
+  // A verify run whose every job was skipped (a workflow with only push jobs) has run, and tried nothing: `done` with no run
+  // to read, not `none`, which would dispatch it again on every tick (#1027).
+  const skips = ours.filter((r) => r.status === "completed" && r.conclusion === "skipped");
+  if (!mine.length && skips.length) return { state: "done", run: skips[0], keys: new Set(), done: [], ...n, count: skips.length };
   if (!mine.length) return { state: "none", keys: new Set(), ...n };
   if (vi) return { ...(await subsetVerification(repo, mine, vi, { a, files, cache, src })), ...n };
   const vr = mine[0];
@@ -4148,6 +4166,22 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
             else if (sent?.refused && reran?.refused) unproven = "failed once, and GitHub refused to run it again, so it could be a flake";
           }
         }
+        // A finished verify run that never ran the failed job and step says nothing of it (triedThere). Once the re-run has
+        // failed too, or none is to come, no run will confirm it: reported after its hour all the same, as unproven (#1027).
+        if (r.check.state === "done" && !again && r.newest.status === "completed") {
+          const missed = [];
+          for (const x of unverified) {
+            let tried = Boolean(x.rerunning);
+            for (const vr of r.check.done) tried ||= await triedThere(repo, vr, x.failure, r.newest, { a, cache, same: r.check.same });
+            if (!tried) missed.push(x);
+          }
+          const first = missed.length ? await firstTry(a, cache, repo, r.newest) : false;
+          if (missed.length && (!first || !mayRerun(cfg, r.newest) || reran?.refused)) {
+            const none = "no verify run at the same commit ran what failed";
+            const why = first ? `failed once, and ${none}, so it could be a flake` : r.newest.conclusion === "failure" ? `failed again when its jobs were re-run, and ${none}` : `failed once, its re-run was cancelled and ${none}, so it could be a flake`;
+            for (const x of missed) x.untried = why;
+          }
+        }
         if (again) keep.add(verifyBranch(r.newest.head_sha));
         if (r.check.state === "running") log(`  verifying at ${short(r.newest.head_sha)}: run ${r.check.run.id} on ${r.check.run.own_sha ? `${r.newest.head_branch ?? "main"} ("${verifyTitle(r.newest.head_sha)}")` : r.check.run.head_branch}`);
         if (pending || r.check.state === "running") keep.add(verifyBranch(r.newest.head_sha));
@@ -4166,15 +4200,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           const { c, openPrs: others, held: fixing } = unfixed(whole, openPrs);
           for (const { x, fix } of fixing) log(`  not judging #${c.pr} for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
           try {
-            let d = decide(c, { later, openPrs: others, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven });
-            if (unproven && !c.confirmed && d.action === "report") {
-              for (const x of c.failures) if (!x.flake) x.unproven = unproven;
-              d = { ...d, reason: unproven };
+            const untried = c.confirmed ? null : c.failures.find((x) => x.untried)?.untried ?? null;
+            const stuck = unproven ?? untried;
+            let d = decide(c, { later, openPrs: others, minutes, minRedMinutes, changedLater, namedOnly: cfg.revertOnlyNamed === true, unproven: stuck });
+            if (stuck && !c.confirmed && d.action === "report") {
+              for (const x of c.failures) if (!x.flake && (unproven || x.untried)) x.unproven = x.untried ?? unproven;
+              d = { ...d, reason: stuck };
             }
             // A reproduced pick from several (revertOnlyNamed) is judged as a culprit is, and its cause check decides; only one
             // that check doesn't prove gets the issue. A consuming app, 2026-11-29: a merge broke three window tests on every run,
             // was picked from five pull requests, got an issue, and main stayed red until a person reverted it.
-            const picked = d.action === "issue" ? d.reason.replace(/, not named alone$/, "") : null;
+            // One no verify run tried has nothing a cause check could run either: picked from several, it keeps its issue.
+            const picked = d.action === "issue" && !untried ? d.reason.replace(/, not named alone$/, "") : null;
             if (picked) d = { action: "report", reason: "reproduced" };
             let culpritNow = c;
             let ci = [];
@@ -4239,6 +4276,8 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               continue;
             }
             if (d.action !== "report") continue;
+            // Beside a confirmed one, a failure no verify run tried is named too, as unproven.
+            for (const x of culpritNow.failures) if (x.untried) x.unproven = x.untried;
             const { earned, flaky, once } = earnedOf(culpritNow.failures, d.caused);
             for (const x of flaky) {
               const line = flakeLine(c.pr, x, r.newest);
