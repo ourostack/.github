@@ -34,7 +34,27 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 
-Searches, job logs and a repository's list of latest runs change or can't be compared, so most of those still count.
+Searches, job logs and a repository's list of latest runs change or can't be compared, so most of those still count. [`gh-cache read`](#reading-a-long-list) does keep job logs.
+
+## Reading a long list
+
+`gh` starts a new process for each address, which can take many seconds on a busy Mac. `gh-cache read` starts it once, to learn how it asks and as whom, and then reads the whole list itself:
+
+```sh
+gh-cache read --paginate -o answers.jsonl addresses.txt
+jq -r '.address as $a | .answer.jobs[]? | [$a, .name, .conclusion] | @tsv' answers.jsonl
+```
+
+If your shell doesn't find it, it's `~/.local/share/gh-cache/bin/gh-cache`.
+
+- **The list has one API address on each line,** with or without `https://api.github.com/` in front. Without a file, it's read from standard input.
+- **Each answer is one line of JSON:** `{"address": "<as you wrote it>", "status": 200, "answer": ...}`, in the order GitHub gives them. A job's log is a string. An address that isn't there has its own line too, with `"status": 404`.
+- **`--paginate` reads the further pages** and joins them into one answer. Without it, an answer that has more says so with `"next"`.
+- **`-o <file>` adds to that file,** and doesn't ask again for what it already has with status 200. So after a stop, the same command goes on. To ask for everything anew, give it a new file. Without `-o`, the answers go to standard output.
+- **It ends with 1 when some addresses weren't read.** It says why, puts them all in a file and prints the command that goes on. When one of GitHub's two REST counters has run out, it still reads what's on the other.
+- **It shares its answers with `gh api`,** and each call gets the same line in the log below. Reading the same list again asks GitHub "has this changed?", which is free. A finished job's log can't change, so a kept one isn't asked for at all.
+- **Kept answers belong to one sign-in.** When `gh` renews a short-lived sign-in, which ours needs every 8 hours, the next read of the same list counts again.
+- **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on.
 
 ## Filing an issue shows the closest open ones
 
@@ -75,13 +95,13 @@ someone, the one gh uses now
 
 ## What it saved
 
-It writes a line for each call to GitHub through the cache, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Every other `gh` command gets one `invoked` line before it starts, with its first two words, the folder and, for `gh api graphql`, the query's name when the command gives the query itself and it starts with that name, not with a fragment. It leaves out values: a word it doesn't know is written as `other`. Such a line says a command was started, not what it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
+It writes a line for each call to GitHub through the cache, `gh-cache read` included, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Every other `gh` command gets one `invoked` line before it starts, with its first two words, the folder and, for `gh api graphql`, the query's name when the command gives the query itself and it starts with that name, not with a fragment. It leaves out values: a word it doesn't know is written as `other`. Such a line says a command was started, not what it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
 ```
 
-`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
+`charged` counted, `free` was unchanged, `kept` was answered on this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
 
 ## When a Python crashes
 

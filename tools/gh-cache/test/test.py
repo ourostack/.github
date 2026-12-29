@@ -1,7 +1,7 @@
 import glob, gzip, json, os, plistlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
-asked = []; heads = []; lines = []; answers = {}; thing = {"value": "first", "size": 0}
+asked = []; heads = []; lines = []; answers = {}; scripted = {}; thing = {"value": "first", "size": 0}
 
 
 class GitHub(BaseHTTPRequestHandler):
@@ -15,6 +15,13 @@ class GitHub(BaseHTTPRequestHandler):
                 if not n: break
         else: got = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         asked.append((self.command, self.path, self.headers.get("If-None-Match"), got)); heads.append(self.headers); lines.append(self.client_address)
+        if self.path in scripted: # what it says each time, and the last of them from then on
+            status, more, body = scripted[self.path].pop(0) if len(scripted[self.path]) > 1 else scripted[self.path][0]
+            body = body if isinstance(body, bytes) else json.dumps(body).encode()
+            if more.get("ETag") and more["ETag"] == self.headers.get("If-None-Match"): status, body = 304, b""
+            self.send_response(status); [self.send_header(k, v) for k, v in more.items()]
+            if status != 304: self.send_header("Content-Length", str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
         if answers:
             said = answers.get(self.path.split("?")[0]); body = said if isinstance(said, bytes) else json.dumps(said).encode()
             if isinstance(said, str): self.send_response(302); self.send_header("Location", said); self.send_header("Content-Length", "0"); self.end_headers(); return
@@ -44,12 +51,12 @@ class GitHub(BaseHTTPRequestHandler):
 
 class Cache(unittest.TestCase):
     def setUp(self):
-        asked.clear(); heads.clear(); lines.clear(); answers.clear(); thing.update(value="first", size=0)
+        asked.clear(); heads.clear(); lines.clear(); answers.clear(); scripted.clear(); thing.update(value="first", size=0)
         self.home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.home, True)
         for d in (".local/bin", ".local/share/gh-cache/bin", ".local/share/gh-cache/releases/test", ".config/gh", "real"): os.makedirs(os.path.join(self.home, d))
         shutil.copytree(TOOL, self.home + "/.local/share/gh-cache/releases/test", dirs_exist_ok=True)
         os.symlink("releases/test", self.home + "/.local/share/gh-cache/current")
-        os.symlink("../current/gh", self.home + "/.local/share/gh-cache/bin/gh")
+        os.symlink("../current/gh", self.home + "/.local/share/gh-cache/bin/gh"); os.symlink("../current/gh-cache", self.home + "/.local/share/gh-cache/bin/gh-cache")
         self.cache_gh = self.home + "/.local/share/gh-cache/bin/gh"
         shutil.copy(HERE + "/fake-gh", self.home + "/real/gh"); os.chmod(self.home + "/real/gh", 0o755)
         open(self.home + "/.config/gh/config.yml", "w").write("version: 1\nhttp_unix_socket:\naliases:\n    co: pr checkout\n")
@@ -441,6 +448,59 @@ class Cache(unittest.TestCase):
     def test_many_at_once(self):
         ps = [threading.Thread(target=lambda: out.append(subprocess.run(["gh", "api", "/thing"], executable=self.cache_gh, env=self.env, capture_output=True, text=True).stdout)) for _ in range(12)]; out = []
         [p.start() for p in ps]; [p.join() for p in ps]; self.assertEqual(sum("5 first" in o for o in out), 12)
+
+    def read(self, addresses, *args, **env):
+        r = subprocess.run(["bash", self.home + "/.local/share/gh-cache/bin/gh-cache", "read", *args], input="\n".join(addresses), env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        self.err = r.stderr; self.code = r.returncode; return {a["address"]: a for a in map(json.loads, r.stdout.splitlines())}
+
+    def test_a_long_list_is_read_by_one_gh_and_both_find_what_the_other_kept(self):
+        self.gh("api", "/thing"); asked.clear(); lines.clear()
+        many = ["things/%d" % n for n in range(60)]
+        for n in many: scripted["/" + n] = [(200, {"ETag": '"%s"' % n, "Content-Type": "application/json"}, {"n": n})]
+        got = self.read(["thing", *many, "", "# not an address", "https://api.github.com/things/7"])
+        self.assertEqual((self.code, len(got), got["thing"]["answer"], got["things/9"]), (0, 62, "first", {"address": "things/9", "status": 200, "answer": {"n": "things/9"}}))
+        self.assertIn('"first"', [a[2] for a in asked]); self.assertLessEqual(len(set(lines)), 8)
+        self.assertEqual(sorted(set(self.notes())), ["charged", "free", "invoked"]); self.assertEqual(self.notes().count("invoked"), 1)
+        asked.clear(); self.assertEqual(self.read(many), {n: got[n] for n in many}); self.assertIn("counted 0 calls; 60 were unchanged", self.err)
+        self.gh("api", "/things/3"); self.assertEqual(asked[-1][2], '"things/3"')
+
+    def test_further_pages_are_joined_when_asked_for_and_never_left_out_in_silence(self):
+        scripted["/runs"] = [(200, {"Content-Type": "application/json", "Link": '<https://api.github.com/runs?page=2>; rel="next", <https://api.github.com/runs?page=2>; rel="last"'}, {"total_count": 3, "jobs": [1, 2]})]
+        scripted["/runs?page=2"] = [(200, {"Content-Type": "application/json"}, {"total_count": 3, "jobs": [3]})]
+        out = self.home + "/answers"; self.read(["runs"], "-o", out)
+        self.assertEqual(json.loads(open(out).read()), {"address": "runs", "status": 200, "next": "/runs?page=2", "answer": {"total_count": 3, "jobs": [1, 2]}})
+        self.read(["runs"], "--paginate", "-o", out); self.assertEqual(json.loads(open(out).read()), {"address": "runs", "status": 200, "answer": {"total_count": 3, "jobs": [1, 2, 3]}})
+
+    def test_a_used_up_allowance_says_what_was_not_read_and_the_same_command_goes_on(self):
+        good = (200, {"Content-Type": "application/json"}, [1]); empty = (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Resource": "core", "X-RateLimit-Reset": str(int(time.time()) + 900)}, {})
+        for n in range(40): scripted["/r/%d/jobs" % n] = [empty, good]
+        scripted["/other"] = [good]; every = ["r/%d/jobs" % n for n in range(40)] + ["other"]; out = self.home + "/answers"
+        self.read(every, "-o", out); self.assertEqual(self.code, 1); self.assertIn("used up until", self.err); self.assertIn("read 1 of 41", self.err)
+        self.assertLessEqual(len(asked), 9, "it went on asking what is refused"); self.assertIn("other", open(out).read())
+        left = glob.glob(self.home + "/.cache/gh-cache/unread-*.txt")[0]; self.assertEqual(open(left).read().split(), every[:40]); self.assertIn("refused", self.notes())
+        for n in range(40): scripted["/r/%d/jobs" % n] = [good]
+        asked.clear(); self.read(every, "-o", out); self.assertEqual((self.code, len(asked)), (0, 40)); self.assertEqual(sorted(json.loads(l)["address"] for l in open(out)), sorted(every))
+
+    def test_a_jobs_log_is_asked_for_once_and_its_storage_never_gets_the_sign_in(self):
+        log = "/repos/o/r/actions/jobs/7/logs"; scripted[log] = [(302, {"Location": "http://localhost:%d/stored?sig=a" % server.server_port}, b"")]
+        scripted["/stored?sig=a"] = [(200, {"Content-Type": "text/plain"}, "\ufeffone\ntwo ü".encode())]
+        for _ in range(2): self.assertEqual(self.read([log])[log]["answer"], "one\ntwo ü")
+        self.assertEqual([a[1] for a in asked], [log, "/stored?sig=a"]); self.assertTrue(heads[0]["Authorization"]); self.assertIsNone(heads[1]["Authorization"])
+        self.gh("api", log); self.assertEqual(asked[-1][1], log) # gh itself still asks, and doesn't trip over the kept one
+
+    def test_pauses_faults_and_a_refused_sign_in(self):
+        good = (200, {"Content-Type": "application/json"}, 1)
+        scripted.update({"/pause": [(403, {"Retry-After": "1"}, {}), good], "/fault": [(502, {}, b""), good], "/gone": [(404, {"Content-Type": "application/json"}, {"message": "Not Found"})], "/out": [(401, {}, b"Bad credentials")], "/zip": [(200, {}, b"PK\0")]})
+        got = self.read(["pause", "fault", "gone", "out", "zip"])
+        self.assertEqual({a: s["status"] for a, s in got.items()}, {"pause": 200, "fault": 200, "gone": 404}); self.assertEqual(self.code, 1)
+        for said in ("a pause of 1 seconds", "1 answered 404", "refused this sign-in", "a file, not text"): self.assertIn(said, self.err)
+
+    def test_an_answers_file_cut_off_part_way_is_mended_and_anothers_file_is_left_alone(self):
+        out = self.home + "/answers"; scripted["/a"] = scripted["/b"] = [(200, {"Content-Type": "application/json"}, 1)]
+        open(out, "w").write('{"address": "a", "status": 200, "answer": 1}\n{"address": "b", "sta'); self.read(["a", "b"], "-o", out)
+        self.assertEqual([json.loads(l)["address"] for l in open(out)], ["a", "b"]); self.assertEqual([a[1] for a in asked], ["/b"])
+        open(out, "w").write("my notes\n"); self.read(["a"], "-o", out); self.assertEqual((self.code, open(out).read()), (2, "my notes\n"))
+        asked.clear(); self.read(["https://github.com/o/r/pull/1"]); self.assertEqual((self.code, asked), (2, [])); self.assertIn("line 1", self.err)
 
     def remote_repo(self, temp):
         source = os.path.join(temp, "source"); os.makedirs(os.path.dirname(source + "/tools/gh-cache"))
