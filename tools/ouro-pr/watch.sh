@@ -225,6 +225,46 @@ kept_before() {
   [ "$filter" != "$3" ] || { paths[$1]=$2; tags[$1]=$old; kept[$1]=$got; }
 } 2>/dev/null
 
+# remember: keeps what was last judged of each pull request still going, and each run's attempt, after every look, so that one
+# that's stopped has left it too. recall_item <i>, and recall_all for each: goes on from that. One older than a long wait goes without looking at a pull
+# request by itself is left alone, and so is all of it for a merge, which acts on the answer.
+# A wait's first look that comes right after the last one's isn't counted ($extra), so that what's asked every so many looks comes
+# no sooner over short waits than over a long one.
+told_last=() counted=() soon=() extra="" whole_every=${every%.*} recall_seconds=${OURO_WATCH_MEMORY_SECONDS:-$((quiet_every * 30))}
+item_name() { name="item!${kinds[$1]}!${repos[$1]/\//!}!${numbers[$1]}!$only_checks"; }
+remember() {
+  local i name
+  [ -z "$merge_checks" ] || return 0
+  for i in "${!kinds[@]}"; do
+    [ -z "${finished[$i]}${hears[$i]}" ] && { [ "${looks[$i]}" -gt 0 ] || [ -n "${heads[$i]}" ]; } || continue
+    item_name "$i"; remembering "$name" || return 0
+    { printf '%s\037' $((began + SECONDS)) "${heads[$i]}" "${seen[$i]}" "${told_seen[$i]}" "${told_last[$i]}" "${merges[$i]}" \
+      "${idle[$i]}" "${idle_at[$i]:-0}" "${counted[$i]:-0}" "${pull_known[$i]}" "${list_seen[$i]}" "${attempts[$i]}" \
+      "${looks[$i]}" "${turns[$i]}" "${told_at[$i]}" "${refused[$i]}" end; echo; } >"$memory/.$$" && mv -f "$memory/.$$" "$slot"
+  done
+} 2>/dev/null
+recall_item() {
+  local i=$1 name file at="" head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end=""
+  [ -z "$merge_checks" ] || return 1
+  item_name "$i"; recall "$name" || return 1
+  IFS=$'\037' read -r at head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end <"$file"
+  [ "$end" = end ] && [ $((began + SECONDS - at)) -lt "$recall_seconds" ] || return 1
+  heads[i]=$head seen[i]=$judged told_seen[i]=$shared_judged told_last[i]=$shared_last merges[i]=$merge idle[i]=$was_idle
+  idle_at[i]=$was_idle_at counted[i]=$was_counted pull_known[i]=$known list_seen[i]=$listed attempts[i]=$attempt
+  looks[i]=$looked turns[i]=$turned told_at[i]=$judged_at refused[i]=$refusals
+  [ "${whole_every:-0}" -eq 0 ] || [ $((began + SECONDS - was_counted)) -gt "$whole_every" ] || soon[i]=1
+} 2>/dev/null
+recall_all() {
+  local i had restored=""
+  [ ! -d "$memory" ] || find "$memory" -type f -mtime +1 -delete 2>/dev/null
+  for i in "${!kinds[@]}"; do
+    told_last[i]="" idle_at[i]=0 counted[i]=0 soon[i]=""
+    [ -n "${finished[$i]}${hears[$i]}" ] || ! recall_item "$i" || restored=1
+  done
+  # What was shared before this began says nothing of whether this one's sign-in still works.
+  [ -z "$restored" ] || { had=$had_answer; share; had_answer=$had; }
+}
+
 # ask <path> <ETag or nothing>: asks GitHub without gh. Sets $status and $tag, and leaves the answer in $heard/body. Fails when
 # no whole answer came, with the reason in $why. The sign-in goes to curl through a pipe, because other people can read a
 # command line. -q leaves out the user's own curl settings, which might print it.
@@ -897,36 +937,6 @@ renew() {
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
-# remember: keeps what was last judged of each pull request still going, and each run's attempt, after every look, so that one
-# that's stopped has left it too. recall_item <i>: goes on from that. One older than a long wait goes without looking at a pull
-# request by itself is left alone, and so is all of it for a merge, which acts on the answer.
-# A wait's first look that comes right after the last one's isn't counted ($extra), so that what's asked every so many looks comes
-# no sooner over short waits than over a long one.
-told_last=() counted=() soon=() extra="" whole_every=${every%.*} recall_seconds=${OURO_WATCH_MEMORY_SECONDS:-$((quiet_every * 30))}
-item_name() { name="item!${kinds[$1]}!${repos[$1]/\//!}!${numbers[$1]}!$only_checks"; }
-remember() {
-  local i name
-  [ -z "$merge_checks" ] || return 0
-  for i in "${!kinds[@]}"; do
-    [ -z "${finished[$i]}${hears[$i]}" ] && { [ "${looks[$i]}" -gt 0 ] || [ -n "${heads[$i]}" ]; } || continue
-    item_name "$i"; remembering "$name" || return 0
-    { printf '%s\037' $((began + SECONDS)) "${heads[$i]}" "${seen[$i]}" "${told_seen[$i]}" "${told_last[$i]}" "${merges[$i]}" \
-      "${idle[$i]}" "${idle_at[$i]:-0}" "${counted[$i]:-0}" "${pull_known[$i]}" "${list_seen[$i]}" "${attempts[$i]}" \
-      "${looks[$i]}" "${turns[$i]}" "${told_at[$i]}" "${refused[$i]}" end; echo; } >"$memory/.$$" && mv -f "$memory/.$$" "$slot"
-  done
-} 2>/dev/null
-recall_item() {
-  local i=$1 name file at="" head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end=""
-  [ -z "$merge_checks" ] || return 1
-  item_name "$i"; recall "$name" || return 1
-  IFS=$'\037' read -r at head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end <"$file"
-  [ "$end" = end ] && [ $((began + SECONDS - at)) -lt "$recall_seconds" ] || return 1
-  heads[i]=$head seen[i]=$judged told_seen[i]=$shared_judged told_last[i]=$shared_last merges[i]=$merge idle[i]=$was_idle
-  idle_at[i]=$was_idle_at counted[i]=$was_counted pull_known[i]=$known list_seen[i]=$listed attempts[i]=$attempt
-  looks[i]=$looked turns[i]=$turned told_at[i]=$judged_at refused[i]=$refusals
-  [ "${whole_every:-0}" -eq 0 ] || [ $((began + SECONDS - was_counted)) -gt "$whole_every" ] || soon[i]=1
-} 2>/dev/null
-
 refusal="gh isn't signed in here, or its sign-in was refused"
 started=$SECONDS blind="" turn=0 need=0 from=""
 # Said before anything is asked, so that one that's stopped at any moment has said from when to listen again.
@@ -940,14 +950,7 @@ unset OURO_WATCH_SO_FAR
 # A wait that names only --hear lasts as long as there's one to listen to. Otherwise those don't hold it up, and none of them is its success.
 named=""
 for i in "${!kinds[@]}"; do [ -n "${hears[$i]}" ] || named=1; done
-[ ! -d "$memory" ] || find "$memory" -type f -mtime +1 -delete 2>/dev/null
-restored=""
-for i in "${!kinds[@]}"; do
-  told_last[i]="" idle_at[i]=0 counted[i]=0 soon[i]=""
-  [ -n "${finished[$i]}${hears[$i]}" ] || ! recall_item "$i" || restored=1
-done
-# What was shared before this began says nothing of whether this one's sign-in still works.
-[ -z "$restored" ] || { had=$had_answer; share; had_answer=$had; }
+recall_all
 while :; do
   need=0 failed="" left=0 listened=0 success=0 unseen=""
   for i in "${!kinds[@]}"; do
