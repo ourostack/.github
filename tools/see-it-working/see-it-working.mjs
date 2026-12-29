@@ -9,6 +9,8 @@ const DAY = 24 * 60 * 60 * 1000;
 const MORE = "More fixes are released:";
 const SOURCE_TITLE = "See-it-working may be missing tagged releases";
 const SOURCE_LABEL = "see-it-working-source";
+// When the issues on a list were read. A run takes minutes, and what merges meanwhile isn't on the list it then opens.
+const READ = /<!-- issues read (\S+) -->/;
 export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
@@ -96,7 +98,7 @@ const compareVersions = (a, b) => {
   return 0;
 };
 
-export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRun = false, call = gh, log = console.log }) {
+export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRun = false, call = gh, log = console.log, now = Date.now }) {
   const [owner, name] = repo.split("/");
   if (from && Number.isNaN(Date.parse(from))) throw new Error(`\`${from}\` isn't a time: write it like 2026-12-25T22:00Z.`);
   const issues = (query, ...more) => lines(call(["api", "graphql", ...more, "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`, "--jq", ".data.repository.issues.nodes[]"])).map((l) => JSON.parse(l));
@@ -206,16 +208,16 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
 
   // Every line that ever asked somebody to try something: `#9` whole, `#11 for #9` or `commit/abc for #9`, or `pull request #11`.
   const asked = entries.flatMap((e) => [...e.body.matchAll(/^- (?:(?:(\S+) for )?#(\d+)|pull request #(\d+)) in /gm)]
-    .map(([, part, number, pull]) => ({ at: Date.parse(e.createdAt), part, number: Number(number), pull: Number(pull) })));
+    .map(([, part, number, pull]) => ({ at: Date.parse(e.body.match(READ)?.[1] ?? e.createdAt), part, number: Number(number), pull: Number(pull) })));
   const askedWhole = (issue, after = 0) => asked.some((a) => !a.part && a.number === issue.number && a.at > after);
-  const askedAsPart = (c, issue) => asked.some((a) => a.part && a.number === issue.number && [c.ref, `commit/${c.oid}`].includes(a.part));
+  const askedAsPart = (c, issue) => asked.some((a) => a.part && a.number === issue.number && [c.ref, c.commit].includes(a.part));
   const askedAlone = (c) => c.repo === repo && asked.some((a) => a.pull === c.pull);
 
   const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
   const merged = lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l)).filter((p) => p.mergeCommit);
   const pulls = new Map(merged.map((p) => [p.mergeCommit.oid, p]));
-  let older = [...new Set(asked.map((a) => a.pull).filter((n) => n && !merged.some((p) => p.number === n)))];
-  /** The pull request a commit here is the merge of, if it's a recent one or was ever listed alone. */
+  let older = [...new Set(asked.map((a) => a.pull || Number(a.part?.match(/^#(\d+)$/)?.[1])).filter((n) => n && !merged.some((p) => p.number === n)))];
+  /** The pull request a commit here is the merge of, if it's a recent one or was ever on a list. */
   const pullOf = (oid) => {
     if (!pulls.has(oid) && older.length) {
       for (const p of byNumber("pullRequest", older, PULL)) if (p.mergeCommit) pulls.set(p.mergeCommit.oid, p);
@@ -238,8 +240,9 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
       // A commit counts from when it closed the issue: it can have been written long before it was pushed.
       const date = Date.parse(c.oid ? n.createdAt ?? c.committedDate : c.mergedAt);
       if (!oid || !(date > Date.parse(issue.createdAt))) continue;
-      const change = { repo: home, oid, pull: c.number, ref: c.number ? `${home === repo ? "" : home}#${c.number}` : `commit/${oid}`, date, named: !!c.number && names(c, repo, issue.number),
-        closer: !!n.closer && home === repo, seen: Math.max(date, Date.parse(n.createdAt) || 0) };
+      const commit = `${home === repo ? "" : `${home}/`}commit/${oid}`;
+      const change = { repo: home, oid, pull: c.number, commit, ref: c.number ? `${home === repo ? "" : home}#${c.number}` : commit, date, named: !!c.number && names(c, repo, issue.number),
+        closer: !!n.closer, seen: Math.max(date, Date.parse(n.createdAt) || 0) };
       const same = all.get(oid);
       all.set(oid, same ? { ...(same.pull ? same : change), closer: same.closer || change.closer, seen: Math.min(same.seen, change.seen) } : change);
     }
@@ -248,6 +251,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
 
   const taken = new Set(), fixes = [], unlinked = [], unshipped = [], elsewhere = [];
   const add = (issue, tags, pull = "") => fixes.push({ number: issue.number, pull, line: `- ${pull && `${pull} for `}#${issue.number} in ${[...new Set(tags)].join(" and ")}` });
+  const readAt = new Date(now()).toISOString();
   const scanned = [...issues(CLOSED, "--paginate", "-f", `since=${new Date(since).toISOString()}`), ...issues(OPEN, "--paginate")];
   for (const issue of scanned) {
     const isOpen = issue.state === "OPEN";
@@ -291,7 +295,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   if (elsewhere.length) log(`Fixed in another repository, and nothing here says which version of it is used: ${elsewhere.join(", ")}`);
   if (!fixes.length) return log("No new fix in a release.");
 
-  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "") + (fixes.some((f) => f.alone) ? `\n\n${ALONE}` : "");
+  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "") + (fixes.some((f) => f.alone) ? `\n\n${ALONE}` : "") + `\n\n<!-- issues read ${readAt} -->`;
   const open = lists.findLast((l) => l.state === "OPEN" && !l.assignees.totalCount && !labelled(l, "waiting"));
   log(`${open ? `Added to #${open.number}` : "On a new list"}:\n${found}`);
   if (dryRun) return;

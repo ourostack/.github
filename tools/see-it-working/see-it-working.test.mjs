@@ -22,7 +22,7 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       if (failTags) throw new Error("unavailable");
       return tagNames.join("\n");
     }
-    if (all.includes("search(")) return merged.map((p) => JSON.stringify(p)).join("\n");
+    if (all.includes("search(")) return merged.filter((p) => Date.parse(p.mergedAt) >= Date.parse(all.match(/merged:>=(\S+)/)[1])).map((p) => JSON.stringify(p)).join("\n");
     if (all.includes("/releases?")) return args.includes("--paginate") ? releases.filter((r) => !r.draft).map((r) => r.tag_name).join("\n") :
       JSON.stringify(releases.slice((Number(all.match(/page=(\d+)$/)[1]) - 1) * 100).slice(0, 100));
     const way = Object.keys(out).find((k) => all.includes({ tags: "refs(", deployments: "deployments(", branch: "/commits/release ", runs: "/actions/workflows/deploy.yml/runs?" }[k]));
@@ -54,9 +54,9 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
     const everyPage = args.includes("--paginate") && all.includes("after:$endCursor") && all.includes("pageInfo{hasNextPage endCursor}");
     return (all.includes("states:CLOSED") ? issues : all.includes("states:OPEN") ? open : everyPage ? lists : lists.slice(-50)).map((i) => JSON.stringify(page(i, i.timelineItems ? "timelineItems" : "comments", all.includes("last:100")))).join("\n");
   };
-  run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l) });
+  run({ repo: "o/r", ships, from, pullsFrom, dryRun, call, log: (l) => logged.push(l), now: () => Date.parse(at(14)) });
   const text = (w) => w[w.indexOf("--body") + 1];
-  return { asked, logged, wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request #\d+|commit\/\w+ for #\d+|\S*#\d+(?: for #\d+)?) in .*/gm) })) };
+  return { asked, logged, texts: wrote.filter((w) => w[0] === "issue").map(text), wrote: wrote.filter((w) => w[0] === "issue").map((w) => ({ what: w[1], on: w[2], explained: text(w).includes(PULLS), fixes: text(w).match(/^- (?:pull request #\d+|\S*commit\/\w+ for #\d+|\S*#\d+(?: for #\d+)?) in .*/gm) })) };
 }
 
 function page(item, field, last = false) {
@@ -394,6 +394,39 @@ test("a pull request listed for its issue is never listed alone after that", () 
     const more = { merged: [fix], lists: [list(50, line, { createdAt: at(12) })] };
     listsOnce("too old to be read", more, []);
     listsOnce("reopened", { ...more, open: [nine([closed(fix, 11)], reopened)] }, []);
+  }
+});
+
+test("a fix listed by its number stays listed once it's old and only its merge commit is linked", () => {
+  const fix = pr(12, { mergedAt: "2026-12-10T00:00:00Z", body: UNTRIED });
+  for (const line of ["- #12 for #9 in v2", "- commit/c12 for #9 in v2", "- pull request #12 in v2"]) for (const nodes of [[closed(commit("c12", 1), 7)], [closed(fix, 7)], [linked(fix, 7), closed(commit("c12", 1), 7)]]) {
+    const more = { pullsFrom: "2026-12-01T00:00Z", merged: [fix], oldPulls: [fix], lists: [list(49, "- #9 in v1", { createdAt: "2026-12-08T00:00:00Z" }), list(50, line)] };
+    const old = { createdAt: "2026-12-07T00:00:00Z" };
+    listsOnce(`${line}, closed`, { ...more, issues: [nine(nodes, { ...old, closedAt: at(13) })] }, []);
+    listsOnce(`${line}, open`, { ...more, open: [nine(nodes, { ...old, ...reopened })] }, []);
+  }
+});
+
+test("what merges while a run reads the issues isn't taken for part of the list it opens", () => {
+  const during = (body) => pr(12, { body, mergedAt: moment(9, 3480) });
+  const read = (hour, seconds) => [list(50, `- #9 in v1\n\n<!-- issues read ${moment(hour, seconds)} -->`)];
+  const more = (body, lists) => ({ merged: [during(body)], lists, issues: [nine([linked(pr(11), 8), linked(during(body), 9)])] });
+  listsOnce("only linked", more(UNTRIED, read(9, 3400)), ["- pull request #12 in v2"]);
+  listsOnce("names the issue", more(`Fixes #9. ${UNTRIED}`, read(9, 3400)), ["- pull request #12 in v2"]);
+  listsOnce("names the issue, reopened since", { ...more("Fixes #9.", read(9, 3400)), issues: [], open: [nine([linked(during("Fixes #9."), 9)], reopened)] }, ["- #12 for #9 in v2"]);
+  assert.ok(repo({ issues: [issue(1, [pr(11)])], inside: { v2: ["c11"] } }).texts[0].endsWith(`<!-- issues read ${at(14)} -->`));
+  listsOnce("merged before the issues were read", more(UNTRIED, read(9, 3500)), []);
+});
+
+test("another repository's change that GitHub records as closing an issue again is listed once", () => {
+  const kit = { nameWithOwner: "o/kit" }, lists = [list(50, "- #9 in v1")];
+  const swift = (v) => ({ "v2:project.yml": `url: https://github.com/o/kit\n    exactVersion: ${v}\n` });
+  for (const [change, ref] of [[{ ...commit("k1", 11), repository: kit }, "o/kit/commit/k1"], [pr(71, { mergedAt: at(11), repository: kit, mergeCommit: { oid: "k1" } }), "o/kit#71"]]) {
+    const more = { lists, issues: [nine([linked(pr(11), 8), closed(change, 12)], { closedAt: at(12) })], pins: swift("1.2.0") };
+    listsOnce(ref, { ...more, inside: { "1.2.0": ["k1"], "v1.2.0": ["k1"] } }, [`- ${ref} for #9 in v2`]);
+    listsOnce(`${ref}, not in what's out`, { ...more, inside: {} }, []);
+    assert.match(repo({ ...more, pins: {} }).logged.join("\n"), new RegExp(`Fixed in another repository.*${ref} for #9`));
+    listsOnce(`${ref}, only linked`, { ...more, inside: { "1.2.0": ["k1"], "v1.2.0": ["k1"] }, issues: [nine([linked(pr(11), 8), linked(change, 11)], { closedAt: at(12) })] }, []);
   }
 });
 
