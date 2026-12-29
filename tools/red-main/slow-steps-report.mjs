@@ -164,8 +164,10 @@ async function listPublicRepos(get) {
   return { publicRepos, watchedRepos: [...watchedRepos].sort() };
 }
 
-export async function runMonitor({ get, send, search, cache = {}, now = Date.now(), maxReads = 6000, onCache = () => {}, log = console.log }) {
-  const { publicRepos, watchedRepos } = await listPublicRepos(get);
+export async function runMonitor({ get, send, search, cache = {}, now = Date.now(), maxReads = 6000, onCache = () => {}, log = console.log, canWrite = () => true }) {
+  const { publicRepos, watchedRepos: all } = await listPublicRepos(get);
+  const watchedRepos = all.filter(canWrite);
+  if (watchedRepos.length < all.length) log(`Not read, because the issue reporter can't write there: ${all.filter((repo) => !canWrite(repo)).join(", ")}`);
   // Start where the last scan stopped, or the last repositories would never be read on busy days.
   const at = Math.max(0, watchedRepos.indexOf(cache.next));
   const repos = [...watchedRepos.slice(at), ...watchedRepos.slice(0, at)];
@@ -245,9 +247,11 @@ export function every(ms, save, clock = Date.now) {
   };
 }
 
+const writeToken = (owner) => process.env[`WRITE_TOKEN_${owner?.toUpperCase()}`];
+
 async function issueRequest(method, path, data) {
   const repo = /^\/repos\/([^/]+)\//.exec(path)?.[1];
-  const token = process.env[`WRITE_TOKEN_${repo?.toUpperCase()}`];
+  const token = writeToken(repo);
   if (!token) throw new Error(`No issue-write token is configured for ${repo ?? "this repository"}`);
   const response = await fetch(`https://api.github.com${path}`, {
     method,
@@ -276,6 +280,7 @@ export async function main() {
   const get = limited(read, { maxReads, until: Date.now() + minutes * 60000 });
   const result = await runMonitor({
     get, search: searcher(), cache, send: issueRequest,
+    canWrite: (repo) => Boolean(writeToken(repo.split("/")[0])),
     maxReads, onCache: every(30000, persist),
     log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
   });

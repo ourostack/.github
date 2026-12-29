@@ -245,3 +245,16 @@ test("the cache is saved at most once per interval", () => {
   for (clock = 1; clock <= 90; clock++) save();
   assert.equal(saves, 3);
 });
+
+test("names, and doesn't read, a repository it couldn't write to", async () => {
+  const get = async (path) => {
+    const org = path.split("/")[2];
+    if (path.startsWith("/orgs/")) return [{ full_name: org === "spoonjoy" ? "spoonjoy/spoonjoy-v2" : "ourostack/desk", private: false, archived: false, fork: false }];
+    assert.ok(!path.includes("spoonjoy"), path);
+    return path.includes("/issues?") ? [] : { total_count: 0, workflow_runs: [] };
+  };
+  const lines = [];
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: (line) => lines.push(line), canWrite: (repo) => repo.startsWith("ourostack/") });
+  assert.equal(result.repos, 1);
+  assert.match(lines[0], /can't write there: spoonjoy\/spoonjoy-v2/);
+});
