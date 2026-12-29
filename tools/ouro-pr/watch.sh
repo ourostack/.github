@@ -788,7 +788,8 @@ while :; do
   elif [ -z "$unseen" ] && [ -n "$blind" ]; then say "looking again."; blind=""; fi
   if [ "$need" = 1 ] || [ -n "$told_of" ]; then
     for i in "${!kinds[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") still going"; done
-    go_on
+    # Words that came as the last one passed are news, and leave nothing to wait for.
+    if [ "$need$left" = 00 ]; then go_on all; else go_on; fi
     exit 1
   fi
   if [ "$any" = 1 ] && [ "$success" = 1 ]; then

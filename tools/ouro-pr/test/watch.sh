@@ -735,6 +735,10 @@ is "the same for a pull request that merged" 0 "nothing is left to wait for"
 long; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
 run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since" --for 0
 is "each command with --hear says what it leaves out" 4 "--hear only listens, and says nothing of the checks there"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 CLEAN "" false "$good"; answer issues/1/comments 1 "[$(remark robin "$new" "Wait")]"
+run o/r#1 --checks --since "$since"
+is "words that came as the last one passed are told" 1 "robin wrote"
+is "with nothing left to wait for" 1 "nothing is left to wait for"
 # One named twice.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
 for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
