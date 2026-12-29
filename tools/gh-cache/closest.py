@@ -86,9 +86,19 @@ def note(issues):
 def file(real, args):
     """Runs gh, passes its output on, and gives its exit code, or 1 when it says it worked and gives no link."""
     gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE, close_fds=False)  # --body-file <(...) is an open file this process was given
+    # A caller's timeout can kill this outright. Without the guard gh would go on, and file what the caller takes for failed.
+    ours, theirs = os.pipe()
+    guard = os.fork()
+    if not guard:
+        os.close(theirs)
+        os.read(ours, 1)  # returns once this process has gone
+        os.kill(gh.pid, signal.SIGKILL)
+        os._exit(0)
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda number, _: gh.send_signal(number))
     out = gh.stdout.read()
+    os.kill(guard, signal.SIGKILL)
+    os.waitpid(guard, 0)
     code = gh.wait()
     try:
         sys.stdout.buffer.write(out)
@@ -107,15 +117,16 @@ def file(real, args):
 def main(real, args):
     given = {}
     try:
-        given = flags(args[2:])
+        given = flags(args)
         if given.get("--title") and sys.stderr and not {"--web", "--help"} & set(given):
             issues = closest(real, given["--title"], repository(given))
             if issues:
                 print(note(issues), file=sys.stderr, flush=True)
     except Exception:
         pass
-    # With a title and a body gh asks nothing, so it needs no terminal of its own.
-    if given.get("--title") and {"--body", "--body-file"} & set(given) and not {"--web", "--editor", "--help"} & set(given):
+    # With a title and a body gh asks nothing, except of a person at a terminal who has set it to, so they keep gh as it is.
+    person = all(s and s.isatty() for s in (sys.stdin, sys.stdout))
+    if not person and given.get("--title") and {"--body", "--body-file"} & set(given) and not {"--web", "--editor", "--help"} & set(given):
         sys.exit(file(real, args))
     os.execv(real, [real] + args)
 

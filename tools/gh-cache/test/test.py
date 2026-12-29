@@ -281,7 +281,25 @@ class Cache(unittest.TestCase):
             self.file("-R", "o/r", "-t", "x", *body, found=()); self.assertEqual((self.err, self.code), ("", 0))
             self.file("-R", "o/r", "-t", "x", *body, found=(), FAKE_NO_LINK="1"); self.assertIn("NOT FILED", self.err); self.assertEqual(self.code, 1)
         self.file("-R", "o/r", "-t", "x", "-b", "words", found=(), FAKE_EXIT="4", FAKE_NO_LINK="1"); self.assertEqual((self.err, self.code), ("", 4))
+        run = {"env": {**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_NO_LINK": "1"}, "executable": self.cache_gh}
+        for before in (("-R", "o/r", "issue", "create"), ("issue", "--repo", "o/r", "new"), ("--repo=o/r", "issue", "create")):
+            r = subprocess.run(["gh", *before, "-t", "x", "-b", "words"], capture_output=True, text=True, **run); self.assertEqual((r.returncode, "NOT FILED" in r.stderr), (1, True), before)
+        near, far = os.openpty(); self.addCleanup(os.close, near); self.addCleanup(os.close, far)
+        r = subprocess.run(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], stdin=far, stdout=far, stderr=subprocess.PIPE, text=True, **run); self.assertEqual((r.returncode, r.stderr), (0, "")) # a person's terminal
         r = subprocess.run(["bash", "-c", "gh issue create -R o/r -t x -F <(echo words)"], env={**self.env, "FAKE_FOUND": '{"items": []}'}, capture_output=True, text=True); self.assertEqual((r.returncode, "words" in r.stdout), (0, True))
+
+    def test_killing_a_filing_stops_gh_too(self):
+        p = subprocess.Popen(["gh", "issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], env={**self.env, "FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"}, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, executable=self.cache_gh)
+        started = self.home + "/filing"
+        for _ in range(300):
+            if os.path.exists(started) and open(started).read(): break
+            time.sleep(0.1)
+        time.sleep(1); p.kill(); p.wait(); p.stdout.close(); gh = int(open(started).read())
+        for _ in range(100):
+            try: os.kill(gh, 0)
+            except ProcessLookupError: return
+            time.sleep(0.1)
+        os.kill(gh, signal.SIGKILL); self.fail("gh went on after its caller was killed")
 
     def test_the_title_is_searched_as_words(self):
         for args in (["-Ro/r", "-tfix: it"], ["--repo=https://github.com/o/r", "--title=fix it"], ["-b", "-tno", "-R", "o/r", "-t", '"fix" (it) OR -it']): self.file(*args)
