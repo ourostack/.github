@@ -7,7 +7,9 @@ if os.environ.get("FAKE_ECHO"):
 if os.environ.get("FAKE_SIGN_IN") and sys.argv[1:3] == ["auth", "status"]:
     if "--json" in sys.argv: assert "--no-refresh" in sys.argv; time.sleep(float(os.environ.get("FAKE_SLEEP", "0"))); print(os.environ["FAKE_SIGN_IN"]); sys.exit(0)
     def stop(number, _): print("got", number, flush=True); signal.signal(number, signal.SIG_DFL); os.kill(os.getpid(), number)
-    signal.signal(signal.SIGTERM, stop); print("said on output", flush=True); print("The token is invalid.", file=sys.stderr, flush=True)
+    signal.signal(signal.SIGTERM, stop); print("said on output", flush=True)
+    try: os.write(2, b"The token is invalid.\n") # like the real gh, it doesn't mind when nobody can read this: on Linux, bash may leave its own script there
+    except OSError: pass
     time.sleep(float(os.environ.get("FAKE_HOLD", "0"))); sys.exit(int(os.environ.get("FAKE_EXIT", "1")))
 if os.environ.get("FAKE_RERUN"):
     if sys.argv[1:3] == ["auth", "token"]: print(os.environ.get("FAKE_TOKEN", "a")); sys.exit(0)
