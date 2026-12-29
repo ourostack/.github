@@ -159,7 +159,7 @@ const now = new Date("2026-12-03T00:00:00Z").getTime();
 test("policy.json points at real steps with review dates, and agents/ files get the default", () => {
   assert.deepEqual(policyProblems(policy, rootRead), []);
   const all = expandPolicy(policy, ["agents/eng-system.md", "agents/one-paid-seat.md"]);
-  assert.equal(all.filter((i) => i.file === "agents/eng-system.md").length, policy.items.length);
+  assert.equal(all.filter((i) => i.file === "agents/eng-system.md").length, policy.items.filter((i) => i.file === "agents/eng-system.md").length);
   assert.ok(all.some((i) => i.id === "agents/one-paid-seat.md" && !i.find));
 });
 
