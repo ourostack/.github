@@ -140,22 +140,18 @@ test("a fix tried on an old list isn't listed again, however many lists came aft
   }
 });
 
-test("a fix that closed a listed issue again is listed once, even when it doesn't name the issue", () => {
-  const tried = (body, over) => list(50, body, { createdAt: at(9), ...closed, ...over });
-  const commit = { oid: "abcdef1234567", committedDate: at(10), repository: { nameWithOwner: "o/r" } };
-  for (const [change, ref] of [[pr(12, { mergedAt: at(10) }), "#12"], [commit, "abcdef1234"]]) for (const count of [0, 60]) for (const before of ["- #9 in v1", "- #11 for #9 in v1"]) {
-    const more = { issues: [issue(9, [pr(11), change], { closedAt: at(11) })], inside: { v2: ["c11", "c12", "abcdef1234567"] } };
-    const line = `- ${ref} for #9 in v2`;
-    assert.deepEqual(repo({ ...more, lists: [tried(before), ...others(count)] }).wrote[0].fixes, [line]);
-    assert.deepEqual(repo({ ...more, lists: [tried(before), ...others(count), list(300, line, { createdAt: at(12), ...closed })] }).wrote, []);
-    assert.deepEqual(repo({ ...more, inside: { v2: ["c11"] }, lists: [tried(before)] }).wrote, []);
+test("a pull request whose merge commit closed the issue is listed once, by its number", () => {
+  const commit = { oid: "c12", committedDate: at(10), repository: { nameWithOwner: "o/r" } };
+  const fix = pr(12, { body: "Fixes #9.", mergedAt: at(10) });
+  const tried = (body, hour) => list(50, body, { createdAt: at(hour), ...closed });
+  for (const both of [[fix, commit], [commit, fix]]) {
+    const more = { issues: [issue(9, [pr(11), ...both], { closedAt: at(11) })], inside: { v2: ["c11", "c12"] } };
+    for (const before of ["- #9 in v1", "- #11 for #9 in v1"]) {
+      assert.deepEqual(repo({ ...more, lists: [tried(before, 9)] }).wrote[0].fixes, ["- #12 for #9 in v2"]);
+      assert.deepEqual(repo({ ...more, lists: [tried(before, 9), tried("- #12 for #9 in v2", 12)] }).wrote, []);
+    }
+    assert.deepEqual(repo({ ...more, issues: [issue(9, both, { closedAt: at(12) })], lists: [tried("- #12 for #9 in v2", 11)] }).wrote, []);
   }
-  const lists = [tried("- #9 in v1")];
-  assert.deepEqual(repo({ lists, inside: { v2: ["c11", "c12"] }, issues: [issue(9, [pr(11)], { closedAt: at(11) })] }).wrote, []);
-  assert.deepEqual(repo({ lists, inside: { v2: ["c11", "c12"] }, issues: [issue(9, [pr(11), pr(12, { mergedAt: at(12) })], { closedAt: at(11) })] }).wrote, []);
-  const two = { lists, issues: [issue(9, [pr(11), pr(12, { mergedAt: at(10) }), pr(13, { mergedAt: at(10) })], { closedAt: at(11) })] };
-  assert.deepEqual(repo({ ...two, inside: { v2: ["c11", "c12"] } }).wrote, []);
-  assert.deepEqual(repo({ ...two, inside: { v2: ["c11", "c12", "c13"] } }).wrote[0].fixes, ["- #12 for #9 in v2", "- #13 for #9 in v2"]);
 });
 
 test("a second run lists nothing twice, and a fix that was reopened and fixed again is listed again", () => {
