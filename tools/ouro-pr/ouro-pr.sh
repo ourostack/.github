@@ -35,6 +35,7 @@
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
 #   gh ouro-pr watch <number-or-url>... [--any]            # until all have merged or passed, or the first does with --any
+#   gh ouro-pr watch <number-or-url>... --comments         # the same, or until somebody writes on one
 #   gh ouro-pr status <number-or-url>                     # where a pull request stands now
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
@@ -131,7 +132,7 @@ run_main_copy() {
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 say_watch() {
   local park
-  say "to hear when it merges or needs you, without asking again and again: gh ouro-pr watch $1. If your next work waits for one of these, add --any, or watch that one by itself."
+  say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. If your next work waits for one of these, add --any, or watch that one by itself."
   # A Copilot that only waits holds about 350 MB. Said here, because a watch in the background shows its agent nothing until it ends.
   [ -n "${COPILOT_CLI:-}" ] && [ -n "${HOME:-}" ] || return 0
   park="$HOME/desk/agent-capacity/_team/scripts/park"
@@ -1313,7 +1314,7 @@ while [ $# -gt 0 ]; do
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" [--from holder]] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
-      echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>]"
+      echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
       echo "       gh ouro-pr status <pr-or-url>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
