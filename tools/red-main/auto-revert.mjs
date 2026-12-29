@@ -789,8 +789,8 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const PATHISH = /(?:[A-Za-z]:)?[\w@.+~\-\/\\]*[\w\-]\.(?:[cm]?[jt]sx?|json|swift|cs|ps1|psm1|sh|ya?ml|css|html|md|py|go|rs|kt|java|c|cc|cpp|h|m|mm|xml|plist|txt|toml|sql)\b/g;
 const BLOCK_LINES = 400;
 
-/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives). */
-export const PARSE_VERSION = 3;
+/** What parseLog reads; a cached parse from another version is read again (2: a list judge's cases, #482; 3: skip TAP # TODO / # SKIP directives; 4: cancelled timeouts' logs). */
+export const PARSE_VERSION = 4;
 
 // One job's log lines -> { tests: [{ name, location, text }], errors: [line] }: node:test's TAP `not ok` blocks with their
 // YAML (location, error), and, for jobs without them, the error lines near the end.
@@ -1156,6 +1156,25 @@ export function softJobs(yml) {
 export const softJob = (name, soft = new Set()) =>
   /\breport[ -]only\b/i.test(name) || [...soft].some((n) => name === n || name.startsWith(`${n} (`));
 
+// Each is how an annotation itself begins (readNotes): a failed test's may quote either further on.
+const STOPPED = /^Not run: this main run had already failed/;
+const OUT_OF_TIME = /^The job\b.* has exceeded the maximum execution time/;
+const hitLimit = (j, notes) => j.conclusion === "cancelled" && Boolean(notes.outOfTime);
+const asFailed = (j) => ({ ...j, conclusion: "failure", timedOut: true, steps: j.steps?.map((s) => (s.conclusion === "cancelled" ? { ...s, conclusion: "failure" } : s)) });
+// GitHub ends a run `cancelled` when the only jobs that didn't pass ran out of time (ouro-md run 52528244087). A verify or
+// cause run that hangs as main did has its verdict: it's returned as a failed run with those jobs failed, and any other run
+// as it is. Read as one somebody stopped, a real hang was never confirmed, and its verify run was dispatched on every tick.
+async function timedOutRun(a, repo, run, cache) {
+  if (run.status !== "completed" || run.conclusion !== "cancelled") return run;
+  const jobs = [];
+  for (const j of await allJobs(a, cache, repo, run)) {
+    // A job cancelled while it waited has no cancelled step, so its annotations aren't read.
+    const ran = j.conclusion === "cancelled" && j.steps?.some((s) => s.conclusion === "cancelled");
+    jobs.push(ran && hitLimit(j, await readNotes(a, repo, j, cache)) ? asFailed(j) : j);
+  }
+  return jobs.some((j) => j.timedOut) ? { ...run, conclusion: "failure", jobs } : run;
+}
+
 export async function runFailures(repo, run, { a, files, cache = null, read = null }) {
   const jobs = run.jobs ?? (await allJobs(a, cache, repo, run));
   const red = jobs.filter((j) => ["failure", "timed_out", "cancelled", "startup_failure"].includes(j.conclusion));
@@ -1169,7 +1188,16 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   // Jobs that failed with a failure of the code's, and gates over needs (gateStep) left until those are known.
   const coded = new Set();
   const gates = [];
-  for (const j of failed) {
+  for (const original of failed) {
+    const notes = await readNotes(a, repo, original, cache);
+    if (notes.stopped) {
+      infra.push(`job "${original.name}" not run: this main run had already failed`);
+      continue;
+    }
+    // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
+    // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
+    const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
+    const j = timedOut ? asFailed(original) : original;
     // A job's parsed log as an older parseLog read it is read again: #482's list-judge cases weren't in the cache's older
     // entries, so a WebKit burst red before it looked as if it hadn't failed those cases, and the range started at the wrong run.
     // One kept before #644 from a log that couldn't be read is read again too.
@@ -1201,7 +1229,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
         out.push({ key: `${file ?? "?"} :: ${t.name}`, test: t.name, file, roots, job: jobName, text: t.text.slice(0, 4000) });
       }
       coded.add(j.name);
-      continue;
+      // One that then ran out of time failed at that as well: the hang may come back where the test passes.
+      if (!timedOut) continue;
     }
     const step = (j.steps ?? []).find((s) => s.conclusion === "failure")?.name ?? "";
     const wf = step && read && run.path ? run.path.split("@")[0] : null;
@@ -1215,10 +1244,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // was reverted for a test (its fixture's dates had aged past the store's retention) that failed at its parent too.
     const needs = yml && isGate(yml, j.name, step) ? jobNeeds(yml, j.name) : [];
     if (needs.length) {
-      gates.push({ j, parsed, needs, jobName, step, block, own });
+      gates.push({ j, parsed, needs, jobName, step, block, own, notes, timedOut });
       continue;
     }
-    if (await jobOnly({ j, parsed, jobName, step, block, own })) coded.add(j.name);
+    if (await jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut })) coded.add(j.name);
   }
   // Gates in order of their needs: one whose need failed on the code, or was a gate dropped for that, is dropped; one with no
   // need left to judge is judged as any job is (a gate over gates: each in turn).
@@ -1240,9 +1269,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
   return { failures: dedupe(out), ...(infra.length || unread.length ? { dropped: [...infra, ...unread] } : {}) };
 
   // A failed job with no failing test of its own: infra (false), or its failing step's failure, kept in `out` (true).
-  async function jobOnly({ j, parsed, jobName, step, block, own }) {
-    const notes = await readNotes(a, repo, j, cache);
-    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: parsed.errors.join("\n") }]);
+  async function jobOnly({ j, parsed, jobName, step, block, own, notes, timedOut }) {
+    // A timeout cancels its step too; that generic cancellation is not runner loss when GitHub says it hit the limit.
+    const text = (s) => timedOut ? s.replace(/the operation was canceled/gi, "") : s;
+    const verdict = classifyFailure({ conclusion: "failure" }, [{ ...notes, notes: text(notes.notes ?? ""), name: j.name, conclusion: j.conclusion, runner_id: j.runner_id, steps: j.steps ?? [], log: text(parsed.errors.join("\n")) }]);
     if (verdict.infra) {
       infra.push(verdict.reason);
       return false;
@@ -1274,18 +1304,18 @@ function dedupe(fs) {
 
 // Annotations need Checks read, which a fine-grained write token lacks: unreadable means "can't tell", never "code".
 // `paths`: the files its failure-level annotations point at, as the job reported them (a test runner's file and line).
-// A kept read from before `paths` is read again.
+// A kept read from before `paths`, or before `stopped` and `outOfTime`, is read again.
 async function readNotes(a, repo, j, cache = null) {
   const id = j.id;
   const kept = cache?.notes?.[id];
-  if (kept && Array.isArray(kept.paths)) return kept;
+  if (kept && Array.isArray(kept.paths) && "outOfTime" in kept) return kept;
   try {
     // A job read with GraphQL carries its annotations (queryJobs).
     const notes = j.annotations ?? (await a.get(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!Array.isArray(notes)) return { unreadable: true };
     const n = notes.find((x) => String(x.title ?? "").trim().toLowerCase() === "infra");
     const paths = [...new Set(notes.filter((x) => x.annotation_level === "failure" && x.path).map((x) => String(x.path)))];
-    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths };
+    const read = { infra: n ? n.message || "infra" : undefined, notes: notes.map((x) => x.message ?? "").join("\n"), paths, stopped: notes.some((x) => STOPPED.test(x.message ?? "")), outOfTime: notes.some((x) => OUT_OF_TIME.test(x.message ?? "")) };
     if (cache) (cache.notes ??= {})[id] = read;
     return read;
   } catch (e) {
@@ -1977,11 +2007,14 @@ export async function verification(repo, run, { a, files, cache = null, src = nu
   const onMain = dispatched
     .filter((r) => r.workflow_id === run.workflow_id && r.display_title === verifyTitle(run.head_sha))
     .map((r) => ({ ...r, head_sha: run.head_sha, own_sha: r.head_sha, head_branch: verifyBranch(run.head_sha) }));
-  const ours = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
+  const listed = [...list.filter((r) => !onMain.some((o) => o.id === r.id)), ...onMain]
     .map((r) => replay(r, asOf))
     .filter((r) => r && (r.workflow_id ?? r.name) === (run.workflow_id ?? run.name) && r.head_branch === verifyBranch(run.head_sha));
+  await prefetchJobs(a, cache, listed.filter((r) => r.status === "completed" && r.conclusion === "cancelled"));
+  const ours = [];
+  for (const r of listed) ours.push(await timedOutRun(a, repo, r, cache));
   const mine = ours.filter((r) => !["cancelled", "skipped", "stale"].includes(r.conclusion)).sort((x, y) => ms(y.created_at) - ms(x.created_at));
-  // `dropped`: verify runs at the commit that ended with no verdict (cancelled, skipped or stale).
+  // `dropped`: verify runs at the commit that ended with no verdict (cancelled but for timedOutRun's, skipped or stale).
   // `tries`: every attempt of every verify run at the commit, those with no verdict too.
   const n = { count: mine.length, dropped: ours.length - mine.length, tries: ours.reduce((t, r) => t + (r.run_attempt ?? 1), 0) };
   // A verify run whose every job was skipped (a workflow with only push jobs) has run, and tried nothing: `done` with no run
@@ -2008,7 +2041,7 @@ async function subsetVerification(repo, mine, vi, { a, files, cache, src }) {
   const done = [];
   await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed"));
   for (const vr of mine.filter((r) => r.status === "completed")) {
-    const jobs = await allJobs(a, cache, repo, vr);
+    const jobs = vr.jobs ?? (await allJobs(a, cache, repo, vr));
     done.push({ ...vr, jobs });
     const did = jobs.filter((j) => j.status === "completed" && ["success", "failure", "timed_out"].includes(j.conclusion)).map((j) => jobKey(j.name));
     for (const j of did) ran.add(sameJob(vi, j));
@@ -2210,8 +2243,8 @@ const ranAs = (run, wf) => {
 };
 
 // One side of a cause check: the red run's workflow's runs dispatched on culprit `pr`'s cause branches at `sha`, each
-// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run, or one that
-// failed on infrastructure only, judged nothing.
+// { run, running } or { run, keys: the failure keys it failed }, and how many were listed. A cancelled run (but one that ran
+// out of time: timedOutRun), or one that failed on infrastructure only, judged nothing.
 async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = null, asOf = null, wf = stem(red), history = null, sinceMs = null, now = Date.now() }) {
   const fromHist = !asOf ? probesFromHistory(history, red, sha, sinceMs) : null;
   const list = fromHist ?? (await probeRuns(a, cache, repo, sha, 100, { asOf, now }));
@@ -2222,8 +2255,9 @@ async function causeSide(repo, red, sha, pr, { a, files, cache = null, src = nul
   // Every listed run's branch, judged or not (a cancelled one too): the branches a next run must not take; and when each was made.
   out.branches = mine.map((r) => r.head_branch);
   out.made = mine.map((r) => r.created_at);
-  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && r.conclusion === "failure"));
-  for (const r of mine) {
+  await prefetchJobs(a, cache, mine.filter((r) => r.status === "completed" && ["failure", "cancelled"].includes(r.conclusion)));
+  for (const listed of mine) {
+    const r = await timedOutRun(a, repo, listed, cache);
     if (r.status !== "completed") out.push({ run: r, running: true });
     // Skipped whole (every job runs only on a push): it would be again, so it is a run, one that tried nothing (byCause).
     else if (r.conclusion === "success" || r.conclusion === "skipped") out.push({ run: r, keys: new Set() });
