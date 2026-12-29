@@ -642,6 +642,8 @@ quiet; pull 1 1 closed true unknown; short o/r#1
 is "and a merge" 0 "pull/1 merged"
 quiet; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 short o/r#1
 is "and a queue drop that only the shared answer shows" 1 "taken out of the merge queue"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.* "${XDG_CACHE_HOME:-$HOME/.cache}"/ouro-pr-watch/*/answer; short o/r#1
+is "and one that no shared answer is there to show" 1 "taken out of the merge queue"
 quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
 answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
 OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"

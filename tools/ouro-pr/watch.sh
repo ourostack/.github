@@ -744,7 +744,8 @@ pull() {
   # is well and something still runs, only now and then.
   if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ] || [ -n "$extra" ]; then
     if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
-    if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; }; then return 0; fi
+    # An earlier wait's judgement isn't trusted where nothing could show a queue that moved since.
+    if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && [[ $turn -gt 0 || -n ${told[$i]:-} ]]; then return 0; fi
   fi
   judge "$repo" "$number" || return 1
   seen[i]=$known
