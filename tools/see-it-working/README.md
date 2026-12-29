@@ -58,7 +58,7 @@ It finds a closed issue's fix through the commit that closed it, or any pull req
 
 **An issue that's still open** gets a line for each released pull request that names it, `- #15 for #9 in v3`, once. Naming it means `#9` or a link to it, in the title or description. That includes a pull request that only mentions the issue, so the list says to pass over a line whose pull request fixes no part of it. This started with what merged after 06:00Z on 26 December 2026.
 
-Once an issue has been listed, a later recorded closure is listed by its pull request or as `commit/<sha> for #9` for a direct commit. A link alone does not establish that it closed the issue.
+**An issue that was listed before** gets a line for each later change that names it or that GitHub records as closing it: `- #15 for #9 in v3`, or `- commit/<sha> for #9 in v3` for a commit with no pull request. A pull request that's only linked to it doesn't count. If a pull request was listed alone before its issue closed, the rest of what's linked to the issue is listed the same way. Nothing already on a list is listed again under another name.
 
 **A fix that no issue asked for** gets a line too, `- pull request #15 in v3`, once, when its description says nobody has tried it on the real thing: "Nobody has tried it on a real phone", or "Not tried yet: a real upload". It has to have merged on or after 25 December 2026. Without those words it isn't listed.
 

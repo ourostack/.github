@@ -48,7 +48,7 @@ const gh = (args) => execFileSync("gh", args, { encoding: "utf8", maxBuffer: 64 
 const lines = (text) => text.split("\n").filter((line) => line.trim());
 
 const PULL = "... on PullRequest{number title body mergedAt repository{nameWithOwner} mergeCommit{oid}}";
-const TIMELINE = `timelineItems(first:100,after:$endCursor,itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]){pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{source{${PULL}}} ... on ClosedEvent{createdAt closer{${PULL} ... on Commit{oid committedDate repository{nameWithOwner}}}}}}`;
+const TIMELINE = `timelineItems(first:100,after:$endCursor,itemTypes:[CROSS_REFERENCED_EVENT,CLOSED_EVENT]){pageInfo{hasNextPage endCursor} nodes{... on CrossReferencedEvent{createdAt source{${PULL}}} ... on ClosedEvent{createdAt closer{${PULL} ... on Commit{oid committedDate repository{nameWithOwner}}}}}}`;
 // Every open issue, since a pull request that names one doesn't always count as an update to it.
 const ISSUES = (state, declare = "", filter = "") => `query($owner:String!,$name:String!,$endCursor:String${declare}){repository(owner:$owner,name:$name){issues(states:${state},first:50,after:$endCursor${filter}){pageInfo{hasNextPage endCursor}
   nodes{number state stateReason createdAt closedAt labels(first:50){nodes{name}} ${TIMELINE.replace("after:$endCursor,", "")}}}}}`;
@@ -167,6 +167,24 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     log(`New wording for #${l.number}`);
     if (!dryRun) call(["issue", "edit", String(l.number), "-R", repo, "--body", BODY + l.body.slice(l.body.indexOf(FIXES))]);
   }
+  /** Issues or pull requests by number, 50 at a time. One that's gone fails the whole request, so it's left out and the rest asked for again. */
+  const byNumber = (kind, numbers, fields) => {
+    const found = [];
+    for (let i = 0; i < numbers.length; i += 50) {
+      for (let batch = numbers.slice(i, i + 50); batch.length;) {
+        const query = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${batch.map((n) => `n${n}:${kind}(number:${n}){${fields}}`).join(" ")}}}`;
+        try {
+          found.push(...lines(call(["api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`, "--jq", ".data.repository[]"])).map((l) => JSON.parse(l)));
+          break;
+        } catch (error) {
+          const gone = [...`${error.message}`.matchAll(/Could not resolve to an? \w+ with the number of (\d+)/g)].map((m) => Number(m[1]));
+          if (!batch.some((n) => gone.includes(n))) throw error;
+          batch = batch.filter((n) => !gone.includes(n));
+        }
+      }
+    }
+    return found;
+  };
   const entries = lists.flatMap((l) => [l, ...l.comments.nodes.filter((c) => c.body.startsWith(MORE))]);
   const inFolders = (t, files) => !t.folders.length || files.some((f) => t.folders.some((folder) => f.startsWith(folder)));
   const pinTexts = {};
@@ -186,62 +204,85 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     return tags;
   };
 
-  const named = new Set(), fixes = [], unlinked = [], unshipped = [], elsewhere = [];
+  // Every line that ever asked somebody to try something: `#9` whole, `#11 for #9` or `commit/abc for #9`, or `pull request #11`.
+  const asked = entries.flatMap((e) => [...e.body.matchAll(/^- (?:(?:(\S+) for )?#(\d+)|pull request #(\d+)) in /gm)]
+    .map(([, part, number, pull]) => ({ at: Date.parse(e.createdAt), part, number: Number(number), pull: Number(pull) })));
+  const askedWhole = (issue, after = 0) => asked.some((a) => !a.part && a.number === issue.number && a.at > after);
+  const askedAsPart = (c, issue) => asked.some((a) => a.part && a.number === issue.number && [c.ref, `commit/${c.oid}`].includes(a.part));
+  const askedAlone = (c) => c.repo === repo && asked.some((a) => a.pull === c.pull);
+
+  const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
+  const merged = lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l)).filter((p) => p.mergeCommit);
+  const pulls = new Map(merged.map((p) => [p.mergeCommit.oid, p]));
+  let older = [...new Set(asked.map((a) => a.pull).filter((n) => n && !merged.some((p) => p.number === n)))];
+  /** The pull request a commit here is the merge of, if it's a recent one or was ever listed alone. */
+  const pullOf = (oid) => {
+    if (!pulls.has(oid) && older.length) {
+      for (const p of byNumber("pullRequest", older, PULL)) if (p.mergeCommit) pulls.set(p.mergeCommit.oid, p);
+      older = [];
+    }
+    return pulls.get(oid);
+  };
+
+  /** What GitHub links to an issue and came out after it was opened: one merged before that is more likely what broke it. */
+  const changesOf = (issue) => {
+    complete(issue, "timelineItems");
+    const all = new Map();
+    for (const n of issue.timelineItems.nodes) {
+      const linked = n.source ?? n.closer;
+      if (!linked?.repository) continue;
+      const home = linked.repository.nameWithOwner;
+      // A merge commit that closed the issue is also its pull request, which is the one that names the issue.
+      const c = (linked.oid && home === repo && pullOf(linked.oid)) || linked;
+      const oid = c.oid ?? c.mergeCommit?.oid;
+      // A commit counts from when it closed the issue: it can have been written long before it was pushed.
+      const date = Date.parse(c.mergedAt ?? n.createdAt ?? c.committedDate);
+      if (!(date > Date.parse(issue.createdAt))) continue;
+      const change = { repo: home, oid, pull: c.number, ref: c.number ? `${home === repo ? "" : home}#${c.number}` : `commit/${oid}`, date, named: !!c.number && names(c, repo, issue.number),
+        closer: !!n.closer && home === repo, seen: Math.max(date, Date.parse(n.createdAt) || 0) };
+      const same = all.get(oid);
+      all.set(oid, same ? { ...(same.pull ? same : change), closer: same.closer || change.closer, seen: Math.min(same.seen, change.seen) } : change);
+    }
+    return [...all.values()];
+  };
+
+  const taken = new Set(), fixes = [], unlinked = [], unshipped = [], elsewhere = [];
   const add = (issue, tags, pull = "") => fixes.push({ number: issue.number, pull, line: `- ${pull && `${pull} for `}#${issue.number} in ${[...new Set(tags)].join(" and ")}` });
-  const listed = (issue, after, pull) => entries.some((e) => Date.parse(e.createdAt) > after && lines(e.body).some((line) => line.startsWith(`- #${issue.number} in `) || (pull && line.startsWith(`- ${pull} for #${issue.number} in `))));
-  const alone = (c) => c.repo === repo && c.pull && entries.some((e) => Date.parse(e.createdAt) > c.date && new RegExp(`^- pull request #${c.pull} in `, "m").test(e.body));
   const scanned = [...issues(CLOSED, "--paginate", "-f", `since=${new Date(since).toISOString()}`), ...issues(OPEN, "--paginate")];
   for (const issue of scanned) {
     const isOpen = issue.state === "OPEN";
-    if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || listed(issue, Date.parse(issue.closedAt))))) continue;
-    complete(issue, "timelineItems");
-    // Half of all fixes are closed by hand, so any pull request that names the issue counts, not only one that closed it.
-    // One merged before the issue was opened is more likely what broke it. A merge commit that closed the issue is also its pull request,
-    // which is the one that names the issue, so the pull request is kept.
-    const all = new Map();
-    for (const n of issue.timelineItems.nodes) {
-      const c = n.source ?? n.closer;
-      if (!c?.repository) continue;
-      const home = c.repository.nameWithOwner, oid = c.oid ?? c.mergeCommit?.oid, date = Date.parse(c.mergedAt ?? c.committedDate);
-      const change = { repo: home, oid, pull: c.number, ref: c.number ? `${home === repo ? "" : home}#${c.number}` : `commit/${oid}`, date, named: c.number && names(c, repo, issue.number), closed: n.closer && n.createdAt === issue.closedAt };
-      if (!(date > Date.parse(issue.createdAt) && ((!isOpen && home === repo) || (change.named && date > Date.parse(pullsFrom) && date > since - (home === repo ? 0 : 7 * DAY))))) continue;
-      const previous = all.get(oid);
-      all.set(oid, { ...(previous?.pull && !change.pull ? previous : change), closed: previous?.closed || change.closed });
-    }
-    for (const c of all.values()) named.add(c.oid);
-    // An open issue may have more to come, so each pull request is listed by itself, and still is once the issue closes.
-    // Any other closed one is tried whole, once all of it is out.
-    const each = isOpen || listed(issue, Date.parse(issue.createdAt)) || entries.some((e) => new RegExp(`^- \\S+ for #${issue.number} in `, "m").test(e.body)) ||
-      [...all.values()].some((c) => listed(issue, c.date, c.ref) || alone(c) || (c.closed && listed(issue, 0)));
-    const changes = [...all.values()].filter((c) => {
-      if (listed(issue, c.date, c.ref) || alone(c) || (each && !((c.named && c.date > Date.parse(pullsFrom)) || c.closed))) return false;
+    if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || askedWhole(issue, Date.parse(issue.closedAt))))) continue;
+    // Half of all fixes are closed by hand, so any pull request here that's linked to a closed issue counts, not only one that closed it.
+    const all = changesOf(issue).filter((c) => (!isOpen && c.repo === repo) ||
+      ((c.named || c.closer) && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)));
+    // An open issue may have more to come, so each change is listed by itself, and still is once the issue closes or if any of it was
+    // listed before. Any other closed one is tried whole, once all of it is out.
+    const before = askedWhole(issue);
+    const rest = !isOpen && !before && all.some(askedAlone);
+    const each = isOpen || before || rest || asked.some((a) => a.part && a.number === issue.number);
+    const changes = all.filter((c) => {
+      if (askedWhole(issue, c.seen) || askedAsPart(c, issue) || askedAlone(c)) return false;
+      // By itself, a link doesn't show that a change fixes the issue. It's enough only for the rest of a fix that was never listed as this issue's.
+      if (each && !rest && !((c.named || c.closer) && (before || c.date > Date.parse(pullsFrom)))) return false;
       if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
       elsewhere.push(`${c.ref} for #${issue.number}`);
     });
-    if (!isOpen && !all.size) unlinked.push(`#${issue.number}`);
+    for (const c of changes) taken.add(c.oid);
+    if (!isOpen && !all.length) unlinked.push(`#${issue.number}`);
     const outs = changes.map(outIn);
     if (each) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
-  const text = entries.map((e) => e.body).join("\n");
   // A list made before a pull request merged can't be asking anybody to try it.
-  const listedIssues = (after) => entries.filter((e) => Date.parse(e.createdAt) > after).flatMap((e) => [...e.body.matchAll(/^- (?:\S+ for )?#(\d+) in /gm)].map((m) => m[1]));
-  const start = new Date(Math.max(Date.parse(UNTRIED_FROM), since - 7 * DAY)).toISOString();
-  const merged = lines(call(["api", "graphql", "--paginate", "-f", `q=repo:${repo} is:pr is:merged merged:>=${start}`, "-f", `query=${MERGED}`, "--jq", ".data.search.nodes[]"])).map((l) => JSON.parse(l));
-  const candidates = merged.filter((p) => p.mergeCommit && UNTRIED.test(p.body) && !named.has(p.mergeCommit.oid) && !listedIssues(Date.parse(p.mergedAt)).some((n) => names(p, repo, n)) && !new RegExp(`^- pull request #${p.number} in `, "m").test(text));
-  const whole = candidates.length ? [...new Set(entries.flatMap((e) => [...e.body.matchAll(/^- #(\d+) in /gm)].map((m) => Number(m[1]))))] : [];
-  const historical = new Map(scanned.filter((i) => whole.includes(i.number)).map((i) => [i.number, i]));
-  const missing = whole.filter((n) => !historical.has(n));
-  for (let i = 0; i < missing.length; i += 50) {
-    const query = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${missing.slice(i, i + 50).map((n) => `i${n}:issue(number:${n}){number ${TIMELINE.replace("after:$endCursor,", "")}}`).join(" ")}}}`;
-    for (const issue of lines(call(["api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `query=${query}`, "--jq", ".data.repository | .[] | select(. != null)"])).map((l) => JSON.parse(l))) historical.set(issue.number, issue);
-  }
-  for (const issue of historical.values()) complete(issue, "timelineItems");
-  for (const p of candidates) {
-    if ([...historical.values()].some((issue) => listed(issue, Date.parse(p.mergedAt)) && issue.timelineItems.nodes.some((n) => {
-      const change = n.source ?? n.closer;
-      return change?.repository?.nameWithOwner === repo && (change.oid ?? change.mergeCommit?.oid) === p.mergeCommit.oid;
-    }))) continue;
+  const candidates = merged.filter((p) => UNTRIED.test(p.body) && !taken.has(p.mergeCommit.oid) &&
+    !asked.some((a) => a.pull === p.number || [`#${p.number}`, `commit/${p.mergeCommit.oid}`].includes(a.part) || (a.number && a.at > Date.parse(p.mergedAt) && names(p, repo, a.number))));
+  // One that names no issue can still have been part of one that was listed whole, however long ago.
+  const oldest = Math.min(...candidates.map((p) => Date.parse(p.mergedAt)));
+  const whole = [...new Set(asked.filter((a) => a.number && !a.part && a.at > oldest).map((a) => a.number))];
+  const near = scanned.filter((i) => whole.includes(i.number));
+  const far = byNumber("issue", whole.filter((n) => !near.some((i) => i.number === n)), `number createdAt ${TIMELINE.replace("after:$endCursor,", "")}`);
+  const covered = new Set([...near, ...far].flatMap((issue) => changesOf(issue).filter((c) => askedWhole(issue, c.seen)).map((c) => c.oid)));
+  for (const p of candidates.filter((p) => !covered.has(p.mergeCommit.oid))) {
     const tags = outIn({ repo, oid: p.mergeCommit.oid, pull: p.number });
     if (tags?.length) fixes.push({ number: p.number, alone: true, line: `- pull request #${p.number} in ${[...new Set(tags)].join(" and ")}` });
   }

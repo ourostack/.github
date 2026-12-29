@@ -10,7 +10,7 @@ const issue = (number, prs, over = {}) => ({ number, stateReason: "COMPLETED", c
 const list = (number, body, over = {}) => ({ number, state: "OPEN", createdAt: at(10), body, assignees: { totalCount: 0 }, labels: { nodes: [] }, comments: { nodes: [] }, ...over });
 
 /** A made-up repository. `inside` says which commits each release holds; `files` which files each pull request changed; `out` what else went out, by how. */
-function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], history = [], inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
+function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], lists = [], history = [], oldPulls = [], failBatch = false, inside = {}, files = {}, ships, from, out = {}, open = [], merged = [], pins = {}, pullsFrom = at(0), tagNames = [], sourceIssues = [], dryRun = false, failTags = false, failSource = false }) {
   const wrote = [], logged = [], asked = [];
   const call = (args) => {
     const all = args.join(" ");
@@ -34,7 +34,15 @@ function repo({ releases = [release("v2", 12), release("v1", 8)], issues = [], l
       return (inside[tag] ?? []).includes(oid) ? "0\n" : "3\n";
     }
     if (all.includes("object(")) return JSON.stringify(Object.fromEntries(args.flatMap((a) => a.match(/^f\d=.*/) ?? []).map((a) => [a.slice(0, 2), { text: pins[a.slice(3)] }])));
-    if (all.includes(":issue(number:")) return [...all.matchAll(/i\d+:issue\(number:(\d+)\)/g)].map((m) => [...history, ...issues, ...open].find((i) => i.number === Number(m[1]))).filter(Boolean).map((i) => JSON.stringify(page(i, "timelineItems"))).join("\n");
+    const batch = [...all.matchAll(/n\d+:(issue|pullRequest)\(number:(\d+)\)/g)];
+    if (batch.length) {
+      if (failBatch) throw new Error("gh: HTTP 502");
+      const found = batch.map(([, kind, n]) => [Number(n), (kind === "issue" ? [...history, ...issues, ...open] : [...merged, ...oldPulls]).find((i) => i.number === Number(n))]);
+      // As gh does: one that's gone fails the whole request.
+      const gone = found.filter(([, i]) => !i).map(([n]) => `Could not resolve to an Issue with the number of ${n}.`);
+      if (gone.length) throw new Error(`Command failed: gh api graphql\ngh: ${gone.join("\n")}`);
+      return found.map(([, i]) => JSON.stringify(i.timelineItems ? page(i, "timelineItems") : i)).join("\n");
+    }
     if (all.includes("issue(number:$number)")) {
       const number = Number(args.find((a) => a.startsWith("number=")).split("=")[1]);
       const field = all.includes("timelineItems(") ? "timelineItems" : "comments";
@@ -299,9 +307,9 @@ test("a whole issue already listed covers its linked untried pull even when the 
 
 test("old issue histories are fetched only for candidate pulls, in batches", () => {
   const lists = [list(50, Array.from({ length: 101 }, (_, i) => `- #${i + 1} in v2`).join("\n"))];
-  assert.equal(repo({ lists }).asked.filter((a) => a.includes(":issue(number:")).length, 0);
+  assert.equal(repo({ lists }).asked.filter((a) => /n\d+:issue\(number:/.test(a)).length, 0);
   const r = repo({ lists, merged: [pr(111, { body: "Nobody has tried it on a real phone." })], inside: { v2: ["c111"] } });
-  assert.equal(r.asked.filter((a) => a.includes(":issue(number:")).length, 3);
+  assert.equal(r.asked.filter((a) => /n\d+:issue\(number:/.test(a)).length, 3);
   assert.deepEqual(r.wrote[0].fixes, ["- pull request #111 in v2"]);
 });
 
@@ -329,16 +337,77 @@ test("old links and prior per-pull entries prevent listing a closed issue whole"
   assert.deepEqual(repo({ ...more, issues: [issue(9, [part(12)], { closedAt: at(11) })] }).wrote[0].fixes, ["- #12 for #9 in v2"]);
 });
 
-test("a recorded second closure counts even without a mention, but a mere link or hand closure does not", () => {
-  const commit = { oid: "abc", committedDate: at(11), repository: { nameWithOwner: "o/r" } };
-  const fix = pr(12, { mergedAt: at(11) });
-  const previous = list(50, "- #9 in v1");
-  for (const [closer, ref] of [[commit, "commit/abc"], [fix, "#12"]]) {
-    const more = { issues: [issue(9, [], { closedAt: at(12), timelineItems: { nodes: [{ closer, createdAt: at(12) }] } })], lists: [previous], inside: { v2: [closer.oid ?? closer.mergeCommit.oid] } };
-    assert.deepEqual(repo(more).wrote[0].fixes, [`- ${ref} for #9 in v2`]);
-    assert.deepEqual(repo({ ...more, lists: [previous, list(51, `- ${ref} for #9 in v2`, { createdAt: at(13) })] }).wrote, []);
+const UNTRIED = "Nobody has tried it on a real phone.";
+const moment = (hour, seconds) => new Date(Date.parse(at(hour)) + seconds * 1000).toISOString();
+const linked = (source, hour) => ({ source, createdAt: at(hour) });
+const closed = (closer, hour, seconds = 0) => ({ closer, createdAt: moment(hour, seconds) });
+const commit = (oid, hour) => ({ oid, committedDate: at(hour), repository: { nameWithOwner: "o/r" } });
+const nine = (nodes, over = {}) => issue(9, [], { timelineItems: { nodes }, ...over });
+const reopened = { state: "OPEN", stateReason: null };
+
+/** What the first run lists, and that a second one, with the first one's list made at 14:00, lists nothing. */
+function listsOnce(name, more, expected) {
+  const all = { inside: { v2: ["abc", "c11", "c12", "c15"] }, ...more };
+  assert.deepEqual(repo(all).wrote.flatMap((w) => w.fixes), expected, name);
+  assert.deepEqual(repo({ ...all, lists: [...(all.lists ?? []), list(60, expected.join("\n"), { createdAt: at(14) })] }).wrote, [], `${name}, again`);
+}
+
+test("what GitHub records as closing an issue again is listed once, whether or not it names the issue", () => {
+  const lists = [list(50, "- #9 in v1")], first = [linked(pr(11), 8), closed(pr(11), 9)];
+  // GitHub often records the closure a second or two after the issue's own closing time.
+  for (const late of [0, 1, 2]) listsOnce(`${late} s late`, { lists, issues: [nine([...first, closed(commit("abc", 11), 12, late)], { closedAt: at(12) })] }, ["- commit/abc for #9 in v2"]);
+  listsOnce("a pull request", { lists, issues: [nine([...first, closed(pr(12, { mergedAt: at(11) }), 12, 1)], { closedAt: at(12) })] }, ["- #12 for #9 in v2"]);
+  listsOnce("reopened, then closed by hand", { lists, issues: [nine([...first, closed(commit("abc", 11), 11)], { closedAt: at(13) })] }, ["- commit/abc for #9 in v2"]);
+  listsOnce("reopened and still open", { lists, open: [nine([...first, closed(commit("abc", 11), 11)], reopened)] }, ["- commit/abc for #9 in v2"]);
+  listsOnce("written before the list, pushed after it", { lists, issues: [nine([...first, closed(commit("abc", 9), 12)], { closedAt: at(12) })] }, ["- commit/abc for #9 in v2"]);
+  const second = pr(12, { mergedAt: at(11) });
+  listsOnce("a merge commit and its pull request", { lists, merged: [second], issues: [nine([...first, linked(second, 11), closed(commit("c12", 11), 11, 1)], { closedAt: at(11) })] }, ["- #12 for #9 in v2"]);
+  listsOnce("only linked", { lists, issues: [nine([...first, linked(second, 11)], { closedAt: at(12) })] }, []);
+  listsOnce("merged before it was closed by hand", { lists, issues: [nine([...first, closed(null, 12)], { closedAt: at(12) })] }, []);
+});
+
+test("once part of a fix was listed alone, the rest is still listed when its issue closes by hand", () => {
+  const lists = [list(50, "- pull request #11 in v2")], old = linked(part(11), 8);
+  const closing = (...nodes) => ({ lists, issues: [nine([old, ...nodes], { closedAt: at(13) })] });
+  listsOnce("nothing else", closing(), []);
+  listsOnce("one that names it", closing(linked(part(12, { mergedAt: at(11) }), 11)), ["- #12 for #9 in v2"]);
+  listsOnce("one that's only linked", closing(linked(pr(12, { mergedAt: at(11) }), 11)), ["- #12 for #9 in v2"]);
+  listsOnce("a commit that closed it earlier", closing(closed(commit("abc", 11), 11)), ["- commit/abc for #9 in v2"]);
+  // GitHub may record only the merge commit of the one listed alone, however old it is by now.
+  for (const more of [{ merged: [pr(11)] }, { oldPulls: [pr(11)] }]) listsOnce("its merge commit", { ...more, lists, issues: [nine([closed(commit("c11", 8), 9)])] }, []);
+});
+
+test("an untried fix is passed over only for an issue's list that could have included it", () => {
+  const lists = [list(50, "- #9 in v1")], untried = (number, hour) => pr(number, { body: UNTRIED, mergedAt: at(hour) });
+  listsOnce("linked after the list", { lists, merged: [untried(15, 8)], issues: [nine([linked(untried(15, 8), 12)], { closedAt: at(9) })] }, ["- pull request #15 in v2"]);
+  listsOnce("merged before the issue was opened", { lists, merged: [untried(15, 5)], issues: [nine([linked(untried(15, 5), 7)])] }, ["- pull request #15 in v2"]);
+  listsOnce("only linked, merged after the list", { lists, merged: [untried(12, 11)], issues: [nine([linked(untried(12, 11), 11)], { closedAt: at(12) })] }, ["- pull request #12 in v2"]);
+  listsOnce("in the list", { lists, merged: [untried(11, 8)], issues: [nine([linked(untried(11, 8), 8)])] }, []);
+});
+
+test("a pull request listed for its issue is never listed alone after that", () => {
+  const fix = pr(12, { body: UNTRIED, mergedAt: at(11) });
+  for (const line of ["- #12 for #9 in v2", "- commit/c12 for #9 in v2"]) {
+    const more = { merged: [fix], lists: [list(50, line, { createdAt: at(12) })] };
+    listsOnce("too old to be read", more, []);
+    listsOnce("reopened", { ...more, open: [nine([closed(fix, 11)], reopened)] }, []);
   }
-  assert.deepEqual(repo({ issues: [issue(9, [fix], { closedAt: at(12) })], lists: [previous], inside: { v2: ["c12"] } }).wrote, []);
+});
+
+test("a listed issue that's gone doesn't stop the run, but GitHub failing does", () => {
+  const fix = pr(11, { body: UNTRIED });
+  const more = { merged: [fix], lists: [list(50, "- #8 in v2\n- #9 in v2")], inside: { v2: ["c11"] } };
+  listsOnce("one gone", more, ["- pull request #11 in v2"]);
+  listsOnce("one gone, the other holds it", { ...more, history: [issue(9, [fix])] }, []);
+  assert.throws(() => repo({ ...more, failBatch: true }), /502/);
+});
+
+test("the start of listing pull requests one by one never drops a fix an earlier list missed", () => {
+  const more = { lists: [list(50, "- #9 in v1", { createdAt: at(7) })], pullsFrom: at(10) };
+  listsOnce("merged before the start", { ...more, issues: [issue(9, [part(11)])] }, ["- #11 for #9 in v2"]);
+  listsOnce("merged after it", { ...more, issues: [issue(9, [part(11, { mergedAt: at(11) })], { closedAt: at(12) })] }, ["- #11 for #9 in v2"]);
+  listsOnce("on an open issue", { ...more, lists: [], open: [running([part(11)])] }, []);
+  listsOnce("on one listed one by one", { ...more, lists: [list(50, "- #12 for #9 in v1")], issues: [issue(9, [part(11)], { closedAt: at(11) })] }, []);
 });
 
 test("what counts as naming an issue", () => {
