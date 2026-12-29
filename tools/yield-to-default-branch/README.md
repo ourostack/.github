@@ -1,5 +1,9 @@
 # Yield to the default branch
 
+**Give the queue's and the default branch's jobs a runner label of their own first** ([the rule in step 9](../../agents/eng-system.md)). Runners are handed out in a separate line for each repository and label, so those jobs stop waiting behind the repository's pull requests, and no pull request is held back. This job costs pull requests time: in 45 of ouroboros's runs on 29 December 2026 it waited a median of 19.5 minutes for a runner and then held the test shards for another 16.6.
+
+If the queue's jobs still wait too long on their own label, try this job for a day, and keep it only if their wait drops by more than it costs the pull requests. It can help only when the whole organization is at its limit of concurrent jobs, which every label shares.
+
 Pull-request bursts across the org can starve default-branch CI of runners (the org shares about 150 concurrent jobs).
 `.github/workflows/yield-to-default-branch.yml` is one cheap Linux job. Before a pull request's fan-out starts it checks
 the busy repositories (default: ouroboros, ouro-ui, desk, .github, ouroboros-website, plus the caller's own) for a job of a
