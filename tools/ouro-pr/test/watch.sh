@@ -789,7 +789,7 @@ is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://g
 # When it began to listen.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
 is "a wait says from when it listens, for one that's killed" 0 "Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 20"
-is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:09:0"
+is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:0"
 long; run o/r#1 --since "$since"
 not "but not when it was told" "listening from"
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
@@ -802,7 +802,7 @@ printf 'echo ": >\\"\\$STUB_DIR/looking\\"; /bin/sleep 3" >"$STUB_DIR/after-curl
 bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
 until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
 kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
-is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:09:0"
+is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:0"
 long; echo ': >"$STUB_DIR/looking"; /bin/sleep 3' >"$STUB_DIR/after-curl"
 bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
 until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
@@ -844,15 +844,19 @@ for slow in 0 2; do
   for ahead in -3600 3600; do
     begins "$slow" "$ahead"; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
     is "with a clock $ahead seconds off, one's own post doesn't end it either (after $slow)" 0 "just as this began"
-    is "and the right time is given" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:09:0"
+    is "and the right time is given" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:0"
   done
 done
 rm "$STUB_DIR/bin/date"
 # What the first read found and didn't tell of is found by the next wait, however this one ends.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
-printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo signed-out >"$STUB_DIR/repos_o_r_pulls_1.1"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked")]" >"$STUB_DIR/after-curl"
+answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:12Z "While it looked")]"
+cat >"$STUB_DIR/after-curl" <<'AFTER' # The first request asks for the time, and the three after it read what's there.
+echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo look >>"$STUB_DIR/curls"
+if [ "$(($(wc -l <"$STUB_DIR/curls")))" = 4 ]; then echo secret-1 >"$STUB_DIR/revoked"; else cp "$STUB_DIR/after-curl.run" "$STUB_DIR/after-curl"; fi
+AFTER
 run o/r#1 --comments
-is "signed out after its first read, the next wait still finds what was there" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 2026-12-28T08:09:0"
+is "signed out after its first read, the next wait still finds what was there" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 2026-12-28T08:0"
 # A first read that was refused.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; echo refused >"$STUB_DIR/repos_o_r_issues_1_comments.1"
 answer issues/1/comments 2 "[$(remark mine 2026-12-28T08:09:10Z "I posted this" | sed 's/#mine/#issuecomment-1/')]"; run o/r#1 --comments
