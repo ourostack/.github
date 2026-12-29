@@ -491,17 +491,18 @@ shared_pull() {
 # somebody's approval has stopped too.
 checks() {
   local page=1 total=0 all="" line stopped=0 pending=0
+  which=""
   while :; do
-    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
+    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped \(.id // .name)" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped \(.id // .name)" end)' || return 1
     total=${answer%%$'\n'*} total=${total#total }
     all+=$answer$'\n'
     [ $((page * 100)) -lt "${total:-0}" ] || break
     page=$((page + 1))
   done
-  look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped" end' || return 1
+  look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped \(.id // .context)" end' || return 1
   all+=$answer
   while IFS= read -r line; do
-    case $line in stopped) stopped=$((stopped + 1)) ;; pending) pending=$((pending + 1)) ;; esac
+    case $line in "stopped "*) stopped=$((stopped + 1)) which+=" ${line#stopped }" ;; pending) pending=$((pending + 1)) ;; esac
   done <<<"$all"
   answer="$stopped $pending"
 }
@@ -709,6 +710,10 @@ glance() {
   told_seen[i]="$state $merge $draft $itself $out $stopped $running"
   conclude "$i"
 }
+# told_judged <i>: the shared answer as it is now has been judged. told_the_same <i>: it's still that one. GitHub forgets the merge state
+# whenever the base branch moves, which is no news.
+told_judged() { told_last[$1]=${told[$1]:-}; told_last[$1]=${told_last[$1]/|UNKNOWN|/|${merges[$1]}|}; }
+told_the_same() { [ -n "${told[$1]:-}" ] && [ "${told[$1]/|UNKNOWN|/|${merges[$1]}|}" = "${told_last[$1]}" ]; }
 # attend <i>: whether a pull request that's only listened to is still open.
 attend() {
   local i=$1 state merged
@@ -722,12 +727,8 @@ attend() {
 # These set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
 pull() {
   local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
-  # The first look is always its own, which finds one that isn't there, unless the shared answer has moved since an earlier wait's
-  # last word on it.
-  if [ -n "${told[$i]:-}" ] && { [ "$turn" -gt 0 ] || [[ -n ${told_last[$i]} && ${told[$i]} != "${told_last[$i]}" ]]; }; then
-    glance "$i" && told_last[i]=${told[$i]}
-    return
-  fi
+  # The first look is always its own, which finds one that isn't there, and what has happened since the shared answer.
+  if [ -n "${told[$i]:-}" ] && [ "$turn" -gt 0 ]; then glance "$i" && told_judged "$i"; return; fi
   if [ "$turn" -eq 0 ] || [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
      [ $((looks[i] % quiet_every)) -eq 0 ] || ! shared_pull "$i"; then
     look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
@@ -742,16 +743,17 @@ pull() {
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
   [ "$turn" -eq 0 ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || return 0
   checks "$repo" "$head" || { refused_look "$i"; return; }
-  known+=" $answer"
+  known+=" $answer$which"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
   # is well and something still runs, only now and then.
   if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ] || [ -n "$extra" ]; then
     if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
-    # An earlier wait's judgement isn't trusted where nothing could show a queue that moved since.
-    if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && [[ $turn -gt 0 || -n ${told[$i]:-} ]]; then return 0; fi
+    # An earlier wait's judgement isn't trusted unless the shared answer shows that nothing moved in a queue since.
+    if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && { [ "$turn" -gt 0 ] || told_the_same "$i"; }; then return 0; fi
   fi
   judge "$repo" "$number" || return 1
   seen[i]=$known
+  told_judged "$i"
   conclude "$i"
 }
 waits() {

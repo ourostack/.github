@@ -647,6 +647,16 @@ is "and one that no shared answer is there to show" 1 "taken out of the merge qu
 quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.*; now=$(date +%s)
 { echo $((now - 65)); tail -n +2 "$mine/answer"; } >"$STUB_DIR/aged"; cp "$STUB_DIR/aged" "$mine/answer"; echo "$now" >"$mine/asked"; short o/r#1
 is "and one since a shared answer that couldn't be refreshed for a minute" 1 "taken out of the merge queue"
+# One look each, so that only the first one can tell.
+glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0; }
+quiet; pull 1 1 closed true unknown; shared 1 "$(is_told OPEN BLOCKED queue aaa IN_PROGRESS:1)"; SHARED=0 glimpse
+is "and a merge since the shared answer" 0 "pull/1 merged"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"
+glimpse; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
+is "and a queue drop, by waits that look only once" 1 "taken out of the merge queue"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"
+short o/r#1; short o/r#1; checks aaa 1 "$(check extra in_progress null)" "$(check build completed '"failure"')"; judged 1 BLOCKED auto false "$(context build '"FAILURE"' true)" "$(context extra null false)"; short o/r#1
+is "and a failure where another check failed before, and as many still run" 1 "failed: build"
 quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
 answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
 OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
