@@ -81,12 +81,12 @@ Add `.github/workflows/auto-revert.yml` to the repository:
 ```yaml
 name: Report what broke main
 on:
-  schedule:
-    - cron: "4-59/10 * * * *"
   workflow_run:
-    workflows: [ci]            # your required workflow's name; cron alone can be delayed or dropped
+    workflows: [CI, Release]   # every workflow that runs on a push to main, by name; one that's missing waits for the schedule
     types: [completed]
     branches: [main]
+  schedule:
+    - cron: "13,43 * * * *"    # GitHub can delay or drop either trigger; pick your own two minutes
   workflow_dispatch:
 permissions:
   contents: write
@@ -95,11 +95,17 @@ permissions:
   checks: read
   issues: write
 jobs:
-  auto-revert:
+  report:
     uses: ourostack/.github/.github/workflows/auto-revert-reusable.yml@main
-    secrets:
-      token: ${{ secrets.AUTO_REVERT_TOKEN }}   # optional, see below
+    # Optional: another token for the writes. What it needs is under "The repository must be able to use" below.
+    # secrets: { token: "${{ secrets.AUTO_REVERT_TOKEN }}" }
 ```
+
+A push run that passed starts no machine, and neither does a scheduled run, so naming every workflow costs nothing on a green main; an open report closes at the next scheduled run. Runs in one repository take turns. (A caller that pins an older commit of the shared workflow, as spoonjoy-v2's does, gets neither until it moves its pin.)
+
+**Only push runs on main count.** A release that starts when another workflow finishes is a `workflow_run` run: nothing here re-runs it, whatever the caller names. It's reported only where the repository has added a `release-report-reusable.yml` caller, below. Re-running them is #1009.
+
+**Moving a repository off the central cron** (#997) takes two changes, in this order, so that something always reports and never two things at once. First merge the caller there: while the repository's row in `auto-revert.json` says `"enabled": true`, its caller only re-runs failed jobs, and the central cron keeps making the reports. Then, here, add the caller to `CALLERS` and take the row out (or set `"enabled": false` if it has other settings). The caller reads this repository's `main` on each run, so it makes the reports from its next one, and it finds a report the central cron left open by its title. A caller that passes `rerun-only: true` or has no `schedule` can't take over: change that in the first step.
 
 The repository must be able to use the public `ourostack/.github` workflow (Settings > Actions > General, for private repositories in other orgs). The workflow reads everything, check runs, `title=infra` annotations and the repository's history (a blobless git clone) included, with the caller's `GITHUB_TOKEN` (so the caller must grant `contents: read`, `checks: read`, `actions: read` and `pull-requests: read`, the last for `commits/{sha}/pulls` without which a caller that keeps its own read-only permissions fails every run with `Resource not accessible by integration`; a fine-grained `AUTO_REVERT_TOKEN` cannot read Checks), and uses `AUTO_REVERT_TOKEN` only for the writes: the comments on pull requests, and the verify, cause and bisect branches and their dispatches (contents, pull-requests, issues and actions write; the report issue is opened with `ISSUE_TOKEN`, the caller's `GITHUB_TOKEN`, which the shared workflow's job asks `issues: write` for; the workflow must have a `workflow_dispatch` trigger, or two red runs in a row confirm instead). If annotations cannot be read, auto-revert treats the failure as "can't tell" and does not judge it. Without the token, `GITHUB_TOKEN` does the writes too (contents, pull-requests and actions write). To make auto-revert ignore a workflow whose red says nothing about the commit before it (a gate that checks only the newest commit), add its file name without `.yml` (or its workflow name) to that repository's `"ignoreWorkflows"` list in `auto-revert.json`; its runs are not read, so they neither start nor extend a red stretch. The list applies to caller workflows too (`--self` reads the repository's row), so a caller adds nothing to its own file. A repository that keeps the central PAT for its reports can still get the early re-run: its caller passes `with: { rerun-only: true }` and grants the permissions above (the shared workflow's job declares them, and a caller can't grant less), uses only `actions: write` for the re-run, and reports nothing. Add `"enabled": false` rows to `auto-revert.json` only for repositories the central cron should cover.
 
