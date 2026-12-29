@@ -27,10 +27,10 @@ A claim is a note, not a lock. It helps you choose work, and it never stops fini
 Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. When one is open and carries another session's live claim, it says who has it, since when and when they were last active, and goes on:
 
 ```
-ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway, and telling them on the issue.
+ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway; they hear of it on the issue.
 ```
 
-Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it.
+Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it. If the run stops before it gets that far, running it again tells them.
 
 This works without a session name too. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped.
 

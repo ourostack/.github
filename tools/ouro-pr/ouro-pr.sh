@@ -256,7 +256,7 @@ closing_issues() {
   local esc=${1//./\\.} text
   text=$(cat)
   { closes_here "$1" <<<"$text" | cut -f1
-    grep -Eio "(^|[^[:alnum:]_])((refs|relates[[:space:]]+to)[[:space:]]+(${esc})?#[0-9]+)" <<<"$text" | grep -Eo '[0-9]+$'
+    grep -Eio "(^|[^[:alnum:]_])(refs|relates[[:space:]]+to)(:[[:space:]]*|[[:space:]]+)((${esc})?#|https://github\.com/${esc}/issues/)[0-9]+" <<<"$text" | grep -Eo '[0-9]+$'
   } | sort -un || true
 }
 
@@ -937,30 +937,31 @@ check_claims() {
       continue
     fi
     if [ "$claim_state" = unknown ]; then
-      say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway, and telling them on the issue."
+      say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else
-      say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway, and telling them on the issue."
+      say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway; they hear of it on the issue."
     fi
     claimed_by_others+="$n|$who"$'\n'
   done
 }
 
-# Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name and $2 this
-# session. GitHub can take a comment and lose the answer, so it looks for the comment before it tries again.
+# Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name, $2 this session
+# and $4 is 1 when this run opened it. An earlier run may have stopped before it told them, and GitHub can take a comment
+# and lose the answer, so except for the first try in a new pull request it posts only once it has seen that it isn't there.
 tell_claimants() {
-  local name=$1 session=${2:-another session} pr_url=$3 n who note try
+  local name=$1 session=${2:-another session} pr_url=$3 unseen=$4 n who note try notes
   while IFS='|' read -r n who; do
     [ -n "$n" ] || continue
     note="For $who: $session opened $pr_url, which names this issue too. Your claim stands. If it's the same work, agree there which of you goes on."
     if [ "$dry" = 1 ]; then say "dry run: #$n would get the comment \"$note\""; continue; fi
     for try in 1 2; do
-      if gh api --method POST "repos/$name/issues/$n/comments" -f body="$note" >/dev/null 2>&1 </dev/null \
-        || gh api --paginate "repos/$name/issues/$n/comments" --jq '.[].body' 2>/dev/null </dev/null | grep -F "$note" >/dev/null; then
-        say "told $who on #$n."
-        continue 2
+      if [ "$try$unseen" != 11 ]; then
+        notes=$(gh api --paginate "repos/$name/issues/$n/comments" --jq '.[].body' 2>/dev/null </dev/null) || break
+        if grep -F "For $who: " <<<"$notes" | grep -F " opened $pr_url, " >/dev/null; then say "$who has been told on #$n."; continue 2; fi
       fi
+      if gh api --method POST "repos/$name/issues/$n/comments" -f body="$note" >/dev/null 2>&1 </dev/null; then say "told $who on #$n."; continue 2; fi
     done
-    say "couldn't tell $who on #$n. Do it yourself: gh issue comment https://github.com/$name/issues/$n --body \"$note\""
+    say "couldn't tell $who on #$n, or see whether the comment arrived. If it isn't there: gh issue comment https://github.com/$name/issues/$n --body \"$note\""
   done <<<"$claimed_by_others"
 }
 
@@ -1874,10 +1875,11 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
 fi
 
 # Who else has the issues this PR is for, or, with --take-over, taking them over. It reads the body as the author wrote it,
-# so it runs before the one-writer check below rewrites closing keywords. A probe builds nothing and skips it, and a pull
-# request already open was told of when it opened.
-if [ -z "$url" ] && [ "$probe" != 1 ]; then
-  check_claims "$name" "$session" "$body_file"
+# so it runs before the one-writer check below rewrites closing keywords. A probe builds nothing and skips it. A pull request
+# already open is read as GitHub has it, in case the run that opened it stopped before it told them.
+if [ "$probe" != 1 ]; then
+  if [ -z "$url" ]; then check_claims "$name" "$session" "$body_file"
+  else check_claims "$name" "$session" <(gh pr view "$url" --json body --jq '.body // ""' 2>/dev/null </dev/null); fi
 fi
 
 # One writer per issue: a second session opening a PR that closes an issue another open PR already closes makes a
@@ -1997,13 +1999,14 @@ if [ -z "$url" ]; then
   else
     url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
-  tell_claimants "$name" "$session" "$url"
 else
   say "PR already open: $url"
   text_unused=$text_given
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
+
+tell_claimants "$name" "$session" "$url" "$new_pr"
 
 if [ -z "$(standing "$held")" ]; then
   description=""
