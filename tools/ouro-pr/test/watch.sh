@@ -31,7 +31,7 @@ path=${3%%\?*}; name=$STUB_DIR/${path//\//_}
 case $path in */comments|*/reviews) [ "${3##*&page=}" = 1 ] || name+=_${3##*&page=} ;; esac
 n=$(($(cat "$name.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$name.looks"
 while [ ! -f "$name.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
-if [ ! -f "$name.$n" ]; then case $path in *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; */comments|*/reviews) body='[]' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
+if [ ! -f "$name.$n" ]; then case $path in rate_limit) body='{}' ;; *status) body='{"statuses":[]}' ;; *check-runs) body='{"total_count":0,"check_runs":[]}' ;; */comments|*/reviews) body='[]' ;; *) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;; esac
 else body=$(cat "$name.$n"); fi
 if [ "$body" = signed-out ]; then printf 'To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n' >&2; exit 4; fi
 if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'; echo "unexpected EOF" >&2; exit 1; fi
@@ -729,7 +729,11 @@ answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"r
 run https://github.com/o/r/actions/runs/5 --hear o/r#1 --since "$since"
 is "a wait is over when what it's for is done, whatever it also listens to" 0 "actions/runs/5"
 is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
+is "with what that leaves out" 0 "--hear only listens, and says nothing of the checks there"
 not "not something it asks for" "to go on waiting"
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --any --since "$since"
+is "with --any too" 0 "nothing is left to wait for"
+not "it doesn't ask for more" "to go on waiting"
 long; pull 1 9 open false blocked; pull 2 1 closed true unknown; run o/r#2 --hear o/r#1 --since "$since"
 is "the same for a pull request that merged" 0 "nothing is left to wait for"
 long; answer actions/runs/5 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'
@@ -739,6 +743,19 @@ fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 CLEAN "" f
 run o/r#1 --checks --since "$since"
 is "words that came as the last one passed are told" 1 "robin wrote"
 is "with nothing left to wait for" 1 "nothing is left to wait for"
+is "and how to have its checks watched again" 1 "To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --checks --since 20"
+is "after the change" 1 "name it without that, and its checks count again"
+is "and how to answer" 1 "add --skip <the link of your answer>"
+answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued")]"; run o/r#1 --checks --since "$since"
+is "and how to leave an app out" 1 "add --skip queue-status"
+answer issues/1/comments 1 '[]'; run o/r#1 --checks --any --since "$since"
+is "the only one passing with --any leaves nothing" 0 "nothing is left to wait for"
+# With --any, a merge of one that's only listened to isn't the success of the one that's waited for.
+long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --any --since "$since"
+is "the wait goes on until what it's for is done" 0 "pull/1 merged"
+is "though it tells of the other" 0 "pull/2 merged"
+long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --any --since "$since"
+is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --any --since 20"
 # One named twice.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
 for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
@@ -748,15 +765,33 @@ for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
   is "and its approvals heard" 1 "ann wrote"
   if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   once"; else echo "FAIL more than once: $out"; fails=1; fi
 done
+for both in "o/r#1 --hear O/r#1" "--hear O/r#1 o/r#1" "o/r#1 https://github.com/o/R/pull/1 --hear o/r#1"; do
+  # shellcheck disable=SC2086 # two to four arguments
+  run $both --since "$since"
+  is "capitals make no other pull request ($both)" 1 "watching 1."
+  is "its checks are watched" 1 "failed"
+  if [ "$(grep -c "ann wrote" <<<"$out")" = 1 ]; then echo "ok   and it's told once"; else echo "FAIL more than once: $out"; fails=1; fi
+done
 # A run that waits for a person's yes.
 long; answer actions/runs/5 1 "$waits"; answer actions/runs/5/pending_deployments 1 "$person"; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that waits for approval isn't dropped silently" 1 "https://github.com/o/r/actions/runs/5 would end the next wait at once, so it's left out. Once somebody has approved it: gh ouro-pr watch https://github.com/o/r/actions/runs/5"
 is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # When it began to listen.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
-is "a wait says from when it listens, for one that's killed" 0 "listening from 2026-12-28T08:09:10Z. If this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:10Z"
+is "a wait says from when it listens, for one that's killed" 0 "listening from 2026-12-28T08:09:10Z. Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:10Z"
 long; run o/r#1 --since "$since"
 not "but not when it was told" "listening from"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+printf 'echo "Mon, 28 Dec 2026 08:09:20 GMT" >"$STUB_DIR/clock"; echo %q >"$STUB_DIR/repos_o_r_issues_1_comments.1"\n' "[$(remark robin 2026-12-28T08:09:12Z "While it looked"),$(remark ann 2026-12-28T08:09:09Z "Before it")]" >"$STUB_DIR/after-curl"
+run o/r#1 --comments --for 0
+is "words written during its first look are heard" 1 "robin wrote"
+not "and those from before it aren't" "ann wrote"
+long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
+printf 'echo ": >\\"\\$STUB_DIR/looking\\"; /bin/sleep 3" >"$STUB_DIR/after-curl"\n' >"$STUB_DIR/after-curl"
+bash "$here/../watch.sh" o/r#1 --comments >"$STUB_DIR/said" 2>&1 & watch=$!
+until [ -f "$STUB_DIR/looking" ]; do /bin/sleep 0.1; done
+kill "$watch"; wait "$watch"; code=$?; out=$(cat "$STUB_DIR/said")
+is "stopped in its first look, it has said from when" 143 "give the next one --since 2026-12-28T08:09:10Z"
 long; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --comments
 is "refused at its first look, it still says how to go on" 2 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since 20"
 # Apps whose name has no [bot], and links as GitHub gives them.
@@ -787,6 +822,20 @@ is "and others of that second are heard" 1 "ann wrote"
 not "but not those" "robin wrote"
 long; answer issues/1/comments 1 "[$(remark robin 2026-12-28T08:09:09Z "First")]"; run o/r#1 --since "$since"
 not "earlier ones need no flag" "--skip https"
+# A line comment is dated by when it was begun, and heard by when its review was sent.
+sent_at() { long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; answer pulls/1/reviews 1 "[$(remark robin "$1" "" COMMENTED | sed 's/"user"/"id":5,&/')]"
+  answer pulls/1/comments 1 "[$(drafted robin 2026-12-28T08:07:00Z "$1" "On line 3" | sed 's/#robin/#discussion_r77/'),$(drafted ann 2026-12-28T08:09:10Z 2026-12-28T08:09:10Z "Me too" | sed 's/#ann/#discussion_r78/;s/:5,/:6,/')]"; }
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since "$since"
+is "a line comment whose review was sent this second is left out of the next wait" 1 "--skip https://github.com/o/r/pull/1#discussion_r77"
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since 2026-12-28T08:09:10Z --skip https://github.com/o/r/pull/1#discussion_r77
+is "and others sent that second are heard" 1 "ann wrote"
+not "but not that one" "robin wrote"
+sent_at 2026-12-28T08:09:09Z; run o/r#1 --since "$since"
+not "one sent earlier needs no flag" "--skip https://github.com/o/r/pull/1#discussion_r77"
+# An answer that's a review with line comments.
+sent_at 2026-12-28T08:09:10Z; run o/r#1 --since 2026-12-28T08:00:00Z --skip https://github.com/O/r/pull/1#pullrequestreview-5
+is "somebody else's line comment is heard" 1 "ann wrote"
+not "a skipped review takes its line comments along" "robin wrote"
 # Edits aren't new words, in any of the three.
 edited='"updated_at":"2089-01-01T00:00:00Z"'
 long; answer issues/1/comments 1 "[$(remark a "$old" Mended | sed "s/\"user\"/$edited,&/")]"; answer pulls/1/comments 1 "[$(drafted b "$old" 2089-01-01T00:00:00Z Mended)]"
@@ -824,6 +873,16 @@ start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKN
 as_text o/r#1
 is "the real one carries on" 0 "merged"
 if [ "$(grep -c 'watching 1' <<<"$out")" = 1 ]; then echo "ok   without starting over aloud"; else echo "FAIL it said: $out"; fails=1; fi
+# An approval of one that passed, while another goes on, is heard no more after a renewal than without one.
+for main in "" "$text # changed"; do
+  fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
+  answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
+  as_text o/r#1 o/r#2 --checks --since "$since"
+  is "an approval of one that passed doesn't end the wait${main:+, renewed}" 0 "pull/2 merged"
+  not "nor is it told" "ann wrote"
+  as_text --hear o/r#1 o/r#2 --checks --since "$since"
+  is "of one with --hear it does" 1 "ann wrote"
+done
 older=${newer/renew() {/old() {}
 for bad_text in 'if then' '404: Not Found' '' "$older"; do
   start; [ "$bad_text" != 'if then' ] || bad_text=$'#!/usr/bin/env bash\n# gh ouro-pr watch\nrenew() {\nif then'
