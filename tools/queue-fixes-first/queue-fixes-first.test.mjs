@@ -33,7 +33,7 @@ const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect.
-function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], queued = [], ran = {} }) {
+function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -66,7 +66,7 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
         if (no) throw new Error(no.worked);
         if (kind === "search") {
           seen.looks++;
-          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, queued: { nodes: queued } };
+          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
@@ -241,6 +241,24 @@ test("a pull request that closes an open issue about its repository's red main g
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
 
+test("a fix for something a person is hitting goes first at a restart, and an ordinary pull request beside it stays", async () => {
+  const elsewhere = { closedByPullRequestsReferences: { nodes: [{ id: "pr9", repository: { nameWithOwner: "ourostack/other" } }] } };
+  const hit = [redMain([7], { title: "A chat goes quiet" }), redMain([], { title: "Another", ...elsewhere })];
+  const fixes = [fix(6, 50), fix(7, 56), fix(9, 70)];
+  const g = github({ fixes, labelled: [], hit, builds: (looks) => [build(1, looks < 3 ? HOUR : 0)] });
+  await main(nine, g.deps);
+  assert.match(g.logs[0], /#7 waits until the queue restarts/);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("the search for labelled pull requests and issues asks for `priority`", async () => {
+  const g = github({ fixes: [], builds: [] });
+  const asked = [];
+  await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
+  assert.match(asked[0], /labelled:search\(query:"[^"]* is:pr label:[^"\s]*\bpriority\b/);
+  assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority"/);
+});
+
 test("a read GitHub can't answer is tried at the next look; any other failure ends the run", async () => {
   const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], answer: (kind, n) => (kind === "search" && g.seen.looks === 0 && !g.failed++ ? "API rate limit already exceeded" : null) });
   g.failed = 0;
@@ -263,7 +281,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh\ncat "${dir}/answer.json"\n`, { mode: 0o755 });
   process.env.PATH = `${dir}${delimiter}${path}`;
   const logs = [];
