@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupIncidents, reconcile, runMonitor, searchRelated, updateSection } from "./slow-steps-report.mjs";
+import { every, groupIncidents, limited, reconcile, runMonitor, searchRelated, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -173,4 +173,29 @@ test("does not reconcile an issue after an incomplete scan", async () => {
   const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: () => {} });
   assert.equal(result.failed, 1);
   assert.equal(issueReads, 0);
+});
+
+test("a scan that runs out of time ends as partial, not failed, and reconciles nothing it didn't finish", async () => {
+  let clock = 0;
+  const read = async (path) => {
+    clock += 60;
+    if (path.startsWith("/orgs/ourostack/")) return [{ full_name: "ourostack/desk", private: false, archived: false, fork: false }];
+    if (path.startsWith("/orgs/")) return [];
+    return { total_count: 0, workflow_runs: [] };
+  };
+  read.calls = { total: 0 };
+  const get = limited(read, { maxReads: 3000, until: 300 }, () => clock);
+  const lines = [];
+  const send = async () => assert.fail("wrote to an issue");
+  const result = await runMonitor({ get, send, search: noSearch, now: NOW, log: (line) => lines.push(line) });
+  assert.deepEqual(result, { partial: true, completed: 0, failed: 0, repos: 1 });
+  assert.match(lines.join("\n"), /PARTIAL: Stopped at the time budget/);
+});
+
+test("the cache is saved at most once per interval", () => {
+  let clock = 0;
+  let saves = 0;
+  const save = every(30, () => saves++, () => clock);
+  for (clock = 1; clock <= 90; clock++) save();
+  assert.equal(saves, 3);
 });

@@ -207,6 +207,28 @@ export async function runMonitor({ get, send, search, cache = {}, now = Date.now
   return { partial: failed > 0, completed, failed, repos: repos.length };
 }
 
+// Stop reading at the read cap or the time budget, so a long scan ends in order and its cache is kept for the next one.
+export function limited(read, { maxReads, until }, clock = Date.now) {
+  const get = async (path) => {
+    if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
+    if (clock() >= until) throw new Error("Stopped at the time budget");
+    return read(path);
+  };
+  get.calls = read.calls;
+  get.prune = read.prune;
+  return get;
+}
+
+// Each save writes the whole cache, so saving after every run read would take longer than the reads.
+export function every(ms, save, clock = Date.now) {
+  let last = clock();
+  return () => {
+    if (clock() - last < ms) return;
+    save();
+    last = clock();
+  };
+}
+
 async function issueRequest(method, path, data) {
   const repo = /^\/repos\/([^/]+)\//.exec(path)?.[1];
   const token = process.env[`WRITE_TOKEN_${repo?.toUpperCase()}`];
@@ -234,16 +256,12 @@ export async function main() {
   const persist = () => saveCache(cacheFile, cache);
   const read = makeGet(cache);
   const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 3000;
-  const get = async (path) => {
-    if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads}); no incomplete repository was reconciled`);
-    return read(path);
-  };
-  get.calls = read.calls;
-  get.prune = read.prune;
+  const minutes = Number(process.env.SLOW_STEPS_MINUTES) || 18;
+  const get = limited(read, { maxReads, until: Date.now() + minutes * 60000 });
   const search = async (path) => get(path);
   const result = await runMonitor({
     get, search, cache, send: issueRequest,
-    maxReads, onCache: persist,
+    maxReads, onCache: every(30000, persist),
     log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
   });
   if (!result.partial) get.prune();
