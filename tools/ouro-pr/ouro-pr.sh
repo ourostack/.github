@@ -542,10 +542,22 @@ confirm_claim() {
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
-    # An early renewal needs its new comment, not just the old live claim, to have appeared.
     if [ "$claim_state|$who" = "live|$session" ]; then
-      if [ "${renew_claim:-0}" != 1 ] || awk -F'|' -v session="$session" -v url="$posted" \
-        '$1 == "claim" && $2 == session && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then return 0; fi
+      [ "${renew_claim:-0}" = 1 ] || return 0
+      # An early renewal needs its new comment, not just the old live claim, to have appeared.
+      if awk -F'|' -v session="$session" -v url="$posted" \
+        '$1 == "claim" && $2 == session && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then
+        # The worker may have released it between the read and the comment, which would then claim it again for nobody.
+        IFS='|' read -r _ holder _ <<<"$(awk -F'|' -v url="$posted" '$6 == url { exit } { print }' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+        [ "$holder" != "$session" ] || return 0
+        if gh api --method DELETE "repos/$name/issues/comments/${posted##*#issuecomment-}" >/dev/null; then
+          [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
+          say "$session released #$n just before your renewal was posted, so the renewal was deleted. Nobody holds it now."
+        else
+          say "$session released #$n just before your renewal was posted, and the renewal ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
+        fi
+        exit 1
+      fi
     fi
     if [ "$claim_state" = live ] && [ "$who" != "$session" ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
       # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.

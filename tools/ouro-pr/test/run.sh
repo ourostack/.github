@@ -976,6 +976,7 @@ check "the lapsed claim gets no comment from another session" lacks "POST repos/
 expect 0 "the holder can explicitly renew after lapse" ouro "$work/c1/clone" session-a claim 7 --renew
 check "the lapsed renewal is posted" logged "Claim renewed by session-a: still working on this."
 expect 2 "renewal and takeover cannot be combined" ouro "$work/c1/clone" session-b claim 7 --renew --take-over stopped --from session-a
+check "the refusal names both options" outputs "--renew cannot be combined with --take-over"
 stub ""
 expect 1 "renewal does not create a new claim" ouro "$work/c1/clone" session-a claim 7 --renew
 check "a free issue gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
@@ -993,6 +994,11 @@ stub "$(claim7 session-a "$early" "$early_iso")"
 expect 1 "a takeover during renewal keeps the other session's claim" ouro "$work/c1/clone" session-a claim 7 --renew
 check "the winner is named without calling it a first claim" outputs "session-b holds #7"
 check "the losing renewal is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
+stub "$(claim7 session-a "$early" "$early_iso")"
+{ claim7 session-a "$early" "$early_iso"; ev release session-a "" "$NOW" now u3; ev claim session-a alice "$NOW" now "https://example.test/7#issuecomment-2"; } >"$work/stub/after-comment"
+expect 1 "a release during renewal leaves the issue free" ouro "$work/c1/clone" session-a claim 7 --renew
+check "the renewal after the release is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
+check "the release is named" outputs "Nobody holds it now"
 stub ""; said7 90 "$a_claims" | said
 expect 0 "a renewal works with GitHub-shaped comments" ouro "$work/c1/clone" session-a claim 7 --renew
 expect 0 "status reads the renewed GitHub-shaped comment" ouro "$work/c1/clone" "" status 7
