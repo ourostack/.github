@@ -4,7 +4,7 @@
 showed up in no log. This starts gh once, to learn how it asks and as whom, and then asks the same way over a few connections that
 stay open. So gh finds the answers kept here, and this finds gh's.
 """
-import gzip, http.client, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import contextlib, fcntl, gzip, http.client, json, os, queue, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -22,7 +22,8 @@ order GitHub gives them. An answer that isn't JSON, such as a job's log, is a st
 It ends with 0 when every address was read, and with 1 when some weren't, and says which."""
 CONNECTIONS = 8
 TRIES = 3
-LOG = re.compile(r"/repos/[^/]+/[^/]+/actions/jobs/\d+/logs")
+PAUSES = 10  # this many in a row, with no answer between them, and GitHub isn't going to answer
+LOG = re.compile(r"/(?:repos/[^/]+/[^/]+|repositories/\d+)/actions/jobs/(\d+)/logs")
 
 
 class Unread(Exception):
@@ -68,7 +69,10 @@ class Reader:
         self.mine = threading.local()  # each thread's open connections
         self.headers = learn()
         self.refused = {}  # kind of address: (until when, why)
-        self.quiet_until = 0
+        self.quiet_until = self.pauses = 0
+        self.proved = True  # whether GitHub has taken this sign-in, or it's the first
+        self.silent = 0  # addresses in a row that got nothing at all from GitHub
+        self.over = None  # why nothing more can be read, whatever the address
         self.count = {"charged": 0, "free": 0, "kept": 0}
 
     def tell(self, text):
@@ -77,66 +81,96 @@ class Reader:
     def fetch(self, secure, host, path, headers):
         """One answer, all of it. A connection can have closed since it was last used, and GitHub has short faults, so it's tried again."""
         lines = self.mine.__dict__
+        github, unreachable = host == self.api.netloc, 0
         for left in reversed(range(TRIES)):
+            if self.over:
+                raise Unread(self.over)
             line = lines.get((secure, host))
             if not line:
-                line = http.client.HTTPSConnection(host, timeout=60, context=gh_cache.TRUST) if secure else http.client.HTTPConnection(host, timeout=60)
+                line = http.client.HTTPSConnection(host, timeout=30, context=gh_cache.TRUST) if secure else http.client.HTTPConnection(host, timeout=30)
                 lines[secure, host] = line
             try:
+                if not line.sock:
+                    unreachable += 1
+                    line.connect(); line.sock.settimeout(60)
+                    unreachable -= 1
                 line.putrequest("GET", path, skip_accept_encoding=True)
                 for k, v in headers:
                     line.putheader(k, v)
                 line.endheaders()
                 answer = line.getresponse()
                 body = answer.read()
+                if github:
+                    self.silent = 0
                 if answer.status < 500:
                     return answer, body
-                if host == self.api.netloc:
+                if github:
                     self.note("charged", path)
                 why = "GitHub answered %d" % answer.status
             except (OSError, http.client.HTTPException) as e:
                 line.close(); lines.pop((secure, host))
                 why = "no whole answer came: " + (str(e) or type(e).__name__)
+                if github and not left:
+                    with self.lock:
+                        self.silent += 1
+                        if unreachable == TRIES or self.silent >= 2 * CONNECTIONS:
+                            self.over = self.over or "GitHub can't be reached (%s)" % (str(e) or type(e).__name__)
             if left:
                 time.sleep(TRIES - left)
-        raise Unread(why)
+        raise Unread(self.over or why)
 
     def sign_in_again(self, used):
-        """A sign-in can be renewed while a long list is read. True when there's another one to try."""
+        """A sign-in can be renewed while a long list is read. When there's no other one, nothing more can be read."""
         with self.lock:
-            if self.headers is used:
+            if self.over or self.headers is not used:
+                return
+            why = "GitHub refused this sign-in (401). `gh auth status` says what's safe to know about it"
+            if not self.proved:
+                self.over = why
+                return
+            try:
                 fresh = learn()
-                if fresh == used:
-                    return False
-                self.headers = fresh
-            return True
+            except (OSError, RuntimeError) as e:
+                self.over = "GitHub refused this sign-in (401), and there's no other: %s" % e
+                return
+            if fresh == used:
+                self.over = why
+            else:
+                self.headers, self.proved = fresh, False
 
-    def ask(self, path):
+    def log_key(self, path):
+        """What a job's log is kept under. A job keeps its number when its repository gets another name."""
+        log = LOG.fullmatch(path)
+        return log and gh_cache.named(["log", log[1]] + [v for k, v in self.headers if k.lower() == "authorization"])
+
+    def has(self, path):
+        """Whether it's here for good, so that GitHub needn't be asked."""
+        key = self.log_key(path)
+        return bool(key) and os.path.exists(os.path.join(gh_cache.STORE, key))
+
+    def ask(self, path, hops=5):
         """GitHub's answer for one address: status, headers with small letters, body. Kept, looked up and written down as gh_cache.py does."""
         kind = re.sub(r"\b(\d+|[0-9a-f]{40})\b", "N", path.split("?")[0])
-        for left in reversed(range(TRIES)):
-            while time.time() < self.quiet_until:
-                time.sleep(min(1, max(0, self.quiet_until - time.time())))
-            until, why = self.refused.get(kind, (0, ""))
-            if time.time() < until:
-                raise Unread(why)
+        while True:
             headers = self.headers
             said = lambda name: "\n".join(v for k, v in headers if k.lower() == name.lower())
-            log = LOG.fullmatch(path)
-            if log:
-                # A job has no log here until it has ended, and then it stays as it is. So a kept one needs no question.
-                key = gh_cache.named(["log", path, said("Authorization")])
-                old = gh_cache.kept(key)
-                if old:
-                    self.note("kept", path, key)
-                    return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
-            else:
-                key = gh_cache.named([path] + [said(name) for name in gh_cache.ASKED_WITH])
-                old = gh_cache.kept(key)
+            # A job has no log here until it has ended, and then it stays as it is. So a kept one needs no question.
+            log = self.log_key(path)
+            key = log or gh_cache.named([path] + [said(name) for name in gh_cache.ASKED_WITH])
+            old = gh_cache.kept(key)
+            if old and log:
+                self.note("kept", path, key)
+                return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
+            while time.time() < self.quiet_until and not self.over:
+                time.sleep(min(1, max(0, self.quiet_until - time.time())))
+            until, why = self.refused.get(kind, (0, ""))
+            if self.over or time.time() < until:
+                raise Unread(self.over or why)
             tag = [("If-None-Match", {k.lower(): v for k, v in old[1]}["etag"])] if old else []
             answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag)
             got = {k.lower(): v for k, v in answer.getheaders()}
             if answer.status == 304 and old:
+                self.pauses, self.proved = 0, self.proved or headers is self.headers
                 self.note("free", path, key)
                 return old[0], {**{k.lower(): v for k, v in old[1]}, **got}, self.text(old[2], dict((k.lower(), v) for k, v in old[1]))
             text = self.text(body, got)
@@ -151,30 +185,33 @@ class Reader:
                 wait = int(got["retry-after"]) if got.get("retry-after", "").isdigit() else 60
                 with self.lock:
                     if time.time() >= self.quiet_until:
-                        self.tell("GitHub asked for a pause of %d seconds, so it waits and then goes on" % wait)
+                        self.pauses += 1
+                        if self.pauses > PAUSES:
+                            self.over = "GitHub asked for %d pauses in a row and gave nothing in between" % PAUSES
+                        else:
+                            self.tell("GitHub asked for a pause of %d seconds, so it waits and then goes on" % wait)
                     self.quiet_until = max(self.quiet_until, time.time() + wait)
-                if not left:
-                    why = "GitHub kept asking for a pause"
-                    self.refused[kind] = time.time() + 600, why
-                    raise Unread(why)
                 continue
             if answer.status == 401 and b"Bad credentials" in text:
-                if left and self.sign_in_again(headers):
-                    continue
-                raise Unread("GitHub refused this sign-in (401). `gh auth status` says what's safe to know about it")
+                self.sign_in_again(headers)
+                continue
+            self.pauses = 0
+            if headers is self.headers:
+                self.proved = True
             if answer.status in (301, 302, 307, 308) and "location" in got:
-                return self.follow(got["location"], key if log else None)
+                if not hops:
+                    raise Unread("it leads from one address to the next without end")
+                return self.follow(got["location"], log, hops - 1)
             if answer.status == 200 and "etag" in got and len(body) <= gh_cache.BIGGEST and gh_cache.worth_keeping(body, got.get("content-encoding"), None):
                 gh_cache.keep(key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
             return answer.status, got, text
-        raise Unread("GitHub kept asking for a pause")
 
-    def follow(self, to, log):
+    def follow(self, to, log, hops):
         """A renamed repository's new address, or the storage a log is in, which must not get the sign-in."""
         at = urlsplit(to)
         path = at.path + ("?" + at.query if at.query else "")
         if at.netloc in ("api.github.com", self.api.netloc):
-            return self.ask(path)
+            return self.ask(path, hops)
         answer, body = self.fetch(at.scheme == "https", at.netloc, path, [("User-Agent", "gh-cache"), ("Accept-Encoding", "gzip")])
         got = {k.lower(): v for k, v in answer.getheaders()}
         text = self.text(body, got)
@@ -210,20 +247,14 @@ class Reader:
             return {"status": status, "answer": body.decode("utf-8-sig", "replace")}
         whole = json.loads(body) if body.strip() else None
         more = self.after(headers)
-        while more and self.paginate and status == 200:
-            now, headers, body = self.ask(more)
-            if now != 200:
-                raise Unread("a further page answered %d" % now)
-            page = json.loads(body)
-            if isinstance(whole, list) and isinstance(page, list):
-                whole += page
-            elif isinstance(whole, dict) and isinstance(page, dict):
-                for name, value in page.items():
-                    if isinstance(value, list) and isinstance(whole.get(name), list):
-                        whole[name] += value
-            else:
-                raise Unread("its pages can't be joined")
-            more = self.after(headers)
+        if more and self.paginate and status == 200:
+            pages = [whole]
+            while more:
+                now, headers, body = self.ask(more)
+                if now != 200:
+                    raise Unread("a further page answered %d" % now)
+                pages.append(json.loads(body)); more = self.after(headers)
+            whole = joined(pages)
         return {"status": status, **({"next": more} if more else {}), "answer": whole}
 
     def after(self, headers):
@@ -231,7 +262,40 @@ class Reader:
         return found and found[1]
 
 
-def addresses(lines):
+def joined(pages):
+    """The pages as one answer. Some repeat what isn't paged on each page, as a commit with many files does with its parents."""
+    first = pages[0]
+    if all(isinstance(page, list) for page in pages):
+        return strung(pages)
+    if not all(isinstance(page, dict) for page in pages):
+        raise Unread("its pages can't be joined")
+    whole = {}
+    for name in dict.fromkeys(name for page in pages for name in page):
+        values = [page[name] for page in pages if name in page]
+        if all(value == values[0] for value in values):
+            whole[name] = values[0]
+        elif all(isinstance(value, list) for value in values):
+            whole[name] = strung(values)
+        elif name == "total_count":
+            whole[name] = values[-1]  # something was added while the pages were read
+        elif name == "incomplete_results":
+            whole[name] = any(values)
+        else:
+            raise Unread("its pages can't be joined, because they differ in %s" % name)
+    return whole
+
+
+def strung(lists):
+    """One list. When something is added while the pages are read, the last of one page comes again as the first of the next."""
+    whole, seen = [], set()
+    for items in lists:
+        new = [i for i in items if not (isinstance(i, dict) and i.get("node_id") in seen)]
+        seen.update(i["node_id"] for i in new if isinstance(i, dict) and isinstance(i.get("node_id"), str))
+        whole += new
+    return whole
+
+
+def addresses(lines, paginate):
     """Address as it was written: path to ask for. Each once."""
     found = {}
     for number, line in enumerate(lines, 1):
@@ -242,42 +306,116 @@ def addresses(lines):
         path = path if path.startswith("/") else "/" + path
         if "://" in path.split("?")[0] or not re.fullmatch(r"[!-~]+", path) or path.split("?")[0] == "/graphql":
             raise ValueError("line %d isn't the address of something to read in GitHub's API, such as repos/<owner>/<repo>/actions/runs/<id>/jobs: %s" % (number, line[:200]))
+        if paginate and not LOG.fullmatch(path) and not re.search(r"[?&]per_page=[^&]", path):
+            path += ("&" if "?" in path else "?") + "per_page=100"  # as gh does, so each finds what the other kept
         found[line] = path
     return found
 
 
-def already(name, paginate):
-    """The addresses an answers file has. A line cut off when an earlier run was stopped goes, and so do answers that weren't whole or
-    weren't good, because those are asked for again."""
-    done, dropped = set(), False
+class Answers:
+    """The answers file. Another run can be adding to it, so each looks at what's new there before it asks or writes, and neither waits
+    for the other. A newer answer is added below the one it replaces, and that one goes at the end."""
+    START = b'{"address": "'
+
+    def __init__(self, name, paginate):
+        self.name, self.shown, self.paginate = os.path.realpath(name), name, paginate
+        if os.path.exists(self.name) and not os.path.isfile(self.name):
+            raise ValueError("%s isn't a file" % name)
+        self.lock = threading.Lock()
+        self.forget()
+        with self.lock, self.opened():
+            pass
+
+    def forget(self):
+        self.which, self.end = None, 0  # which file this was, and how much of it has been looked at
+        self.good, self.last, self.replaced = set(), {}, False  # last: where each address's newest line starts
+
+    @contextlib.contextmanager
+    def opened(self):
+        """The file, looked at to its end, while no other run writes to it."""
+        while True:
+            with open(self.name, "a+b") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                is_now, this = os.stat(self.name), os.fstat(f.fileno())
+                if (is_now.st_dev, is_now.st_ino) != (this.st_dev, this.st_ino):
+                    continue  # another run has just put a tidied one in its place
+                if self.which != this.st_ino or this.st_size < self.end:
+                    self.forget(); self.which = this.st_ino
+                self.look(f)
+                yield f
+                return
+
+    def look(self, f):
+        f.seek(self.end)
+        for line in f:
+            try:
+                said = json.loads(line)
+                address, good = said["address"], said["status"] == 200 and not (self.paginate and "next" in said)
+                whole = isinstance(address, str) and "answer" in said
+            except (ValueError, KeyError, TypeError) as e:
+                if isinstance(e, ValueError) and line.startswith(self.START) and not line.endswith(b"\n"):
+                    f.truncate(self.end)  # an earlier run was stopped here
+                    return
+                whole = False
+            if not whole:
+                raise ValueError("%s holds something else than answers from this, so it's left alone" % self.shown)
+            if not line.endswith(b"\n"):
+                f.write(b"\n"); f.flush()
+                line += b"\n"
+            self.saw(address, good, len(line))
+
+    def saw(self, address, good, length):
+        self.replaced = self.replaced or address in self.last
+        self.last[address] = self.end
+        self.end += length
+        (self.good.add if good else self.good.discard)(address)
+
+    def has(self, address):
+        with self.lock:
+            now = os.stat(self.name)
+            if (now.st_ino, now.st_size) != (self.which, self.end):
+                with self.opened():
+                    pass
+            return address in self.good
+
+    def add(self, address, good, line):
+        with self.lock, self.opened() as f:
+            if address in self.good:
+                return
+            try:
+                f.write(line); f.flush()
+            except OSError:
+                os.ftruncate(f.fileno(), self.end)
+                raise
+            self.saw(address, good, len(line))
+
+    def tidy(self):
+        """One line for each address, its newest."""
+        with self.lock, self.opened() as f:
+            if not self.replaced:
+                return
+            fd, new = tempfile.mkstemp(dir=os.path.dirname(self.name), prefix=".gh-cache-")
+            try:
+                with os.fdopen(fd, "wb") as to:
+                    newest, at = set(self.last.values()), 0
+                    f.seek(0)
+                    for line in f:
+                        if at in newest:
+                            to.write(line)
+                        at += len(line)
+                shutil.copymode(self.name, new); os.replace(new, self.name)
+            finally:
+                if os.path.exists(new):
+                    os.unlink(new)
+
+
+def written(address, said):
+    """An answer's line. Half of a character pair can't be written as it is, and then the line has it as JSON's \\u."""
+    said = {"address": address, **said}
     try:
-        old = open(name, "rb")
-    except FileNotFoundError:
-        return done
-    with old, tempfile.NamedTemporaryFile(dir=os.path.dirname(os.path.abspath(name)), prefix=".gh-cache-", delete=False) as new:
-        try:
-            for line in old:
-                try:
-                    said = json.loads(line)
-                    address, status = said["address"], said["status"]
-                except (ValueError, KeyError, TypeError):
-                    if line.endswith(b"\n"):
-                        raise ValueError("%s holds something else than answers from this, so it's left alone" % name)
-                    dropped = True
-                    continue
-                if status != 200 or (paginate and "next" in said):
-                    dropped = True
-                    continue
-                done.add(address)
-                new.write(line if line.endswith(b"\n") else line + b"\n")
-                dropped = dropped or not line.endswith(b"\n")
-            new.close()
-            if dropped:
-                shutil.copymode(name, new.name); os.replace(new.name, os.path.realpath(name))
-        finally:
-            if os.path.exists(new.name):
-                os.unlink(new.name)
-    return done
+        return json.dumps(said, ensure_ascii=False).encode() + b"\n"
+    except UnicodeEncodeError:
+        return json.dumps(said).encode() + b"\n"
 
 
 def options(args):
@@ -305,25 +443,34 @@ def main(args):
     try:
         paginate, out, name = options(args)
         with (open(name, encoding="utf-8") if name != "-" else open(0, encoding="utf-8", closefd=False)) as f:
-            wanted = addresses(f)
-        done = already(out, paginate) & set(wanted) if out else set()
+            wanted = addresses(f, paginate)
+        file = Answers(out, paginate) if out else None
+        done = file.good & set(wanted) if file else set()
         to_do = [a for a in wanted if a not in done]
         if done:
             print("gh-cache read: %s already has %d of these, which aren't asked for again" % (out, len(done)), file=sys.stderr)
         if not to_do:
+            if file:
+                file.tidy()
             return 0
         if any(os.environ.get(n) for n in ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")):
             raise RuntimeError("it can't ask through a proxy, and one is set here")
         os.makedirs(gh_cache.STORE, 0o700, exist_ok=True)
         gh_cache.TIP, gh_cache.TRUST = False, gh_cache.trusted()
-        to = open(out, "a", encoding="utf-8") if out else sys.stdout
         reader = Reader(paginate)
     except (OSError, ValueError, RuntimeError) as e:
         print("gh-cache read: %s" % e, file=sys.stderr)
         return 2
 
+    def tidy():
+        try:
+            gh_cache.tidy(now=len(to_do) > 100)
+        except Exception:
+            pass
+    threading.Thread(target=tidy, daemon=True).start()  # nobody waits for it
+
     waiting, answers = queue.SimpleQueue(), queue.SimpleQueue()
-    for address in to_do:
+    for address in sorted(to_do, key=lambda a: not reader.has(wanted[a])):  # first what's here, which no refusal or pause can hold up
         waiting.put(address)
 
     def work():
@@ -333,7 +480,11 @@ def main(args):
             except queue.Empty:
                 return
             try:
-                answers.put((address, reader.read(wanted[address]), None))
+                if file and file.has(address):  # another run has read it since
+                    answers.put((address, None, None))
+                    continue
+                said = reader.read(wanted[address])
+                answers.put((address, (said["status"], paginate and "next" in said, written(address, said)), None))
             except Unread as e:
                 answers.put((address, None, str(e)))
             except Exception as e:
@@ -347,19 +498,34 @@ def main(args):
     try:
         for _ in range(min(CONNECTIONS, len(to_do))):
             threading.Thread(target=work, daemon=True).start()
-        for _ in to_do:
+        told = time.time()
+        for n in range(len(to_do)):
             address, said, why = answers.get()
-            if said is None:
+            if why:
                 unread[address] = why
-                continue
-            print(json.dumps({"address": address, **said}, ensure_ascii=False), file=to, flush=True)
-            del unread[address]
-            if said["status"] != 200:
-                odd[said["status"]] = odd.get(said["status"], 0) + 1
+            else:
+                if said:
+                    code, part, line = said
+                    if file:
+                        file.add(address, code == 200 and not part, line)
+                    else:
+                        sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
+                    if code != 200:
+                        odd[code] = odd.get(code, 0) + 1
+                del unread[address]
+            if time.time() - told > 60:
+                told = time.time()
+                reader.tell("%d of %d so far" % (n + 1, len(to_do)))
     except KeyboardInterrupt:
         status = 130
-    except OSError as e:
+    except (OSError, ValueError) as e:
         unread = {a: "the answers couldn't be written: %s" % e if w == "it was stopped first" else w for a, w in unread.items()}
+    if file:
+        try:
+            file.tidy()
+            unread = {a: w for a, w in unread.items() if a not in file.good}
+        except (OSError, ValueError) as e:
+            reader.tell("%s couldn't be tidied: %s" % (out, e))
     c = reader.count
     reader.tell("read %d of %d in %d seconds. GitHub counted %d calls; %d were unchanged and free, and %d were kept here%s" % (
         len(to_do) - len(unread), len(to_do), time.time() - began, c["charged"], c["free"], c["kept"],
@@ -379,11 +545,6 @@ def main(args):
             reader.tell("all %d are in %s. To go on: %s" % (len(unread), left, " ".join(shlex.quote(a) for a in again)))
         except OSError:
             pass
-    sys.stderr.flush()
-    try:
-        gh_cache.tidy(now=True)
-    except Exception:
-        pass
     return status
 
 

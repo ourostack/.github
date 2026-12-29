@@ -49,12 +49,12 @@ If your shell doesn't find it, it's `~/.local/share/gh-cache/bin/gh-cache`.
 
 - **The list has one API address on each line,** with or without `https://api.github.com/` in front. Without a file, it's read from standard input.
 - **Each answer is one line of JSON:** `{"address": "<as you wrote it>", "status": 200, "answer": ...}`, in the order GitHub gives them. A job's log is a string. An address that isn't there has its own line too, with `"status": 404`.
-- **`--paginate` reads the further pages** and joins them into one answer. Without it, an answer that has more says so with `"next"`.
-- **`-o <file>` adds to that file,** and doesn't ask again for what it already has with status 200. So after a stop, the same command goes on. To ask for everything anew, give it a new file. Without `-o`, the answers go to standard output.
+- **`--paginate` reads the further pages** and joins them into one answer, asking for 100 to a page unless the address says otherwise, as `gh` does. Without it, an answer that has more says so with `"next"`.
+- **`-o <file>` adds to that file,** and doesn't ask again for what it already has with status 200. So after a stop, the same command goes on. An older answer stays until there's a newer one, and two runs can add to one file. To ask for everything anew, give it a new file. Without `-o`, the answers go to standard output.
 - **It ends with 1 when some addresses weren't read.** It says why, puts them all in a file and prints the command that goes on. When one of GitHub's two REST counters has run out, it still reads what's on the other.
 - **It shares its answers with `gh api`,** and each call gets the same line in the log below. Reading the same list again asks GitHub "has this changed?", which is free. A finished job's log can't change, so a kept one isn't asked for at all.
-- **Kept answers belong to one sign-in.** When `gh` renews a short-lived sign-in, which ours needs every 8 hours, the next read of the same list counts again.
-- **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on.
+- **Kept answers belong to one sign-in.** When `gh` renews a short-lived sign-in, which ours needs every 8 hours, the next read of the same list counts again, logs included.
+- **It has no limit or budget.** When GitHub itself asks for a pause, it waits that long and goes on. It stops early only when going on can't help: GitHub refuses the sign-in, can't be reached, or has asked for ten pauses in a row and answered nothing in between.
 
 ## Filing an issue shows the closest open ones
 

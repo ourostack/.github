@@ -44,12 +44,11 @@ Don't write a loop around `gh pr view`, `gh pr checks` or `gh run view`: each pa
 gh-cache read --paginate -o answers.jsonl addresses.txt
 ```
 
-`addresses.txt` has one address on each line, such as `repos/<owner>/<repo>/actions/runs/<id>/jobs?per_page=100` or `repos/<owner>/<repo>/actions/jobs/<id>/logs`. All of them are read by one process, over eight connections that stay open. The answers are kept, so the next agent that reads the same runs pays almost nothing. If the allowance runs out, it says what it didn't read, and the same command goes on from there. [What comes out, and how to use it](../gh-cache/README.md#reading-a-long-list).
+`addresses.txt` has one address on each line, such as `repos/<owner>/<repo>/actions/runs/<id>/jobs?per_page=100` or `repos/<owner>/<repo>/actions/jobs/<id>/logs`. All of them are read by one process, over eight connections that stay open. The answers are kept, so the next agent on this Mac that reads the same runs pays almost nothing, until `gh` renews its sign-in (ours does every 8 hours): then they count once more. If the allowance runs out, it says what it didn't read, and the same command goes on from there. [What comes out, and how to use it](../gh-cache/README.md#reading-a-long-list).
 
-For a few addresses:
+For a few addresses, `gh` itself is fine. However many there are, read logs only for the jobs that failed.
 
 - **Keep what can't change.** Add `--cache 24h` to a `gh api` call for a finished run, its jobs or a log, and running your script again costs nothing: `gh api --cache 24h repos/<owner>/<repo>/actions/jobs/<id>/logs`. Leave it off anything still running, because the answer would stay as it was.
 - **Ask for fields.** `gh run view <id> --json status,jobs` takes 2 or 3 calls. Without `--json` it also reads every job's notes: 40 calls on one of Desk's runs, and over 200 on a bigger one.
-- **Read logs only for the jobs that failed.**
 
 Tests: `bash tools/api-allowance/test/run.sh`.
