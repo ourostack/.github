@@ -2,6 +2,8 @@
 
 These are defaults for new apps, not a migration plan for existing apps. An app with a reason to differ records the choice and its reason in its own README. For interface requirements, follow [Interfaces follow Ouro UI](interfaces-follow-ouro-ui.md).
 
+When proposing a new app, name these choices and their certainty, including the open shared-rules decision and the small-site suggestion.
+
 | Part | Default and certainty | Why |
 | --- | --- | --- |
 | iPhone and Mac screens | Swift with Ouro UI for Apple — settled | Reason not recorded. |
