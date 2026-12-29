@@ -416,6 +416,9 @@ export async function workflowFiles(repo, get) {
   }
 }
 const wfKey = (r) => r.workflow_id ?? r.name;
+// Whether this tool re-runs `run`'s failed jobs: not with "rerun": false, nor for a workflow in "ownRerun", whose repository
+// has its own rule for what runs again (ouro-ui re-runs a quarantined test and leaves a missed bound red: #997).
+export const mayRerun = (cfg, run) => cfg.rerun !== false && !(cfg.ownRerun ?? []).includes(stem(run));
 // Newest first: by the commits' first-parent order on main when `order` (sha -> position, larger is newer) knows both, else
 // by run number (push order), then creation.
 const newestFirst = (order) => (a, b) => {
@@ -3654,7 +3657,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (!red.length) log(`${repo}: main is not red`);
     for (const v of red) {
       log(`${repo}: ${v.workflow} red at ${short(v.reds[0].head_sha)} (run ${v.reds[0].id})`);
-      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
+      if (mayRerun(cfg, v.reds[0])) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
     }
     return;
   }
@@ -4098,7 +4101,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
           // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
           // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
-          if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
+          if (!asOf && mayRerun(cfg, v.reds[0])) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
           continue;
         }
         const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
@@ -4106,7 +4109,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
         for (const x of r.results) log(describe(x));
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
-        const reran = pending && !asOf && cfg.rerun !== false ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
+        const reran = pending && !asOf && mayRerun(cfg, r.newest) ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
         let unproven = null;
         // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
         // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.

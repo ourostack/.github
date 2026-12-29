@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Names every repository that runs checks on its main but has nobody told when they fail (#772). A repository is watched when
-// auto-revert.json turns it on, or its own caller is in CALLERS (callers.mjs). Drift Remote's main was red for hours on
-// 2026-12-26 because it had neither, and nothing said so.
+// auto-revert.json turns it on, or its own caller is in CALLERS (callers.mjs) and works: each caller is asked for a passing run
+// in the last day, because GitHub can turn one off or end its every run at startup, and nothing in the repository says so (#997).
+// Drift Remote's main was red for hours on 2026-12-26 because it had neither, and nothing said so.
 //
 //   node tools/red-main/watched.mjs                 # print them
 //   node tools/red-main/watched.mjs --update-issue  # keep one open issue in $GITHUB_REPOSITORY, closed when all are watched
@@ -20,7 +21,37 @@ export const LEFT_OUT = {
   "spoonjoy/.github": "runs only a copy of the brand audit, which reports here",
 };
 
-export const watched = new Set([...Object.entries(CONFIG.repos).filter(([, c]) => c.enabled).map(([r]) => r), ...CALLERS.map((c) => c.split("/").slice(0, 2).join("/"))]);
+export const repoOf = (caller) => caller.split("/").slice(0, 2).join("/");
+const central = (r) => CONFIG.repos[r]?.enabled === true;
+export const watched = new Set([...Object.keys(CONFIG.repos).filter(central), ...CALLERS.map(repoOf)]);
+
+const CALLER_QUIET_MS = 86400_000; // a caller's schedule runs twice an hour or more
+
+/** The repositories whose own caller doesn't report, with why. One the central job covers is left out: that job reports. */
+export async function brokenCallers(get, now = Date.now(), callers = CALLERS, covered = central) {
+  const found = [];
+  for (const caller of callers.filter((c) => !covered(repoOf(c)))) {
+    const repo = repoOf(caller);
+    const path = caller.slice(repo.length + 1);
+    const why = await (async () => {
+      const file = path.split("/").pop();
+      const missing = (e) => { if (/HTTP 404/.test(e.message)) return null; throw e; };
+      const source = await get(`/repos/${repo}/contents/${path}`).catch(missing);
+      const workflow = source && (await get(`/repos/${repo}/actions/workflows/${file}`).catch(missing));
+      if (!workflow) return `\`${path}\` isn't there any more`;
+      if (workflow.state !== "active") return `GitHub has turned \`${file}\` off (${workflow.state}); turn it on again on its Actions page`;
+      const text = Buffer.from(source.content, "base64").toString("utf8");
+      if (!/^\s*uses:\s*\S*\/auto-revert-reusable\.yml(@|\s|$)/m.test(text)) return `\`${file}\` doesn't call the shared reporter`;
+      if (/^\s*apply:\s*["']?false\b/m.test(text)) return `\`${file}\` is a dry run (\`apply: false\`) and reports nothing`;
+      if (/^\s*rerun-only:\s*true\b/m.test(text)) return `\`${file}\` only re-runs failed jobs (\`rerun-only: true\`) and reports nothing`;
+      const since = new Date(now - CALLER_QUIET_MS).toISOString().replace(/\.\d+Z$/, "Z");
+      const passed = await get(`/repos/${repo}/actions/workflows/${file}/runs?status=success&created=${encodeURIComponent(`>=${since}`)}&per_page=1`);
+      return passed.total_count > 0 ? null : `no run of \`${file}\` has passed in the last day`;
+    })();
+    if (why) found.push({ repo, why });
+  }
+  return found;
+}
 
 export async function unwatched(get, now = Date.now(), known = (r) => watched.has(r) || r in LEFT_OUT) {
   const found = [];
@@ -39,11 +70,11 @@ export async function unwatched(get, now = Date.now(), known = (r) => watched.ha
 }
 
 export const body = (found) => [
-  "These repositories run checks on main, but when one fails, no report is made:",
+  "When a check fails on main in these repositories, no report is made:",
   "",
-  ...found.map((f) => `- [ ] [${f.repo}](https://github.com/${f.repo}): ${f.checks.join(", ")}`),
+  ...found.map((f) => `- [ ] [${f.repo}](https://github.com/${f.repo}): ${f.why ?? `nothing watches ${f.checks.join(", ")}`}`),
   "",
-  "**To fix each one,** give it its own caller, which can also re-run a failed check, or turn it on in `auto-revert.json`: [how](https://github.com/ourostack/.github/blob/main/tools/red-main/README.md#opting-a-repository-in-with-its-own-token-no-cross-repo-secret). If nobody needs to hear about it, add it to `LEFT_OUT` in `tools/red-main/watched.mjs` and say why.",
+  "**To fix one that nothing watches,** give it its own caller, which also re-runs a failed check once: [how](https://github.com/ourostack/.github/blob/main/tools/red-main/README.md#opting-a-repository-in-with-its-own-token-no-cross-repo-secret). If nobody needs to hear about it, add it to `LEFT_OUT` in `tools/red-main/watched.mjs` and say why.",
   "",
   "This issue is rewritten each day and closes itself when the list is empty.",
   "",
@@ -74,7 +105,7 @@ export async function call(method, path, data) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const get = (path) => call("GET", path);
-  const found = await unwatched(get);
-  console.log(found.map((f) => `${f.repo}: ${f.checks.join(", ")}`).join("\n") || "every main is watched");
+  const found = [...(await unwatched(get)), ...(await brokenCallers(get))];
+  console.log(found.map((f) => `${f.repo}: ${f.why ?? f.checks.join(", ")}`).join("\n") || "every main is watched");
   if (process.argv.includes("--update-issue")) console.log(await updateIssue(found, process.env.GITHUB_REPOSITORY, { get, send: call }));
 }

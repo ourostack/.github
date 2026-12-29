@@ -8,7 +8,7 @@
     "ourostack/hackamore": { "enabled": true },
     "ourostack/.github": { "enabled": true },
     "ourostack/ouroboros": { "enabled": true },
-    "ourostack/ouro-ui": { "enabled": true },
+    "ourostack/ouro-ui": { "enabled": true, "ownRerun": ["ci", "screen-reader"], "note": "Keep this row when its caller reports: ownRerun is read from here. Its Quarantine retry and Screen-reader revert workflows decide what runs again in these two, and leave a missed bound red (its contributing/ci.md)." },
     "ourostack/ouroboros-website": { "enabled": true },
     "ourostack/ouro-ui-core": { "enabled": true },
     "ourostack/ouro-ui-apple": { "enabled": true },
