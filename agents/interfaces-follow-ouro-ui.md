@@ -2,6 +2,8 @@
 
 Shared guidance for every agent and person working in ourostack, spoonjoy and arimendelow repositories. Each repository's AGENTS.md points here.
 
+Starting an app? See [what a new app starts with](new-app-stack.md) for the default languages and kits.
+
 **Every interface a product has, for people or for agents, is built on [Ouro UI](https://ui.ouroboros.bot/).**
 
 - **People's screens use Ouro HX.** On the web, install components from the Ouro UI registry at a release tag (`npx shadcn@latest add ourostack/ouro-ui/<item>#<tag>`) and run Ouro check in CI. On Apple platforms, use `OuroHX` from ourostack/ouro-ui-apple. Don't hand-build a control Ouro HX already has.
