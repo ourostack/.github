@@ -17,6 +17,7 @@ class GitHub(BaseHTTPRequestHandler):
         asked.append((self.command, self.path, self.headers.get("If-None-Match"), got)); heads.append(self.headers); lines.append(self.client_address)
         if self.path in scripted: # what it says each time, and the last of them from then on
             status, more, body = scripted[self.path].pop(0) if len(scripted[self.path]) > 1 else scripted[self.path][0]
+            if not status: self.close_connection = True; return # as when a connection had just timed out
             body = body() if callable(body) else body; body = body if isinstance(body, bytes) else json.dumps(body).encode()
             if more.get("ETag") and more["ETag"] == self.headers.get("If-None-Match"): status, body = 304, b""
             self.send_response(status); [self.send_header(k, v) for k, v in more.items()]
@@ -603,6 +604,10 @@ class Cache(unittest.TestCase):
         for a in broken: scripted["/" + a] = [bad]
         for a in fine: scripted["/" + a] = [good]
         self.assertEqual(set(self.read(broken + fine)), set(fine), self.err); self.assertEqual(self.code, 1)
+        broken = ["repos/o/broken/commits/%040x" % n for n in range(300)]
+        for a in broken: scripted["/" + a] = [bad]
+        asked.clear(); self.assertEqual(set(self.read([*broken, *fine, "repos/o/r"])), {*fine, "repos/o/r"}, self.err); self.assertLessEqual(len(asked), 41 + 60)
+        scripted["/late"] = [bad, bad, bad, (0, {}, b""), good]; self.assertEqual(set(self.read(["late"])), {"late"}, self.err)
         many = ["things/%d" % n for n in range(100)]; asked.clear()
         for a in many: scripted["/" + a] = [bad]
         def later(seconds, then):
@@ -628,18 +633,26 @@ class Cache(unittest.TestCase):
         for every in (other + files, files + other, kinds + files + other):
             asked.clear(); self.assertEqual(set(self.read(every)), set(other), self.err); self.assertLessEqual(len(asked), 10 + 8 + 7)
         self.assertIn("all 300 are in", self.err)
+        owners = ["repos/o%d/r/labels" % n for n in range(60)]
+        for a in owners: scripted["/" + a] = [empty]
+        asked.clear(); self.assertEqual(set(self.read(owners + other)), set(other)); self.assertLessEqual(len(asked), 10 + 16)
 
-    def test_a_short_break_in_the_network_ends_nothing(self):
-        many = ["r/%d" % n for n in range(100)]; good = (200, {"Content-Type": "application/json"}, 1); away = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = away.server_port; back = []
+    def short_break(self, seconds, others, takes):
+        """New connections fail for a while from the 50th answer on, which closes its own. others: what the later answers say of theirs."""
+        many = ["r/%d" % n for n in range(200)]; good = (200, {"Content-Type": "application/json"}, 1); away = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = away.server_port; back = []
         def leave(): # as if the network went: nothing listens any more, and a while later it does
-            away.shutdown(); away.server_close(); time.sleep(5)
+            away.shutdown(); away.server_close(); time.sleep(seconds)
             back.append(ThreadingHTTPServer(("127.0.0.1", port), GitHub)); back[0].serve_forever()
         for a in many: scripted["/" + a] = [good]
         scripted["/r/50"] = [(200, {"Content-Type": "application/json", "Connection": "close"}, lambda: threading.Thread(target=leave, daemon=True).start() or 1), good]
-        for n in range(51, 100): scripted["/r/%d" % n] = [(200, {"Content-Type": "application/json", "Connection": "close"}, lambda: time.sleep(.2) or 1), good]
+        for n in range(51, 200): scripted["/r/%d" % n] = [(200, {"Content-Type": "application/json", **others}, lambda: time.sleep(takes) or 1), good]
         threading.Thread(target=away.serve_forever, daemon=True).start()
-        self.assertEqual(len(self.read(many, GH_CACHE_API="http://127.0.0.1:%d" % port)), 100, self.err); self.assertEqual(self.code, 0)
+        self.assertEqual(len(self.read(many, GH_CACHE_API="http://127.0.0.1:%d" % port)), 200, self.err); self.assertEqual(self.code, 0)
         back and back[0].shutdown(); back and back[0].server_close()
+
+    def test_a_short_break_in_the_network_ends_nothing(self): self.short_break(5, {"Connection": "close"}, .2)
+
+    def test_a_longer_one_ends_nothing_while_other_connections_go_on(self): self.short_break(18, {}, 1)
 
     def test_an_odd_character_stops_nothing(self):
         out = self.home + "/answers"; good = {"Content-Type": "application/json"}
@@ -798,5 +811,9 @@ class Cache(unittest.TestCase):
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 
+if len(sys.argv) == 1: # many of these wait, so four processes share them
+    names = unittest.TestLoader().getTestCaseNames(Cache)
+    runs = [subprocess.Popen([sys.executable, __file__, *("Cache." + n for n in names[i::4])]) for i in range(4)]
+    sys.exit(any([r.wait() for r in runs]))
 server = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=server.serve_forever, daemon=True).start()
 unittest.main(warnings="ignore")

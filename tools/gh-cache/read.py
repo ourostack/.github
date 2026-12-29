@@ -4,7 +4,7 @@
 showed up in no log. This starts gh once, to learn how it asks and as whom, and then asks the same way over a few connections that
 stay open. So gh finds the answers kept here, and this finds gh's.
 """
-import collections, contextlib, fcntl, gzip, http.client, json, os, queue, random, re, shlex, shutil, signal, subprocess, sys, tempfile, threading, time, types
+import collections, contextlib, fcntl, gzip, http.client, json, os, queue, random, re, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time, types
 from urllib.parse import urlsplit
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -24,7 +24,7 @@ CONNECTIONS = 8
 TRIES = 3
 PAUSES = 10  # this many in a row, with no answer between them, and GitHub isn't going to answer
 AWAY = 15  # seconds a network can be gone before the rest is left for another time
-PROBES = 8  # this many in a row with no answer, over half a minute, and what is down isn't coming back soon
+PROBES = 8  # this many in a row with no answer, over half a minute or more, and what is down isn't coming back soon
 LOG = re.compile(r"/(?:repos/[^/]+/[^/]+|repositories/\d+)/actions/jobs/\d+/logs")
 
 
@@ -38,14 +38,15 @@ class Later(Exception):
 
 
 def kind_of(path):
-    """Addresses that GitHub counts, and that fail, together. What it says about one is taken to hold for the others."""
+    """Whose an address is, in which repository, and what it asks for. Addresses that are alike in this are counted, and fail, together."""
     parts = [re.sub(r"[0-9a-f]{40}|\d+", "N", part) for part in path.split("?")[0].split("/")[1:]]
     if parts[0] not in ("repos", "repositories"):
-        return tuple(parts[:1] + parts[2:3] if parts[0] in ("users", "orgs", "gists") else parts[:3])
-    whose, rest = (parts[1:2], parts[3:]) if parts[0] == "repos" else ([], parts[2:])
+        return "", "", tuple(parts[:1] + parts[2:3] if parts[0] in ("users", "orgs", "gists") else parts[:3])
+    names = path.split("?")[0].split("/")[2:4]
+    whose, where, rest = (names[0], "/".join(names), parts[3:]) if parts[0] == "repos" else ("", names[0], parts[2:])
     if rest[:1] == ["actions"]:
-        return (*whose, *rest[:2], *rest[3:4])
-    return (*whose, *rest[:1], *(rest[2:3] if rest[1:2] == ["N"] else []))  # a file's or a branch's name can have slashes
+        return whose, where, (*rest[:2], *rest[3:4])
+    return whose, where, (*rest[:1], *(rest[2:3] if rest[1:2] == ["N"] else []))  # a file's or a branch's name can have slashes
 
 
 class Learn(gh_cache.Between):
@@ -80,9 +81,9 @@ def learn():
 
 
 class Reader:
-    """Asks GitHub, and says which address is next. When 8 in a row of one kind fail, that kind is set aside and the others go on. Every few
-    seconds one of those set aside, picked at random, is asked for. One answer, and they are all back. So neither a fault that passes nor
-    a few addresses that never work keep the others from being read, and a kind that stays down costs few calls however long the list is."""
+    """Asks GitHub, and says which address is next. When 8 in a row of one kind fail in one repository, those are set aside and the others go
+    on. Every few seconds one of those set aside, picked at random, is asked for. One answer, and they are all back. So neither a fault that
+    passes nor a few addresses that never work keep the others from being read, and what stays down costs few calls however long the list is."""
     def __init__(self, paginate):
         self.paginate = paginate
         self.api = urlsplit(gh_cache.API)
@@ -92,13 +93,13 @@ class Reader:
         self.last = collections.deque()  # these failed, and get one more try when the others are done
         self.once = set()  # all that ever were in there
         self.headers = learn()
-        self.refused = {}  # kind of address: (until when, why)
+        self.refused = {}  # (whose, what it asks for), or just what it asks for: (until when, why)
         self.quiet_until = self.pauses = 0
         self.proved = True  # whether GitHub has taken this sign-in, or it's the first
         self.lost = {}  # GitHub or a storage's host: since when it can't be reached
-        self.answered = set()  # kinds of address that GitHub has answered
-        self.first = collections.defaultdict(threading.Lock)  # by kind of address
-        self.failing = collections.Counter()  # kind of address, or "GitHub" or "storage": how many failed in a row
+        self.answered = set()  # (whose, what it asks for) that GitHub has answered
+        self.first = collections.defaultdict(threading.Lock)  # by (whose, what it asks for)
+        self.failing = collections.Counter()  # (repository, what it asks for), just what it asks for, "GitHub" or "storage": how many failed in a row
         self.down = {}  # and which of those is down
         self.over = None  # why nothing more can be read, whatever the address
         self.count = {"charged": 0, "free": 0, "kept": 0}
@@ -128,7 +129,7 @@ class Reader:
     def failed(self, what, why):
         with self.lock:
             self.failing[what] += 1
-            if self.failing[what] >= CONNECTIONS * (4 if what == "GitHub" else 1) and what not in self.down:
+            if self.failing[what] >= CONNECTIONS * (1 if what == "storage" or what and isinstance(what[-1], tuple) else 4) and what not in self.down:
                 self.down[what] = types.SimpleNamespace(why=why, aside=[], tried=0, due=time.time() + 1, trying=False, gone=False)
 
     def works(self, *those):
@@ -145,8 +146,8 @@ class Reader:
         with self.lock:
             what.trying = False
             what.tried += 1
-            what.due = time.time() + min(5, 1 + what.tried)
-            if what.tried >= PROBES and any(this is what for this in self.down.values()):
+            what.due = time.time() + (min(5, 1 + what.tried) if what.tried < PROBES else 30)
+            if what.tried >= PROBES and not self.waiting and any(this is what for this in self.down.values()):
                 what.gone = True
                 self.waiting.extend(what.aside)  # each is now told why it can't be read, and isn't asked for
                 what.aside = []
@@ -175,7 +176,7 @@ class Reader:
             if not line:
                 line = http.client.HTTPSConnection(host, timeout=30, context=gh_cache.TRUST) if secure else http.client.HTTPConnection(host, timeout=30)
                 lines[secure, host] = line
-            away = not line.sock
+            away = new = not line.sock
             try:
                 if away:
                     line.connect(); line.sock.settimeout(60)
@@ -187,6 +188,7 @@ class Reader:
                 line.endheaders()
                 answer = line.getresponse()
                 body = answer.read()
+                self.lost.pop(host, None)
                 if answer.status < 500:
                     self.works(*what)
                     return answer, body
@@ -195,6 +197,8 @@ class Reader:
                 why = "answered %d" % answer.status
             except (OSError, http.client.HTTPException) as e:
                 line.close(); lines.pop((secure, host))
+                if not new and isinstance(e, OSError) and not isinstance(e, socket.timeout):
+                    continue  # it had closed since it was last used, which says nothing about this address
                 why = "gave no whole answer: " + (str(e) or type(e).__name__)
                 if away:
                     with self.lock:
@@ -246,7 +250,8 @@ class Reader:
     def ask(self, path, before=()):
         """GitHub's answer for one address: status, headers with small letters, body. Kept, looked up and written down as gh_cache.py does.
         before: the addresses that led here, by what a log is kept under."""
-        kind, signed_in = kind_of(path), 0
+        (whose, where, asks), signed_in = kind_of(path), 0
+        kind = whose, asks
         while True:
             headers = self.headers
             said = lambda name: "\n".join(v for k, v in headers if k.lower() == name.lower())
@@ -264,18 +269,22 @@ class Reader:
             if log:
                 self.check("storage")
             tag = [("If-None-Match", {k.lower(): v for k, v in old[1]}["etag"])] if old else []
-            # There are two counters, and nothing says which one an address is on. So once one is used up, each new kind finds out with one call.
+            # There are two counters, and nothing says which one an address is on. So once one is used up, each new kind finds out with one call,
+            # and when eight owners have for one thing, the others needn't.
             with self.first[kind] if self.refused and kind not in self.answered else contextlib.nullcontext():
-                until, why = self.refused.get(kind, (0, ""))
+                until, why = self.refused.get(kind) or (kind not in self.answered and self.refused.get(asks)) or (0, "")
                 if time.time() < until:
                     raise Unread(why)
-                answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, kind)
+                answer, body = self.fetch(self.api.scheme == "https", self.api.netloc, path, headers + tag, (where, asks), asks)
                 got = {k.lower(): v for k, v in answer.getheaders()}
                 if answer.status in (403, 429) and got.get("x-ratelimit-remaining") == "0":
                     self.note("refused", path, None, got.get("x-ratelimit-resource", ""), got.get("x-ratelimit-reset", ""))
                     reset = int(got.get("x-ratelimit-reset") or time.time() + 60)
                     why = "GitHub's allowance for these is used up until %s UTC" % time.strftime("%H:%M:%S", time.gmtime(reset))
-                    self.refused[kind] = reset + 1, why
+                    with self.lock:
+                        self.refused[kind] = reset + 1, why
+                        if sum(len(k) == 2 and k[1] == asks and v[0] == reset + 1 for k, v in self.refused.items()) >= CONNECTIONS:
+                            self.refused[asks] = reset + 1, why
                     raise Unread(why)
             if answer.status == 304 and old:
                 self.answered.add(kind)
