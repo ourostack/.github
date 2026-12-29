@@ -416,12 +416,19 @@ expect 0 "it can be handed on again" hand session-b session-c "one worker has bo
 same "and then the third one has it" "live|session-c" "$(holds7 "$NOW")"
 same "with both hand-ons in it" 2 "$(body7 1 | grep -c "^Handed on by session-[ab] at")"
 expect 0 "and handed back" hand session-c session-b
-echo 0 >"$work/stub/edits-left"
+echo 0 >"$work/stub/edits-left"; NOW=$((NOW + 60))
 expect 0 "and to the third again, when the edit is refused" hand session-b session-c
 check "which posts a comment" logged "Taken over by session-c from session-b: the work is theirs"
 rm "$work/stub/edits-left"
 expect 0 "the first holder's release changes nothing" ouro "$work/c1/clone" session-a release 7
 same "so the third one still has it" "live|session-c" "$(holds7 "$NOW")"
+NOW=$((NOW - 60)); stub ""; said7 5 "$a_claims" | said; echo 1 >"$work/stub/edits-left"
+expect 0 "a claim is handed on, but its exact time can't be written" hand session-a session-b
+rm "$work/stub/edits-left"; NOW=$((NOW + 120))
+expect 0 "it can still be handed on two minutes later" hand session-b session-c
+same "and the third one has it" "live|session-c" "$(holds7 "$NOW")"
+same "with the first hand-on's own time written in" 1 "$(body7 1 | grep -c "^Handed on by session-a at $(jq -nr "$NOW - 120 | todateiso8601"): ")"
+NOW=$((NOW - 120))
 stub ""; { said7 50 "$a_claims"; said7 20 $'Taken over by session-b from session-a: it stopped\n\n<!-- ouro-claim: session-b -->'; } | said
 expect 0 "a claim that was taken over is handed on" hand session-b session-c
 same "and still replaces the one before it" "live|session-c" "$(holds7 "$NOW")"

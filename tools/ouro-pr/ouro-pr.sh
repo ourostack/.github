@@ -678,15 +678,17 @@ hand_on_claim() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   body=$(gh api "repos/$name/issues/comments/$id" --jq '
     "<!-- ouro-claim: '"$session"' -->" as $mark | "Claimed by '"$session"': " as $claimed | "Taken over by '"$session"' from " as $taken
-    | (.body | gsub("\r"; "")) as $b | ($b | split("\n")) as $lines
+    | (.body | gsub("\r"; "")) as $b | ($b | split("\n")) as $lines | .updated_at as $edited
     | select(.user.login == "'"$user_login"'" and '"$now"' - (.created_at | fromdateiso8601) <= 3600)
     | select(($b | test("`{3}|~{3}|Ready for review:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
     | (if $b | startswith($claimed) then "Claimed by '"$to"': " + ($b | ltrimstr($claimed))
        elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
-    | split("\n") | map(select(. != $mark)) | join("\n")' 2>/dev/null) || return 1
+    | split("\n") | map(select(. != $mark) | (capture("^(?<by>Handed on by [A-Za-z0-9._-]+ at )(?<t>[0-9T:-]+Z)(?<why>: .*)$") // null) as $h
+        | if $h != null and $h.t > $edited then $h.by + $edited + $h.why else . end) | join("\n")' 2>/dev/null) || return 1
   [ -n "$body" ] || return 1
   # GitHub's own time for the edit decides whether a takeover came first, and it isn't known yet. So the line says a later time, which
-  # every reader cuts to the comment's last edit, and then the time GitHub gave, which later edits don't move.
+  # every reader cuts to the comment's last edit, and then the time GitHub gave, which later edits don't move. When that second edit
+  # fails, the next hand-on writes the time in before it edits.
   line="Handed on by $session at $(utc_time $((now + 600)) %Y-%m-%dT%H:%M:%SZ): "
   body=$(printf '%s\n\n%s%s\n\n<!-- ouro-claim: %s -->' "$body" "$line" "$why" "$to")
   at=$(run gh api --method PATCH "repos/$name/issues/comments/$id" --jq .updated_at -f body="$body") || at=""
@@ -695,7 +697,10 @@ hand_on_claim() {
   [ -n "$at" ] || at=$(gh api "repos/$name/issues/comments/$id" --jq 'select(.body | contains("'"$line"'")) | .updated_at' 2>/dev/null) || at=""
   [ -n "$at" ] || return 1
   timed="Handed on by $session at $at: "
-  gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="${body/"$line"/$timed}" || true
+  for try in 1 2 3; do
+    gh api --method PATCH "repos/$name/issues/comments/$id" --silent -f body="${body/"$line"/$timed}" && break
+    sleep "${OURO_PR_REREAD_SECONDS:-2}"
+  done
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
