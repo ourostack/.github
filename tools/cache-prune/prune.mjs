@@ -12,6 +12,7 @@
 // (another run deleted it first), or when GitHub cannot be read, since nothing can then be decided.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { runWithQuotaRetry } from "../branch-prune/quota-retry.mjs";
 
 // A trailing "-<16 or more hex>" segment is a content hash; a key with none is its own family.
 const HASH = /-[0-9a-f]{16,}$/;
@@ -146,7 +147,7 @@ function parseArgs(argv, env) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    process.exitCode = run({ repo: process.env.REPO, ...parseArgs(process.argv.slice(2), process.env) });
+    process.exitCode = runWithQuotaRetry(run, { repo: process.env.REPO, gh: ghCall, ...parseArgs(process.argv.slice(2), process.env) });
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
