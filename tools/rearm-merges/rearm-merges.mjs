@@ -92,9 +92,12 @@ function isStopped(pr, now) {
     || (pr.reviewThreads?.nodes ?? []).some((thread) => thread && !thread.isResolved);
 }
 
-// It's up to date, and merges as soon as the checks that are running pass.
+// It's up to date, and merges as soon as the checks that are running pass. One whose checks have all ended would have
+// merged by now: it waits for a check that never started.
 export function isLanding(pr, now = Date.now()) {
   const commit = headCommit(pr);
+  const contexts = commit?.statusCheckRollup?.contexts?.nodes;
+  if (contexts && !contexts.some(isUnfinished)) return false;
   return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now)
     && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
 }
@@ -614,11 +617,12 @@ export function failedChecks(pr) {
   return newestRequired(contexts).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state)).map(([name]) => name);
 }
 
+const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
 // Whether a required check has yet to finish. Without per-check detail, the rollup's state stands in.
 function hasUnfinishedChecks(pr) {
   const rollup = headCommit(pr)?.statusCheckRollup;
   if (!rollup?.contexts?.nodes) return ["PENDING", "EXPECTED"].includes(rollup?.state);
-  return newestRequired(rollup.contexts.nodes).some(([, { c }]) => ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING"));
+  return newestRequired(rollup.contexts.nodes).some(([, { c }]) => isUnfinished(c));
 }
 
 // Only the newest run of each check counts, as it does for the merge: a run cancelled by concurrency stays on the
@@ -626,7 +630,7 @@ function hasUnfinishedChecks(pr) {
 function newestRequired(contexts) {
   const newest = new Map();
   for (const c of contexts) {
-    if (!c.isRequired) continue;
+    if (!c?.isRequired) continue; // null for a check this app may not read
     const name = c.name ?? c.context;
     const at = Date.parse(c.startedAt ?? c.createdAt ?? "") || 0;
     const seen = newest.get(name);

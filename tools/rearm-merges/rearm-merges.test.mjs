@@ -432,6 +432,9 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   checks.P3 = only("FAILURE", null, "FAILURE");
   assert.deepEqual(updated(pr(1), pr(3, { mergeStateStatus: "BLOCKED" }, "FAILURE", at("17"))), [], "nor one whose required checks still run");
   assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(3, {}, "FAILURE", at("14"))), ["P1"], "until they have run too long");
+  checks.P3 = only("FAILURE", "SUCCESS", "FAILURE");
+  checks.P3.contexts.nodes.push(null);
+  assert.deepEqual(updated(pr(1), pr(3, { mergeStateStatus: "BLOCKED" }, "FAILURE", at("17"))), ["P1"], "nor does one that waits for a check that never started");
   checks.P3 = only("PENDING", "SUCCESS", null);
   assert.deepEqual(updated(pr(3, {}, "PENDING"), pr(4)), ["P3"], "an optional check that never ends costs nothing either");
   checks.P3 = only("FAILURE", "FAILURE", "SUCCESS");
