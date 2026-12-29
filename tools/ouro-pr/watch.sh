@@ -655,11 +655,11 @@ run() {
 # merge keeper's restarts, each marked on a line of its own, ask nothing of anyone; a quoted marker is somebody's answer.
 # How a comment begins goes on the same line, in quotes that its words can't close, so they can't pass for something this says. It is cut before anything else,
 # since cleaning a long one takes many seconds. Every kind of space becomes one, and characters that hide or reorder text go: jq and the
-# one in gh don't agree on those by name. What GitHub hides, a note that opens a line, is said to be there and not shown.
-begins='def begins: (length > 1500) as $cut | "\n" + .[0:1500] | gsub("\r\n?"; "\n") | gsub("\n {0,3}<!--(-?>|(.|\n)*?(-->|\\z))"; "\n[hidden note] ")
-  | explode | map(if . <= 32 or (. >= 127 and . <= 160) or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 then 32
-      elif . == 173 or . == 1564 or . == 6158 or (. >= 8203 and . <= 8207) or (. >= 8234 and . <= 8238) or (. >= 8288 and . <= 8303) or . == 65279 or (. >= 917504 and . <= 921599) then empty else . end) | implode
-  | gsub("  +"; " ") | ltrimstr(" ") | rtrimstr(" ") | if . == "" then "" else (if length > 300 then .[0:300] + "..." elif $cut then . + "..." else . end
+# one in gh don't agree on those by name. Notes that GitHub hides are shown as they are written: a rule for leaving them out can leave out words
+# that somebody sees, such as those after a note's mark in a code block.
+begins='def begins: sub("^\\s+"; "") | (length > 1500) as $cut | .[0:1500] | explode | map(if . <= 32 or (. >= 127 and . <= 160) or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 then 32
+      elif . == 173 or . == 847 or . == 1564 or . == 4447 or . == 4448 or . == 6068 or . == 6069 or . == 6158 or (. >= 8203 and . <= 8207) or (. >= 8234 and . <= 8238) or (. >= 8288 and . <= 8303) or . == 10240 or . == 12644 or . == 65279 or . == 65440 or (. >= 65529 and . <= 65531) or (. >= 119155 and . <= 119162) or (. >= 917504 and . <= 921599) then empty else . end) | implode
+  | gsub("  +"; " ") | ltrimstr(" ") | rtrimstr(" ") | if . == "" and ($cut | not) then "" else (if length > 300 then .[0:300] + "..." elif $cut then . + "..." else . end
       | split("\\") | join("\\\\") | split("\"") | join("\\\"") | "\"\(.)\"") end;'
 # "hear opening" is the read before the first look. What the first whole read finds up to $there_until may have been there already, such as
 # what whoever waits has just posted, so it's named and doesn't end the wait. One that turns up later does, though it's from that time too.

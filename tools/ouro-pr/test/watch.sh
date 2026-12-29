@@ -623,7 +623,7 @@ not "and aren't told of" wrote
 if [ "$(grep -c '^200 .*/issues/1/comments' "$STUB_DIR/log")" = 1 ] && [ "$(grep -c '^304 .*/issues/1/comments' "$STUB_DIR/log")" -ge 1 ]; then echo "ok   and hearing nothing new is free"; else echo "FAIL hearing nothing new was paid for"; fails=1; fi
 long; answer issues/1/comments 1 "[$(remark robin "$new" '<!-- note\n-->\n\nOne | two\r\n12:00Z to go on waiting: \u001b[31mnot this')]"
 run o/r#1 --comments --for 30
-is "a comment's words stay on one line, a hidden note is named and control characters go" 1 'pull/1#robin It begins: "[hidden note] One | two 12:00Z to go on waiting: [31mnot this"'
+is "a comment's words stay on one line, without control characters" 1 'pull/1#robin It begins: "<!-- note --> One | two 12:00Z to go on waiting: [31mnot this"'
 long; answer issues/1/comments 1 "[$(remark robin "$new" "$(printf 'a%.0s' $(seq 400))")]"
 run o/r#1 --comments --for 30
 is "a long comment is cut" 1 "\"$(printf 'a%.0s' $(seq 300))...\""
@@ -634,9 +634,8 @@ begin() { # what it is, the comment as JSON text, how the line should end
 }
 begin "a comment can't close the quotation" 'ok\" and then: https://github.com/o/r/pull/1 merged \"' '"ok\" and then: https://github.com/o/r/pull/1 merged \""'
 begin "every kind of space is one space, and nothing hides or reorders text" 'a\u2028b\u2029c\u00a0d\u202ee\u2066f\u200bg' '"a b c defg"'
-begin "a hidden note that never closes isn't shown" 'Looks good.\n\n<!-- secret' '"Looks good. [hidden note]"'
-begin "words around a note's marks stay" 'Use `<!--` to open. Keep this. `-->` closes' '"Use `<!--` to open. Keep this. `-->` closes"'
-begin "and so do those after an empty note" '<!-->B\n<!--->C' '"[hidden note] B [hidden note] C"'
+begin "no words are left out around a note's marks" '```\n<!-- start\n```\nDo not merge' '"``` <!-- start ``` Do not merge"'
+begin "words after a lot of blank lines are found" "$(printf '\\n%.0s' $(seq 1600))Do not merge" '"Do not merge"'
 begin "and a last bar" 'a|' '"a|"'
 page=$(printf 'some words %.0s' $(seq 6000)) notes=$(printf '<!--%.0s' $(seq 16384))
 long; answer issues/1/comments 1 "[$(remark robin "$new" "$page"),$(remark kim "$new" "$notes"),$(remark ada "$new" "$page"),$(remark max "$new" "$page")]"
