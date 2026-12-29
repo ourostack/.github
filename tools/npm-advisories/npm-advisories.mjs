@@ -7,15 +7,15 @@
 // advisory alone while another pull request that is set to merge fixes it. Without --apply it changes
 // nothing on GitHub, and shows its own fix even where another pull request already has one.
 // It runs no package's code: npm only rewrites the lockfile.
+//
+// Everything but the package manager is shared: ../cargo-advisories does the same for Cargo.lock.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const BRANCH_PREFIX = "npm-advisories/"
-const ISSUE_TITLE = "npm advisories on main that need a person"
 const LOCKS = ["npm-shrinkwrap.json", "package-lock.json"]
 const DIRECT = ["dependencies", "devDependencies", "optionalDependencies"]
 
@@ -125,29 +125,30 @@ export function movedPackages(fixed, lock) {
   })
 }
 
-export function pullRequestText(fixed, left, moved, replaced = []) {
-  const list = (items) => items.map(({ name, severity, title, url }) => `- \`${name}\`, ${severity}: [${title}](${url})`).join("\n")
+const listed = (items) => items.map(({ name, severity, title, url }) => `- \`${name}\`${severity ? `, ${severity}` : ""}: [${title}](${url})`).join("\n")
+
+export function pullRequestText(fixed, left, moved, replaced = [], { words } = npm) {
   const packages = moved.join(", ")
   return {
-    title: moved.length > 3 ? `Fix npm advisories in ${moved.length} packages` : `Fix npm advisories: install ${packages}`,
-    note: `Ouroboros now installs ${packages}, which fixes published security advisories.\n`,
+    title: moved.length > 3 ? `Fix ${words.advisories} in ${moved.length} packages` : `Fix ${words.advisories}: install ${packages}`,
+    note: `${words.note(packages)}\n`,
     body: [
-      "npm published advisories for packages `main` installs. This updates them:",
-      list(fixed),
-      ...(left.length > 0 ? ["This leaves these open:", list(left)] : []),
-      `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: to accept a risk until a date, add it to \`docs/audit-exceptions.json\`.`,
+      words.why,
+      listed(fixed),
+      ...(left.length > 0 ? ["This leaves these open:", listed(left)] : []),
+      `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: ${words.accept}.`,
       ...(replaced.length > 0 ? [`This replaces ${replaced.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
-      "Opened by [npm advisories](https://github.com/ourostack/.github/blob/main/tools/npm-advisories/npm-advisories.mjs).",
-      "Read by: nobody; a job wrote this from npm's audit of `main`.\nCaught by: the hourly npm audit of `main`",
+      `Opened by [${words.job}](https://github.com/ourostack/.github/blob/main/${words.script}).`,
+      `Read by: nobody; a job wrote this from the ${words.audit} of \`main\`.\nCaught by: the hourly ${words.audit} of \`main\``,
       "<!-- ouro-drain-status -->",
     ].join("\n\n"),
   }
 }
 
-const run = (command, args, options = {}) => execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], ...options })
+export const run = (command, args, options = {}) => execFileSync(command, args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"], ...options })
 const readJson = (file) => JSON.parse(readFileSync(file, "utf8"))
 const lockOf = (dir) => LOCKS.map((name) => join(dir, name)).find(existsSync)
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function audit(dir) {
   let said = ""
@@ -169,14 +170,14 @@ async function audit(dir) {
 const npmLockOnly = (dir, args) => run("npm", [...args, "--package-lock-only", "--ignore-scripts", "--no-fund", "--no-audit"], { cwd: dir })
 
 /** Changes package.json and the lockfiles in `dir`, and returns what is still open afterwards. */
-export async function fix(dir, open, isOpen) {
+async function fix(dir, openIn) {
   const lock = lockOf(dir)
   try {
     run("npm", ["audit", "fix", "--package-lock-only", "--ignore-scripts"], { cwd: dir })
   } catch {
     // It exits 1 when it leaves any advisory, a low one included. The next audit says what is left.
   }
-  let left = isOpen(await audit(dir))
+  let left = await openIn(dir)
   if (left.length > 0) {
     const wanted = new Map()
     const before = readJson(lock)
@@ -203,7 +204,7 @@ export async function fix(dir, open, isOpen) {
       writeFileSync(lock, `${JSON.stringify(withoutLocked(before, new Set(wanted.keys())), null, 2)}\n`)
       try {
         npmLockOnly(dir, ["install"])
-        left = isOpen(await audit(dir))
+        left = await openIn(dir)
       } catch (error) {
         // npm refuses these versions together, so a person has to choose. What `npm audit fix` did still stands.
         if (!/EOVERRIDE|ERESOLVE/.test(error.stderr ?? "")) throw error
@@ -218,35 +219,36 @@ export async function fix(dir, open, isOpen) {
 }
 
 /** Open pull requests that change the lockfile. */
-function lockfilePullRequests(repo) {
+function lockfilePullRequests(repo, isLock) {
   const [owner, name] = repo.split("/")
   const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){totalCount nodes{commit{committer{email}statusCheckRollup{state}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
   const pages = JSON.parse(run("gh", ["api", "graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]))
   return pages.flatMap((page) => page.data.repository.pullRequests.nodes)
-    .filter((pr) => pr.files.nodes.some(({ path }) => LOCKS.includes(path)))
+    .filter((pr) => pr.files.nodes.some(({ path }) => isLock(path)))
 }
 
-const isOurs = (pr) => !pr.isCrossRepository && pr.headRefName.startsWith(BRANCH_PREFIX)
+const isOurs = (pr, { branchPrefix }) => !pr.isCrossRepository && pr.headRefName.startsWith(branchPrefix)
 const checksFailed = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes[0]?.commit.statusCheckRollup?.state)
 
 /** Whether to leave an advisory to this pull request. The job's own waits for a person when its checks fail: another would fail the same way. */
-export function willMerge(pr) {
+export function willMerge(pr, ecosystem = npm) {
   if (pr.mergeable === "CONFLICTING") return false
-  if (pr.isInMergeQueue || isOurs(pr)) return true
+  if (pr.isInMergeQueue || isOurs(pr, ecosystem)) return true
   return !checksFailed(pr) && (Boolean(pr.autoMergeRequest) || pr.author?.login === "dependabot")
 }
 
 /** The advisories none of the given pull requests fixes, and the pull requests that fix the others. */
-async function notBeingFixed(repo, prs, open, lockName, isOpen) {
+async function notBeingFixed(repo, prs, open, files, audit) {
   let rest = open
   const fixing = []
   for (const pr of prs) {
     if (rest.length === 0) break
-    const dir = mkdtempSync(join(tmpdir(), "npm-advisories-"))
-    for (const file of ["package.json", lockName]) {
+    const dir = mkdtempSync(join(tmpdir(), "advisories-"))
+    for (const file of files) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
       writeFileSync(join(dir, file), run("gh", ["api", `repos/${repo}/contents/${file}?ref=${pr.headRefOid}`, "-H", "Accept: application/vnd.github.raw"]))
     }
-    const still = new Set(isOpen(await audit(dir)).map(({ name, url }) => `${name} ${url}`))
+    const still = new Set((await audit(dir)).map(({ name, url }) => `${name} ${url}`))
     const fixed = rest.filter(({ name, url }) => !still.has(`${name} ${url}`))
     if (fixed.length > 0) fixing.push(pr)
     if (fixed.length > 0) console.log(`#${pr.number} already fixes ${fixed.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
@@ -256,21 +258,21 @@ async function notBeingFixed(repo, prs, open, lockName, isOpen) {
 }
 
 /** One open issue lists what the job couldn't fix; it is closed once nothing is left. */
-function reportUnfixable(repo, left, apply) {
-  const issue = JSON.parse(run("gh", ["issue", "list", "-R", repo, "--state", "open", "--search", `in:title "${ISSUE_TITLE}"`, "--json", "number,title,body", "--limit", "20"])).find(({ title }) => title === ISSUE_TITLE)
+function reportUnfixable(repo, left, apply, { issueTitle, words }) {
+  const issue = JSON.parse(run("gh", ["issue", "list", "-R", repo, "--state", "open", "--search", `in:title "${issueTitle}"`, "--json", "number,title,body", "--limit", "20"])).find(({ title }) => title === issueTitle)
   if (left.length === 0) {
     if (issue && apply) run("gh", ["issue", "close", String(issue.number), "-R", repo, "--comment", "Every advisory listed here is fixed on `main` or accepted."])
     return
   }
   const body = [
-    "npm lists these advisories for packages `main` installs, and the hourly job couldn't fix them, usually because no patched release exists:",
-    left.map(({ name, severity, title, url }) => `- \`${name}\`, ${severity}: [${title}](${url})`).join("\n"),
-    "Replace or remove the package, or accept the risk until a date with an entry in `docs/audit-exceptions.json`. The job updates this list and closes the issue when nothing is left.",
+    words.unfixable,
+    listed(left),
+    `${words.unfixableNext} The job updates this list and closes the issue when nothing is left.`,
   ].join("\n\n")
   console.log(`Could not fix ${left.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
   if (!apply || issue?.body.trim() === body) return
   if (issue) run("gh", ["issue", "edit", String(issue.number), "-R", repo, "--body", body])
-  else console.log(run("gh", ["issue", "create", "-R", repo, "--title", ISSUE_TITLE, "--body", body]).trim())
+  else console.log(run("gh", ["issue", "create", "-R", repo, "--title", issueTitle, "--body", body]).trim())
 }
 
 /** Whether somebody else has pushed to one of the job's branches: it makes one commit, and an amended one has a new committer. */
@@ -285,54 +287,79 @@ function closeOurs(repo, prs, why) {
   }
 }
 
-const mergeWhenGreen = (url, title) => run("gh", ["pr", "merge", url, "--auto", "--subject", title, "--body", "Updates packages for npm's advisories."])
+/** What is npm's own here. `audit(dir, main)` gives the open advisories of a folder, by the rules `main`'s checkout holds. */
+const npm = {
+  branchPrefix: "npm-advisories/",
+  issueTitle: "npm advisories on main that need a person",
+  isLock: (path) => LOCKS.includes(path),
+  files: (dir) => ["package.json", basename(lockOf(dir))],
+  audit: async (dir, main) => {
+    const file = join(main, "docs", "audit-exceptions.json")
+    return unaccepted(await audit(dir), existsSync(file) ? readJson(file).items ?? [] : [], new Date().toISOString().slice(0, 10))
+  },
+  fix,
+  moved: (fixed, dir) => movedPackages(fixed, readJson(lockOf(dir))),
+  words: {
+    advisories: "npm advisories",
+    found: (count) => `moderate or higher npm ${count === 1 ? "advisory" : "advisories"}`,
+    job: "npm advisories",
+    script: "tools/npm-advisories/npm-advisories.mjs",
+    audit: "npm audit",
+    commit: "Updates packages for npm's advisories.",
+    why: "npm published advisories for packages `main` installs. This updates them:",
+    note: (packages) => `Ouroboros now installs ${packages}, which fixes published security advisories.`,
+    accept: "to accept a risk until a date, add it to `docs/audit-exceptions.json`",
+    unfixable: "npm lists these advisories for packages `main` installs, and the hourly job couldn't fix them, usually because no patched release exists:",
+    unfixableNext: "Replace or remove the package, or accept the risk until a date with an entry in `docs/audit-exceptions.json`.",
+  },
+}
 
-export async function main(argv) {
+export async function main(argv, ecosystem = npm) {
   const value = (name) => argv[argv.indexOf(name) + 1]
   const [repo, dir, apply] = [value("--repo"), value("--dir"), argv.includes("--apply")]
   const git = (...args) => run("git", args, { cwd: dir }).trim()
-  const exceptionsFile = join(dir, "docs", "audit-exceptions.json")
-  const exceptions = existsSync(exceptionsFile) ? readJson(exceptionsFile).items ?? [] : []
-  const isOpen = (advisories) => unaccepted(advisories, exceptions, new Date().toISOString().slice(0, 10))
-  const lock = lockOf(dir)
+  const { words } = ecosystem
+  const openIn = (folder) => ecosystem.audit(folder, dir)
+  const mergeWhenGreen = (url, title) => run("gh", ["pr", "merge", url, "--auto", "--subject", title, "--body", words.commit])
 
-  const open = isOpen(await audit(dir))
-  console.log(`${repo}: ${open.length} moderate or higher npm ${open.length === 1 ? "advisory" : "advisories"} on main${open.map(({ name, severity, url }) => `\n- ${name}, ${severity}: ${url}`).join("")}`)
-  const prs = lockfilePullRequests(repo)
-  const ours = prs.filter(isOurs).sort((a, b) => b.number - a.number)
+  const open = await openIn(dir)
+  console.log(`${repo}: ${open.length} ${words.found(open.length)} on main${open.map(({ name, severity, url }) => `\n- ${name}${severity ? `, ${severity}` : ""}: ${url}`).join("")}`)
+  const prs = lockfilePullRequests(repo, ecosystem.isLock)
+  const mine = (pr) => isOurs(pr, ecosystem)
+  const ours = prs.filter(mine).sort((a, b) => b.number - a.number)
   if (open.length === 0) {
-    if (apply) closeOurs(repo, ours, "`main` has no npm advisory left for this to fix.")
-    reportUnfixable(repo, [], apply)
+    if (apply) closeOurs(repo, ours, `\`main\` has none of the ${words.advisories} left for this to fix.`)
+    reportUnfixable(repo, [], apply, ecosystem)
     return
   }
-  const { rest, fixing } = await notBeingFixed(repo, [...ours, ...prs.filter((pr) => !isOurs(pr))].filter(willMerge), open, basename(lock), isOpen)
+  const { rest, fixing } = await notBeingFixed(repo, [...ours, ...prs.filter((pr) => !mine(pr))].filter((pr) => willMerge(pr, ecosystem)), open, ecosystem.files(dir), openIn)
   const keepOurs = () => {
     // One that was set to merge before and isn't now was held by a person or dropped by the queue.
-    for (const pr of fixing.filter((each) => isOurs(each) && !each.autoMergeRequest && each.timelineItems.nodes.length === 0)) mergeWhenGreen(pr.url, pr.title)
+    for (const pr of fixing.filter((each) => mine(each) && !each.autoMergeRequest && each.timelineItems.nodes.length === 0)) mergeWhenGreen(pr.url, pr.title)
     closeOurs(repo, ours.filter((pr) => !fixing.includes(pr)), "`main` or another pull request already fixes what this did.")
   }
   if (rest.length === 0 && apply) return keepOurs()
 
-  const left = await fix(dir, open, isOpen)
+  const left = await ecosystem.fix(dir, openIn)
   const stillOpen = new Set(left.map(({ name, url }) => `${name} ${url}`))
   const fixed = open.filter(({ name, url }) => !stillOpen.has(`${name} ${url}`))
-  reportUnfixable(repo, left.filter(({ name, url }) => rest.some((advisory) => advisory.name === name && advisory.url === url)), apply)
+  reportUnfixable(repo, left.filter(({ name, url }) => rest.some((advisory) => advisory.name === name && advisory.url === url)), apply, ecosystem)
   if (apply && !fixed.some((advisory) => rest.includes(advisory))) return keepOurs()
   if (fixed.length === 0) return
 
-  const moved = movedPackages(fixed, readJson(lock))
-  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)))
+  const moved = ecosystem.moved(fixed, dir)
+  const text = pullRequestText(fixed, left, moved, ours.filter((pr) => !pr.isInMergeQueue && pushedTo(pr)), ecosystem)
   // Named for the fix and for main's commit, so a replacement never writes over a branch somebody has pushed to.
-  const branch = `${BRANCH_PREFIX}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
+  const branch = `${ecosystem.branchPrefix}${createHash("sha256").update(moved.join("\n")).digest("hex").slice(0, 10)}-${git("rev-parse", "--short=10", "HEAD")}`
   if (existsSync(join(dir, "changes", "README.md"))) writeFileSync(join(dir, "changes", `${branch.replaceAll("/", "-")}.md`), text.note)
-  console.log(`${text.title}\n${git("diff", "--stat")}\n${git("diff", "--", "package.json")}`)
+  console.log(`${text.title}\n${git("diff", "--stat")}\n${git("diff", "--", ...ecosystem.files(dir).slice(0, 1))}`)
   if (!apply) return
 
   git("switch", "-q", "-c", branch)
   git("add", "-A")
   git("commit", "-q", "-m", text.title)
   git("push", "-q", "origin", `HEAD:refs/heads/${branch}`)
-  const bodyFile = join(mkdtempSync(join(tmpdir(), "npm-advisories-")), "body.md")
+  const bodyFile = join(mkdtempSync(join(tmpdir(), "advisories-")), "body.md")
   writeFileSync(bodyFile, text.body)
   const url = run("gh", ["pr", "create", "-R", repo, "--base", "main", "--head", branch, "--title", text.title, "--body-file", bodyFile]).trim()
   mergeWhenGreen(url, text.title)
