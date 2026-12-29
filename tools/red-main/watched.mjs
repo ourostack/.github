@@ -16,6 +16,7 @@ const MARKER = "<!-- red-main-watched -->";
 const DAYS = 30; // a repository with no push run on main for this long is quiet, and comes back when it has one
 // Left out on purpose, with why.
 export const LEFT_OUT = {
+  "ourostack/credit-line-probe": "a throwaway for made-up pull requests that try released Desks (first ourostack/desk#4107); nobody works on it",
   "ourostack/friends-relay": "its deploy has no Cloudflare token yet, so every merge would be blamed for it. Slugger has it: ourostack/friends-relay#26",
   "ourostack/playwright-focus-proof": "one proof, finished",
   "spoonjoy/.github": "runs only a copy of the brand audit, which reports here",
