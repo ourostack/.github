@@ -2,7 +2,7 @@
   "minRedMinutes": 60,
   "causeRuns": 5,
   "repos": {
-    "ourostack/desk": { "enabled": true },
+    "ourostack/desk": { "enabled": false, "startsRuns": false },
     "ourostack/shepherd": { "enabled": false, "startsRuns": false },
     "ourostack/housesitter": { "enabled": false, "startsRuns": false },
     "ourostack/ouroboros": { "enabled": true },
