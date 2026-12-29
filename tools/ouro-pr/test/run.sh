@@ -538,16 +538,13 @@ check "counts as told" outputs "session-a has been told on #7."
 same "and isn't posted twice" 1 "$(grep -c 'POST .*/issues/7/comments' "$work/stub/log")"
 open_pr() { echo '{"state":"OPEN","url":"https://github.com/ourostack/example/pull/9","baseRefName":"main","body":"Fixes #7"}' >"$work/stub/pr"; }
 stub "$(claim7 session-a)"; open_pr
-expect 0 "a rerun after the run that opened it stopped too soon" ouro "$work/r2c/clone" session-b
-check "tells the claimant" told
-stub "$({ claim7 session-a; echo "$note"; })"; open_pr
-expect 0 "a rerun after they were told" ouro "$work/r2c/clone" session-b
-check "posts nothing" lacks "POST repos/ourostack/example/issues/7/comments"
+expect 0 "a push by another session to a pull request already open" ouro "$work/r2c/clone" session-c
+check "doesn't say that session opened it" lacks "POST repos/ourostack/example/issues/7/comments"
 rm -f "$work/stub/pr"
 same "a post is not repeated when the comments can't be read" 1 "$(
   gh() { case "$*" in *POST*) echo post >>"$work/posts" ;; esac; return 1; }
   : >"$work/posts"; export -f gh; export work
-  lib eval 'claimed_by_others="7|session-a"; dry=0; tell_claimants o/r session-b https://github.com/o/r/pull/9 1' 2>/dev/null; grep -c post "$work/posts")"
+  lib eval 'claimed_by_others="7|session-a"; dry=0; tell_claimants o/r session-b https://github.com/o/r/pull/9' 2>/dev/null; grep -c post "$work/posts")"
 new_repo "$work/r2d"
 stub "$(claim7 session-a)"; refuse '^pr list '
 expect 0 "with the open pull requests unreadable it still opens" ouro "$work/r2d/clone" session-b --body-file "$body"

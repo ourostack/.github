@@ -946,17 +946,16 @@ check_claims() {
   done
 }
 
-# Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name, $2 this session
-# and $4 is 1 when this run opened it. An earlier run may have stopped before it told them, and GitHub can take a comment
-# and lose the answer, so except for the first try in a new pull request it posts only once it has seen that it isn't there.
+# Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name and $2 this
+# session. GitHub can take a comment and lose the answer, so it tries again only once it has seen that it isn't there.
 tell_claimants() {
-  local name=$1 session=${2:-another session} pr_url=$3 unseen=$4 n who note try notes
+  local name=$1 session=${2:-another session} pr_url=$3 n who note try notes
   while IFS='|' read -r n who; do
     [ -n "$n" ] || continue
     note="For $who: $session opened $pr_url, which names this issue too. Your claim stands. If it's the same work, agree there which of you goes on."
     if [ "$dry" = 1 ]; then say "dry run: #$n would get the comment \"$note\""; continue; fi
     for try in 1 2; do
-      if [ "$try$unseen" != 11 ]; then
+      if [ "$try" = 2 ]; then
         notes=$(gh api --paginate "repos/$name/issues/$n/comments" --jq '.[].body' 2>/dev/null </dev/null) || break
         if grep -F "For $who: " <<<"$notes" | grep -F " opened $pr_url, " >/dev/null; then say "$who has been told on #$n."; continue 2; fi
       fi
@@ -1876,11 +1875,10 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
 fi
 
 # Who else has the issues this PR is for, or, with --take-over, taking them over. It reads the body as the author wrote it,
-# so it runs before the one-writer check below rewrites closing keywords. A probe builds nothing and skips it. A pull request
-# already open is read as GitHub has it, in case the run that opened it stopped before it told them.
-if [ "$probe" != 1 ]; then
-  if [ -z "$url" ]; then check_claims "$name" "$session" "$body_file"
-  else check_claims "$name" "$session" <(gh pr view "$url" --json body --jq '.body // ""' 2>/dev/null </dev/null); fi
+# so it runs before the one-writer check below rewrites closing keywords. A probe builds nothing and skips it. So does
+# a push to a pull request already open: this session may not be the one that opened it, so it can't say who did.
+if [ -z "$url" ] && [ "$probe" != 1 ]; then
+  check_claims "$name" "$session" "$body_file"
 fi
 
 # One writer per issue: a second session opening a PR that closes an issue another open PR already closes makes a
@@ -2007,7 +2005,7 @@ else
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
 
-tell_claimants "$name" "$session" "$url" "$new_pr"
+tell_claimants "$name" "$session" "$url"
 
 if [ -z "$(standing "$held")" ]; then
   description=""
