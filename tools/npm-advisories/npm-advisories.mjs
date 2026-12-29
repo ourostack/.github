@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, dirname, join } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
 const LOCKS = ["npm-shrinkwrap.json", "package-lock.json"]
@@ -125,7 +125,19 @@ export function movedPackages(fixed, lock) {
   })
 }
 
-const listed = (items) => items.map(({ name, severity, title, url }) => `- \`${name}\`${severity ? `, ${severity}` : ""}: [${title}](${url})`).join("\n")
+const listed = (items) => items.map(({ name, version, severity, title, url }) => `- \`${name}\`${version ? ` ${version}` : ""}${severity ? `, ${severity}` : ""}: [${title}](${url})`).join("\n")
+const label = ({ name, version, url }) => `${name}${version ? ` ${version}` : ""} ${url}`
+
+/**
+ * The advisories in `open` that another audit, `after`, shows fixed. Where they name a locked version, one that only
+ * gave way to another vulnerable version isn't.
+ */
+export function fixedIn(open, after) {
+  const known = new Set(open.map(label))
+  const still = new Set(after.map(label))
+  return open.filter((item) => !still.has(label(item))
+    && !after.some((other) => other.name === item.name && other.url === item.url && !known.has(label(other))))
+}
 
 export function pullRequestText(fixed, left, moved, replaced = [], { words } = npm) {
   const packages = moved.join(", ")
@@ -248,10 +260,10 @@ async function notBeingFixed(repo, prs, open, files, audit) {
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       writeFileSync(join(dir, file), run("gh", ["api", `repos/${repo}/contents/${file}?ref=${pr.headRefOid}`, "-H", "Accept: application/vnd.github.raw"]))
     }
-    const still = new Set((await audit(dir)).map(({ name, url }) => `${name} ${url}`))
-    const fixed = rest.filter(({ name, url }) => !still.has(`${name} ${url}`))
+    const all = fixedIn(open, await audit(dir))
+    const fixed = rest.filter((advisory) => all.includes(advisory))
     if (fixed.length > 0) fixing.push(pr)
-    if (fixed.length > 0) console.log(`#${pr.number} already fixes ${fixed.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
+    if (fixed.length > 0) console.log(`#${pr.number} already fixes ${fixed.map(label).join(", ")}`)
     rest = rest.filter((advisory) => !fixed.includes(advisory))
   }
   return { rest, fixing }
@@ -269,7 +281,7 @@ function reportUnfixable(repo, left, apply, { issueTitle, words }) {
     listed(left),
     `${words.unfixableNext} The job updates this list and closes the issue when nothing is left.`,
   ].join("\n\n")
-  console.log(`Could not fix ${left.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
+  console.log(`Could not fix ${left.map(label).join(", ")}`)
   if (!apply || issue?.body.trim() === body) return
   if (issue) run("gh", ["issue", "edit", String(issue.number), "-R", repo, "--body", body])
   else console.log(run("gh", ["issue", "create", "-R", repo, "--title", issueTitle, "--body", body]).trim())
@@ -316,14 +328,14 @@ const npm = {
 
 export async function main(argv, ecosystem = npm) {
   const value = (name) => argv[argv.indexOf(name) + 1]
-  const [repo, dir, apply] = [value("--repo"), value("--dir"), argv.includes("--apply")]
+  const [repo, dir, apply] = [value("--repo"), resolve(value("--dir")), argv.includes("--apply")]
   const git = (...args) => run("git", args, { cwd: dir }).trim()
   const { words } = ecosystem
   const openIn = (folder) => ecosystem.audit(folder, dir)
   const mergeWhenGreen = (url, title) => run("gh", ["pr", "merge", url, "--auto", "--subject", title, "--body", words.commit])
 
   const open = await openIn(dir)
-  console.log(`${repo}: ${open.length} ${words.found(open.length)} on main${open.map(({ name, severity, url }) => `\n- ${name}${severity ? `, ${severity}` : ""}: ${url}`).join("")}`)
+  console.log(`${repo}: ${open.length} ${words.found(open.length)} on main${open.map(({ name, version, severity, url }) => `\n- ${name}${version ? ` ${version}` : ""}${severity ? `, ${severity}` : ""}: ${url}`).join("")}`)
   const prs = lockfilePullRequests(repo, ecosystem.isLock)
   const mine = (pr) => isOurs(pr, ecosystem)
   const ours = prs.filter(mine).sort((a, b) => b.number - a.number)
@@ -341,9 +353,8 @@ export async function main(argv, ecosystem = npm) {
   if (rest.length === 0 && apply) return keepOurs()
 
   const left = await ecosystem.fix(dir, openIn)
-  const stillOpen = new Set(left.map(({ name, url }) => `${name} ${url}`))
-  const fixed = open.filter(({ name, url }) => !stillOpen.has(`${name} ${url}`))
-  reportUnfixable(repo, left.filter(({ name, url }) => rest.some((advisory) => advisory.name === name && advisory.url === url)), apply, ecosystem)
+  const fixed = fixedIn(open, left)
+  reportUnfixable(repo, rest.filter((advisory) => !fixed.includes(advisory)), apply, ecosystem)
   if (apply && !fixed.some((advisory) => rest.includes(advisory))) return keepOurs()
   if (fixed.length === 0) return
 

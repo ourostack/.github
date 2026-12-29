@@ -1,28 +1,112 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { pullRequestText, willMerge } from "../npm-advisories/npm-advisories.mjs";
-import { advisoriesOf, cargo, lockedCrates, vulnerableIn } from "./cargo-advisories.mjs";
+import { fixedIn, pullRequestText, willMerge } from "../npm-advisories/npm-advisories.mjs";
+import { cargo, fix, lockedCrates, vulnerableIn } from "./cargo-advisories.mjs";
+import { indexPath } from "./registry.mjs";
 
-const found = (name, version, id) => ({ advisory: { id, title: "Header injection" }, package: { name, version } });
-const http = { name: "http", title: "Header injection", url: "https://rustsec.org/advisories/RUSTSEC-1" };
+const CHECKSUM = "0".repeat(64);
+const open = (name, version, id = "RUSTSEC-1") => ({ name, version, title: "Header injection", url: `https://rustsec.org/advisories/${id}` });
 
-test("an audit gives each advisory once, and a failed fetch is not a clean audit", () => {
-  const list = [found("http", "0.11.0", "RUSTSEC-1"), found("http", "0.12.0", "RUSTSEC-1")];
-  assert.deepEqual(advisoriesOf(vulnerableIn(JSON.stringify({ vulnerabilities: { list } }))), [http]);
+/** Runs the real cargo on made-up crates. `crates` gives each release's dependencies, and `advisories` the releases each covers. */
+async function fixed({ asks, locked, crates, advisories }) {
+  const dir = mkdtempSync(join(tmpdir(), "advisories-test-"));
+  try {
+    mkdirSync(join(dir, "engine", "src"), { recursive: true });
+    writeFileSync(join(dir, "engine", "src", "lib.rs"), "");
+    const toml = Object.entries(asks).map(([name, range]) => `${name} = "${range}"`).join("\n");
+    writeFileSync(join(dir, "engine", "Cargo.toml"), `[package]\nname = "app"\nversion = "1.0.0"\nedition = "2021"\n[dependencies]\n${toml}\n`);
+    const entry = (name, version, deps, source) => `\n[[package]]\nname = "${name}"\nversion = "${version}"\n${source}dependencies = [\n${deps.map((dep) => ` "${dep}",\n`).join("")}]\n`;
+    const named = (name) => { const all = locked.filter((each) => each.startsWith(`${name}@`)); return (range) => (all.length > 1 ? `${name} ${all.map((each) => each.split("@")[1]).find((version) => version.startsWith(range))}` : name); };
+    const lines = (deps) => Object.entries(deps).map(([name, range]) => named(name)(range));
+    const registry = `source = "registry+https://github.com/rust-lang/crates.io-index"\nchecksum = "${CHECKSUM}"\n`;
+    writeFileSync(join(dir, "engine", "Cargo.lock"), `version = 4\n${entry("app", "1.0.0", lines(asks), "")}${locked.map((each) => { const [name, version] = each.split("@"); return entry(name, version, lines(crates[name][version]), registry); }).join("")}`);
+    const index = async (path) => {
+      const name = Object.keys(crates).find((each) => indexPath(each) === path);
+      return name ? Object.entries(crates[name]).map(([vers, deps]) => JSON.stringify({ name, vers, deps: Object.entries(deps).map(([dep, range]) => ({ name: dep, req: `^${range}`, features: [], optional: false, default_features: true, target: null, kind: "normal" })), cksum: CHECKSUM, features: {}, yanked: false })).join("\n") : null;
+    };
+    const audit = async (folder) => lockedCrates(readFileSync(join(folder, "engine", "Cargo.lock"), "utf8")).flatMap((crate) => (
+      Object.entries(advisories).filter(([, covered]) => covered.includes(crate)).map(([id]) => open(...crate.split("@"), id))
+    ));
+    const left = await fix(dir, { audit, index });
+    return { left: left.map(({ name, version, url }) => `${name}@${version} ${url.split("/").pop()}`), locked: lockedCrates(readFileSync(join(dir, "engine", "Cargo.lock"), "utf8")) };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("a compatible release fixes only the crate that needs it", async () => {
+  assert.deepEqual(await fixed({
+    asks: { http: "0.12", log: "1.0" }, locked: ["http@0.12.0", "log@1.0.0"],
+    crates: { http: { "0.12.0": {}, "0.12.2": {} }, log: { "1.0.0": {}, "1.0.1": {} } },
+    advisories: { A: ["http@0.12.0"] },
+  }), { left: [], locked: ["http@0.12.2", "log@1.0.0"] });
+});
+
+test("an update that clears some of a crate's advisories is kept, and one that clears none is not", async () => {
+  const crates = { webpki: { "0.101.1": {}, "0.101.7": {}, "0.103.0": {} } };
+  const some = { A: ["webpki@0.101.1"], B: ["webpki@0.101.1", "webpki@0.101.7"] };
+  assert.deepEqual(await fixed({ asks: { webpki: "0.101" }, locked: ["webpki@0.101.1"], crates, advisories: some }), { left: ["webpki@0.101.7 B"], locked: ["webpki@0.101.7"] });
+  assert.deepEqual(await fixed({ asks: { webpki: "0.101" }, locked: ["webpki@0.101.1"], crates, advisories: { B: some.B } }), { left: ["webpki@0.101.1 B"], locked: ["webpki@0.101.1"] });
+});
+
+test("one locked version is fixed while another of the same crate is stuck", async () => {
+  assert.deepEqual(await fixed({
+    asks: { old: "1.0", ring: "0.17" }, locked: ["old@1.0.0", "ring@0.16.20", "ring@0.17.5"],
+    crates: { old: { "1.0.0": { ring: "0.16" } }, ring: { "0.16.20": {}, "0.17.5": {}, "0.17.14": {} } },
+    advisories: { A: ["ring@0.16.20", "ring@0.17.5"] },
+  }), { left: ["ring@0.16.20 A"], locked: ["old@1.0.0", "ring@0.16.20", "ring@0.17.14"] });
+});
+
+test("the crates above a vulnerable one move when that is the fix, and unrelated ones stay", async () => {
+  const crates = {
+    tls: { "1.0.0": { sct: "0.7" }, "1.0.1": { sct: "0.8" } },
+    sct: { "0.7.0": { ring: "0.16" }, "0.8.0": { ring: "0.17" } },
+    ring: { "0.16.20": {}, "0.17.14": {} },
+    log: { "1.0.0": {}, "1.0.1": {} },
+  };
+  const start = { asks: { tls: "1.0", log: "1.0" }, locked: ["log@1.0.0", "ring@0.16.20", "sct@0.7.0", "tls@1.0.0"], advisories: { A: ["ring@0.16.20"] } };
+  assert.deepEqual(await fixed({ ...start, crates }), { left: [], locked: ["log@1.0.0", "ring@0.17.14", "sct@0.8.0", "tls@1.0.1"] });
+  const stuck = { ...crates, tls: { "1.0.0": { sct: "0.7" }, "2.0.0": { sct: "0.8" } } };
+  assert.deepEqual(await fixed({ ...start, crates: stuck }), { left: ["ring@0.16.20 A"], locked: start.locked });
+});
+
+test("a fix never adds an advisory: it takes a release that brings none, or none at all", async () => {
+  const start = { asks: { sct: "0.7" }, locked: ["sct@0.7.0"], advisories: { A: ["sct@0.7.0"], B: ["untrusted@0.9.0"] } };
+  const untrusted = { "0.9.0": {} };
+  const only = { sct: { "0.7.0": {}, "0.7.2": { untrusted: "0.9" } }, untrusted };
+  assert.deepEqual(await fixed({ ...start, crates: only }), { left: ["sct@0.7.0 A"], locked: ["sct@0.7.0"] });
+  const between = { sct: { ...only.sct, "0.7.1": {} }, untrusted };
+  assert.deepEqual(await fixed({ ...start, crates: between }), { left: [], locked: ["sct@0.7.1"] });
+  assert.deepEqual(await fixed({ ...start, crates: only, advisories: { A: start.advisories.A } }), { left: [], locked: ["sct@0.7.2", "untrusted@0.9.0"] });
+});
+
+test("a crates.io that doesn't answer fails the run instead of calling an advisory stuck", async () => {
+  const crates = new Proxy({ http: { "0.12.0": {} } }, { ownKeys: () => { throw new Error("no answer"); } });
+  await assert.rejects(fixed({ asks: { http: "0.12" }, locked: ["http@0.12.0"], crates, advisories: { A: ["http@0.12.0"] } }), /no answer/);
+});
+
+test("a version that only gave way to another vulnerable one isn't fixed", () => {
+  const before = [open("http", "0.11.0"), open("http", "0.12.0")];
+  assert.deepEqual(fixedIn(before, [before[0]]), [before[1]]);
+  assert.deepEqual(fixedIn(before, [before[0], open("http", "0.12.1")]), []);
+  assert.deepEqual(fixedIn([open("http", "0.12.0", "A"), open("http", "0.12.0", "B")], [open("http", "0.12.1", "B")]), [open("http", "0.12.0", "A")]);
+});
+
+test("a failed fetch is not a clean audit", () => {
+  const list = [{ advisory: { id: "RUSTSEC-1", title: "Header injection" }, package: { name: "http", version: "0.12.0" } }];
+  assert.deepEqual(vulnerableIn(JSON.stringify({ vulnerabilities: { list } })), [open("http", "0.12.0")]);
   assert.deepEqual(vulnerableIn('{"vulnerabilities":{"list":[]}}'), []);
   assert.equal(vulnerableIn(""), null);
   assert.equal(vulnerableIn("{}"), null);
 });
 
-test("a crate's locked versions leave out what only depends on it, and longer names", () => {
-  const lock = '[[package]]\nname = "http"\nversion = "0.11.0"\n\n[[package]]\nname = "http-body"\nversion = "1.0.0"\ndependencies = [\n "http 0.12.0",\n]\n\n[[package]]\nname = "http"\nversion = "0.12.0"\n';
-  assert.deepEqual(lockedCrates(lock, "http"), ["0.11.0", "0.12.0"]);
-});
-
 test("the pull request and its branches are the cargo job's own", () => {
-  const { title, body } = pullRequestText([http], [], ["http 0.12.2"], [], cargo);
+  const { title, body } = pullRequestText([open("http", "0.12.0")], [], ["http 0.12.2"], [], cargo);
   assert.equal(title, "Fix RustSec advisories: install http 0.12.2");
-  assert.match(body, /- `http`: \[Header injection\]/);
+  assert.match(body, /- `http` 0\.12\.0: \[Header injection\]/);
   assert.match(body, /engine\/\.cargo\/audit\.toml/);
   const failed = { mergeable: "MERGEABLE", commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] } };
   assert.equal(willMerge({ ...failed, headRefName: "cargo-advisories/1-2" }, cargo), true);
