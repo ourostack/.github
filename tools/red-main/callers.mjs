@@ -32,6 +32,8 @@ export const CALLERS = [
   "ourostack/ouro-ui-android/.github/workflows/auto-revert.yml",
   "ourostack/ouro-ui-windows/.github/workflows/auto-revert.yml",
   "ourostack/theonlywaytocook/.github/workflows/auto-revert.yml",
+  "ourostack/ouroboros-website/.github/workflows/auto-revert.yml",
+  "ourostack/ourostack.github.io/.github/workflows/auto-revert.yml",
   "spoonjoy/spoonjoy-apple/.github/workflows/auto-revert.yml",
   "spoonjoy/spoonjoy-v2/.github/workflows/auto-revert.yml",
 ];
