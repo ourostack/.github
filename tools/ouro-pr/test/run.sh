@@ -961,6 +961,7 @@ check "the other session posts no comment" lacks "POST repos/ourostack/example/i
 stub "$(claim7 session-a)"
 expect 0 "a fresh claim needs no renewal" ouro "$work/c1/clone" session-a claim 7 --renew
 check "a fresh claim gets no comment" lacks "POST repos/ourostack/example/issues/7/comments"
+check "a renewal that is too early says when it can be made" outputs "so nothing was posted. If your worker is still going, renew it from "
 stub "$(claim7 session-a "$early" "$early_iso")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "a recent PR push makes renewal unnecessary" ouro "$work/c1/clone" session-a claim 7 --renew

@@ -1119,7 +1119,11 @@ do_claim() {
         opening="Claim renewed by $session: still working on this."
         say "renewing your claim on #$n before it lapses."
       else
-        say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
+        if [ "$renew_claim" = 1 ]; then
+          say "#$n is yours until $(utc_time "$ends") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_time $((ends - claim_lapse_seconds / 2))) UTC."
+        else
+          say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
+        fi
         [ -z "$saved_say" ] || say "$saved_say"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
         [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || where_else
