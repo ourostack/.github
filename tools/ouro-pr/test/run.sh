@@ -177,7 +177,7 @@ done
 expect 2 "a pull request's link is no issue" ouro "$work/nowhere" session-b claim https://github.com/ourostack/example/pull/7
 unset GIT_CEILING_DIRECTORIES
 expect 1 "claim refuses an issue another session holds" ouro "$work/c1/clone" session-b claim 7
-check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
+check "the refusal names the claimant and when" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as session-b --take-over \"<reason>\" --from session-a."
 check "the refused claim assigns and comments nothing" lacks "/assignees"
 check "the refused claim comments nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
 stub "" open
@@ -594,7 +594,7 @@ done
 expect 0 "release help describes named handover" ouro "$work/c1/clone" session-b release --help
 check "release help names the one-step command" outputs 'gh ouro-pr release <issue> --to <name> "<why>"'
 expect 0 "claim help describes named handover" ouro "$work/c1/clone" session-b claim --help
-check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issue> --as <name> --take-over "<why>"'
+check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>'
 expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
 check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
@@ -1105,6 +1105,11 @@ check "it names the new holder and when" outputs "#7 is claimed by session-b sin
 check "the stale takeover posts nothing" lacks "--method POST"
 check "the stale takeover deletes nothing" lacks "--method DELETE"
 same "the new holder keeps the claim" "session-b" "$(status "$NOW" "$LAPSE" <"$work/stub/events" | cut -d'|' -f2)"
+stub "$(claim7 session-a; ev by session-b alice "$NOW" now u2; ev takeover session-b session-a "$NOW" now u2)"
+expect 0 "whoever was taken over lets go of nothing" ouro "$work/c1/clone" session-a release 7 "not mine to do"
+check "it is told so" outputs "#7 is not claimed by session-a"
+expect 0 "the taker lets it go too" ouro "$work/c1/clone" session-b release 7 "given back"
+same "then nobody has it" "" "$(status "$NOW" "$LAPSE" <"$work/stub/events")"
 stub "$(claim7 session-b "$OLD" "$OLD_ISO")"
 expect 1 "a different lapsed holder is not replaced" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
 check "the lapsed holder is named" outputs "#7 is claimed by session-b since $OLD_ISO"
