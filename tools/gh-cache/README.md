@@ -66,12 +66,16 @@ cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn
 
 ## When a Python crashes
 
-macOS's crash report gives a process id and a time, and every script of ours is just "Python" there. Each helper leaves a line with its process id, so this says whether it was one:
+macOS's crash report gives a process id and a time, and every script of ours is just "Python" there. Each helper is written down with its process id, so you can tell whether it was one:
 
 ```sh
-grep -h "$(printf '\t')<process id>$(printf '\t')" ~/.cache/gh-cache/helpers-*.tsv
+awk -F'\t' -v id=<process id> '$2 == id' ~/.cache/gh-cache/helpers-*.tsv
 ```
 
-The line has when it started (UTC), its process id, `gh`'s and the folder `gh` ran in. Process ids are used again, so compare the time too. These lines are also kept for 14 days.
+- **A line from when the process started (UTC), or a few seconds after on a busy machine:** it was this helper. The line has the time, the helper's process id, `gh`'s, which of the two wrote it and the folder `gh` ran in. There are normally two lines. Process ids are used again, so a line from another time is another process.
+- **No such line, but other helpers have lines from just before and just after:** it was something else, unless the `gh` in question ran with `XDG_CACHE_HOME` set. Its lines are in `gh-cache` in that folder instead.
+- **No lines from around then at all:** you can't tell. The disk may have been full, or this machine's version may be older than these lines.
+
+They are kept for 14 days.
 
 Tests: `bash tools/gh-cache/test/run.sh`.
