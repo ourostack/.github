@@ -34,7 +34,7 @@ Once the pull request is open, it comments on the issue with the link, so the ot
 
 This works without a session name too. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped.
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
+A claim lapses when nothing has happened on it for two hours. Something has happened if an open PR that references the issue has been pushed to since. It references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).

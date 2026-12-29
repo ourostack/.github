@@ -390,18 +390,19 @@ claim_events() {
   comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
-# The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
-# lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the others. A body can name the issue by
-# number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
+# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), as
+# "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the
+# others. Publishing doesn't count "part of" (closing_issues): a larger issue's holder keeps it, and hears nothing of each piece.
+# A body can name the issue by number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
 # be any time its writer's clock said (#532). Everything claiming reads or writes goes over REST, because GraphQL's allowance
 # runs out on its own (#744). A PR whose pushes can't be read gives an "unread" line of the same form, because a claim that looks old
 # may still be live, and one with no push on record a "quiet" line. A PR from a deleted fork gives nothing.
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
-  issue=":?[ \\t]+((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
+  issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates +to)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
       (if (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
@@ -1074,6 +1075,12 @@ tell_claimants() {
   done <<<"$claimed_by_others"
 }
 
+# Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
+# cause standing in another. It only asks; nothing checks for an answer.
+where_else() {
+  say "Once you know the cause, write it in one sentence with no tool, language or file in it (\"a saved copy goes stale\", not \"the price page is old\"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
+}
+
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
 # refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins
 # and the second's claim is deleted.
@@ -1114,6 +1121,8 @@ do_claim() {
       else
         say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
         [ -z "$saved_say" ] || say "$saved_say"
+        # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
+        [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || where_else
         # An earlier run may have been cut off before it assigned.
         read_user
         case ",$assigned," in *",${user_login:-,},"*) return 0 ;; esac
@@ -1136,7 +1145,7 @@ do_claim() {
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       [ -z "$saved_say" ] || say "$saved_say"
-      [ "$dry" = 1 ] || say_assigned "$n"
+      [ "$dry" = 1 ] || { say_assigned "$n"; where_else; }
       return 0
     else
       # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
@@ -1157,7 +1166,8 @@ do_claim() {
   [ -z "$saved_say" ] || say "$saved_say"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say_assigned "$n"
-  say "claimed #$n as $session. If you later take on more under it, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
+  say "claimed #$n as $session."
+  where_else
 }
 
 # Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release's comment, and
