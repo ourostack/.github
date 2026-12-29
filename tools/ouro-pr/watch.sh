@@ -28,8 +28,10 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks]
   --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
+  It ends once the agent that started it has gone, since nobody would hear the answer, and the command it was part of ends with
+  it. To let one outlive its agent, send its output to a file.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out.
+  2 it can't tell what to watch, or gh isn't signed in; 4 --for ran out; 5 the agent that started it has gone.
 HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
@@ -607,6 +609,60 @@ renew() {
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
+# When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
+# An agent's wait has been left behind when only shells and gh are above it. Anything else there, known or not, may still be
+# listening. One that writes to a file was detached on purpose, and so was one whose shell does, as with Copilot's detach. A merge
+# goes on too, because it acts on the answer itself.
+#
+# starter is the agent: Copilot names its own process, and otherwise it's the first thing seen above this that isn't a shell or gh.
+# While that lives this goes on, even one put in the background with &, and nothing is started to find out (#845). If none was
+# ever seen, this was on its own from the start, so it goes on too.
+starter=${COPILOT_LOADER_PID:-} passes=0 walk_at=0 above=()
+left_behind() {
+  local pid=$$ parent name list
+  passes=$((passes + 1))
+  [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] && [ -z "$merge_checks" ] && [ ! -f /dev/stdout ] || return 1
+  if [ -n "$starter" ] && kill -0 "$starter" 2>/dev/null; then return 1; fi
+  [ "$passes" -ge "$walk_at" ] || return 1
+  walk_at=$((passes + quiet_every)) above=()
+  while :; do
+    read -r parent name <<<"$(ps -o ppid=,comm= -p "$pid" 2>/dev/null)"
+    [ -n "$name" ] || return 1
+    name=${name##*/}
+    if [ "$pid" != $$ ]; then
+      case ${name#-} in
+        sh|bash|dash|zsh) above+=("$pid") ;;
+        gh) above+=("$pid") ;;
+        launchd|systemd|init) break ;;
+        *) starter=$pid; return 1 ;;
+      esac
+    fi
+    pid=$parent
+  done
+  [ -n "$starter" ] || return 1
+  [ "${#above[@]}" -gt 0 ] || return 0
+  if [ -d /proc/self/fd ]; then
+    for pid in "${above[@]}"; do [ ! -f "/proc/$pid/fd/1" ] || return 1; done
+  else
+    printf -v list '%s,' "${above[@]}"
+    list=$(PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 1 -Ft 2>/dev/null)
+    [ -n "$list" ] && [[ $list != *tREG* ]] || return 1
+  fi
+}
+# Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
+# below gh, still has its file to remove.
+leave() {
+  local i pid name
+  trap '' PIPE
+  for ((i = ${#above[@]} - 1; i >= 0; i--)); do
+    pid=${above[$i]} name=$(ps -o comm= -p "${above[$i]}" 2>/dev/null)
+    [ "${name##*/}" != gh ] || break
+    kill "$pid" 2>/dev/null
+  done
+  say "the agent that started this has gone, so it ends." 2>/dev/null
+  exit 5
+}
+
 started=$SECONDS blind=""
 case ${OURO_WATCH_SO_FAR:-} in
   ''|*[!0-9]*) say "watching ${#items[@]}. Nothing more is printed until one ends or needs you." ;;
@@ -655,6 +711,7 @@ while :; do
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
+  ! left_behind || leave
   renew
   share
 done
