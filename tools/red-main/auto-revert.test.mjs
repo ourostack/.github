@@ -2155,6 +2155,10 @@ test("check: a red is not re-run when main's ref is at a newer commit its workfl
   gh = stale({ atHead: [] });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
   assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "no run at main's head: re-run");
+  // GitHub skipped the run at main's head whole: it decides nothing either (#997).
+  gh = stale({ atHead: [{ ...newer, status: "completed", conclusion: "skipped" }] });
+  await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
+  assert.ok(gh.calls.some((c) => /rerun-failed-jobs/.test(c[1] ?? "")), "a skipped run at main's head: re-run");
   // Main still at the red run's commit: re-run, and the head's runs aren't read.
   gh = stale({ head: sha("n") });
   await check("o/r", { workflows: ["ci"], minRedMinutes: 0 }, { a: gh, now: NOW, apply: true, log() {}, source: async () => src() });
@@ -6978,6 +6982,56 @@ test("a run of cancelled newer pushes hides neither a later pass nor a failure t
     const quick = await cut({ ran: 2, newer });
     assert.equal(quick.issues.length, 1, quick.lines);
   }
+});
+
+test("a newer push whose run was skipped whole decides nothing: a failure is re-run once, and waits for a run that will judge it (#997)", async () => {
+  // ourostack/desk's Main tests, run 52528722128 (2026-12-29): attempt 1 of every push is skipped, attempt 2 tests it when its
+  // turn comes. Its failure was never re-run, as run 52538331477, skipped and never started again, was newer.
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const queued = { status: "queued", conclusion: null, run_attempt: 2 };
+  const desk = (o) => pushOnly({ attempt: 2, before: { build: "skipped", publish: "skipped" }, verify: false, refuse: /dispatches|git\/refs/, ...o });
+  for (const [why, how, again, reported] of [
+    ["skipped only, just failed", { minutes: 5, newer: skipped }, 1, 0],
+    ["several skipped, over an hour", { minutes: 65, newer: [skipped, skipped] }, 1, 0],
+    ["skipped, and one queued for its turn", { minutes: 65, newer: [skipped, queued] }, 0, 0],
+    ["queued for its turn, and a later one skipped", { minutes: 65, newer: [queued, skipped] }, 0, 0],
+    ["cancelled after it started", { minutes: 65, newer: { conclusion: "cancelled" } }, 0, 1],
+    ["running", { minutes: 65, newer: { status: "in_progress", conclusion: null } }, 0, 0],
+    ["its re-run failed too", { minutes: 65, attempt: 3, before: {}, newer: skipped }, 0, 1],
+  ]) {
+    const { issues, posts, lines } = await desk(how);
+    assert.equal(posts.filter((p) => /rerun/.test(p)).length, again, `${why}: re-runs\n${lines}`);
+    assert.equal(issues.length, reported, `${why}: reports\n${lines}`);
+  }
+});
+
+test("skipped newer pushes hide neither a later pass nor a failure in a run cancelled early (#997)", async () => {
+  const skipped = { conclusion: "skipped", publish: "skipped" };
+  const fill = (n) => Array.from({ length: n }, (_, i) => run({ conclusion: "skipped", head_sha: String(i + 1).repeat(40), created_at: at(4), updated_at: at(4) }));
+  const publish = { job: "publish", step: "publish", key: "job publish :: publish" };
+  for (const n of [0, 2, 3, 4, 30]) for (const [ended, found] of [["success", true], ["failure", false]]) {
+    const red = run({ head_sha: sha("b") });
+    const going = run({ head_sha: sha("n"), status: "in_progress", conclusion: null });
+    const more = fill(n);
+    const gh = fakeGitHub([...more, going, red], {}, { jobsOf: { [going.id]: [PUSHED(going, 2, "publish", ended)], ...Object.fromEntries(more.map((r) => [r.id, []])) } });
+    const pass = await laterPass("o/r", [...more, going, red], red, publish, { a: gh });
+    assert.equal(pass?.id, found ? going.id : undefined, `${n} skipped, ${ended}`);
+  }
+  // Runs that really ran still fill the places read.
+  const red = run({ head_sha: sha("b") });
+  const real = [..."nopq"].map((c, i) => run({ head_sha: sha(c), conclusion: i ? "failure" : "success" }));
+  const jobsOf = Object.fromEntries(real.map((r) => [r.id, [PUSHED(r, 2, "publish", r.conclusion)]]));
+  assert.equal(await laterPass("o/r", [...real, red], red, publish, { a: fakeGitHub([...real, red], {}, { jobsOf }) }), null);
+
+  // `ran: 2`: cancelled two minutes after it started, its publish job failed by then.
+  for (const newer of [[], [skipped], [skipped, skipped]]) {
+    const soon = await cut({ ran: 2, minutes: 5, newer });
+    assert.equal(reruns(soon.posts).length, 1, `${newer.length} skipped: re-run\n${soon.lines}`);
+    const late = await cut({ ran: 2, minutes: 90, newer, refuse: /rerun$|dispatches|git\/refs/ });
+    assert.equal(late.issues.length, 1, `${newer.length} skipped: reported\n${late.lines}`);
+  }
+  const passed = await cut({ ran: 2, minutes: 5, newer: [{ conclusion: "success", publish: "success" }, skipped] });
+  assert.equal(reruns(passed.posts).length + passed.issues.length, 0, passed.lines);
 });
 
 test("a failure seen once whose re-run was cancelled waits an hour, whatever minRedMinutes says (#1027)", async () => {
