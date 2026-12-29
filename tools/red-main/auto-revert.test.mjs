@@ -2409,7 +2409,7 @@ test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-
   assert.equal(t.minRedMinutes, 0);
   assert.equal(CONFIG.minRedMinutes, 60);
   assert.deepEqual(CONFIG.repos["ourostack/poopalz"].ignoreJobs, ["Duo tour / "], "its own workflow runs a spoiled tour again");
-  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled));
+  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled || c.startsRuns === false), "one moved off the central cron starts no runs");
   for (const r of ["hackamore", "ouro-ui-core", "m365crawl", "ouro-ui", "ouro-ui-apple", "anyhoo"]) assert.ok(OWNERS.repos[`ourostack/${r}`], `${r} has an owner`);
 });
 
@@ -6686,7 +6686,7 @@ const hsSrc = (commits = HS_RANGE) => src({
   commits: async (base) => (base === sha("g") ? commits : []),
   order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
 });
-async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure" } = {}) {
+async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure", cfg = {} } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
   const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
@@ -6698,8 +6698,8 @@ async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun
   const get = gh.get;
   gh.get = async (p) => (first && /\/attempts\/1\/jobs/.test(p) ? { jobs: first } : get(p.replace(/\/attempts\/\d+/, "")));
   const lines = [];
-  await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
-  return { issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
+  await check("o/r", { minRedMinutes: 60, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
+  return { posts: gh.calls.filter((c) => c[0] === "post").map((c) => c[1]), issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
 }
 
 test("a dependency bump in the failing test's project is blamed when nothing closer is (#770)", async () => {
@@ -6729,6 +6729,20 @@ test("a red whose re-run failed too is reported when its workflow can't be start
   assert.match(cut.issue?.body ?? cut.lines, /failed once, its re-run was cancelled and GitHub refused another/, "still reported, and it failed nothing again");
   const once = await hsTick({ attempt: 2, first: SKIPPED });
   assert.match(once.issue?.body ?? once.lines, /failed once, and GitHub refused to run it again/, "a skipped first attempt failed nothing");
+});
+
+test("a repository that starts no runs has a red re-run once, reported after its hour when it stays, and no run started (#997)", async () => {
+  const cfg = { startsRuns: false };
+  const refuse = /^nothing$/;
+  const started = (posts) => posts.filter((p) => /dispatches|git\/refs/.test(p));
+  assert.ok(started((await hsTick({ attempt: 2, refuse })).posts).length, "without it, a run is started");
+  const first = await hsTick({ refuse, cfg });
+  assert.equal(first.posts.filter((p) => /rerun-failed-jobs$/.test(p)).length, 1, first.lines);
+  assert.equal(first.issue, undefined, "the re-run decides first");
+  const again = await hsTick({ attempt: 2, refuse, cfg });
+  assert.match(again.issue?.body ?? again.lines, /failed again when its jobs were re-run/);
+  assert.equal((await hsTick({ attempt: 2, minutes: 44, refuse, cfg })).issue, undefined, "not before its hour");
+  assert.deepEqual(started([...first.posts, ...again.posts]), []);
 });
 
 test("pinned: only a pin of the test's own language and nearest project counts", () => {
