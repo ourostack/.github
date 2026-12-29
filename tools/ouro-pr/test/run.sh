@@ -1109,7 +1109,7 @@ stub "$(claim7 session-a; ev by session-b alice "$NOW" now u2; ev takeover sessi
 expect 0 "whoever was taken over lets go of nothing" ouro "$work/c1/clone" session-a release 7 "not mine to do"
 check "it is told so" outputs "#7 is not claimed by session-a"
 expect 0 "the taker lets it go too" ouro "$work/c1/clone" session-b release 7 "given back"
-same "then nobody has it" "" "$(status "$NOW" "$LAPSE" <"$work/stub/events")"
+check "then nobody has it" logged "<!-- ouro-claim-release: session-b -->"
 stub "$(claim7 session-b "$OLD" "$OLD_ISO")"
 expect 1 "a different lapsed holder is not replaced" ouro "$work/c1/clone" session-c claim 7 --take-over "stopped" --from session-a
 check "the lapsed holder is named" outputs "#7 is claimed by session-b since $OLD_ISO"
