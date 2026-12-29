@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { groupIncidents, reconcile, runMonitor, searchRelated, updateSection } from "./slow-steps-report.mjs";
+import { makeGet } from "./red-main.mjs";
+import { every, groupIncidents, limited, reconcile, runMonitor, searchRelated, searcher, updateSection } from "./slow-steps-report.mjs";
 
 const NOW = Date.parse("2026-12-28T12:00:00Z");
 const event = (run, options = {}) => ({
@@ -125,7 +126,7 @@ test("related issue search includes older closed public matches, never private r
     ] };
   }, new Set(["ourostack/example", "ourostack/other", "spoonjoy/other"]));
   assert.ok(requested.includes("Install%20dependencies"));
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 1);
   assert.deepEqual(related.map((item) => item.html_url), [
     "https://github.com/spoonjoy/other/issues/6", "https://github.com/ourostack/other/issues/4",
   ]);
@@ -173,4 +174,87 @@ test("does not reconcile an issue after an incomplete scan", async () => {
   const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: () => {} });
   assert.equal(result.failed, 1);
   assert.equal(issueReads, 0);
+});
+
+test("a scan that runs out of time ends as partial, not failed, and reconciles nothing it didn't finish", async () => {
+  let clock = 0;
+  const read = async (path) => {
+    clock += 60;
+    if (path.startsWith("/orgs/ourostack/")) return [{ full_name: "ourostack/desk", private: false, archived: false, fork: false }];
+    if (path.startsWith("/orgs/")) return [];
+    return { total_count: 0, workflow_runs: [] };
+  };
+  read.calls = { total: 0 };
+  const get = limited(read, { maxReads: 3000, until: 300 }, () => clock);
+  const lines = [];
+  const send = async () => assert.fail("wrote to an issue");
+  const result = await runMonitor({ get, send, search: noSearch, now: NOW, log: (line) => lines.push(line) });
+  assert.deepEqual(result, { partial: true, completed: 0, failed: 0, repos: 1 });
+  assert.match(lines.join("\n"), /PARTIAL: Stopped at the time budget/);
+});
+
+test("a scan starts with the repository where the last one stopped", async () => {
+  const cache = { next: "ourostack/ouroboros" };
+  const listed = [];
+  const get = async (path) => {
+    if (path.startsWith("/orgs/ourostack/")) return ["desk", "ouroboros"].map((name) => ({ full_name: `ourostack/${name}`, private: false, archived: false, fork: false }));
+    if (path.startsWith("/orgs/") || path.includes("/issues?")) return [];
+    const repo = path.split("/")[3];
+    if (repo === "desk") throw new Error("Stopped at the time budget");
+    if (!listed.includes(repo)) listed.push(repo);
+    return { total_count: 0, workflow_runs: [] };
+  };
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, cache, now: NOW, log: () => {} });
+  assert.deepEqual(listed, ["ouroboros"]);
+  assert.equal(result.completed, 1);
+  assert.equal(cache.next, "ourostack/desk");
+});
+
+// The real reader took the search limit's "29 left" for the shared allowance and stopped every scan before its first report.
+test("a search's own limit doesn't stop the scan, and a search GitHub refuses doesn't stop the report", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const searching = url.includes("/search/");
+    return new Response(JSON.stringify(searching ? { message: "secondary rate limit" } : []), {
+      status: searching ? 403 : 200, headers: { "x-ratelimit-remaining": searching ? "29" : "9000", "x-ratelimit-reset": "1798526163" },
+    });
+  });
+  process.env.GH_TOKEN ??= "test";
+  const get = limited(makeGet(), { maxReads: 100, until: Infinity });
+  const written = [];
+  const send = async (method, path, data) => { written.push(data); return { number: 9, html_url: "https://github.com/ourostack/example/issues/9", ...data }; };
+  await reconcile("ourostack/example", [event(1), event(2)], { get, send, search: searcher(fetch, async () => {}), now: NOW });
+  assert.match(written[0].body, /search didn't answer/);
+  assert.equal((await get("/repos/ourostack/example/issues?page=2")).length, 0);
+});
+
+test("asks for the same step once, and reads again after a server error", async () => {
+  let asked = 0;
+  const search = searcher(async () => { asked++; return new Response("{}"); }, async () => {});
+  await search("/a");
+  await search("/a");
+  assert.equal(asked, 1);
+  const read = async () => { if (++read.calls.total < 3) throw new Error("502 Bad Gateway"); return "ok"; };
+  read.calls = { total: 0 };
+  assert.equal(await limited(read, { maxReads: 9, until: Infinity }, Date.now, async () => {})(""), "ok");
+});
+
+test("the cache is saved at most once per interval", () => {
+  let clock = 0;
+  let saves = 0;
+  const save = every(30, () => saves++, () => clock);
+  for (clock = 1; clock <= 90; clock++) save();
+  assert.equal(saves, 3);
+});
+
+test("names, and doesn't read, a repository it couldn't write to", async () => {
+  const get = async (path) => {
+    const org = path.split("/")[2];
+    if (path.startsWith("/orgs/")) return [{ full_name: org === "spoonjoy" ? "spoonjoy/spoonjoy-v2" : "ourostack/desk", private: false, archived: false, fork: false }];
+    assert.ok(!path.includes("spoonjoy"), path);
+    return path.includes("/issues?") ? [] : { total_count: 0, workflow_runs: [] };
+  };
+  const lines = [];
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: (line) => lines.push(line), canWrite: (repo) => repo.startsWith("ourostack/") });
+  assert.equal(result.repos, 1);
+  assert.match(lines[0], /can't write there: spoonjoy\/spoonjoy-v2/);
 });

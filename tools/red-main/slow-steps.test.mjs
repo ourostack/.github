@@ -87,3 +87,35 @@ test("reports a recovered timeout without blaming the step marked at timeout", (
   assert.equal(found[0].step, "(unknown step in test)");
   assert.equal(found[0].timeout, true);
 });
+
+test("does not name a step that stayed as slow afterwards", () => {
+  const stayed = Array.from({ length: 5 }, (_, i) => record(40 + i, -5000 + i * 400, 300));
+  assert.equal(detect([...baseline(), record(20, -6000, 300), ...stayed], now).filter((e) => e.run === 20).length, 0);
+  const cleared = Array.from({ length: 5 }, (_, i) => record(40 + i, -5000 + i * 400, 6));
+  assert.equal(detect([...baseline(), record(20, -6000, 300), ...cleared], now).filter((e) => e.run === 20).length, 1);
+});
+
+test("does not name a job that only repeats another job's failure", () => {
+  const attempt = (n, result) => {
+    const suite = record(50, -900 + n * 200, 60, { attempt: n, job: result, step: result, name: "Run the tests" });
+    const gate = record(50, -800 + n * 200, 0, { attempt: n, job: result, step: result, name: "Every check passed" });
+    gate.job.name = "gate";
+    for (const r of [suite, gate]) r.job.completed_at = r.job.steps[0].completed_at;
+    return [suite, gate];
+  };
+  assert.deepEqual(detect([...attempt(1, "failure"), ...attempt(2, "success")], now).map((e) => e.step), ["Run the tests"]);
+});
+
+test("still names a job that only failed late, or a step that hangs every time", () => {
+  const attempt = (n, result) => {
+    const lint = record(50, -2000 + n * 700, 5, { attempt: n, job: result, step: result, name: "Lint" });
+    const other = record(50, -1900 + n * 700, 480, { attempt: n, name: "Run the tests", job: result });
+    other.job.name = "other";
+    other.job.steps.push(record(50, -1420 + n * 700, 2, { name: "Upload", step: result }).job.steps[0]);
+    for (const r of [lint, other]) r.job.completed_at = r.job.steps.at(-1).completed_at;
+    return [lint, other];
+  };
+  assert.deepEqual(detect([...attempt(1, "failure"), ...attempt(2, "success")], now).map((e) => e.step), ["Lint", "Upload"]);
+  const hung = Array.from({ length: 12 }, (_, i) => record(60 + i, -20000 + i * 1000, 600, { job: "timed_out", step: "cancelled" }));
+  assert.equal(detect([...baseline(), ...hung], now).length, 12);
+});

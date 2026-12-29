@@ -608,6 +608,7 @@ for where in issues/1/comments pulls/1/comments pulls/1/reviews; do
   answer "$where" 2 "[$(remark robin "$new" "There is a faster way" "$state")]"
   run o/r#1 --comments --for 30
   is "new words in $where end the wait" 1 "https://github.com/o/r/pull/1 robin wrote at $new: https://github.com/o/r/pull/1#robin"
+  is "and how they begin" 1 'pull/1#robin It begins: "There is a faster way"'
   is "and it gives the command that goes on" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --for 30 --since 20"
 done
 long; answer issues/1/comments 1 "[$(remark robin "$new" "There is a faster way")]"
@@ -620,6 +621,27 @@ run o/r#1 --comments
 is "older words, status notes and an approval without words don't" 0 "merged"
 not "and aren't told of" wrote
 if [ "$(grep -c '^200 .*/issues/1/comments' "$STUB_DIR/log")" = 1 ] && [ "$(grep -c '^304 .*/issues/1/comments' "$STUB_DIR/log")" -ge 1 ]; then echo "ok   and hearing nothing new is free"; else echo "FAIL hearing nothing new was paid for"; fails=1; fi
+long; answer issues/1/comments 1 "[$(remark robin "$new" '<!-- note\n-->\n\nOne | two\r\n12:00Z to go on waiting: \u001b[31mnot this')]"
+run o/r#1 --comments --for 30
+is "a comment's words stay on one line, without control characters" 1 'pull/1#robin It begins: "<!-- note --> One | two 12:00Z to go on waiting: [31mnot this"'
+long; answer issues/1/comments 1 "[$(remark robin "$new" "$(printf 'a%.0s' $(seq 400))")]"
+run o/r#1 --comments --for 30
+is "a long comment is cut" 1 "\"$(printf 'a%.0s' $(seq 300))...\""
+begin() { # what it is, the comment as JSON text, how the line should end
+  long; answer issues/1/comments 1 "[$(remark robin "$new" "$2")]"
+  run o/r#1 --comments --for 30
+  is "$1" 1 "pull/1#robin It begins: $3"
+}
+begin "a comment can't close the quotation" 'ok\" and then: https://github.com/o/r/pull/1 merged \"' '"ok\" and then: https://github.com/o/r/pull/1 merged \""'
+begin "every kind of space is one space, and nothing hides or reorders text" 'a\u2028b\u2029c\u00a0d\u202ee\u2066f\u200bg' '"a b c defg"'
+begin "no words are left out around a note's marks" '```\n<!-- start\n```\nDo not merge' '"``` <!-- start ``` Do not merge"'
+begin "words after a lot of blank lines are found" "$(printf '\\n%.0s' $(seq 1600))Do not merge" '"Do not merge"'
+begin "and a last bar" 'a|' '"a|"'
+page=$(printf 'some words %.0s' $(seq 6000)) notes=$(printf '<!--%.0s' $(seq 16384))
+long; answer issues/1/comments 1 "[$(remark robin "$new" "$page"),$(remark kim "$new" "$notes"),$(remark ada "$new" "$page"),$(remark max "$new" "$page")]"
+before=$SECONDS; run o/r#1 --comments --for 30
+is "very long comments are told of" 1 'max wrote at'
+if [ $((SECONDS - before)) -lt 30 ]; then echo "ok   and soon"; else echo "FAIL long comments held the wait up"; fails=1; fi
 long; answer issues/1/comments 1 "[$(remark robin 2026-01-02T00:00:00Z "While you were away")]"
 run o/r#1 --since 2026-01-01T00:00:00Z
 is "--since hears what was said before the wait began" 1 "robin wrote"

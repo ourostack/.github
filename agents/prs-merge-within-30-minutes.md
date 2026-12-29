@@ -108,13 +108,17 @@ Draining someone else's late PR is fine when its owner is gone; read the PR and 
 
 ### A fix for the queue or a red main goes first
 
-A pull request goes first when it turns a red main green, stops the merge queue failing or stalling (a known flaky test, a lost machine), or fixes something a person is hitting right now. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front once, just after the queue restarts because an entry failed, when almost no work is lost. It finds the fix by itself in every repository with a queue:
+A pull request goes first when it turns a red main green, stops the merge queue failing or stalling (a known flaky test, a lost machine), or fixes something a person is hitting right now. [`queue-fixes-first`](../.github/workflows/queue-fixes-first.yml) moves it to the front just after the queue restarts because an entry failed, when almost no work is lost. It finds the fix by itself in every repository with a queue:
 
 - **A red main:** the pull request closes the open issue about it ("main is red" in the title, or labelled `fixes-main`). If it closes no such issue, label the pull request `fixes-main` as soon as its auto-merge is on.
-- **The queue:** the pull request closes an open issue in its repository whose description links a failed run the merge queue started, so link that run when you report a flaky test. If there is no such issue, label the pull request `fixes-the-queue`.
+- **The queue:** the pull request closes an open issue in its repository whose description links a failed run the merge queue started, so link that run when you report a flaky test. If there is no such issue, or every build fails until this is in, label the pull request `fixes-the-queue` as soon as its auto-merge is on.
 - **Something a person is hitting now:** the pull request closes an open issue in its repository labelled `priority`. Whoever files or picks up that issue adds the label as soon as they know somebody is hitting the problem, and the issue says what that person runs into, without naming them. A pull request that is only part of the fix doesn't close the issue, so label it `priority` too. An improvement nobody is waiting for doesn't get it: if everything has the label, it moves nothing.
 
 If the repository doesn't have the label, make it with `gh label create <label> -R <repo>`. Never move a pull request to the front by hand: a jump restarts every build in progress.
+
+A fix labelled `fixes-the-queue` goes in front of the other fixes that haven't been moved yet, so their builds have it too. While it's on its way in, those others aren't moved. They wait up to three hours at each step: once its auto-merge is on, once it's queued, and once its build in the queue has failed, so that it can be queued again. They stop waiting if its own checks fail, it conflicts, it's put on hold or somebody takes it out.
+
+A moved fix whose build then fails or times out in the queue drops out. Read the failure first. If it isn't the fix's own, such as somebody else's flaky test, queue the fix again with `gh ouro-pr merge <pr>`, and the job moves it to the front once more. No commit gets a third go. A fix that left the queue for any other reason, such as a conflict or somebody taking it out, gets no second one until it has new commits.
 
 ## The PR clock
 

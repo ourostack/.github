@@ -26,11 +26,11 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it). Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched.
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
-- **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, and up to 20 after a rerun has started. If it can't start, plain `gh` runs instead.
-- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals.
+- **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, up to 20 after a rerun has started, and up to 15 after `gh auth status` has failed. If it can't start, plain `gh` runs instead.
+- **Nothing of it stays running.** Its helper starts with `gh` and ends with it, and the updater runs for a moment and stops. The command you see is the real `gh`, with its own output, exit code and signals. For `gh auth status` and a rerun it's a small program that starts the real `gh`, passes signals on and ends the way it did.
 - **Answers are kept in `~/.cache/gh-cache`**, which only you can open, for a week or up to 300 MB. Each sign-in has its own. Your token isn't written there.
 - **You may notice three things:** each command takes a little longer (0.1 to 0.5 seconds on a busy Mac), `gh api -i` shows `HTTP/1.1` instead of `HTTP/2.0`, and when GitHub can't be reached, `gh` says `EOF` instead of `error connecting to api.github.com`.
 
@@ -53,6 +53,25 @@ Agents rerun a run that failed through no fault of their change, and nobody else
 
 - **For a job that ran out of time, it names the step that used the time up**, by comparing each step with the last run that passed before it. GitHub marks only the step that was running at the end, and then fails the job that waits for the others.
 - **It says nothing** when nothing had failed, when GitHub refuses one of its questions or takes over 20 seconds, or when `gh run rerun` is given no run and asks you to pick one. For no notice on one command: `GH_CACHE_OFF=1 gh run rerun ...`.
+
+## A refused sign-in says what's safe to know
+
+When GitHub refuses a sign-in, `gh` calls its token invalid and suggests signing in again. Agents want to know why, so they open `hosts.yml` to see when it was written, when it runs out and which kind it is. That file also holds the tokens, and filters miss some: on 29 December 2026, 13 sessions on one Mac printed theirs. All of them had read what `gh auth status` said in an earlier step. So that's where it now says those three things, and why to leave the file closed and the sign-in alone while somebody may be repairing it:
+
+```
+GitHub refused a sign-in (401). What's safe to know about it:
+someone, the one gh uses now
+  Kind: a short-lived access token, and a refresh token gh renews it with (`refreshable_oauth_token`).
+  Written: hosts.yml last changed 2026-12-29 09:02Z (31 minutes ago).
+  Runs out: access token 2026-12-29 17:02Z (in 7 hours), refresh token 2027-06-29 09:02Z (in 181 days).
+  So running out isn't why GitHub refuses it.
+```
+
+- **It picks what it shows by name,** from `gh auth status --json hosts`, which leaves the tokens out. It never opens `hosts.yml`, and dates are written out again from what was read as a date, so a token in the wrong place can't get through.
+- **`gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api` say it in fewer lines** and point to `gh auth status`. That comes just before `gh`'s own error, when GitHub's first answer is "Bad credentials" and you gave no `Authorization` header yourself.
+- **It goes to the error stream.** `gh`'s output, exit code and signals stay as they were, and nothing is stopped: `gh auth login`, `refresh` and `logout` work as before. A failed `gh auth status` ends up to 15 seconds later, which counts towards a time limit of your own.
+- **It says nothing** when the sign-in works, when GitHub can't be reached, or for `gh auth status --json`. After `gh pr`, `gh issue` and `gh api graphql` there's only `gh`'s own error. For nothing on one command: `GH_CACHE_OFF=1 gh auth status`.
+- **It can't help an agent that opens the file in the same command as its first `gh auth status`.** Only the file itself could.
 
 ## What it saved
 
