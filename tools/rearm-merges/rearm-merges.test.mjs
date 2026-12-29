@@ -798,17 +798,14 @@ test("a slow repository cannot consume another repository's conflict-check budge
   }
 });
 
-test("confirmed conflicts are removed front first with a per-run cap", (t) => {
+test("every confirmed conflict leaves in the run that finds it, front first", (t) => {
   const base = "a".repeat(40), head = "b".repeat(40);
   const entries = Array.from({ length: 5 }, (_, i) => entry({ baseOid: base }, { id: `P${i}`, number: i + 1, mergeable: "UNKNOWN", headRefOid: head }));
   const writes = recordMutations(t, (q) => q.includes("isInMergeQueue")
     ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } } }
     : { node: { comments: { nodes: [] } } });
-  const logs = [];
-  const result = processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: (m) => logs.push(m) });
-  assert.equal(result.dequeued, 3);
-  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["P0", "P1", "P2"]);
-  assert.ok(logs.some((m) => /removal limit/.test(m)));
+  processQueue(entries, { checker: { check: () => "conflict", close: () => {} }, log: () => {} });
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), ["P0", "P1", "P2", "P3", "P4"]);
 });
 
 test("an entry GitHub is already building is never taken out for a conflict", (t) => {
@@ -843,10 +840,10 @@ test("the first repository rotates between runs while each queue remains front f
     ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: head, baseRefName: "main", baseRef: { target: { oid: base } } } }
     : { node: { comments: { nodes: [] } } });
   const checker = () => ({ check: () => "conflict", close: () => {} });
+  const a = ["o/a-1", "o/a-2", "o/a-3"], b = ["o/b-1", "o/b-2", "o/b-3"];
   processQueue(entries, { now: 0, checker: checker(), log: () => {} });
   processQueue(entries, { now: 600_000, checker: checker(), log: () => {} });
-  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id),
-    ["o/a-1", "o/a-2", "o/a-3", "o/b-1", "o/b-2", "o/b-3"]);
+  assert.deepEqual(writes.filter(([op]) => op === "dequeuePullRequest").map(([, v]) => v.id), [...a, ...b, ...b, ...a]);
 });
 
 test("the PR pass leaves queued REBASE entries alone and repairs queued MERGE branches", (t) => {

@@ -576,7 +576,6 @@ const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMuta
 const COMMENTS = `query($id:ID!){node(id:$id){... on PullRequest{comments(last:50){nodes{body}}}}}`;
 const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
 const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue mergeQueueEntry{state} headRefOid baseRefName baseRef{target{oid}}}}}`;
-export const MAX_QUEUE_REMOVALS = 3;
 
 function queueOrder(entries, now) {
   const queues = new Map();
@@ -609,8 +608,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
-  let conflictsSelected = 0;
-  let unchecked = 0;
   try {
     for (const entry of queueOrder(entries, now)) {
       const pr = entry.pullRequest;
@@ -623,10 +620,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
         if (BUILDING.has(entry.state)) continue;
         const repairable = entry.state === "UNMERGEABLE" && !blocker;
-        if (conflictsSelected >= MAX_QUEUE_REMOVALS && !repairable) {
-          unchecked++;
-          continue;
-        }
         let verdict;
         try {
           verdict = checker.check(entry);
@@ -650,10 +643,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         log(`left ${name} in the queue (unmergeable): ${blocker}`);
         continue;
       }
-      if (why === "conflict" && conflictsSelected >= MAX_QUEUE_REMOVALS) {
-        log(`left ${name} in the queue: removal limit reached`);
-        continue;
-      }
       try {
         if (why === "conflict") {
           const current = gql(QUEUED_HEAD, { id: pr.id }).node;
@@ -664,7 +653,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
             continue;
           }
         }
-        if (why === "conflict") conflictsSelected++;
         if (dryRun) {
           log(`would dequeue ${name} (${why})`);
           continue;
@@ -701,7 +689,6 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         }
       }
     }
-    if (unchecked) log(`removal limit reached: ${unchecked} more queued PRs wait for the next run's conflict check`);
   } finally {
     checker.close();
   }
