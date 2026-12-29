@@ -61,6 +61,10 @@
 # One writer per advisory: a new PR that names a GHSA or RUSTSEC advisory another open PR names is refused before anything
 # is pushed, unless --take-over "<reason>" says it is different work.
 #
+# Two reports of one fault share no issue number, so a new PR's files are compared with the other open ones (#964). When an
+# earlier one changes mostly the same files (at least 60% of all the files either changes), the end of the output names it,
+# three at most, unless this PR names it or builds on it. It never refuses or waits. Probes skip it.
+#
 # A fix says what catches it next time: a new PR whose title starts with a fix word (Fix..., Hotfix..., fix:), whose branch
 # has a fix segment (fix/..., .../fix-...) or whose body fixes an issue (Fixes #n) is refused before anything is pushed
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
@@ -146,6 +150,46 @@ say_unread() {
     say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
     unread=""
   fi
+  say_same_files
+}
+# The earlier open pull requests that change mostly the same files as this new one, closest first. It reads them after this
+# one is published, for 30 seconds at most (OURO_PR_FILES_WAIT changes that), and a failed read says nothing. A list of files
+# stops at 100, so the size of the other one comes from changedFiles. A fork's main isn't the branch this one is based on.
+say_same_files() {
+  [ "${new_pr:-0}" = 1 ] && [ "$probe" != 1 ] && [ -z "${same_files_said:-}" ] || return 0
+  same_files_said=1
+  local mine named commits found open pid watcher status=0 which="it" leave="both" close=""
+  mine=$(git -c core.quotePath=false diff --name-only "$base_oid...HEAD" 2>/dev/null) && [ -n "$mine" ] || return 0
+  named=$(printf '%s\n' "$title"; cat "$body_file"; git log --format=%B "$range") || return 0
+  commits=$(git rev-list "$range") || return 0
+  open=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-open.XXXXXX") || return 0
+  gh pr list --repo "$name" --state open --limit 300 --json number,title,url,files,changedFiles,headRefOid,headRefName,isCrossRepository >"$open" 2>/dev/null &
+  pid=$!
+  # It holds none of this output open, or a caller's `| tail` would wait for its sleep.
+  (sleep "${OURO_PR_FILES_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null || status=$?
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  [ "$status" = 0 ] || return 0
+  found=$(jq -r --arg url "$url" --arg base "$base" --arg repo "$name" --rawfile mine <(printf '%s' "$mine") --rawfile named <(printf '%s' "$named") --rawfile commits <(printf '%s' "$commits") '
+      ($mine | split("\n")) as $mine | ($commits | split("\n")) as $commits | ($url | capture("/pull/(?<n>[0-9]+)$").n // null) as $n
+      | [$named | match("(?<![\\w./-])(?:(?<at>[\\w.-]+/[\\w.-]+)#|#|https://github\\.com/(?<at2>[\\w.-]+/[\\w.-]+)/(?:pull|issues)/)(?<n>[0-9]+)"; "g").captures
+          | map({(.name): .string}) | add | select((.at // .at2 // $repo) | ascii_downcase == ($repo | ascii_downcase)) | .n | tonumber] as $named
+      | [.[] | select($n == null or .number < ($n | tonumber)) | . as $pr
+          | select(($named | index($pr.number)) == null and ($commits | index($pr.headRefOid)) == null and (.isCrossRepository or .headRefName != $base))
+          | ([.files[].path] | map(select(. as $f | $mine | index($f))) | length) as $both
+          | select($both > 0) | . + {both: $both, part: ($both / (($mine | length) + .changedFiles - $both))} | select(.part >= 0.6)]
+      | sort_by(-.part, .number)[:3][]
+      | "  #\(.number) \(.title | gsub("[[:cntrl:]]"; " ")) (\(.both) of your \($mine | length) file\(if ($mine | length) == 1 then "" else "s" end)) \(.url)"' "$open" 2>/dev/null) || return 0
+  [ -n "$found" ] || return 0
+  [[ $url != https://* ]] || close=": gh pr close $url"
+  if [[ $found == *$'\n'* ]]; then
+    which="one of them" leave="them all"
+    say "these open pull requests already change mostly the same files:"
+  else say "this open pull request already changes mostly the same files:"; fi
+  printf '%s\n' "$found" >&2
+  say "If $which fixes the same fault, comment there with what yours adds and close yours$close. If yours does something else, leave $leave open."
 }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"

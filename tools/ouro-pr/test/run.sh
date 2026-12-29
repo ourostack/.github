@@ -1979,6 +1979,104 @@ GH
 )
 one_writer_tests || fails=1
 
+# #964: two pairs from ourostack/ouroboros on 28 December 2026, each two fixes for one fault. The second is told of the first.
+same_files_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/same-files"; voice=engine/senses/sense-voice/tests; child=engine/crates/ouro-daemon/tests/child_registry.rs
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
+  "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  git commit -q --allow-empty -m base && git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open"
+  branch() { # branch <name> <file...>: a branch from main that changes them
+    git checkout -q -b "$1" main; shift
+    for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "$f" >"$f"; done
+    git add -A; git commit -q -m "Change some tests"
+  }
+  entry() { # entry <number> <title> <file...>: an open pull request as GitHub lists it
+    local n=$1 title=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg title "$title" '[inputs | {path: .}] as $files
+      | {number: $n, title: $title, url: "https://github.com/o/r/pull/\($n)", files: $files, changedFiles: ($files | length), headRefOid: "none", headRefName: "b\($n)", isCrossRepository: false}'
+  }
+  publish() { FAKE_NEW=$1 bash "$script" --title "$2" --body-file "$tmp/body" "${@:3}" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "mostly the same files" "$tmp/out"; then fail "$1"; fi; }
+  {
+    entry 4551 "Hold the ports the voice probe's tests rely on" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+    entry 4565 "Keep the voice tests' ports from being taken by other tests" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+    entry 4595 "Time sub-agent waits against their own timeout, not the runner" "$child"
+    entry 4606 "Stop a slow test machine from failing the unknown sub-agent wait" "$child"
+    entry 4500 "One of the three" "$voice/media_plane.rs"
+    entry 4501 "Those three and three more" "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs" a b c
+  } | jq -s . >"$tmp/open"
+
+  cat >"$tmp/body" <<'BODY'
+Part of #4385, which stays open for the connect tests (#4428).
+
+Four voice tests picked a free port, let it go, and counted on it a moment later. One of them [turned #4537 red](https://github.com/o/r/actions/runs/52314898651/job/161799833586).
+
+Read by: a fresh agent.
+Caught by: the voice tests, on #4537's Linux check.
+BODY
+  branch voice "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+  publish 4565 "Keep the voice tests' ports from being taken by other tests"
+  tail -n 4 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the voice pair's end is different"
+ouro-pr: this open pull request already changes mostly the same files:
+  #4551 Hold the ports the voice probe's tests rely on (3 of your 3 files) https://github.com/o/r/pull/4551
+ouro-pr: If it fixes the same fault, comment there with what yours adds and close yours: gh pr close https://github.com/o/r/pull/4565. If yours does something else, leave both open.
+https://github.com/o/r/pull/4565
+END
+  FAKE_NO_READ=1 publish 4565 "Keep the voice tests' ports"
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  FAKE_SLOW=1 OURO_PR_FILES_WAIT=1 publish 4565 "Keep the voice tests' ports"
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/4565$" || fail "a read that hangs kept the link back"
+  publish 4565 "Keep the voice tests' ports" --probe
+  silent "a probe was told"
+
+  branch child "$child"
+  printf 'It failed on a slow Windows runner and blocked #4580.\n\nCaught by: this test.\nRead by: a fresh agent.\n' >"$tmp/body"
+  publish 4606 "Stop a slow test machine from failing the unknown sub-agent wait"
+  grep -qF "  #4595 Time sub-agent waits against their own timeout, not the runner (1 of your 1 file) " "$tmp/out" || fail "the sub-agent pair's first isn't named"
+  for says in "Replaces #4595." "Replaces https://github.com/o/r/pull/4595."; do
+    printf '%s\n\nCaught by: this test.\nRead by: a fresh agent.\n' "$says" >"$tmp/body"
+    publish 4606 "Stop a slow test machine"
+    silent "it names one that this one replaces ($says)"
+  done
+  printf 'Like other/repo#4595 and #45950.\n\nCaught by: this test.\nRead by: a fresh agent.\n' >"$tmp/body"
+  publish 4606 "Stop a slow test machine"
+  grep -qF "  #4595 " "$tmp/out" || fail "another repository's number, or a longer one, hid it"
+  jq --arg oid "$(git rev-parse HEAD)" 'map(if .number == 4595 then .headRefOid = $oid else . end)' "$tmp/open" >"$tmp/stacked"
+  git commit -q --allow-empty -m "Build on it"
+  FAKE_OPEN="$tmp/stacked" publish 4606 "Stop a slow test machine"
+  silent "it names one that this one builds on"
+  jq 'map(.headRefName = "main" | .isCrossRepository = true)' "$tmp/open" >"$tmp/forks"
+  FAKE_OPEN="$tmp/forks" publish 4606 "Stop a slow test machine"
+  grep -qF "  #4595 " "$tmp/out" || fail "one from a fork's main was taken for the base"
+  for n in 1 2 3 4; do entry "$n" "Number $n" "$child"; done | jq -s . >"$tmp/four"
+  FAKE_OPEN="$tmp/four" publish 4606 "Stop a slow test machine"
+  same "at most three are named" "#1 #2 #3 " "$(grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' ')"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not"
+)
+same_files_tests || fails=1
+
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (
   set -euo pipefail
