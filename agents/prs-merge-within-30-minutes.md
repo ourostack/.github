@@ -83,7 +83,7 @@ Start the second one from the target as usual, and publish it straight away. If 
 2. Run `gh ouro-pr watch <first pr>` in the background until it has merged.
 3. Run `git fetch origin`, then `git rebase --onto origin/<target> <the first one's last commit>`, then `git push --force-with-lease` (the branch is yours alone), then `gh ouro-pr` with its own title and description.
 
-This is only for adding to your own queued change. When somebody else's pull request touches the same lines but does a different job, publish yours without waiting and say so on both. Whoever merges second sorts out the clash. If theirs does the same job, push your branch, link it on the issue, open no pull request, and agree there who goes on.
+This is only for adding to your own queued change. When somebody else's pull request touches the same lines but does a different job, publish yours without waiting and say so on both. Whoever merges second sorts out the clash. If theirs does the same job, push your branch, link it on the issue, open no pull request, and [agree there who goes on](claim-before-building.md#publishing-for-an-issue-somebody-else-has).
 
 ## Question every check that isn't in CI
 
