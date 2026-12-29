@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
-import { failsItsOwnTests, removals, removeOwnFailures, whyItLeft } from "./own-tests.mjs";
+import { failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -976,6 +976,8 @@ const queueOf = (main, ...groups) => ({
   })) } },
 });
 const pass = { sim: "SUCCESS" }, fail = { sim: "FAILURE" }, going = { sim: null }, skipped = { sim: "SKIPPED" };
+const sameTest = () => new Set(["a_test"]);
+const failsItsOwnTests = (repository, counts, removed, what = sameTest) => judgeQueue(repository, counts, what, removed);
 const culprit = (...groups) => failsItsOwnTests(queueOf(...groups), /^sim$/)?.pullRequest.number ?? null;
 
 test("a queued PR fails its own tests when the job passed just before it and fails in two builds on top (#954)", () => {
@@ -996,8 +998,47 @@ test("a failure that may not be the PR's own keeps it in the queue (#954)", () =
   assert.equal(culprit({ gate: "SUCCESS" }, ...[2, 3, 4].map((n) => [n, { gate: "FAILURE" }])), null, "a job that isn't listed");
 });
 
+test("builds on top that fail the same job on something else don't blame the PR (#954)", () => {
+  // #4503 lost its place for a taken port: #4504 failed on another test, and #4518 on the compile error #4511 had brought.
+  const judge = (...on) => {
+    const said = new Map([2, 3, 4, 5].map((n, i) => [`https://example.test/h${n}`, new Set([on[i]].flat().filter(Boolean))]));
+    return failsItsOwnTests(queueOf(pass, [2, fail], [3, fail], [4, fail], [5, fail]), /^sim$/, undefined, (job) => said.get(job.detailsUrl));
+  };
+  assert.equal(judge("port", "side", "compile", "compile"), null);
+  assert.equal(judge("port", "port", "compile", "compile"), null, "one repeat can be chance");
+  assert.equal(judge([], [], [], []), null, "logs that say nothing blame nobody");
+  const found = judge("port", "side", ["port", "compile"], "port");
+  assert.deepEqual([found.pullRequest.number, found.what, found.again], [2, "port", [4, 5]]);
+});
+
+test("a log says which tests failed and which files didn't compile (#954)", () => {
+  const log = (...lines) => lines.map((l) => `2026-12-29T01:14:55.1234567Z ${l}`).join("\r\n");
+  assert.deepEqual([...whatFailed(log(
+    "bundle sync: git: error: Your local changes to the following files would be overwritten by merge:",
+    "test error::tests::codes_follow_the_protocol ... ok",
+    "test media_actuator::a_probe_says_so ... FAILED",
+    "error: test failed, to rerun pass `-p sense-voice --test sense-voice`",
+    "##[error]Process completed with exit code 101.",
+  ))], ["media_actuator::a_probe_says_so"]);
+  const compile = (slash) => [...whatFailed(log(
+    "\u001b[1m\u001b[91merror[E0061]\u001b[0m\u001b[1m: this function takes 9 arguments but 8 arguments were supplied\u001b[0m",
+    `   \u001b[1m\u001b[94m--> \u001b[0mcrates${slash}ouro-daemon${slash}src${slash}inner.rs:861:13`,
+  ))];
+  assert.deepEqual(compile("/"), ["error[E0061] in crates/ouro-daemon/src/inner.rs"]);
+  assert.deepEqual(compile("\\"), compile("/"), "Windows writes the same path");
+  assert.deepEqual([...whatFailed(log("\u001b[31m FAIL \u001b[39m src/__tests__/a.test.ts > daemon > uses the runner"))], ["src/__tests__/a.test.ts > daemon > uses the runner"]);
+  assert.deepEqual([...whatFailed(log('    "failed": 2,', '    "failed_ids": [', '      "AC",', '      "AD"', "    ]", "  },", '  "passed": false'))], ["scenario AC", "scenario AD"]);
+  assert.deepEqual([...whatFailed(log("src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'."))], ["error TS2322 in src/a.ts"]);
+  assert.deepEqual([...whatFailed(log("/w/src/a.ts", "  1:2  warning  Unused  no-unused", "  12:3  error  Unexpected any. Specify a type  @typescript-eslint/no-explicit-any", "", "\u2716 2 problems (1 error, 1 warning)"))], ["@typescript-eslint/no-explicit-any in /w/src/a.ts"]);
+});
+
+test("text from a log can't write Markdown into the comment (#954)", () => {
+  const said = whyItLeft({ pullRequest: {}, again: [3, 4], what: "x` @someone ![i](https://example.test/a.png)\u0007" });
+  assert.match(said, /on `x' @someone !\[i\]\(https:\/\/example\.test\/a\.png\) `\. The job/);
+});
+
 test("a job that starts failing for everybody takes out one PR, not one after another (#954)", () => {
-  const mark = { body: whyItLeft({ pullRequest: {}, again: [] }), createdAt: "2026-12-28T14:10:00Z" };
+  const mark = { body: whyItLeft({ pullRequest: {}, again: [], what: "" }), createdAt: "2026-12-28T14:10:00Z" };
   const pr = (updatedAt, ...nodes) => ({ updatedAt, timelineItems: { nodes } });
   // The removed PR is on the second page, behind busier ones.
   const pages = { first: [pr("2026-12-28T15:30:00Z")], second: [pr("2026-12-28T14:10:00Z", mark)], third: [pr("2026-12-28T13:00:00Z")] };
@@ -1058,11 +1099,14 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   };
   const logs = [];
   const queues = { "ourostack/ouroboros": /^sim$/ };
-  assert.equal(removeOwnFailures(gql, { dryRun: true, log: (m) => logs.push(m), queues }), 0);
+  const readLog = () => "test a_test ... FAILED";
+  assert.equal(removeOwnFailures(gql, { log: (m) => logs.push(m), readLog: () => { throw new Error("HTTP 403"); }, queues }), 0, "a log it can't read blames nobody");
+  assert.match(logs.splice(0).join("\n"), /::warning[^\n]*HTTP 403[^]*no queued PR/);
+  assert.equal(removeOwnFailures(gql, { dryRun: true, log: (m) => logs.push(m), readLog, queues }), 0);
   assert.deepEqual(writes, []);
   assert.match(logs[0], /^would dequeue ourostack\/ouroboros#2: sim fails .* #3, #4$/);
 
-  const run = () => removeOwnFailures(gql, { log: () => {}, queues, sleep: () => { if (late) left = true; } });
+  const run = () => removeOwnFailures(gql, { log: () => {}, readLog, queues, sleep: () => { if (late) left = true; } });
   assert.equal(run(), 1);
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [["dequeuePullRequest", "P2"], ["addComment", "P2"]]);
   assert.match(writes[1][1].b, /\[`sim`\]\(https:\/\/example\.test\/h2\).*#3, #4[^]*gh ouro-pr merge https:\/\/github\.com\/ourostack\/ouroboros\/pull\/2/);

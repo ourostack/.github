@@ -52,5 +52,7 @@ jobs:
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          # Reads job logs in public repositories, which the app may not.
+          READ_TOKEN: ${{ github.token }}
         shell: bash
         run: node tools/rearm-merges/rearm-merges.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
