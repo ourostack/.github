@@ -8,9 +8,9 @@ Shared guidance for every agent and person starting an app, site or service in o
 | --- | --- | --- | --- |
 | iPhone and Mac screens | Swift, with [Ouro UI for Apple](https://github.com/ourostack/ouro-ui-apple) | Settled | Each platform's own toolkit feels best, and agents make writing an app per platform cheap ([decision](https://github.com/ourostack/ouro-ui-core/blob/main/docs/decisions/2026-11-17-native-kits-no-cross-platform.md)). |
 | Android screens | Kotlin, with [Ouro UI for Android](https://github.com/ourostack/ouro-ui-android) | Settled | The same decision. |
-| Sites | Astro, with Ouro HX | Settled | Every screen uses Ouro HX, which is mostly React, and a site is mostly fixed pages. Astro serves those as plain files, as [ouroboros.bot](https://github.com/ourostack/ouroboros-website) does. |
+| Sites | Astro, with Ouro HX | Settled | Ouro HX is our kit for the web and is mostly React, but a site is mostly fixed pages. Astro serves those as plain files, as [ouroboros.bot](https://github.com/ourostack/ouroboros-website) does. |
 | Rules shared by phone and server | One language, written once. Rust is the lean | **Still open** | One copy of a rule can't disagree with another. We haven't run Rust on a phone yet (see below). |
-| Server | TypeScript | A suggestion | Our shared sign-up code, [app-services](https://github.com/ourostack/app-services), is TypeScript, and so is the template a new app with accounts [starts from](sign-up-protections.md). |
+| Server | TypeScript | A suggestion | Our shared sign-up code, [app-services](https://github.com/ourostack/app-services), is TypeScript, and so is the template a new app with accounts [starts from](sign-up-protections.md). Rules the phone also needs follow the row above, so a server may end up running a second language for those. |
 
 - **These are defaults.** An app with a reason to differ says so in its own README.
 - **Existing apps don't move** because of this page.
@@ -20,8 +20,8 @@ Shared guidance for every agent and person starting an app, site or service in o
 
 **If you need shared rules now,** write them once in one language, apart from the screens and the server, and say in the app's README which language and why. Then a later change of language touches nothing else.
 
-**What's being tested:** Poopalz is timing rules written once in Swift on an old, slow Android phone (a Galaxy A10) until 5 January 2027. A tap has to show its answer within 100 ms. If it can't with Swift, Poopalz's shared rules move to Rust. The test doesn't time Rust.
+**What's being tested:** Poopalz is timing rules written once in Swift on an old, slow Android phone (a Galaxy A10) until 5 January 2027. A tap has to show its answer within 100 ms. If it can't with Swift, Poopalz's shared rules move to Rust. No public record says whether the usual tap or the slowest has to meet that. The test doesn't time Rust.
 
-**So far:** the first full tap missed, at about 260 ms, but the Swift rules took under 20 ms of that. Most of the rest was Android drawing the page ([run of 29 December 2026](https://github.com/ourostack/poopalz/actions/runs/52573559043)), and fixes are being tried. Newer runs are under [Phones](https://github.com/ourostack/poopalz/actions/workflows/phones.yml).
+**So far:** the first full tap missed, at about 260 ms, but the Swift rules took under 20 ms of that. Most of the rest went on turning their answer into a drawn page, which is work by Ouro UI for Android and by Android itself; this run doesn't separate the two ([run of 29 December 2026](https://github.com/ourostack/poopalz/actions/runs/52573559043)). Fixes are being tried. Newer runs are under [Phones](https://github.com/ourostack/poopalz/actions/workflows/phones.yml).
 
-**The test ending doesn't settle this by itself.** The choice stays open until somebody writes the language and the reason in the table. Whoever does that also changes this section and the line in [AGENTS.md](../AGENTS.md), and sets this page's `everyDays` in [`brand/policy.json`](../brand/policy.json) to 90. It's 6 until then, so that the daily check asks for a re-read within days of the test ending.
+**The test ending doesn't settle this by itself.** The choice stays open until somebody writes the language and the reason in the table. Whoever does that also changes this section, the line in [AGENTS.md](../AGENTS.md), and this page's entry in [`brand/policy.json`](../brand/policy.json): set `reviewed` to that day and `everyDays` to 90, and remove `find`. Until then the daily check asks for a re-read on 6 January 2027, the day after the test ends.
