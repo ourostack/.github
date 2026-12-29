@@ -197,6 +197,12 @@ check "the failed comments read is explained" outputs "could not read #7's comme
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls\?'
 expect 1 "status refuses to call an unreadable claim lapsed" ouro "$work/c1/clone" "" status 7
 check "the failed activity read is explained" outputs "could not read #7's claim activity"
+stub "$(claim7 session-a)"; refuse '/pulls\?'
+expect 0 "a fresh claim stands when its pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the fresh claim is still reported" outputs "claimed session-a since $RECENT_ISO"
+stub "$({ claim7 session-a; ev release session-a alice "$RECENT" "$RECENT_ISO" https://example.test/release; })"; refuse '/pulls\?'
+expect 0 "a released issue stays free when pushes cannot be read" ouro "$work/c1/clone" "" status 7
+check "the release is still reported" outputs "free released-by session-a"
 stub "$(claim7 session-a)"
 expect 2 "a number alone needs a clone, and it says what to give" ouro "$work/nowhere" session-a claim 7
 check "it asks for the link" outputs "give the issue's link: gh ouro-pr claim https://github.com/<owner>/<repo>/issues/7"

@@ -437,15 +437,13 @@ claim_status() {
   printf '%s|%s|%s|%s|%s\n' "$claim_state" "$hs" "$hiso" "$hurl" "$last_iso"
 }
 
-# A single machine-readable line on stdout; any failed read is an error, never a free issue.
+# A single machine-readable line on stdout. A failed read that could change the answer is an error, never a free issue. Pushes
+# that can't be read matter only to a claim that looks lapsed: they never free an issue, and a fresh claim stands without them.
 issue_status() {
   local name=$1 n=$2 state=$3 events status kind who since url last
   if [ "$state" = closed ]; then printf 'closed %s#%s\n' "$name" "$n"; return 0; fi
   if ! events=$(issue_events "$name" "$n"); then
     say "could not read #$n's comments."; return 1
-  fi
-  if grep -q '^unread|' <<<"$events"; then
-    say "could not read #$n's claim activity."; return 1
   fi
   status=$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds" "" yes)
   IFS='|' read -r kind who since url last <<<"$status"
@@ -456,7 +454,7 @@ issue_status() {
     free)
       if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"
       else printf 'free no-release\n'; fi ;;
-    *) say "could not determine #$n's claim status."; return 1 ;;
+    *) say "could not read #$n's claim activity, so whether $who's claim from $since has lapsed is unknown."; return 1 ;;
   esac
 }
 
