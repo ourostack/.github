@@ -173,7 +173,7 @@ def undo(before, wrote):
 
 
 def gh(*args, token=None):
-    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
+    env = {k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "CLICOLOR_FORCE", "GH_FORCE_TTY")}
     env["GH_CACHE_OFF"] = "1"
     if token:  # then gh looks nowhere else
         env["GH_TOKEN"] = env["GH_ENTERPRISE_TOKEN"] = token
@@ -311,7 +311,7 @@ def clear_locked(part, names, active):
         token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
         said = token and gh("api", "-i", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
         answer = said.stdout.splitlines() if said and said.returncode == 0 else []
-        ends = any(x.lower().startswith("github-authentication-token-expiration:") for x in answer)
+        ends = any("github-authentication-token-expiration" in x.lower() for x in answer)
         if not answer or answer[-1].strip() != user or (ends and "refresh_token: " not in mine):
             kept.append(user)
             continue
