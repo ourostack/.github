@@ -13,7 +13,7 @@ export const OWN_TESTS_QUEUES = {
 // Half of single failures were flaky in the replay on #954, and three failures of one job can still be three different ones:
 // #4503 lost its place that way, for a taken port. So the builds on top have to fail on the same thing.
 export const FAILURES_ON_TOP = 2;
-const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
+export const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
 
 const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}}}";
 const JOBS = `statusCheckRollup{contexts(first:100){${CHECKS}}}`;
@@ -153,7 +153,8 @@ export function failsItsOwnTests(repository, counts, what, removed = () => false
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`;
 const STILL_IN = `query($id:ID!){node(id:$id){... on PullRequest{isInMergeQueue}}}`;
-const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
+const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){commentEdge{node{id}}}}`;
+export const UNSAY = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 
 export function whyItLeft({ pullRequest, job, url, what, again }) {
   return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
@@ -193,6 +194,8 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
     }
     const { id } = found.pullRequest;
     let refused;
+    // Said first: without it, rearm-merges would take this for a conflict and queue the PR again unfixed.
+    const said = gql(COMMENT, { id, b: whyItLeft(found) }).addComment?.commentEdge?.node?.id;
     try {
       gql(DEQUEUE, { id });
     } catch (err) {
@@ -200,10 +203,12 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
     }
     // A dequeue can work and still answer with an error, or be denied without one, so look before saying it's out.
     const left = () => gql(STILL_IN, { id }).node?.isInMergeQueue === false;
-    if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
+    if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) {
+      if (said) gql(UNSAY, { id: said });
+      throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
+    }
     removed++;
     log(`dequeued ${why}`);
-    gql(COMMENT, { id, b: whyItLeft(found) });
   }
   return removed;
 }
