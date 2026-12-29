@@ -5,6 +5,7 @@ name: Fixes for the queue or a red main go first
 # Every 10 minutes this finds queued pull requests that are such a fix. While one waits it looks every 20 seconds
 # for the queue to restart, as it does when an entry at the front fails, and moves the fix to the front then:
 # once, and once more if its build then fails there and it's queued again.
+# One labelled `fixes-the-queue` goes in front of the others, which wait while it's on its way in (#1025).
 # GitHub starts scheduled runs up to half an hour late, and a restart lasts 3 minutes, so a run that ends while a fix
 # still waits starts the next one itself (#888). A run that fails doesn't, or it would fail again every 10 minutes.
 # With no such pull request it ends in seconds. The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue
@@ -37,6 +38,19 @@ jobs:
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
       - name: Test when a fix moves
         run: node --test tools/queue-fixes-first/queue-fixes-first.test.mjs
       - name: Sign in as the Ouro Merge Keeper app

@@ -22,10 +22,24 @@ permissions:
 jobs:
   protected:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@v4
-        timeout-minutes: 2
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: guard-tools
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e guard-tools ]; then mv guard-tools guard-tools-stalled; fi
+      - uses: actions/checkout@v4
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
         with:
           repository: ourostack/.github
           ref: main
@@ -33,6 +47,17 @@ jobs:
           sparse-checkout: tools
           persist-credentials: false
       - uses: actions/checkout@v4
+        id: repo
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: repo
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.repo.outcome != 'success'
+        run: if [ -e repo ]; then mv repo repo-stalled; fi
+      - uses: actions/checkout@v4
+        if: steps.repo.outcome != 'success'
         timeout-minutes: 2
         with:
           path: repo

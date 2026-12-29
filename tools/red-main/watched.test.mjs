@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { brokenCallers, unwatched, updateIssue } from "./watched.mjs";
+import { CONFIG } from "./auto-revert.mjs";
+import { CALLERS } from "./callers.mjs";
+import { brokenCallers, repoOf, unwatched, updateIssue } from "./watched.mjs";
 
 const NOW = Date.parse("2026-12-27T05:00:00Z");
 const repo = (name, over = {}) => ({ full_name: name, default_branch: "main", pushed_at: "2026-12-26T00:00:00Z", archived: false, fork: false, ...over });
@@ -62,4 +64,9 @@ test("a caller that can't report is named with why, and one that works or that t
   assert.match(found[5].why, /isn't there/);
   assert.ok(asked.some((p) => p.includes(`created=${encodeURIComponent(">=2026-12-26T05:00:00Z")}`)));
   await assert.rejects(brokenCallers(async () => { throw new Error("HTTP 502"); }, NOW, [file("works")], () => false), /502/, "a fault is no finding");
+});
+
+test("no repository is reported on twice: one in CALLERS has no row that is on", () => {
+  const both = CALLERS.map(repoOf).filter((r) => CONFIG.repos[r]?.enabled === true);
+  assert.deepEqual(both, []);
 });

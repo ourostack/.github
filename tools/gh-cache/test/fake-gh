@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 # Stands in for gh: reads its settings, asks for the last argument, prints the answer. FAKE_* change what it does.
 import gzip, http.client, json, os, re, signal, socket, sys, time
+if os.environ.get("FAKE_SIGN_IN") and sys.argv[1:3] == ["auth", "status"]:
+    if "--json" in sys.argv: assert "--no-refresh" in sys.argv; time.sleep(float(os.environ.get("FAKE_SLEEP", "0"))); print(os.environ["FAKE_SIGN_IN"]); sys.exit(0)
+    def stop(number, _): print("got", number, flush=True); signal.signal(number, signal.SIG_DFL); os.kill(os.getpid(), number)
+    signal.signal(signal.SIGTERM, stop); print("said on output", flush=True)
+    try: os.write(2, b"The token is invalid.\n") # like the real gh, it doesn't mind when nobody can read this: on Linux, bash may leave its own script there
+    except OSError: pass
+    time.sleep(float(os.environ.get("FAKE_HOLD", "0"))); sys.exit(int(os.environ.get("FAKE_EXIT", "1")))
 if os.environ.get("FAKE_RERUN"):
     if sys.argv[1:3] == ["auth", "token"]: print(os.environ.get("FAKE_TOKEN", "a")); sys.exit(0)
     def stop(number, _): print("got", number, flush=True); signal.signal(number, signal.SIG_DFL); os.kill(os.getpid(), number)
@@ -39,5 +46,6 @@ else: c.request(os.environ.get("FAKE_METHOD", "GET"), sys.argv[-1], body, h, enc
 try: r = c.getresponse(); data = r.read()
 except (http.client.HTTPException, OSError) as e: print("cut off", type(e).__name__); sys.exit(1)
 if r.getheader("Content-Encoding") == "gzip": data = gzip.decompress(data)
+if os.environ.get("FAKE_CLOSE_ERRORS"): os.close(2); time.sleep(float(os.environ["FAKE_AFTER"])) # gh lives on after its answer, as while it watches a run
 print("answer", r.status, r.getheader("X-Ratelimit-Used"), r.getheader("X-Kept"), len(data), data[:60].decode())
 sys.exit(int(os.environ.get("FAKE_EXIT", "0")))
