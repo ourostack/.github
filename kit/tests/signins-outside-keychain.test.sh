@@ -87,11 +87,13 @@ ok "a new shell finds it first, and the line is there once" '[ "$(zsh -ic "whenc
 export PATH="$HOME/.local/share/claude-signin/bin:$PATH" ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$T/port")" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 C=$HOME/.claude/.credentials.json; OWN="Claude Code-credentials-$(printf %s "$HOME/.claude" | shasum -a 256 | cut -c1-8)"
 for a in anna bert; do echo "sk-ant-oat01-$a$(printf 'x%.0s' {1..80})" | cswap add-token - --email "$a@example.com" </dev/stdin 2>&1 | tail -1; done
-ask(){ : > "$T/log"; quick claude -p hi --model haiku --strict-mcp-config --mcp-config '{"mcpServers":{}}'; used=$(grep -o 'v1/messages.* sk-ant-oat01-[a-z]*' "$T/log" | sed 's/.*oat01-//; s/x*$//' | sort -u | tr '\n' ' '); used=${used% }; }
+ask(){ : > "$T/log"; quick "${1:-claude}" -p hi --model haiku --strict-mcp-config --mcp-config '{"mcpServers":{}}'; used=$(grep -o 'v1/messages.* sk-ant-oat01-[a-z]*' "$T/log" | sed 's/.*oat01-//; s/x*$//' | sort -u | tr '\n' ' '); used=${used% }; }
 cswap switch 1 >/dev/null 2>&1; ask
 ok "the first start makes the file ($used, ${took}s)" '[ -s "$C" ] && [ "$(stat -f %Lp "$C")" = 600 ] && [ "$used" = anna ]'; [ "$used" = anna ] || echo "$out" | head -5
 lock; ask
 ok "locked: Claude starts ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
+P=$PATH PATH=${PATH#"$HOME/.local/share/claude-signin/bin:"}; ask "$HOME/.local/bin/claude-headless"; PATH=$P
+ok "locked: claude-headless answers from a shell without the new PATH ($used, ${took}s)" '[ "$used" = anna ] && [ $took -lt 30 ] && [ "$(left)" = 0 ]'
 open_it; CLAUDE_SECURESTORAGE_CONFIG_DIR=$HOME/.claude cswap switch 2 >/dev/null 2>&1; ask
 ok "a switch from inside Claude reaches the file and the keychain ($used)" '[ "$used" = bert ] && security find-generic-password -s "Claude Code-credentials" -a "$USER" -w "$KC" | grep -q bert'
 MCP_CLIENT_SECRET=hush claude mcp add --scope user --transport http --client-id c1 --client-secret made-up http://127.0.0.1:9/mcp </dev/null 2>&1 | tail -1
