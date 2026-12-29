@@ -78,7 +78,8 @@ test("passes over one or two failed starts after good runs, and lists three over
 
 test("a workflow that has never started is listed from its first run, once that's an hour old", async () => {
   assert.deepEqual(await listed([bad("pull_request_target", 300, "mine")]), ["pull_request_target 1"]);
-  assert.deepEqual(await listed([bad("pull_request_target", 2), good("pull_request_target", 90)]), ["pull_request_target 1"], "blocked since it last passed");
+  assert.deepEqual(await listed([bad("pull_request_target", 24 * 24), good("pull_request_target", 24 * 28)]), ["pull_request_target 1"], "blocked since it last passed");
+  assert.deepEqual(await listed([bad("pull_request_target", 2), good("pull_request_target", 26)]), [], "a repository that allows the event");
   assert.deepEqual(await listed([run("action_required", "schedule", 1), bad("schedule", 2)]), ["schedule 1"]);
   assert.deepEqual(await listed([bad("schedule", 0.5)]), []);
 });
@@ -117,6 +118,19 @@ test("a workflow whose every run is on one branch or tag is listed, and a branch
   assert.deepEqual(await listed(days("pull_request", "behind"), { copies: old }), ["pull_request 3"], "a pull request behind main runs main's file");
   assert.deepEqual(await listed(days("pull_request", "behind"), { copies: { ...old, "at-behind": { [file]: "edited" } } }), []);
   assert.deepEqual(await listed([bad("push", 2, "probe/a"), bad("push", 26, "diag/b"), bad("push", 50, "jank-hunt/c")]), []);
+});
+
+test("only a run of the default branch's copy shows that a workflow starts", async () => {
+  const edited = { "at-fix": { ".github/workflows/a.yml": "edited" } };
+  for (const event of ["push", "pull_request"]) {
+    const tried = [good(event, 1, "fix"), ...days(event)];
+    assert.deepEqual(await listed(tried, { copies: edited }), [`${event} 3`], `${event}: an unmerged fix`);
+    assert.deepEqual(await listed(tried), [], `${event}: the same copy`);
+  }
+  assert.deepEqual(await listed([good("push", 1, "fix"), bad("push", 2)], { copies: edited }), ["push 1"], "it never started, and an unmerged fix does");
+  const old = { "at-old": { ".github/workflows/a.yml": "old" }, parted: { ".github/workflows/a.yml": "old" } };
+  assert.deepEqual(await listed([bad("push", 2), good("push", 5, "old")], { copies: old }), [], "one failed start, after a pass on a branch behind main");
+  assert.deepEqual(await listed([good("push", 1, "old"), ...days("push")], { copies: old }), ["push 3"], "main's newer copy is the broken one");
 });
 
 test("workflows that call each other don't stop the scan", async () => {

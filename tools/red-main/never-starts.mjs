@@ -6,12 +6,12 @@
 //
 // Each event a workflow runs for is judged alone, because a workflow can pass for `pull_request` while GitHub blocks its every
 // `pull_request_target` run. One is listed when its newest runs are all startup failures, and one of these holds:
-// - it runs for `pull_request_target`, which GitHub's own policy refuses;
+// - it runs for `pull_request_target`, which GitHub's own policy refuses, and hasn't started since that began;
 // - there are three or more, over six hours or more;
 // - it has never had any other kind of run. GitHub failing to start anything for a few minutes looks the same (17 workflows on
 //   7 December), so it isn't listed when it starts for another event, or when another workflow failed to start at the same time
 //   and then started with its file unchanged.
-// A run of a branch's own edited copy says nothing about the workflow, so it isn't counted.
+// A run of a branch's own edited copy says nothing about the workflow, so it isn't counted, whether it started or not.
 // It leaves the list when a run starts, or when its file on the default branch is changed, removed or turned off, never because
 // time passed. A change that didn't fix it brings it back at the next run.
 // It can't see private repositories.
@@ -28,6 +28,7 @@ const SPREAD_MS = 6 * HOUR; // longer than GitHub has failed to start our runs
 const SAME_TIME_MS = HOUR / 2;
 const PAGE = 100;
 const BLOCKED = "pull_request_target";
+const BLOCKED_SINCE = Date.parse("2026-12-02T00:00:00Z"); // a repository can still allow it, so a later start means it may run
 
 // These run the file as the branch has it, so a branch can break its own copy. Every other event runs the default branch's.
 // The pull request ones run it as merged into its base.
@@ -37,16 +38,18 @@ const SCRATCH = /^(probe|diag|jank-hunt)\//;
 const SAYS_NOTHING = new Set(["action_required", "stale"]); // held for approval, or given up on: neither started nor refused
 
 const ms = Date.parse;
+const counts = (r, event) => !SAYS_NOTHING.has(r.conclusion) && !(OWN_COPY.has(event) && SCRATCH.test(r.head_branch ?? ""));
 const didStart = (r) => r.conclusion !== "startup_failure" && !SAYS_NOTHING.has(r.conclusion);
 
 /** The newest runs in a row that never started, and whether there are enough to be sure; null when they show nothing. */
 export function streak(runs, event, now = Date.now()) {
-  const said = runs.filter((r) => !SAYS_NOTHING.has(r.conclusion) && !(OWN_COPY.has(event) && SCRATCH.test(r.head_branch ?? "")));
+  const said = runs.filter((r) => counts(r, event));
   const started = said.findIndex(didStart);
   const failed = started < 0 ? said : said.slice(0, started);
   if (!failed.length || now - ms(failed.at(-1).created_at) < HOUR) return null;
   const sure = failed.length >= IN_A_ROW && ms(failed[0].created_at) - ms(failed.at(-1).created_at) >= SPREAD_MS;
-  return sure || started < 0 || event === BLOCKED ? { failed, sure, only: said.length === 1 } : null;
+  const refused = event === BLOCKED && started >= 0 && ms(said[started].created_at) < BLOCKED_SINCE;
+  return sure || started < 0 || refused ? { failed, sure, only: said.length === 1 } : null;
 }
 
 async function publicRepos(get, orgs) {
@@ -113,10 +116,13 @@ export async function neverStarts(get, now = Date.now(), orgs = ORGS) {
     if (!OWN_COPY.has(event) || (!MERGED.has(event) && r.head_branch === branch && r.head_repository?.full_name === repo)) return true;
     const its = await copy(repo, path, r.head_sha);
     if (its === (await copy(repo, path, branch))) return true;
-    if (!MERGED.has(event)) return false;
     // A branch behind the default one still runs the default branch's file, unless it changed the file since they parted.
+    return MERGED.has(event) && unedited(r, { repo, branch, path });
+  };
+  /** Whether a run's branch left the workflow as it was when it parted from the default branch, however old that is. */
+  const unedited = async (r, { repo, branch, path }) => {
     const parted = await once(`/repos/${repo}/compare/${encodeURIComponent(branch)}...${r.head_sha}?per_page=1`);
-    return Boolean(parted) && its === (await copy(repo, path, parted.merge_base_commit.sha));
+    return Boolean(parted) && (await copy(repo, path, r.head_sha)) === (await copy(repo, path, parted.merge_base_commit.sha));
   };
 
   const all = [];
@@ -139,10 +145,13 @@ export async function neverStarts(get, now = Date.now(), orgs = ORGS) {
   const found = [];
   for (const s of all) {
     const { repo, branch, id, event, path } = s;
-    if (!streak(s.runs, event, now)) continue;
     if (!(await once(`/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`))) continue;
     const runs = [];
-    for (const r of s.runs) if (didStart(r) || (await ranOurs(r, s))) runs.push(r);
+    for (const r of s.runs) {
+      if (!counts(r, event) || !(await ranOurs(r, s))) continue;
+      runs.push(r);
+      if (didStart(r)) break; // older runs change nothing
+    }
     const bad = streak(runs, event, now);
     if (!bad) continue;
     const { failed } = bad;
@@ -150,7 +159,9 @@ export async function neverStarts(get, now = Date.now(), orgs = ORGS) {
     if (changed && ms(changed.commit.committer.date) > ms(failed[0].created_at)) continue;
     if (!bad.sure && event !== BLOCKED) {
       const { workflow_runs: any } = await get(`/repos/${repo}/actions/workflows/${id}/runs?status=completed&per_page=${PAGE}`);
-      if (any.some(didStart)) continue;
+      let startedOnce = false;
+      for (const r of any.filter(didStart)) if ((startedOnce = (await ranOurs(r, { ...s, event: r.event })) || (await unedited(r, s)))) break;
+      if (startedOnce) continue;
       const explained = [];
       for (const r of failed) explained.push(await githubsFault(ms(r.created_at)));
       if (explained.every(Boolean)) continue;
