@@ -1,10 +1,20 @@
 // Read all events, not just pushes to the default branch. Completed jobs are immutable within an attempt.
 const DAY = 86400000;
+const SHORT = 180000; // detect() names a stall only when a step took at least this much longer than usual
 const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export async function runsInRange(repo, from, to, get) {
   const found = new Map();
   async function read(start, end) {
+    for (let tries = 1; ; tries++) {
+      try {
+        return await list(start, end);
+      } catch (error) {
+        if (tries === 3 || !/Run list changed/.test(error.message)) throw error;
+      }
+    }
+  }
+  async function list(start, end) {
     const query = `/repos/${repo}/actions/runs?created=${encodeURIComponent(`${iso(start)}..${iso(end)}`)}&status=completed&per_page=100`;
     const first = await get(`${query}&page=1`);
     if (!Number.isInteger(first?.total_count) || !Array.isArray(first.workflow_runs)) throw new Error("Run list is malformed");
@@ -17,20 +27,20 @@ export async function runsInRange(repo, from, to, get) {
     }
     let page = 1;
     let data = first;
-    let count = 0;
     const seen = new Set();
+    // A run that finishes mid-read joins the list and pushes older ones onto the next page, so a busy repository repeats
+    // runs and its count grows. A rerun leaves the list and shortens it, which can hide another run, so read that again.
     while (true) {
       for (const run of data.workflow_runs) {
-        if (!Number.isSafeInteger(run.id) || seen.has(run.id)) throw new Error("Run list changed during the scan; retry");
+        if (!Number.isSafeInteger(run.id)) throw new Error("Run list is malformed");
         seen.add(run.id);
         found.set(run.id, run);
       }
-      count += data.workflow_runs.length;
       if (data.workflow_runs.length < 100) break;
       data = await get(`${query}&page=${++page}`);
-      if (!Array.isArray(data?.workflow_runs) || data.total_count !== first.total_count) throw new Error("Run list changed during the scan; retry");
+      if (!Array.isArray(data?.workflow_runs) || !(data.total_count >= first.total_count)) throw new Error("Run list changed during the scan; retry");
     }
-    if (count !== first.total_count) throw new Error("Run list changed during the scan; retry");
+    if (seen.size < first.total_count) throw new Error("Run list changed during the scan; retry");
   }
   const firstDay = Math.floor(from / DAY) * DAY;
   const lastDay = Math.floor(to / DAY) * DAY;
@@ -41,14 +51,18 @@ export async function runsInRange(repo, from, to, get) {
   });
 }
 
-// Keep every failure, timeout and rerun. Sample successful first attempts across each workflow/day.
+// Keep every rerun, and every failure or cancellation long enough to hold a stall: one that was never rerun can only be a
+// stall, never a recovered failure. A skipped run has no steps to read. Sample successful first attempts across each
+// workflow/day, in an order that doesn't shift as the day grows, so the next scan picks mostly the runs it already has.
+const spread = (id) => Math.imul(id | 0, 0x9e3779b1) >>> 0;
+const tooShort = (run) => Date.parse(run.updated_at) - Date.parse(run.run_started_at) < SHORT;
 export function sampleRuns(runs, limit = 50) {
   const selected = [];
   const buckets = new Map();
   for (const run of runs) {
-    if (run.status !== "completed") continue;
+    if (run.status !== "completed" || (run.conclusion === "skipped" && !(run.run_attempt > 1))) continue;
     if (run.conclusion !== "success" || run.run_attempt > 1) {
-      selected.push(run);
+      if (run.run_attempt > 1 || !tooShort(run)) selected.push(run);
       continue;
     }
     const k = `${run.path}\n${run.created_at.slice(0, 10)}`;
@@ -56,15 +70,46 @@ export function sampleRuns(runs, limit = 50) {
     buckets.get(k).push(run);
   }
   for (const bucket of buckets.values()) {
-    bucket.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id - b.id);
-    if (bucket.length <= limit) selected.push(...bucket);
-    else for (let i = 0; i < limit; i++) selected.push(bucket[Math.floor((i + 0.5) * bucket.length / limit)]);
+    selected.push(...bucket.sort((a, b) => spread(a.id) - spread(b.id) || a.id - b.id).slice(0, limit));
   }
   return selected;
 }
 
-export async function readRecords(repo, now, get, cache = {}, onCache = () => {}) {
-  const runs = await runsInRange(repo, now - 11 * DAY, now, get);
+// GitHub ends a job at its time limit as cancelled, and only its annotation says why.
+async function ranOutOfTime(repo, job, get) {
+  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return false;
+  const notes = await get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
+  if (!Array.isArray(notes)) throw new Error("Annotation list is malformed");
+  return notes.some((n) => /exceeded the maximum execution time/.test(n.message));
+}
+
+// Only what detect() reads: whole run objects, repeated for every job, would outgrow the cache file.
+function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
+  const steps = job.steps?.filter((s) => s.conclusion !== "skipped").map(({ name, status, conclusion, started_at, completed_at }) => ({ name, status, conclusion, started_at, completed_at }));
+  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion, completed_at: job.completed_at, steps }, attempt };
+}
+
+// The runs to read. A day that ended over a day ago is listed once and kept: a busy repository has thousands of runs a day,
+// and only a rerun started later than that is missed.
+async function chosenRuns(repo, now, get, cache, onCache) {
+  const from = now - 11 * DAY;
+  const kept = ((cache.lists ??= {})[repo] ??= {});
+  const days = {};
+  for (let day = Math.floor(from / DAY) * DAY; day <= now; day += DAY) {
+    const key = iso(day).slice(0, 10);
+    days[key] = kept[key] ?? sampleRuns(await runsInRange(repo, day, Math.min(day + DAY - 1, now), get))
+      .map(({ id, path, created_at, html_url, run_attempt }) => ({ id, path, created_at, html_url, run_attempt }));
+    if (day + 2 * DAY <= now && !kept[key]) {
+      kept[key] = days[key];
+      onCache(cache);
+    }
+  }
+  for (const key of Object.keys(kept)) if (!days[key]) delete kept[key];
+  return Object.values(days).flat().filter((run) => Date.parse(run.created_at) >= from);
+}
+
+export async function readRecords(repo, now, get, cache = {}, onCache = () => {}, lanes = 6) {
+  const runs = await chosenRuns(repo, now, get, cache, onCache);
   const present = new Set(runs.map((run) => String(run.id)));
   for (const key of Object.keys(cache)) {
     if (!key.startsWith(`${repo}/`)) continue;
@@ -72,9 +117,11 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
     if (!present.has(runId)) delete cache[key];
   }
   const records = [];
-  for (const run of sampleRuns(runs)) {
+  async function readRun(run) {
     const cacheKey = `${repo}/${run.id}/${run.run_attempt}`;
-    if (!cache[cacheKey]) {
+    let read = cache[cacheKey];
+    if (!read) {
+      let unfinished = false;
       const attempts = [];
       for (let attempt = 1; attempt <= run.run_attempt; attempt++) {
         const jobs = [];
@@ -85,23 +132,44 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
           if (!Number.isInteger(result?.total_count) || !Array.isArray(result.jobs)) throw new Error("Job list is malformed");
           if (total !== undefined && result.total_count !== total) throw new Error("Job list changed during the scan; retry");
           total = result.total_count;
-          if (result.jobs.some((job) => job.status !== "completed")) throw new Error("An attempt has unfinished jobs; retry");
           for (const job of result.jobs) {
             if (!Number.isSafeInteger(job.id) || seen.has(job.id)) throw new Error("Job list changed during the scan; retry");
             seen.add(job.id);
           }
-          jobs.push(...result.jobs.map((job) => ({ run, job, attempt })));
+          jobs.push(...result.jobs);
           if (result.jobs.length < 100) {
             if (jobs.length !== result.total_count) throw new Error("Job list is incomplete; retry");
             break;
           }
         }
-        attempts.push(...jobs);
+        for (const job of jobs) {
+          // GitHub leaves a job unfinished in a few finished runs. Leave it out, or that one run stops its whole repository.
+          if (job.status !== "completed") {
+            unfinished = true;
+            continue;
+          }
+          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get) ? "timed_out" : job.conclusion));
+        }
       }
-      cache[cacheKey] = attempts;
-      onCache(cache);
+      read = attempts;
+      if (!unfinished || Date.parse(run.created_at) < now - DAY) {
+        cache[cacheKey] = attempts;
+        onCache(cache);
+      }
     }
-    records.push(...cache[cacheKey]);
+    records.push(...read);
   }
+  const waiting = [...runs];
+  let failed = false;
+  await Promise.all(Array.from({ length: lanes }, async () => {
+    while (waiting.length && !failed) {
+      try {
+        await readRun(waiting.shift());
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  }));
   return records;
 }

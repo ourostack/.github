@@ -3,8 +3,11 @@ name: Notice stalled and recovered CI steps
 on:
   schedule:
     - cron: "11 6,18 * * *"
+  workflow_dispatch:
 
 permissions:
+  actions: read
+  checks: read
   contents: read
 
 concurrency:
@@ -34,16 +37,24 @@ jobs:
           private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
           owner: spoonjoy
           permission-issues: write
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/slow-steps
-          key: slow-steps-${{ github.run_id }}
-          restore-keys: slow-steps-
+          key: slow-step-jobs-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: slow-step-jobs-
       - name: Scan watched public repositories and reconcile reports
         env:
           GH_TOKEN: ${{ github.token }}
           WRITE_TOKEN_OUROSTACK: ${{ steps.app.outputs.token }}
           WRITE_TOKEN_SPOONJOY: ${{ steps.spoonjoy-app.outputs.token }}
           SLOW_STEPS_CACHE: ${{ runner.temp }}/slow-steps
-          SLOW_STEPS_READ_LIMIT: "3000"
+          SLOW_STEPS_READ_LIMIT: "6000"
+          SLOW_STEPS_MINUTES: "18"
         run: node tools/red-main/slow-steps-report.mjs
+      # Also after a failure: one unreadable repository must not make the next scan start from nothing.
+      - name: Keep what was read for the next scan
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slow-steps
+          key: slow-step-jobs-${{ github.run_id }}-${{ github.run_attempt }}

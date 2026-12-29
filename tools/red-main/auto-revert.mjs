@@ -9,6 +9,7 @@
 //   node tools/red-main/auto-revert.mjs --apply         # verify, find the cause and report the culprit
 //   node tools/red-main/auto-revert.mjs --repo o/r      # only that repo (it must be listed in auto-revert.json, enabled or not)
 //   node tools/red-main/auto-revert.mjs --self o/r      # caller-workflow mode: that repo, opted in by the caller, with its token
+//                                                       (only re-runs while its auto-revert.json row is enabled: the central cron reports)
 //   --as-of <ISO time>   replay: judge main as it stood then (runs created later are unseen, runs finishing later still running)
 //   --git <dir>          read commits and files from this clone of the repo (default: a blobless clone of its own)
 //   --cache <file>       keep each finished job's parsed failures, each completed run's jobs and each failed job's annotations, so a
@@ -415,6 +416,9 @@ export async function workflowFiles(repo, get) {
   }
 }
 const wfKey = (r) => r.workflow_id ?? r.name;
+// Whether this tool re-runs `run`'s failed jobs: not with "rerun": false, nor for a workflow in "ownRerun", whose repository
+// has its own rule for what runs again (ouro-ui re-runs a quarantined test and leaves a missed bound red: #997).
+export const mayRerun = (cfg, run) => cfg.rerun !== false && !(cfg.ownRerun ?? []).includes(stem(run));
 // Newest first: by the commits' first-parent order on main when `order` (sha -> position, larger is newer) knows both, else
 // by run number (push order), then creation.
 const newestFirst = (order) => (a, b) => {
@@ -615,6 +619,20 @@ export async function runJobs(reader, cache, repo, run, { attempt = run.run_atte
 const skipped = (reader, name) => (reader.skipJobs ?? []).some((n) => String(name).startsWith(n));
 export function withoutJobs(a, names = []) {
   return names.length ? Object.assign(Object.create(a), { skipJobs: names }) : a;
+}
+// With "startsRuns": false, every run this tool would start to judge a failure (verify, cause check, bisect) is refused here,
+// as GitHub refuses the central job's: the failed jobs still run again once, and a failure that stays red is reported after
+// its hour. For a repository moved off the central cron, whose workflows were never written to be started like that: friends'
+// publish job runs only on a push, so its verify run passes without it and nothing is ever reported, and this repository's
+// own workflows would act on live issues and merge queues with a replaced commit's code (#997).
+export function withoutStarts(a, startsRuns) {
+  if (startsRuns !== false) return a;
+  return Object.assign(Object.create(a), {
+    post: async (path, ...rest) => {
+      if (/\/(dispatches|git\/refs)$/.test(path)) throw new Error(`POST ${path}: not started, "startsRuns" is false (HTTP 403)`);
+      return a.post(path, ...rest);
+    },
+  });
 }
 export async function allJobs(reader, cache, repo, run, opts = {}) {
   return (await everyJob(reader, cache, repo, run, opts)).filter((j) => !skipped(reader, j.name));
@@ -3643,7 +3661,7 @@ export async function waitingFor(repo, workflows, a = api, cache = null) {
 // One repo, one tick.
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
-  a = withoutJobs(a, cfg.ignoreJobs);
+  a = withoutStarts(withoutJobs(a, cfg.ignoreJobs), cfg.startsRuns);
   const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
@@ -3653,7 +3671,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
     if (!red.length) log(`${repo}: main is not red`);
     for (const v of red) {
       log(`${repo}: ${v.workflow} red at ${short(v.reds[0].head_sha)} (run ${v.reds[0].id})`);
-      if (cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
+      if (mayRerun(cfg, v.reds[0])) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
     }
     return;
   }
@@ -4097,7 +4115,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
           log(`${repo}: ${v.workflow} failed at ${short(v.reds[0].head_sha)} on infrastructure only (${r.infra}); not red, the next run decides`);
           // What infrastructure stopped (a cancelled job, a lost runner) measured nothing: its jobs run again once, so main gets a
           // verdict without waiting for the next push (Tandem's rollup says a cancelled job "cancelled, not judged", 2026-11-26).
-          if (!asOf && cfg.rerun !== false) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
+          if (!asOf && mayRerun(cfg, v.reds[0])) await rerunFailed(repo, v.reds[0], { apply, a, log, runs, cache });
           continue;
         }
         const since = Math.min(...r.results.map((x) => ms(x.first.failedAt ?? x.first.updated_at)));
@@ -4105,7 +4123,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         log(`${repo}: ${v.workflow} red at ${short(r.newest.head_sha)} (run ${r.newest.id}, ${r.newest.status === "completed" ? "finished" : "failed"} ${hhmm(r.newest.failedAt ?? r.newest.updated_at)}), red ${minutes}m, ${r.results.length} failure${r.results.length > 1 ? "s" : ""}:`);
         for (const x of r.results) log(describe(x));
         const pending = r.results.some((x) => !x.confirmed && !x.flake && !x.outside);
-        const reran = pending && !asOf && cfg.rerun !== false ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
+        const reran = pending && !asOf && mayRerun(cfg, r.newest) ? await rerunFailed(repo, r.newest, { apply, a, log, runs, cache }) : false;
         let unproven = null;
         // A workflow in verifyInput: a failure no verify run ran (one found after the last dispatch) gets a verify run of its
         // own, VERIFY_RUNS at most at one commit; then two red runs in a row confirm.
@@ -4296,13 +4314,17 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
   const self = opt("--self");
   const only = self ?? opt("--repo");
   const cachePath = opt("--cache");
-  const rerunOnly = argv.includes("--rerun-only");
+  // While a repository's row is still on, the central cron makes its reports, so its own caller only re-runs: nothing is
+  // reported twice, and the change that takes the row out hands the reports to the caller at once (#997).
+  const central = self !== null && CONFIG.repos[self]?.enabled === true;
+  const rerunOnly = argv.includes("--rerun-only") || central;
   const cache = cachePath ? (existsSync(cachePath) ? JSON.parse(readFileSync(cachePath, "utf8")) : {}) : null;
   // This run's own reads of a run still going, so none is sent twice (not saved: the run's jobs change).
   if (cache) Object.defineProperty(cache, "live", { value: new Map() });
   const a = conditional(counter, cache, now);
   if (asOf && apply) throw new Error("--as-of replays the past: it never acts (drop --apply)");
   console.log(apply ? "auto-revert: applying" : `auto-revert: dry run${asOf ? ` as of ${asOf}` : ""} (pass --apply to act)`);
+  if (central) console.log(`${self}: the central cron still reports here, so this only re-runs`);
   const repos = self ? { [self]: { ...CONFIG.repos[self], enabled: true } } : CONFIG.repos;
   for (const [repo, cfg] of Object.entries(repos)) {
     if (only && only !== repo) continue;

@@ -23,6 +23,8 @@ export function detect(records, now = Date.now()) {
       const seconds = duration(record, step);
       const at = endTime(record, step);
       if (step.conclusion === "skipped" || step.status === "in_progress" || !Number.isFinite(at) || !Number.isFinite(seconds) || seconds < 0) continue;
+      // The step a job ran out of time in says nothing about its usual time, or one that hangs every time would come to look normal.
+      if (record.job.conclusion === "timed_out" && step.conclusion === "cancelled") continue;
       const k = key(record, step);
       if (!samples.has(k)) samples.set(k, []);
       samples.get(k).push({ at, seconds, run: record.run.id, attempt: record.attempt });
@@ -62,10 +64,27 @@ export function detect(records, now = Date.now()) {
       const p90 = values[Math.ceil(values.length * 0.9) - 1];
       if (p90 > 2 * typical || (typical < 30 && p90 > 60)) continue;
       if (seconds >= typical * 5 && seconds - typical >= 180) {
+        // A step that stays slow in the runs after it has changed, not stalled.
+        const after = new Map((samples.get(key(record, step)) ?? []).filter((s) => s.at > finished && s.at <= now && s.run !== record.run.id).map((s) => [s.run, s.seconds]));
+        if (record.job.conclusion !== "timed_out" && after.size >= 5 && median([...after.values()]) >= typical * 5 && median([...after.values()]) > 60) continue;
         add(record, step, "stall", { seconds, median: typical });
       }
     }
   }
+
+  // A job that waits for others and only repeats their failure, such as "every check passed", fails within seconds of starting, after they did.
+  const attemptsOf = new Map();
+  for (const record of records) {
+    const k = `${record.run.id}/${record.attempt}`;
+    if (!attemptsOf.has(k)) attemptsOf.set(k, []);
+    attemptsOf.get(k).push(record);
+  }
+  const repeats = (record) => {
+    const began = Math.min(...record.job.steps.map((s) => time(s.started_at)).filter(Number.isFinite));
+    const ended = Math.max(...record.job.steps.map((s) => time(s.completed_at)).filter(Number.isFinite));
+    return ended - began <= 30000 && attemptsOf.get(`${record.run.id}/${record.attempt}`).some((other) => other.job.name !== record.job.name
+      && ["failure", "timed_out", "cancelled"].includes(other.job.conclusion) && time(other.job.completed_at) <= began);
+  };
 
   const jobs = new Map();
   for (const record of records) {
@@ -91,7 +110,7 @@ export function detect(records, now = Date.now()) {
         continue;
       }
       for (const step of record.job.steps ?? []) {
-        if (step.conclusion === "failure") add(record, step, "recovered");
+        if (step.conclusion === "failure" && !repeats(record)) add(record, step, "recovered");
       }
     }
   }
