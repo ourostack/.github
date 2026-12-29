@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Moves gh's sign-in on this Mac from the login keychain into gh's own file, ~/.config/gh/hosts.yml, which only this account can read.
 
-    gh-signin-to-file.py [host]      # github.com unless you name another; safe to run again
+    gh-signin-to-file.py [host]                  # github.com unless you name another; safe to run again
+    gh-signin-to-file.py <host> --from <folder>  # adds the one account signed in there, for gh-device-login.sh
 
 gh waits 60 seconds on a locked keychain, asks for its password on the screen and leaves a `security` process behind, each time it's
 called. It asks the keychain first even when the file has a sign-in, so the keychain's copy goes once the file's works.
@@ -11,6 +12,7 @@ No token is printed. Exit: 0 every account on the host is in the file; 1 somethi
 import base64, fcntl, json, os, re, subprocess, sys, tempfile, time
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "github.com"
+FROM = sys.argv[3] if sys.argv[2:3] == ["--from"] else None
 CONFIG = os.environ.get("GH_CONFIG_DIR") or os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "gh")
 STATE = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "gh")
 HOSTS = os.path.join(CONFIG, "hosts.yml")
@@ -59,8 +61,8 @@ def block(lines, head, indent):
     return None
 
 
-def read():
-    with open(HOSTS) as f:
+def read(path=HOSTS):
+    with open(path) as f:
         return f.read().splitlines()
 
 
@@ -100,8 +102,26 @@ def works(user):
     return False
 
 
+def add():
+    new = read(os.path.join(FROM, "hosts.yml"))
+    theirs = new[slice(*block(new, HOST, 0))]
+    a, b = block(theirs, "users", 4)
+    try:
+        lines = read()
+    except FileNotFoundError:
+        lines = []
+    here = block(lines, HOST, 0)
+    if not here:
+        return write(lines + [f"{HOST}:"] + theirs)
+    part = lines[here[0]:here[1]]
+    users = block(part, "users", 4) or stop(f"can't tell which accounts gh has in {HOSTS}")
+    old = block(part, theirs[a].strip().rstrip(":"), 8)
+    if old:
+        del part[old[0] - 1:old[1]]
+    write(lines[:here[0]] + part[:users[0]] + theirs[a:b] + part[users[0]:] + lines[here[1]:])
+
+
 def main():
-    os.umask(0o077)
     try:
         lines = read()
     except FileNotFoundError:
@@ -115,7 +135,8 @@ def main():
     active = next((x.split(":", 1)[1].strip() for x in part if x.startswith("    user:")), None)
     if not names or active not in names:
         stop(f"can't tell which accounts gh has in {HOSTS}")
-    for user in names:
+    # The one in use first: it's the one that's tried, so if it's refused nothing has moved.
+    for user in sorted(names, key=lambda n: n != active):
         plain = stored(PLAIN, user)
         kept = None if plain else stored(RENEWS, user)
         if not plain and not kept:
@@ -143,10 +164,14 @@ def main():
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
+    os.makedirs(CONFIG, exist_ok=True)
     os.makedirs(STATE, exist_ok=True)
     # gh holds this while it renews a sign-in. A renewal in the middle of the move would leave the file with an ended one.
     with open(os.path.join(STATE, "refresh.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if FROM:
+            sys.exit(add())
         main()
         who = [x.split(":", 1)[1].strip() for x in read()[slice(*block(read(), HOST, 0))] if x.startswith("    user:")][0]
     if not works(who):

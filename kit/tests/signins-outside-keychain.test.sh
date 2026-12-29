@@ -1,5 +1,5 @@
 #!/bin/bash
-# gh and Claude keep working while the login keychain is locked: laptop/gh-signin-to-file.py, claude-from-file, claude-signin-to-file.py.
+# gh and Claude keep working while the login keychain is locked: setup/gh-signin-to-file.py, laptop/claude-from-file, claude-signin-to-file.py.
 # Needs a Mac with gh, claude and cswap. Everything is made up and in a throwaway home with its own keychain; nothing real is read.
 set -u
 KIT=$(cd "$(dirname "$0")/../laptop" && pwd)
@@ -49,15 +49,15 @@ echo "== gh, a sign-in that doesn't end, two accounts"
 echo "http_unix_socket: $T/s" > "$HOME/.config/gh/config.yml"; Y=$HOME/.config/gh/hosts.yml
 for a in alice bob; do echo "tok-$a" | gh auth login --with-token --hostname github.com || bad=1; done
 ok "gh put them in the keychain" 'item gh:github.com alice575 && item gh:github.com bob575 && ! grep -q tok- "$Y"'
-cp "$Y" "$T/y"; touch "$T/refuse"; python3 "$KIT/gh-signin-to-file.py"; r=$?; rm "$T/refuse"
-ok "when GitHub refuses, nothing moves" '[ $r = 1 ] && cmp -s "$Y" "$T/y" && item gh:github.com bob575'
-python3 "$KIT/gh-signin-to-file.py"; r=$?
+cp "$Y" "$T/y"; touch "$T/refuse"; python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?; rm "$T/refuse"
+ok "when GitHub refuses, nothing moves" '[ $r = 1 ] && cmp -s "$Y" "$T/y" && item gh:github.com alice575 && item gh:github.com bob575'
+python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?
 ok "both moved, and nothing is left in the keychain" '[ $r = 0 ] && ! item gh:github.com && [ "$(stat -f %Lp "$Y")" = 600 ]'
 lock; quick gh api user --jq .login
 ok "locked: gh answers as the account in use ($out, ${took}s)" '[ "$out" = bob575 ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 gh auth switch -u alice575 </dev/null >/dev/null 2>&1; quick gh api user --jq .login
 ok "locked: gh switches accounts ($out, ${took}s)" '[ "$out" = alice575 ] && [ "$(left)" = 0 ]'
-cp "$Y" "$T/y"; quick python3 "$KIT/gh-signin-to-file.py"
+cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
 ok "a second run changes nothing" '[ $rc = 0 ] && cmp -s "$Y" "$T/y"'
 
 echo "== gh, a sign-in that renews"
@@ -65,7 +65,7 @@ open_it; printf 'github.com:\n    git_protocol: https\n    users:\n        alice
 rec='{"access_token":"tok-alice","refresh_token":"ref-old","expires_in":28800,"refresh_token_expires_in":15897600,"expires_at":"2099-01-01T00:00:00Z","refresh_token_expires_at":"2099-06-01T00:00:00Z"}'
 security add-generic-password -U -a alice575 -s gh:_refreshable:github.com -w "go-keyring-base64:$(printf %s "$rec" | base64)" "$KC"
 ok "gh reads it from the keychain" '[ "$(gh api user --jq .login)" = alice575 ]'
-python3 "$KIT/gh-signin-to-file.py"; r=$?
+python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?
 ok "it moved" '[ $r = 0 ] && ! item gh:_refreshable:github.com && grep -q ref-old "$Y"'
 lock; quick gh api user --jq .login
 ok "locked: gh answers ($out, ${took}s)" '[ "$out" = alice575 ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
@@ -74,10 +74,17 @@ python3 -c 'import fcntl,sys,time; f=open(sys.argv[1],"a"); fcntl.flock(f,2); pr
 quick gh api user --jq .login; wait $!
 ok "locked: gh renews it into the file, and waits for the lock the move holds ($out, ${took}s)" '[ "$out" = alice575 ] && grep -q ref-new "$Y" && ! grep -q ref-old "$Y" && [ $took -ge 5 ] && [ "$(left)" = 0 ]'
 
+echo "== gh, a new account on a new Mac"
+mkdir -p "$T/flow"; printf 'github.com:\n    git_protocol: https\n    users:\n        bob575:\n            oauth_token: tok-bob\n    user: bob575\n    oauth_token: tok-bob\n' > "$T/flow/hosts.yml"
+python3 "$KIT/../setup/gh-signin-to-file.py" github.com --from "$T/flow"; python3 "$KIT/../setup/gh-signin-to-file.py" github.com --from "$T/flow"
+ok "it's added, and the one in use stays" '[ "$(gh auth token -u bob575)" = tok-bob ] && [ "$(gh api user --jq .login)" = alice575 ] && [ "$(grep -c bob575: "$Y")" = 1 ]'
+rm "$Y"; python3 "$KIT/../setup/gh-signin-to-file.py" github.com --from "$T/flow"
+ok "it's the first one there" '[ "$(gh api user --jq .login)" = bob575 ] && [ "$(stat -f %Lp "$Y")" = 600 ]'
+
 echo "== Claude"
-open_it; mkdir -p "$HOME/.local/share/claude-signin/bin"; S=$HOME/.local/share/claude-signin
-cp "$KIT/claude-signin-to-file.py" "$S/"; for n in claude cswap; do cp "$KIT/claude-from-file" "$S/bin/$n"; done
-export PATH="$S/bin:$PATH" ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$T/port")" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+open_it; bash "$KIT/claude-signin.sh"; bash "$KIT/claude-signin.sh"
+ok "a new shell finds it first, and the line is there once" '[ "$(zsh -ic "whence -p claude" 2>/dev/null)" = "$HOME/.local/share/claude-signin/bin/claude" ] && [ "$(grep -c claude-signin/bin "$HOME/.zshrc")" = 1 ]'
+export PATH="$HOME/.local/share/claude-signin/bin:$PATH" ANTHROPIC_BASE_URL="http://127.0.0.1:$(cat "$T/port")" DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 C=$HOME/.claude/.credentials.json; OWN="Claude Code-credentials-$(printf %s "$HOME/.claude" | shasum -a 256 | cut -c1-8)"
 for a in anna bert; do echo "sk-ant-oat01-$a$(printf 'x%.0s' {1..80})" | cswap add-token - --email "$a@example.com" </dev/stdin 2>&1 | tail -1; done
 ask(){ : > "$T/log"; quick claude -p hi --model haiku --strict-mcp-config --mcp-config '{"mcpServers":{}}'; used=$(grep -o 'v1/messages.* sk-ant-oat01-[a-z]*' "$T/log" | sed 's/.*oat01-//; s/x*$//' | sort -u | tr '\n' ' '); used=${used% }; }
