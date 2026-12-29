@@ -169,8 +169,11 @@ test("verdict: a run cancelled after its failed jobs finished is a red verdict f
   const cancelled = run({ conclusion: "cancelled", run_started_at: at(40), updated_at: at(8) });
   const quick = run({ conclusion: "cancelled", run_started_at: at(9), updated_at: at(8) });
   const get = async () => ({ jobs: [{ name: "t", conclusion: "failure" }, { name: "u", conclusion: "cancelled" }] });
-  await markPartial("o/r", [quick, cancelled, green], get);
-  assert.equal(quick.partial, undefined, "a run that never really started isn't read");
+  // The newest: nothing newer will judge what it failed (#1027).
+  const alone = run({ conclusion: "cancelled", run_started_at: at(7), updated_at: at(6) });
+  await markPartial("o/r", [alone, quick, cancelled, green], get);
+  assert.equal(quick.partial, undefined, "a replaced run that never really started isn't read");
+  assert.equal(alone.partial, true);
   assert.equal(cancelled.partial, true);
   assert.deepEqual(verdicts([quick, cancelled, green])[0].reds.map((r) => r.id), [cancelled.id]);
 });
@@ -6758,18 +6761,19 @@ test("pinned: only a pin of the test's own language and nearest project counts",
 
 // #1027: a job that runs only on a push to main is skipped in the verify run, which then passes without having tried it.
 const PUSHED = (r, k, name, conclusion) => ({ id: r.id * 10 + k, name, status: "completed", conclusion, runner_id: 1, steps: conclusion === "skipped" ? [] : [{ name, conclusion }] });
-async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", failed: ended = rerun === "success" ? "success" : "failure", refuse = /^nothing$/, cfg = {}, also = () => [], again = null, newer = null } = {}) {
+async function pushOnly({ minutes = 90, attempt = 2, verify = "success", publish = "skipped", build = "success", rerun = "failure", failed: ended = rerun === "success" ? "success" : "failure", refuse = /^nothing$/, cfg = {}, also = () => [], again = null, newer = null, bare = false, redBuild = false, after = null } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion: rerun, run_attempt: attempt, created_at: at(minutes + 20), run_started_at: at(minutes + 20), updated_at: at(minutes) });
   const v = run({ event: "workflow_dispatch", head_branch: `auto-revert/verify-${"b".repeat(12)}`, head_sha: sha("b"), status: verify ? "completed" : "in_progress", conclusion: verify, created_at: at(minutes - 1), updated_at: at(minutes - 10) });
-  const failed = [PUSHED(b, 1, "build", "success"), PUSHED(b, 2, "publish", ended)];
+  const failed = [PUSHED(b, 1, "build", redBuild ? "failure" : "success"), PUSHED(b, 2, "publish", ended)];
   // `again`: how publish ended when it alone ran again, its run cancelled as before. `also`: more jobs of the red run.
   const first = [...failed, ...also(b)].map((j) => ({ ...j, started_at: at(minutes + 15) }));
   const latest = first.map((j) => ({ ...j, ...(again && j.name === "publish" ? { conclusion: again, started_at: at(minutes + 2), steps: [{ name: "publish", conclusion: again }] } : {}) }));
+  if (after) latest.push({ ...PUSHED(b, 4, "deploy", after), started_at: at(minutes + 1) });
   // `newer`: how a newer push's run ended.
   const n = newer && run({ head_sha: sha("n"), created_at: at(minutes - 2), run_started_at: at(minutes - 2), updated_at: at(minutes - 3), ...newer });
-  const jobsOf = { ...(n ? { [n.id]: [PUSHED(n, 1, "build", "cancelled"), PUSHED(n, 2, "publish", newer.publish ?? "cancelled")] } : {}), [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: latest, [`${b.id}/1`]: first, [v.id]: [PUSHED(v, 1, "build", build), PUSHED(v, 2, "publish", publish)] };
-  const logs = Object.fromEntries([b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
+  const jobsOf = { ...(n ? { [n.id]: [PUSHED(n, 1, "build", "cancelled"), PUSHED(n, 2, "publish", newer.publish ?? "cancelled")] } : {}), [g.id]: [PUSHED(g, 1, "build", "success"), PUSHED(g, 2, "publish", "success")], [b.id]: latest, [`${b.id}/1`]: first, [v.id]: [PUSHED(v, 1, "build", build), { ...PUSHED(v, 2, "publish", publish), ...(bare ? { steps: [], runner_id: 0 } : {}) }] };
+  const logs = Object.fromEntries([b.id * 10 + 1, b.id * 10 + 2, v.id * 10 + 1, v.id * 10 + 2].map((id) => [`job:${id}`, ["##[error]Process completed with exit code 1."]]));
   const gh = fakeGitHub([n, b, g].filter(Boolean), logs, { jobsOf, dispatched: verify === false ? [] : [v] });
   const post = gh.post;
   gh.post = async (p, body) => {
@@ -6915,6 +6919,9 @@ test("one job run again in a cancelled run leaves the run cancelled: what that j
   const failed = await cut({ attempt: 2, again: "failure" });
   assert.equal(failed.issues.length, 1, failed.lines);
   assert.match(failed.issues[0].body, /failed again when its jobs were re-run/);
+  // A job that needs publish, which only the new attempt has.
+  const next = await cut({ attempt: 2, again: "success", after: "failure" });
+  assert.match(next.lines, /ci red at .*1 failure:\n  job "deploy"/);
   const lost = await cut({ attempt: 2 });
   assert.match(lost.issues[0]?.body ?? lost.lines, /failed once, its re-run was cancelled/);
 });
@@ -6929,6 +6936,67 @@ test("a cancelled run whose newer pushes were all cancelled too is reported afte
     assert.equal((await cut({ ...how, newer: { conclusion: "cancelled", publish: "success" } })).issues.length, 0, "a newer run passed it");
     assert.equal((await cut({ ...how, newer: { status: "in_progress", conclusion: null } })).issues.length, 0, "a newer run still going decides");
   }
+});
+
+test("a failed run whose newer pushes were all cancelled is reported after its hour, unless one passed it (#1027)", async () => {
+  const cancelled = { conclusion: "cancelled" };
+  for (const [how, said] of [[{ attempt: 2, verify: false }, /failed again when its jobs were re-run, and no newer run judged it/], [{ attempt: 1, verify: false }, /failed once, and no newer run judged it, so it could be a flake/], [{ attempt: 1 }, /failed once, and no verify run/], [{ attempt: 2 }, /failed again when/]]) {
+    const { issues, lines } = await pushOnly({ ...how, newer: cancelled });
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, said);
+    for (const newer of [{ ...cancelled, publish: "success" }, { status: "in_progress", conclusion: null, publish: "success" }]) {
+      const passed = await pushOnly({ ...how, newer });
+      assert.equal(passed.issues.length, 0, passed.lines);
+    }
+  }
+});
+
+test("a verify run whose job failed before its first step tried nothing (#1027)", async () => {
+  const lost = await pushOnly({ verify: "failure", publish: "failure", bare: true });
+  assert.equal(lost.issues.length, 1, lost.lines);
+  assert.match(lost.issues[0].body, /no verify run at the same commit ran what failed/);
+});
+
+// A job that runs only on a push, red on two pushes in a row: the cause check's runs skip it too.
+test("a push-only job red on two pushes is reported once a cause check's runs have skipped it (#1027)", async () => {
+  const twice = async ({ runs: ended = "success", passed = false, tried = "skipped" } = {}) => {
+    const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(200), updated_at: at(190) });
+    const b = run({ head_sha: sha("b"), created_at: at(150), updated_at: at(140) });
+    const d = run({ head_sha: sha("d"), created_at: at(120), updated_at: at(110) });
+    const z = passed && run({ head_sha: sha("z"), status: "in_progress", conclusion: null, created_at: at(50), updated_at: at(40) });
+    const probe = (at_, side) => run({ event: "workflow_dispatch", head_branch: causeBranch(sha(side), 11, 1, "ci"), head_sha: sha(side), conclusion: ended, created_at: at(at_), updated_at: at(at_ - 5) });
+    const probes = [probe(80, "g"), probe(79, "b")];
+    const of = (x, publish) => [PUSHED(x, 1, "build", ended === "skipped" && publish === "skipped" ? "skipped" : "success"), PUSHED(x, 2, "publish", publish)];
+    const jobsOf = Object.fromEntries([[g, "success"], [b, "failure"], [d, "failure"], ...(z ? [[z, "success"]] : []), ...probes.map((x) => [x, tried])].map(([x, how]) => [x.id, of(x, how)]));
+    const logs = Object.fromEntries([b, d].map((x) => [`job:${x.id * 10 + 2}`, ["##[error]Process completed with exit code 1."]]));
+    const gh = fakeGitHub([z, d, b, g].filter(Boolean), logs, { jobsOf, dispatched: probes });
+    const lines = [];
+    await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => src() });
+    return { issues: gh.calls.filter((c) => c[0] === "post" && c[1] === "/repos/o/r/issues").map((c) => c[2]).filter((i) => i.body.includes(REPORT_MARKER)), sent: gh.calls.filter((c) => c[0] === "post" && /dispatches$/.test(c[1])).length, lines: lines.join("\n") };
+  };
+  for (const how of [{}, { runs: "skipped" }]) {
+    const { issues, sent, lines } = await twice(how);
+    assert.equal(issues.length, 1, lines);
+    assert.match(issues[0].body, /#11 is the likeliest cause/);
+    assert.match(issues[0].body, /failed in 2 main runs, but nothing #11 changed reaches it and no run started to check ran what failed, so its cause isn't proven/);
+    assert.equal(sent, 0, "no more runs that would skip it too");
+  }
+  const tried = await twice({ tried: "success" });
+  assert.equal(tried.issues.length, 0, `one that ran it: the cause check goes on\n${tried.lines}`);
+  assert.equal(tried.sent, 2);
+  const passed = await twice({ passed: true });
+  assert.equal(passed.issues.length, 0, passed.lines);
+});
+
+test("a failure seen once waits its own hour beside an older or a confirmed one (#1027)", async () => {
+  // build, red for longer, is confirmed by the verify run; publish failed once, a few minutes ago.
+  const beside = (minutes) => pushOnly({ minutes, attempt: 1, verify: "failure", build: "failure", redBuild: true, refuse: /dispatches|git\/refs/, cfg: { rerun: false, minRedMinutes: 0 } });
+  const early = await beside(12);
+  assert.ok(early.issues.some((i) => /job `build`/.test(i.body)), early.lines);
+  assert.ok(!early.issues.some((i) => /job `publish`/.test(i.body)), early.lines);
+  assert.match(early.lines, /failed once so far: .*publish/);
+  const late = await beside(90);
+  assert.ok(late.issues.some((i) => /job `publish`/.test(i.body)), late.lines);
 });
 
 test("a failed first attempt its repository re-runs itself, and hasn't, is reported after an hour where no verify run may start (#1027)", async () => {
