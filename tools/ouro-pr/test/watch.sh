@@ -59,6 +59,8 @@ while [ $# -gt 0 ]; do [ "$1" != -o ] || body=$2; [ "$1" != --data-binary ] || d
 value() { sed -n "s|^$1\(.*\)\"\$|\1|p" <<<"$settings"; }
 # The question all waits share is answered from $STUB_DIR/told.<n>, and refused where there's none. asks holds who was asked about.
 if [[ $all == *" https://api.github.com/graphql" ]]; then
+  with=$(value 'header = "Authorization: Bearer '); echo "$with" >>"$STUB_DIR/sent"
+  if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then echo "curl: (22) The requested URL returned error: 401" >&2; exit 22; fi
   jq -r .query "$data" | grep -oE 'owner:"[^"]*",name:"[^"]*"\)\{pullRequest\(number:[0-9]+' | sed -E 's/owner:"(.*)",name:"(.*)".*:/\1\/\2#/' | paste -sd' ' - >>"$STUB_DIR/asks"
   n=$(($(wc -l <"$STUB_DIR/asks"))); while [ ! -f "$STUB_DIR/told.$n" ] && [ "$n" -gt 1 ]; do n=$((n - 1)); done
   [ -f "$STUB_DIR/told.$n" ] || { echo "curl: (22) The requested URL returned error: 403" >&2; exit 22; }
@@ -69,7 +71,8 @@ if [ "$path" = repos/o/r/pulls/1 ] && [ -f "$STUB_DIR/late-check-after-poll" ]; 
   n=$(($(cat "$STUB_DIR/pull-looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/pull-looks"
   [ "$n" -lt 3 ] || : >"$STUB_DIR/late-check-registered"
 fi
-echo "$with" >>"$STUB_DIR/used"
+echo "$with" >>"$STUB_DIR/used"; echo "$with" >>"$STUB_DIR/sent"
+if [ -f "$STUB_DIR/shut-out" ] && [ "$with" = "$(cat "$STUB_DIR/shut-out")" ]; then printf 'HTTP/2 403 \r\n\r\n'; echo '{"message":"Maximum number of login attempts exceeded. Please try again later."}' >"$body"; exit 0; fi
 if [ -f "$STUB_DIR/revoked" ] && [ "$with" = "$(cat "$STUB_DIR/revoked")" ]; then printf 'HTTP/2 401 \r\n\r\n'; echo '{"message":"Bad credentials"}' >"$body"; exit 0; fi
 if [ -n "$tag" ]; then raw=$(gh api -i "$path" --jq . -H "If-None-Match: $tag" 2>"$STUB_DIR/curl.err"); else raw=$(gh api -i "$path" --jq . 2>"$STUB_DIR/curl.err"); fi
 error=$(cat "$STUB_DIR/curl.err")
@@ -975,6 +978,8 @@ is "being told to stop ends it" 143 ""
 soon "at once"
 if [ -z "$(find "$HOME/.cache/ouro-pr-watch" -name 'waiting.*')" ]; then echo "ok   and it leaves nothing for the others to ask about"; else echo "FAIL it left its pull requests behind"; fails=1; fi
 
+# count <what> <file> <the lines in it, counted>
+count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
 # GitHub refuses the sign-in of a wait that has looked before. It goes on, and looks again once there's another one.
 # refused_after <n> <m>: refuses secret-1 once curl has looked n times, and has gh give secret-2 from the mth time it's read.
 refused_after() {
@@ -997,17 +1002,50 @@ is "refused at its first look, it ends" 2 "gh isn't signed in here, or its sign-
 long; refused_after 3 5; GH_TOKEN=secret-1 run o/r#1
 is "a refused one from the environment ends it, since no other can come" 2 "its sign-in was refused"
 unset OURO_WATCH_REFUSED_SECONDS
-# GitHub shuts out an account that sends a refused sign-in again and again, so all the looks in between ask nothing.
-long; refused_after 3 99
-(OURO_WATCH_SECONDS=0.05 perl -e 'alarm 3; exec @ARGV' bash "$here/../watch.sh" o/r#1; :) >/dev/null 2>&1
-tries=$(sed 1,3d "$STUB_DIR/used" | wc -l)
-if [ "$((tries))" -le 1 ]; then echo "ok   a refused sign-in isn't sent again at every look"; else echo "FAIL it was sent $tries times"; fails=1; fi
-# A new one shown by a changed file is used at once, however recently the old one was refused.
-long
-printf 'echo secret-1 >"$STUB_DIR/revoked"; (sleep 1; echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/.config/gh/hosts.yml") >/dev/null 2>&1 &\n' >"$STUB_DIR/after-curl"
-OURO_WATCH_SECONDS=0.1 run o/r#1; rm "$STUB_DIR/home/.config/gh/hosts.yml"
-is "a new sign-in is used as soon as gh has it" 0 "merged"
+# GitHub shuts out an account that sends a refused sign-in again and again, so while one is refused hardly anything is sent.
+# after_look <n> <commands>: runs them between two looks, once the waits have looked n times.
+cat >"$STUB_DIR/bin/sleep" <<'SLEEP'
+#!/usr/bin/env bash
+echo look >>"$STUB_DIR/slept"; n=$(($(wc -l <"$STUB_DIR/slept")))
+[ ! -f "$STUB_DIR/after-look.$n" ] || . "$STUB_DIR/after-look.$n"
+SLEEP
+chmod +x "$STUB_DIR/bin/sleep"
+after_look() { echo "$2" >"$STUB_DIR/after-look.$1"; }
+before='wc -l <"$STUB_DIR/sent" >"$STUB_DIR/sent.before"' dead='echo secret-1 >"$STUB_DIR/revoked"'
+renewed='wc -l <"$STUB_DIR/sent" >"$STUB_DIR/sent.then"; echo secret-2 >"$STUB_DIR/sign-in"; touch -t 203001010000 "$HOME/.config/gh/hosts.yml"'
+# sent <what> <n>: how many questions went out with the refused one until the new one came.
+sent() {
+  local n=$(($(cat "$STUB_DIR/sent.then") - $(cat "$STUB_DIR/sent.before")))
+  if [ "$n" = "$2" ]; then echo "ok   $1"; else echo "FAIL $1: $n went out, wanted $2"; fails=1; fi
+  rm -f "$HOME/.config/gh/hosts.yml"
+}
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead"; after_look 20 "$renewed"; run o/r#1
+is "a new sign-in is used as soon as gh has it" 0 "https://github.com/o/r/pull/1 merged"
 is "after a while without" 0 "looking again."
+sent "in which the refused one was sent once in the shared question and once in its own" 2
+long; pull 1 2 closed true unknown; after_look 1 "$before; echo secret-1 >\"\$STUB_DIR/shut-out\""; after_look 20 "$renewed"; run o/r#1
+is "an account that's shut out carries on too" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+sent "and is left alone" 2
+# Dozens of waits can share a sign-in, so one that finds it refused tells the others.
+long; pull 1 2 closed true unknown; after_look 1 "$before; $dead; for one in \"\$HOME\"/.cache/ouro-pr-watch/*; do date +%s >\"\$one/refused\"; done"; after_look 20 "$renewed"
+OURO_WATCH_SHARED_SECONDS=0 run o/r#1
+is "a wait whose sign-in another one found refused says so" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+sent "without sending it, for the shared question either" 0
+# GraphQL can be the first to refuse it.
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; after_look 20 "$renewed"; echo secret-1 >"$STUB_DIR/graphql.revoked"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "refused by GraphQL alone, it carries on" 1 "conflicts with its base branch"
+is "having said so" 1 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+count "and having sent it once" graphql.with "1xsecret-1 1xsecret-2"
+# Every answer can come from GraphQL too, while REST has none left.
+start; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; shared 2 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"; after_look 3 "$dead; rm \"\$HOME\"/.cache/ouro-pr-watch/*/answer"; after_look 20 "$renewed"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "refused after answers from GraphQL alone, it carries on" 0 "https://github.com/o/r/pull/1 merged"
+# It says that somebody may have to do something, whatever it couldn't look for before.
+long; echo refused >"$STUB_DIR/repos_o_r_pulls_1.2"; pull 1 3 closed true unknown; after_look 2 "$dead"; after_look 20 "$renewed"; run o/r#1; rm -f "$HOME/.config/gh/hosts.yml"
+is "it had another reason for not looking" 0 "couldn't look, and will keep trying: API rate limit exceeded"
+is "and says when that becomes the sign-in" 0 "couldn't look, and will keep trying: gh isn't signed in here, or its sign-in was refused"
+rm "$STUB_DIR/bin/sleep"
+run --help
+is "the help says which sign-in can't be renewed" 0 "GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits"
 
 # A newer watch.sh on main. The one that waits runs as the text ouro-pr.sh fetched.
 text=$(cat "$here/../watch.sh")
@@ -1030,6 +1068,8 @@ long; echo "$text # changed" >"$STUB_DIR/main"; refused_after 1 5
 OURO_WATCH_REFUSED_SECONDS=0 as_text o/r#1
 is "refused just after it was renewed, it carries on" 0 "merged"
 is "having looked again" 0 "looking again."
+start; echo refused >"$STUB_DIR/repos_o_r_pulls_1.1"; echo "$newer" >"$STUB_DIR/main"; as_text o/r#1
+is "answers from GraphQL alone are enough to go on as a newer one" 7 "newer "
 # An approval of one that passed, while another goes on, is heard no more after a renewal than without one.
 for main in "" "$text # changed"; do
   fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
@@ -1065,7 +1105,6 @@ is "a clone's own watch.sh stays what it is" 0 "merged"
 unset OURO_WATCH_RENEW_SECONDS
 
 # What a look costs the machine (#845): the sign-in is read once while it stays the same, and again as soon as it's another.
-count() { local n; n=$(sort "$STUB_DIR/$2" 2>/dev/null | uniq -c | awk '{ print $1 "x" $2 }' | paste -sd' ' -); if [ "$n" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $n, wanted $3"; fails=1; fi; }
 long; run o/r#1
 is "a long wait ends as it should" 0 "merged"
 count "and reads the sign-in once" asked "1xread"
@@ -1101,10 +1140,10 @@ long; echo secret-1 >"$STUB_DIR/revoked"
 run o/r#1
 is "a sign-in that's refused and has no newer one ends it" 2 "gh isn't signed in"
 
-fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; echo secret-1 >"$STUB_DIR/graphql.revoked"
+fresh; pull 1 1 open false dirty; judged 1 DIRTY auto false; echo secret-1 >"$STUB_DIR/graphql.revoked"; echo 'echo secret-2 >"$STUB_DIR/sign-in"' >"$STUB_DIR/after-curl"
 run o/r#1
-is "GraphQL refusing an old sign-in lets gh read it" 1 "conflicts with its base branch"
-count "after trying the one it had" graphql.with "1xnone 1xsecret-1"
+is "GraphQL refusing an old sign-in gets it the one gh has now" 1 "conflicts with its base branch"
+count "after trying the one it had" graphql.with "1xsecret-1 1xsecret-2"
 
 long; : >"$STUB_DIR/no-curl"
 run o/r#1
