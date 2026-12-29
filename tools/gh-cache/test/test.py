@@ -24,6 +24,11 @@ class GitHub(BaseHTTPRequestHandler):
         used = str(len(asked)); tag = '"%s"' % (thing["value"] + str(thing["size"] or "")); body = thing["value"].encode() + b"x" * thing["size"]
         if self.path == "/moved": self.send_response(302); self.send_header("Location", "https://elsewhere/x"); self.send_header("Content-Length", "0"); self.end_headers(); return
         if self.path == "/refused": self.send_response(403); self.send_header("X-RateLimit-Remaining", "0"); self.send_header("X-RateLimit-Resource", "core"); self.send_header("X-RateLimit-Reset", "1798369093"); self.send_header("Content-Length", "2"); self.end_headers(); self.wfile.write(b"no"); return
+        if self.path == "/ended": self.send_response(401); self.send_header("Content-Length", "15"); self.end_headers(); self.wfile.write(b"Bad credentials"); return
+        if self.path == "/ended-as-githubs": self.send_response(401); self.end_headers(); self.wfile.write(b"Bad credentials"); self.close_connection = True; return # it gives no length
+        if self.path == "/ended-zipped": body = gzip.compress(b"Bad credentials"); self.send_response(401); self.send_header("Content-Encoding", "gzip"); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body); return
+        if self.path == "/ended-cut": self.send_response(401); self.send_header("Transfer-Encoding", "chunked"); self.end_headers(); self.wfile.write(b"f\r\nBad"); self.close_connection = True; return
+        if self.path == "/app": self.send_response(401); self.send_header("Content-Length", "11"); self.end_headers(); self.wfile.write(b"A JWT, please"[:11]); return
         if self.headers.get("If-None-Match") == tag: self.send_response(304); self.send_header("ETag", tag); self.send_header("X-RateLimit-Used", used); self.end_headers(); return
         self.send_response(200); self.send_header("X-RateLimit-Used", used); self.send_header("X-Kept", "yes")
         if self.command == "GET" and self.path != "/untagged": self.send_header("ETag", tag)
@@ -268,6 +273,59 @@ class Cache(unittest.TestCase):
         for command in (("run", "rerun", "--job", "2", "-R", "o/r"), ("api", "-X", "POST", "repos/o/r/actions/jobs/2/rerun")):
             a = self.run5(self.FAILED, ("lint", "failure", 10, [("Lint", "failure", 9)])); answers.update({a + "jobs/2": {"run_id": 5}, a + "jobs/2/logs": b"##[error]unused name"})
             self.gh(*command, FAKE_RERUN="1"); self.assertIn('  lint failed in "Lint": unused name\n', self.err); self.assertNotIn("build", self.err)
+
+    SECRET = "gho_MADEUPMADEUPMADEUPMADEUPMADEUPMADEUP"
+
+    def sign_in(self, **more):
+        """gh's own list of its sign-ins, with one GitHub refused. The made-up token stands where gh says it puts none."""
+        account = {"state": "error", "error": "HTTP 401: Bad credentials", "active": True, "login": "someone", "tokenSource": self.home + "/.config/gh/hosts.yml", "token": self.SECRET, **more}
+        return json.dumps({"hosts": {"github.com": [account]}})
+
+    def test_a_refused_sign_in_says_when_it_was_written_when_it_ends_and_its_kind(self):
+        hosts = self.home + "/.config/gh/hosts.yml"; now = time.time(); os.utime(hosts, (now, now - 1900)); at = lambda t, form="%Y-%m-%dT%H:%M:%S": time.strftime(form, time.gmtime(now + t))
+        plain = self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(), GH_CACHE_OFF="1"); self.assertEqual((self.code, self.err), (1, "The token is invalid.\n"))
+        for more, told in (({"refreshable": True, "tokenExpiresAt": at(25300) + ".123456789Z", "refreshTokenExpiresAt": at(-90000) + "Z"},
+                            ("`refreshable_oauth_token`", "last changed %s (32 minutes ago)" % at(-1900, "%Y-%m-%d %H:%MZ"), "access token %s (in 7 hours), refresh token %s (1 day ago)" % (at(25300, "%Y-%m-%d %H:%MZ"), at(-90000, "%Y-%m-%d %H:%MZ")), "running out isn't why")),
+                           ({}, ("`oauth_token`", "no end date", "(32 minutes ago)")), ({"tokenSource": "keyring"}, ("keychain, not hosts.yml",)), ({"tokenSource": "GH_TOKEN", "login": ""}, ("The token in GH_TOKEN",))):
+            with self.subTest(more=more):
+                self.assertEqual((self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(**more)), self.code), (plain, 1)); self.assertTrue(self.err.startswith("The token is invalid.\n"))
+                for said in told + ("leave that file closed", "`refresh` and `logout` alone"): self.assertIn(said, self.err)
+
+    def test_nothing_from_the_sign_in_but_what_is_named_can_be_shown(self):
+        for name in ("error", "login", "tokenSource", "tokenExpiresAt", "refreshTokenExpiresAt", "refreshable", "scopes"):
+            self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in(**{"refreshable": True, name: "HTTP 401: Bad credentials " + self.SECRET if name == "error" else self.SECRET}))
+            self.assertIn("What's safe to know", self.err, name); self.assertNotIn("MADEUP", self.err, name)
+
+    def test_a_sign_in_status_with_nothing_refused_is_ghs_own(self):
+        for env in ({"FAKE_SIGN_IN": self.sign_in(), "FAKE_EXIT": "0"}, {"FAKE_SIGN_IN": self.sign_in(error="dial tcp: no such host")}, {"FAKE_SIGN_IN": self.sign_in(error="HTTP 401: Requires authentication")}, {"FAKE_SIGN_IN": self.sign_in(state="success")}, {"FAKE_SIGN_IN": '{"hosts":{}}'}, {"FAKE_SIGN_IN": "not json"}):
+            with self.subTest(env=env): self.assertEqual((self.gh("auth", "status", **env), self.err, self.code), ("said on output\n", "The token is invalid.\n", int(env.get("FAKE_EXIT", 1))))
+        self.assertEqual((self.gh("auth", "status", "--json", "hosts", "--no-refresh", FAKE_SIGN_IN=self.sign_in()), self.err), (self.sign_in() + "\n", ""))
+        p = subprocess.Popen(["gh", "auth", "status"], executable=self.cache_gh, env={**self.env, "FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "30"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stdout.readline(), "said on output\n"); p.send_signal(signal.SIGTERM); self.assertEqual(p.communicate(timeout=20), ("got 15\n", "The token is invalid.\n")); self.assertEqual(p.returncode, -signal.SIGTERM)
+
+    def test_a_refused_call_says_so_once_and_changes_nothing_else(self):
+        out = self.gh("api", "/ended", FAKE_FIRST="/ended", FAKE_EXIT="1"); self.assertIn("answer 401 None None 15 Bad credentials", out); self.assertEqual((self.code, self.err.count("GitHub refused this sign-in (401).")), (1, 1))
+        for said in ("`gh auth status`", "leave that file closed", "`refresh` and `logout` alone"): self.assertIn(said, self.err)
+        for path in ("/ended-as-githubs", "/ended-zipped"): self.assertIn("answer 401 None None 15 Bad credentials", self.gh("api", path)); self.assertIn("(401)", self.err)
+        self.assertIn("cut off IncompleteRead", self.gh("api", "/ended-cut")); self.assertEqual((self.code, self.notes()[-1]), (1, "charged"))
+        self.gh("api", "/ended", GH_TOKEN=self.SECRET); self.assertIn("the token in GH_TOKEN", self.err); self.assertNotIn("MADEUP", self.err)
+        for path in ("/thing", "/refused", "/app"): self.gh("api", path); self.assertEqual(self.err, "")
+        self.assertIn("answer 401 None None 11 A JWT, plea", self.gh("api", "/app")); self.gh("api", "-H", "Authorization: Bearer x", "/ended"); self.assertEqual(self.err, "")
+        os.unlink(self.home + "/.local/share/gh-cache/current/signin.py"); self.assertIn("answer 401", self.gh("api", "/ended")); self.assertEqual(self.err, "")
+
+    def test_a_sign_in_status_never_costs_gh_itself(self):
+        share = self.home + "/.local/share/gh-cache/current/"; env = {**self.env, "FAKE_SIGN_IN": self.sign_in()}
+        r = subprocess.run(["bash", "-c", "set -o pipefail; gh auth status 2>&1 | head -1; exit $?"], env={**env, "FAKE_SLEEP": "1"}, capture_output=True, text=True, timeout=60); self.assertEqual((r.returncode, r.stdout), (1, "said on output\n")) # the reader has gone by then
+        closed = [subprocess.run(["bash", "-c", "gh auth status 2>&-"], env={**env, "GH_CACHE_OFF": off}, capture_output=True, text=True, timeout=60) for off in ("", "1")]; self.assertEqual(closed[0].returncode, 1); self.assertEqual(closed[0].stdout, closed[1].stdout)
+        picker = self.home + "/.local/bin/gh"; open(picker, "w").write('#!/bin/bash\nIFS=:\nfor d in $PATH; do if [ -x "$d/gh" ] && ! [ "$d/gh" -ef "$0" ]; then "$d/gh" "$@"; exit; fi; done\n'); os.chmod(picker, 0o755)
+        self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in()); self.assertEqual((self.code, self.err.count("GitHub refused a sign-in")), (1, 1)); os.unlink(picker)
+        for older in ("", None): # as when a version changes just then
+            open(share + "rerun.py", "w").write(older) if older is not None else os.unlink(share + "rerun.py")
+            self.assertEqual((self.gh("auth", "status", FAKE_SIGN_IN=self.sign_in()), self.err, self.code), ("said on output\n", "The token is invalid.\n", 1))
+
+    def test_a_long_gh_lets_go_of_its_errors_once_github_answers(self):
+        p = subprocess.Popen(["gh", "api", "/thing"], executable=self.cache_gh, env={**self.env, "FAKE_CLOSE_ERRORS": "1", "FAKE_AFTER": "5"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stderr.read(), ""); self.assertIsNone(p.poll()); p.kill(); p.communicate()
 
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
