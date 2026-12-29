@@ -2629,6 +2629,22 @@ test("earlierReds keeps its cap on failed runs after paging past skipped runs", 
   assert.equal(gh.calls.filter((c) => c[0] === "get" && c[1].includes("created=")).length, 2);
 });
 
+test("earlierReds counts a run once that moved onto the next page between reads", async () => {
+  const n = run({ created_at: at(0) });
+  const skips = Array.from({ length: 120 }, (_, i) => run({ conclusion: "skipped", created_at: at(20 + i) }));
+  const e = run({ created_at: at(600), updated_at: at(600) });
+  const listed = [n, ...skips, e];
+  const gh = fakeGitHub(listed, { [e.id]: TAP("x works", "test/x.test.ts") });
+  const get = gh.get;
+  gh.get = async (p) => {
+    if (!p.includes("created=")) return get(p);
+    const page = Number(new URL(p, "https://example.test").searchParams.get("page") ?? 1);
+    return { workflow_runs: page === 1 ? listed.slice(0, 100) : listed.slice(99) };
+  };
+  const reds = await earlierReds("o/r", n, at(15), { a: gh, files: FILES, until: new Date(NOW).toISOString() });
+  assert.deepEqual(reds.map((x) => x.run.id), [e.id]);
+});
+
 test("earlierReds: a tick reads a workflow's runs once for every range, and each range gets the runs a read of its own would", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(70) });
   const n = run({ head_sha: sha("n"), created_at: at(5) });

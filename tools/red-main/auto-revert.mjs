@@ -2929,9 +2929,10 @@ export const beforeTree = (order, parent, before) => (r) => {
   return r.event === "push" && ms(r.created_at) < ms(before);
 };
 
-// One list of a workflow's runs a tick (per API object `a`) serves every range. Read up to 100 non-skipped runs: skipped
-// runs decide nothing but can fill GitHub's page. Every range ends at the same `to`, so a cut list holds any older range's
-// newest 100 too. The first read reaches `margin` further back for ranges older than the first.
+// One read of a workflow's runs a tick (per API object `a`) serves every range. It takes the newest 100 that GitHub didn't
+// skip whole, over as many pages as they fill: skipped runs decide nothing, and 99 of them hid an earlier failure (#1076).
+// Every range ends at the same `to`, so a list cut at 100 holds the newest 100 of any older range too, and a list that isn't
+// cut holds every run since its start. The first read reaches `margin` further back, for the ranges older than the first.
 const tickLists = new WeakMap();
 async function runsFrom(a, path, from, to, margin) {
   const lists = tickLists.get(a) ?? tickLists.set(a, new Map()).get(a);
@@ -2947,12 +2948,13 @@ async function runsFrom(a, path, from, to, margin) {
       for (let page = 1; ; page++) {
         const p = `${base}?per_page=100&created=${range}&${query}${page === 1 ? "" : `&page=${page}`}`;
         const batch = (await a.get(p)).workflow_runs ?? [];
-        for (const r of batch) {
-          if (seen.has(r.id)) throw new Error(`GET ${p}: repeated run ${r.id}`);
+        // A run listed late moves one already read onto the next page: it's counted once.
+        const fresh = batch.filter((r) => !seen.has(r.id));
+        for (const r of fresh) {
           seen.add(r.id);
           if (r.conclusion !== "skipped") runs.push(r);
         }
-        if (runs.length >= 100 || batch.length < 100) return { runs: runs.slice(0, 100), cut: runs.length >= 100 };
+        if (runs.length >= 100 || batch.length < 100 || !fresh.length) return { runs: runs.slice(0, 100), cut: runs.length >= 100 };
       }
     })() };
     entry.list.catch(() => lists.get(key) === entry && lists.delete(key));
