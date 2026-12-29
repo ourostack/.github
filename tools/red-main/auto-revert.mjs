@@ -2360,6 +2360,32 @@ export async function rerunFailed(repo, run, { apply, a = api, log = console.log
   }
 }
 
+const RELEASE_FRESH_MS = 6 * 3600_000;
+// Releases that another workflow starts (`workflow_run`) aren't push runs, so nothing above sees them (#1009). Those a
+// repository names in "rerunReleases", by file stem, have their failed jobs re-run once when the newest run on main failed.
+// Named, never found: most releases that fail stopped on purpose (desk's and ouro-ui's say main is red, or that a release is
+// going), and each one named has been read for what a second try does after the first stopped halfway. Any newer run
+// decides instead, whatever started it, so nothing older is published over it; one GitHub skipped did nothing. A failure
+// from before `RELEASE_FRESH_MS` is left alone. Each names its own failure in an issue, so a second one is told there.
+export async function rerunReleases(repo, cfg, { apply, a = api, now = Date.now(), log = console.log, cache = null } = {}) {
+  if (cfg.rerun === false) return;
+  for (const name of cfg.rerunReleases ?? []) {
+    const path = `/repos/${repo}/actions/workflows/${name}.yml/runs?branch=main&per_page=50`;
+    const listed = runList(await a.get(path), path, { page: 1, perPage: 50 }).filter((r) => !/^pull_request/.test(r.event) && r.conclusion !== "skipped");
+    const run = listed.sort((x, y) => y.id - x.id)[0];
+    if (!run || run.event !== "workflow_run" || run.status !== "completed" || run.conclusion !== "failure") continue;
+    if (now - ms(run.updated_at) > RELEASE_FRESH_MS || !(await firstTry(a, cache, repo, run))) continue;
+    log(`${repo}: ${run.name} failed at ${hhmm(run.updated_at)} (run ${run.id}): ${apply ? "" : "would "}re-run its failed jobs once`);
+    if (!apply) continue;
+    try {
+      await a.post(`/repos/${repo}/actions/runs/${run.id}/rerun-failed-jobs`, {});
+    } catch (e) {
+      if (isRateLimit(e)) throw e;
+      log(`  could not re-run run ${run.id} (${e.message.slice(0, 120)})`);
+    }
+  }
+}
+
 // Cancels the unfinished runs on verify branch `name`, which nothing will read. Deleting a branch leaves its runs going: two
 // checks dropped once main was green again still had 64 jobs queued for a Mac ahead of every pull request (2026-12-25). Best
 // effort: a run that can't be read or cancelled ends by itself, and the branch is deleted all the same. A rate limit ends the
@@ -4334,6 +4360,8 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     }
     try {
       await check(repo, cfg, { a, now: asOf ? ms(asOf) : now, apply: apply && cfg.enabled, asOf, gitDir: opt("--git"), cache, source, rerunOnly });
+      // Only from a repository's own caller: the central job's app may not re-run anything.
+      if (self && !asOf) await rerunReleases(repo, cfg, { a, now, apply: apply && cfg.enabled, cache });
     } catch (err) {
       console.log(`${repo}: could not check: ${err.message}`);
       // A throw that isn't GitHub's answer is this script's own: its stack names the line (2026-12-03, six hours of

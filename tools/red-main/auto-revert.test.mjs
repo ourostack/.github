@@ -6755,3 +6755,45 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "app/T.swift"), 1);
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
 });
+
+test("a release another workflow started is re-run once when its newest run on main failed, and only if its repository names it (#1009)", async () => {
+  // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
+  const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
+  const tick = async (runs, { cfg = { rerunReleases: ["pages"] }, args = ["--apply"], refuse } = {}) => {
+    const sent = [], lines = [];
+    const gh = fakeGitHub([run({ conclusion: "success" })], {});
+    const get = gh.get;
+    gh.get = async (p) => (p.includes("/workflows/pages.yml/runs") ? { total_count: runs.length, workflow_runs: runs } : get(p));
+    gh.post = async (p) => { if (refuse) throw new Error("HTTP 403: Resource not accessible by integration"); sent.push(p); };
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    CONFIG.repos["o/r"] = cfg;
+    try {
+      await main(["--self", "o/r", ...args], NOW, gh, { source: async () => src() });
+    } finally {
+      console.log = orig;
+      delete CONFIG.repos["o/r"];
+    }
+    return { sent, said: lines.join("\n") };
+  };
+  const ok = release({ conclusion: "success" }), failed = release();
+  const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
+  assert.deepEqual((await tick([failed, ok])).sent, again);
+  assert.deepEqual((await tick([failed, ok], { cfg: { enabled: true, rerunReleases: ["pages"] } })).sent, again, "while the central job still reports, too");
+  assert.deepEqual((await tick([release({ conclusion: "skipped" }), failed])).sent, again, "a skipped run released nothing");
+  assert.deepEqual((await tick([release({ event: "pull_request" }), failed])).sent, again, "nor did a pull request's");
+  for (const [why, runs] of Object.entries({
+    "a newer one passed": [release({ conclusion: "success" }), failed],
+    "a newer one is going": [release({ status: "in_progress", conclusion: null }), failed],
+    "a newer one started by hand": [release({ event: "workflow_dispatch", conclusion: "success" }), failed],
+    "it failed again": [release({ run_attempt: 2 })],
+    "it was cancelled": [release({ conclusion: "cancelled" })],
+    "it failed yesterday": [release({ updated_at: at(24 * 60) })],
+  })) assert.deepEqual((await tick(runs)).sent, [], why);
+  assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
+  assert.deepEqual((await tick([failed], { cfg: { rerun: false, rerunReleases: ["pages"] } })).sent, [], "a repository that re-runs nothing");
+  const dry = await tick([failed], { args: [] });
+  assert.deepEqual(dry.sent, []);
+  assert.match(dry.said, /would re-run its failed jobs once/);
+  assert.match((await tick([failed], { refuse: true })).said, /could not re-run run/);
+});
