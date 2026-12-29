@@ -17,14 +17,14 @@ Two to start from: [Desk's notice](https://my.ouro.bot/privacy) and [terms](http
 - **Kinds, not features.** What kinds of things we keep and why, who can see them, which companies handle them, how long, and how to take them away or delete them. A test: hold three features that already shipped against the text as if they were new. None should need an edit.
 - **Never vague.** No "we may collect information such as". Name the kind of data, the company and the time.
 - **Never more privacy than there is.** If we could read it, say so, next to the promise that we don't. Say whatever people wouldn't expect: what strangers see, what an AI reads, what stays behind after deleting.
-- **When people are told.** Only before we break a promise, collect a new kind of information about them, use it for something new, or share it with a new company they didn't choose. Any other edit only changes the date at the top. When a change would need telling, first look for a way to build it that doesn't.
-- **Short.** Aim for two minutes for the notice and one for the terms, in the words you'd use to a friend. A detail about one feature goes in one line where people use that feature.
+- **When people are told.** Only before we break a promise, collect a new kind of information about them, use it for something new, or share it with a new company they didn't choose. A time we name is a promise too. Say how they'll hear, and only a way that really reaches them. Any other edit only changes the date at the top. When a change would need telling, first look for a way to build it that doesn't.
+- **Short.** Aim for two minutes for the notice and one for the terms, in the words you'd use to a friend. What the law needs stays, even if it takes longer. A detail about one feature goes in one line where people use that feature.
 - **Terms** cover whose content it is, fair use, what we can and can't promise, money, how it ends, and how terms change. Promise only what we'll really do.
 
 ## How to write it
 
-1. **Read what is really kept**, in the code, the database tables, the live settings and each company's own pages about backups and deletion. Notes and older policies go out of date.
-2. **Read the rules as they are now**, not a summary: [GDPR Article 13](https://gdpr-info.eu/art-13-gdpr/), [App Review 5.1.1](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) for an app, the store's rules for Android. Some kinds of data have laws of their own, such as health data, which can need [a page of its own](https://poopalz.org/health-privacy).
+1. **Read what is really kept**, in the code, the database tables, the live settings and each company's own pages about backups and deletion.
+2. **Read the rules as they are now**, not a summary: [GDPR Article 13](https://gdpr-info.eu/art-13-gdpr/), [App Review 5.1.1](https://developer.apple.com/app-store/review/guidelines/#data-collection-and-storage) for an app, the store's rules for Android. Children have rules of their own, and so do some kinds of data, such as health data, which can need [a page of its own](https://poopalz.org/health-privacy).
 3. **Fix the service when the honest sentence sounds bad.** "We keep your email for good if you stop halfway" became a clean-up job in Desk instead of a line in its notice.
 4. **Check it on fresh readers.** Give one only the pages and ask what people ask: can you read my things, who gets what, how do I delete everything and what's left. Give another the facts from step 1 and ask for every line that's false, missing or impossible to keep.
 5. **Put it where people decide.** Link it from every page and from the place where they sign up, with no extra step or box to tick unless the law asks for one.
