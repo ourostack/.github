@@ -789,7 +789,7 @@ is "the rest goes on without it" 1 "to go on waiting: gh ouro-pr watch https://g
 # When it began to listen.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"; run o/r#1 --comments
 is "a wait says from when it listens, for one that's killed" 0 "Nothing more is printed until one ends or needs you. If this is stopped before it says how to go on, give the next one --since 20"
-is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:0"
+is "and another time when GitHub's clock says something else" 0 "this machine's clock differs from GitHub's, so to miss nothing, give the next one --since 2026-12-28T08:0"
 long; run o/r#1 --since "$since"
 not "but not when it was told" "listening from"
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"
@@ -818,35 +818,58 @@ mine=$(remark mine 2026-12-28T08:09:10Z "I posted this and then waited" | sed 's
 answer issues/1/comments 1 "[$mine]"; answer issues/1/comments 2 "[$mine,$(remark robin 2026-12-28T08:09:10Z "Straight after")]"; run o/r#1 --comments
 is "words that came after it began, in the same second, do" 1 "robin wrote"
 is "and the next wait leaves out the first ones" 1 "--skip https://github.com/o/r/pull/1#issuecomment-1"
-# However quick GitHub's first answer is, and with this machine's clock a second or three behind or ahead of it. The wait begins at 08:09:10
-# by GitHub's clock, just after a post, which 08:09:09 and 08:09:10 may both date.
+# When it began, by GitHub's clock, wherever a slow machine or a slow answer spends its time, and whatever this machine's clock says. The wait
+# begins at 08:09:10 by GitHub's clock, just after a post, which 08:09:09 and 08:09:10 may both date. No real time passes: this machine's
+# clock is asked twice when the wait begins, and before and after the first answer, and each line of $STUB_DIR/here answers one.
 cat >"$STUB_DIR/bin/date" <<'DATE'
 #!/usr/bin/env bash
-if [ "$*" = +%s ] && [ -f "$STUB_DIR/here" ]; then cat "$STUB_DIR/here"; else exec /bin/date "$@"; fi
+[ "$*" = +%s ] && [ -f "$STUB_DIR/here" ] || exec /bin/date "$@"
+head -1 "$STUB_DIR/here"; [ "$(wc -l <"$STUB_DIR/here")" -lt 2 ] || { sed 1d "$STUB_DIR/here" >"$STUB_DIR/here.rest"; mv "$STUB_DIR/here.rest" "$STUB_DIR/here"; }
 DATE
 chmod +x "$STUB_DIR/bin/date"
-begins() { # <seconds the first answer takes> <seconds this machine's clock is ahead>
-  long; echo "Mon, 28 Dec 2026 08:09:$((10 + $1)) GMT" >"$STUB_DIR/clock"; echo $((1798445350 + $2)) >"$STUB_DIR/here"
-  [ "$1" = 0 ] || echo "/bin/sleep $1" >"$STUB_DIR/after-curl"
+began=1798445350 # 2026-12-28T08:09:10Z
+begins() { # <seconds before it asks> <seconds the answer takes> <how far into those GitHub dates it> <seconds this machine's clock is ahead>
+  long; printf '%s\n' $((began + $4)) $((began + $4)) $((began + $1 + $4)) $((began + $1 + $2 + $4)) >"$STUB_DIR/here"
+  (TZ=UTC0; export TZ LC_ALL=C; date -r $((began + $1 + $3)) "+%a, %d %b %Y %H:%M:%S GMT" 2>/dev/null || date -d "@$((began + $1 + $3))" "+%a, %d %b %Y %H:%M:%S GMT") >"$STUB_DIR/clock"
 }
-listens_from() { sed -nE 's/.*(listening from|give the next one --since) (2026-[^ ]*Z)( instead)?.*/\2/p' <<<"$out" | tail -1; }
+listens_from() { sed -nE 's/.*(listening from|give the next one --since) (2026-[^ ]*Z).*/\2/p' <<<"$out" | tail -1; }
 mine=$(for second in 09 10; do remark mine "2026-12-28T08:09:${second}Z" "I posted this" | sed "s/#mine/#issuecomment-$second/"; printf ,; done)
-for slow in 0 2; do
-  for ahead in -1 0 1; do
-    how="a first answer after $slow seconds, this clock $ahead ahead"
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
-    is "one's own post doesn't end the wait ($how)" 0 "mine wrote at 2026-12-28T08:09:10Z, just as this began"
-    if [[ $(listens_from) < 2026-12-28T08:09:10Z ]] && [ -n "$(listens_from)" ]; then echo "ok   it listened from before it began"; else echo "FAIL it listened from $(listens_from) ($how): $out"; fails=1; fi
-    not "and the time it gave was right" "differs from GitHub"
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:14Z "After it began")]"; run o/r#1 --comments
-    is "words written after it began do ($how)" 1 "robin wrote at 2026-12-28T08:09:14Z: "
-  done
-  for ahead in -3600 3600; do
-    begins "$slow" "$ahead"; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
-    is "with a clock $ahead seconds off, one's own post doesn't end it either (after $slow)" 0 "just as this began"
-    is "and the right time is given" 0 "this machine's clock differs from GitHub's: give the next one --since 2026-12-28T08:0"
-  done
-done
+while read -r before took dated ahead later clocks; do
+  how="asked after $before seconds, answered in $took, dated $dated in, clock $ahead ahead"
+  begins "$before" "$took" "$dated" "$ahead"
+  answer issues/1/comments 1 "[$mine$(remark robin "2026-12-28T08:09:${later}Z" "After it began")]"; run o/r#1 --comments
+  is "one's own post is named and doesn't end the wait ($how)" 1 "mine wrote at 2026-12-28T08:09:10Z, just as this began"
+  is "words after it began do" 1 "robin wrote at 2026-12-28T08:09:${later}Z: "
+  if [ -n "$(listens_from)" ] && [[ $(listens_from) < 2026-12-28T08:09:10Z ]]; then echo "ok   and the time it gave is from before it began"; else echo "FAIL it gave $(listens_from) ($how): $out"; fails=1; fi
+  if [ "$clocks" = right ]; then not "and nothing is said about clocks" "clock"; else is "and it says the clocks differ" 1 "this machine's clock differs from GitHub's, so to miss nothing, give the next one --since 2026-12-2"; fi
+done <<'CASES'
+0 0 0 -1 14 right
+0 0 0 0 13 right
+0 0 0 1 14 right
+4 0 0 0 13 right
+60 0 0 0 13 right
+4 6 0 0 13 right
+60 6 6 0 13 right
+0 6 6 1 14 right
+0 6 0 -2 13 right
+0 6 6 3 16 right
+0 10 10 5 18 right
+0 0 0 -3600 13 wrong
+60 0 0 3600 13 wrong
+CASES
+# With a clock that's far off and a slow answer, nobody can say when it began, so what may have come later is still named, with its link.
+begins 0 20 20 3600; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:25Z "After it began")]"; run o/r#1 --comments
+is "words nobody can place are named" 0 "robin wrote at 2026-12-28T08:09:25Z, just as this began, so it doesn't end the wait: https://github.com/o/r/pull/1#robin"
+# Stopped after it named some, the next one goes on as this one said.
+begins 0 0 0 0; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 --comments
+is "one that named words says how to go on without them" 0 "if this is stopped before it says how to go on, give the next one --since 2026-12-28T08:09:08Z --skip https://github.com/o/r/pull/1#issuecomment-09 --skip https://github.com/o/r/pull/1#issuecomment-10"
+rest=$(sed -n 's/.*give the next one \(--since .* --skip .*\)/\1/p' <<<"$out")
+# shellcheck disable=SC2086 # the words of a command
+long; answer issues/1/comments 1 "[${mine%,}]"; run o/r#1 $rest
+is "and those don't end the next one" 0 "merged"
+# shellcheck disable=SC2086
+long; answer issues/1/comments 1 "[$mine$(remark robin 2026-12-28T08:09:12Z "After it began")]"; run o/r#1 $rest
+is "but others do" 1 "robin wrote"
 rm "$STUB_DIR/bin/date"
 # What the first read found and didn't tell of is found by the next wait, however this one ends.
 long; echo "Mon, 28 Dec 2026 08:09:10 GMT" >"$STUB_DIR/clock"

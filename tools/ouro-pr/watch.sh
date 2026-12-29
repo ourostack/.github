@@ -658,7 +658,7 @@ run() {
 # The opening read tells of nothing else, so the next wait still starts from where this one did.
 told_of="" deaf="" next_from=$heard_until unread=() apps="" ahead="" there=" " there_until="" opened=()
 hear() {
-  local i now="" kind page count at who what whole new approval bot review sent when older
+  local i now="" kind page count at who what whole new approval bot review sent when older named=""
   told_of="" deaf="" unread=()
   for i in "${!kinds[@]}"; do
     [ "${kinds[$i]}" = pull ] && [ -z "${left_out[$i]}" ] || continue
@@ -684,7 +684,7 @@ hear() {
           fi
           [[ $there != *" $what "* ]] || continue
           if [ -z "${opened[$i]:-}" ] && [[ ! $when > $there_until ]]; then
-            there+="$what " skips+=" --skip $what"
+            there+="$what " skips+=" --skip $what" named=1
             say "$(link "$i") $who wrote at $at, just as this began, so it doesn't end the wait: $what"
             continue
           fi
@@ -701,6 +701,8 @@ hear() {
     if [ -z "$whole" ]; then unread+=("$i"); continue; fi
     opened[i]=1; [ -z "${gone[$i]}" ] || left_out[i]=1
   done
+  # The time said at the start would bring them back.
+  [ -z "$named" ] || [ -n "$told_of" ] || say "if this is stopped before it says how to go on, give the next one --since $heard_until$skips"
   [ "${1:-}" != opening ] || return 0
   if [ -n "$deaf" ] && [ -z "$told_of" ]; then next_from=$heard_until; else next_from=${now:-$heard_until}; fi
 }
@@ -720,22 +722,24 @@ seconds() {
 }
 written() { at=$(date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ); }
 # The wait listens from before it began, so that it misses nothing, and GitHub's clock, which dates the words, says when that was. It's asked for
-# before anything is looked at, since a first look can take a while. That address isn't counted. After a slow answer, GitHub's clock at the
-# start isn't known, only between which times it was, so this machine's says it, give or take a second, unless that can't be right.
+# before anything is looked at, since a first look can take a while. That address isn't counted. GitHub's clock when this began is only known to
+# lie between $low and $high: by how much the clocks can differ, given this one's before and after the answer. How long it took to get to ask
+# makes no difference. After a slow answer those are far apart, so words up to $high are only named when this machine's clock can't be right.
 start_hearing() {
-  local asked=$SECONDS took answered earliest until
+  local asked answered low high until early=$((from - 2)) reason
+  asked=$(date +%s)
   look rate_limit empty || dated=""
-  took=$((SECONDS - asked)); github_time; seconds "$at"
-  answered=$since_1970 until=$since_1970 earliest=$((since_1970 - took - 1))
-  if [ "$from" -ge $((earliest - 2)) ] && [ "$from" -le $((answered + 1)) ]; then
-    if [ "$took" -gt 1 ]; then
-      until=$((from + 1)); [ "$from" -ge "$earliest" ] || until=$((earliest + 1))
-      [ "$until" -le "$answered" ] || until=$answered
-    fi
-    earliest=$((from - 2))
-  else written "$earliest"; say "this machine's clock differs from GitHub's: give the next one --since $at instead"; fi
+  answered=$(date +%s); github_time; seconds "$at"
+  low=$((from + since_1970 - answered - 1)) high=$((from + since_1970 - asked + 1))
+  until=$high
+  if [ $((answered - asked)) -gt 1 ] && [ "$from" -ge "$low" ] && [ "$from" -le "$high" ] && [ "$until" -gt $((from + 2)) ]; then until=$((from + 2)); fi
+  if [ "$from" -gt "$high" ] || [ "$low" -gt $((from + 3)) ]; then reason="this machine's clock differs from GitHub's"
+  else reason="GitHub was slow to say what time it is there"; fi
+  if [ "$low" -lt "$early" ] || [ "$low" -gt $((from + 3)) ]; then
+    early=$low; written "$early"; say "$reason, so to miss nothing, give the next one --since $at instead"
+  fi
   from_now=""; written "$until"; there_until=$at
-  written "$earliest"; heard_until=$at next_from=$at
+  written "$early"; heard_until=$at next_from=$at
   hear opening
 }
 # go_on [all]: what's left unread, and the command for the next wait, which misses nothing said in between. One that's still open though
