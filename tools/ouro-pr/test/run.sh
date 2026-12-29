@@ -2491,4 +2491,53 @@ GH
 )
 names_tests || fails=1
 
+# anyhoo#1661, 29 December: one line in AGENTS.md put it over the size its repository allows. The check said so only after its agent had left.
+size_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/size"
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/9" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  mkdir scripts
+  # The repositories' own check, cut down to its answer: over prints a line and fails.
+  cat >scripts/agents-md-budget.mjs <<'JS'
+import { statSync } from "node:fs"
+const over = statSync("AGENTS.md").size - 10
+console.log(over > 0 ? `AGENTS.md: ${over} B over its 10 B budget.` : "AGENTS.md: at its budget.")
+process.exitCode = over > 0 ? 1 : 0
+JS
+  echo short >AGENTS.md; git add -A; git commit -q -m base; git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1
+  printf 'A line.\n\nCaught by: this test.\nRead by: a fresh agent.\n' >"$tmp/body"
+  publish() { bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  git checkout -q -b long main; echo "a much longer line" >AGENTS.md; git commit -qam "Add a line"
+  publish
+  grep -qF "AGENTS.md: 9 B over its 10 B budget." "$tmp/out" || fail "it doesn't say the file is too long"
+  tail -n 3 "$tmp/out" | grep -q "will be red" || fail "it isn't among the last lines"
+  tail -n 1 "$tmp/out" | grep -q "pull/9$" || fail "the address isn't last"
+  git checkout -q -b fits main; echo tiny >AGENTS.md; git commit -qam "Shorten it"
+  publish
+  if grep -q "will be red" "$tmp/out"; then fail "one that fits was told"; fi
+  git checkout -q main; echo "a much longer line" >AGENTS.md; git commit -qam long; git push -q origin main
+  git checkout -q -b other; echo x >x; git add x; git commit -qm "Something else"
+  publish
+  if grep -q "will be red" "$tmp/out"; then fail "one that doesn't touch the file was told"; fi
+  echo "ok   instruction size: a pull request over its repository's own limit is told as it opens, and still opens"
+)
+size_tests || fails=1
+
 exit $fails

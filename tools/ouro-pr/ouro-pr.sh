@@ -163,6 +163,18 @@ say_unread() {
     unread=""
   fi
   say_same_files
+  say_too_long
+}
+# Some repositories limit how long their agent instructions may be. Their check says so minutes later, when the agent that
+# opened this may have gone: ourostack/anyhoo#1661 stayed red for three hours over one line. This only tells, and never refuses.
+say_too_long() {
+  [ "$dry" != 1 ] && [ -z "${too_long_said:-}" ] && [ -f "$top/scripts/agents-md-budget.mjs" ] || return 0
+  too_long_said=1
+  local lines
+  lines=$(git -C "$top" diff --name-only "$base_oid...HEAD" -- AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md 2>/dev/null) && [ -n "$lines" ] || return 0
+  ! lines=$(cd "$top" && node scripts/agents-md-budget.mjs 2>/dev/null) && [ -n "$lines" ] || return 0
+  say "this will be red, and a rerun won't clear it: $lines"
+  say "put that right and push before you go."
 }
 # The earlier open pull requests that change mostly the same files as this new one, closest first. It reads them after this
 # one is published, for 30 seconds at most (OURO_PR_FILES_WAIT changes that), and a failed read says nothing. A list of files
