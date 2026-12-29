@@ -11,6 +11,7 @@ script="$here/../ouro-pr.sh"
 work="$here/.scratch-$$"
 rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
+export TMPDIR="$work"
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
 fails=0
 ok() { echo "ok   $1"; }
@@ -63,8 +64,9 @@ kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -
 same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
-  'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
-same "closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not" "1 2 3 4 5 9 " "$refs"
+  'prefixes #8' 'fixes ourostack/example#9' 'Fixes: #10' 'Fixes: ourostack/example#11' \
+  'Relates to https://github.com/ourostack/example/issues/12' | lib closing_issues ourostack/example | tr '\n' ' ')
+same "closing, fixing, resolving, refs, relation and colon/full URL references are parsed" "1 2 3 4 5 9 10 11 12 " "$refs"
 same "a dot in the repository name is a dot, not any character" "3 " "$(printf 'Fixes ourostack/.github#3\nFixes ourostackxgithub#4\n' | lib closing_issues ourostack/.github | tr '\n' ' ')"
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
@@ -122,7 +124,10 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" \
+    "$work/stub/claim-comments" "$work/stub/notice-comments" "$work/stub/pr-comments" "$work/stub/create-ambiguous" \
+    "$work/stub/notice-fail" "$work/stub/notice-ambiguous" "$work/stub/outbox-fail" "$work/stub/outbox-ambiguous" "$work/stub/notice-author" \
+    "$work/stub/pr-comments-raw" "$work/stub/notice-comments-raw" "$work/stub/pr" "$work/stub/pr-list-fail" "$work/stub/publish-open-prs" "$work/stub/published-commits"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -495,18 +500,18 @@ check "claim help names the equivalent takeover" outputs 'gh ouro-pr claim <issu
 expect 0 "merge help warns that optional checks may arrive after merging" ouro "$work/c1/clone" session-b merge --help
 check "merge help explains late optional checks" outputs "a check nobody requires can still arrive after the merge"
 
-# Opening a pull request refuses before anything is pushed.
+# A live claim is a warning, not a publish lock; the claimant is notified after a verified PR link exists.
 new_repo "$work/r1"
 stub "$(claim7 session-a)"
-expect 1 "opening refuses an issue another session claimed" ouro "$work/r1/clone" session-b --body-file "$body"
-check "the refusal names the claim and how to resolve it" outputs "ouro-pr: #7 is claimed by session-a since 2027-01-15T07:50:00Z (https://example.test/c1). Coordinate with that session, have it run gh ouro-pr release 7, or take the issue over with --take-over \"<reason>\"."
-check "nothing was pushed" not_pushed "$work/r1" feature
-check "no PR was opened" lacks "pr create"
+expect 0 "publishing with another live claim goes ahead" ouro "$work/r1/clone" session-b --body-file "$body"
+check "the live holder and activity are warned" outputs "#7 is claimed by session-a since 2027-01-15T07:50:00Z"
+check "the branch is pushed" pushed "$work/r1" feature
+check "the PR is opened" logged "pr create"
 new_repo "$work/r2"
 stub "$(claim7 session-a)"
-expect 1 "without a session name a claimed issue is refused too" ouro "$work/r2/clone" "" --body-file "$body"
-check "the refusal says to set one" outputs "this run has no session name. Set OURO_SESSION or pass --as <name>."
-check "nothing was pushed without a name either" not_pushed "$work/r2" feature
+expect 0 "publishing without a session name still goes ahead" ouro "$work/r2/clone" "" --body-file "$body"
+check "the holder is warned" outputs "session-a"
+check "the branch is pushed without a session name" pushed "$work/r2" feature
 new_repo "$work/r3"
 stub "$(claim7 session-b)"
 expect 0 "a claim this session holds passes" ouro "$work/r3/clone" session-b --body-file "$body"
@@ -549,6 +554,134 @@ check "the label is printed, not created" outputs "[dry-run] gh label create pro
 check "the PR is printed" outputs "[dry-run] gh pr create"
 check "the printed PR carries the probe label" outputs "--label probe"
 check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
+
+# Claim notices are tied to the verified PR URL, persisted for retries, and authored by this account.
+claim_comment_json() {
+  local session=$1 kind=$2 created=$3
+  case "$kind" in
+    release) jq -nc --arg s "$session" --arg t "$created" \
+      '{body:("Released by "+$s+".\n\n<!-- ouro-claim-release: "+$s+" -->"),created_at:$t,updated_at:$t,html_url:"https://github.com/ourostack/example/issues/7#issuecomment-2",author_association:"MEMBER",user:{login:"alice"}}' ;;
+    *) jq -nc --arg s "$session" --arg t "$created" \
+      '{body:("Claimed by "+$s+".\n\n<!-- ouro-claim: "+$s+" -->"),created_at:$t,updated_at:$t,html_url:"https://github.com/ourostack/example/issues/7#issuecomment-1",author_association:"MEMBER",user:{login:"alice"}}' ;;
+  esac
+}
+claim_fixture() {
+  { claim_comment_json session-a claim 2027-01-15T07:50:00Z; } | jq -s . >"$work/stub/claim-comments"
+}
+changed_claim_fixture() {
+  {
+    claim_comment_json session-a claim 2027-01-15T07:50:00Z
+    claim_comment_json session-a release 2027-01-15T07:55:00Z
+    claim_comment_json session-b claim 2027-01-15T08:00:00Z
+  } | jq -s . >"$work/stub/claim-comments"
+}
+notice_count() {
+  jq '[.[] | select(.user.login == "alice" and (.body | contains("ouro-claim-published:")))] | length' "$work/stub/notice-comments" 2>/dev/null || echo 0
+}
+pr_fixture() {
+  jq -n --arg body "$1" --arg head_repo "${2:-ourostack/example}" --arg auto "${3:-off}" '
+    {number:9,url:"https://github.com/ourostack/example/pull/9",state:"OPEN",baseRefName:"main",headRefName:"feature",
+     headRepository:{nameWithOwner:$head_repo},baseRepository:{nameWithOwner:"ourostack/example"},
+     title:"Build the thing",body:$body,autoMergeRequest:(if $auto == "on" then {enabledAt:"now"} else null end)}' >"$work/stub/pr"
+}
+
+new_repo "$work/notify1"; stub ""; claim_fixture
+echo '[]' >"$work/stub/notice-comments"; echo '[]' >"$work/stub/pr-comments"
+expect 0 "a live claim is notified after a full publish" ouro "$work/notify1/clone" session-b --body-file "$body"
+check "the warning includes the holder and last activity" outputs "last activity: 2027-01-15T07:50:00Z"
+check "the notice names the verified PR URL" grep -qF 'https://github.com/ourostack/example/pull/9' "$work/stub/notice-comments"
+check "the PR body preserves the original notice target" grep -qF 'ouro-claim-notice-target: 7|session-a|' "$work/stub/created-body"
+same "the first issue notice is posted once" 1 "$(notice_count)"
+: >"$work/stub/log"
+expect 0 "rerunning the same publish finds the existing PR and notice" ouro "$work/notify1/clone" session-b --body-file "$body"
+same "the rerun does not duplicate the notice" 1 "$(notice_count)"
+
+new_repo "$work/notify2"; stub ""; : >"$work/stub/notice-fail"; claim_fixture
+expect 0 "a failed issue notification does not stop publication" ouro "$work/notify2/clone" session-b --body-file "$body"
+same "a definite failed notice is not counted as delivered" 0 "$(notice_count)"
+rm "$work/stub/notice-fail"; changed_claim_fixture
+expect 0 "a retry after the claim changes uses its saved original target" ouro "$work/notify2/clone" session-b --body-file "$body"
+check "the retry still tells the original claimant" grep -qF "Published while session-a's claim stood" "$work/stub/notice-comments"
+same "the recovered notice is posted once" 1 "$(notice_count)"
+
+new_repo "$work/notify3"; stub ""; : >"$work/stub/notice-ambiguous"; claim_fixture
+expect 0 "an ambiguous issue-notice response is recovered by its marker" ouro "$work/notify3/clone" session-b --body-file "$body"
+same "the ambiguous POST reached the issue once" 1 "$(notice_count)"
+rm "$work/stub/notice-ambiguous"
+expect 0 "an ambiguous response is not reposted on rerun" ouro "$work/notify3/clone" session-b --body-file "$body"
+same "the ambiguous rerun remains single" 1 "$(notice_count)"
+
+new_repo "$work/notify4"; stub ""; pr_fixture "Fixes #7"; claim_fixture; : >"$work/stub/notice-fail"
+expect 0 "an already-existing PR stores retry state without editing its description" ouro "$work/notify4/clone" session-b --body-file "$body"
+check "the retry target is stored in a PR conversation comment" logged "ouro-pr-claim-notice-target"
+check "the existing PR body is never edited" lacks "pr edit https://github.com/ourostack/example/pull/9 --body-file"
+check "the preexisting body is unchanged" jq -e '.body == "Fixes #7"' "$work/stub/pr"
+rm "$work/stub/notice-fail"; changed_claim_fixture
+expect 0 "an existing-PR retry recovers after its claim changes" ouro "$work/notify4/clone" session-b --body-file "$body"
+check "the existing-PR retry notifies the original holder" grep -qF "Published while session-a's claim stood" "$work/stub/notice-comments"
+check "existing-PR description remains unchanged after retry" jq -e '.body == "Fixes #7"' "$work/stub/pr"
+
+new_repo "$work/notify5"; stub ""; claim_fixture
+printf 'Relates to #7\n\nCaught by: the relation-only test\n' >"$work/relates.md"
+expect 0 "a relation-only reference still notifies the claimant" ouro "$work/notify5/clone" session-b --body-file "$work/relates.md"
+check "a relation-only reference is not sent through the closer list" lacks "pr list --repo"
+same "the relation-only notice is posted" 1 "$(notice_count)"
+
+new_repo "$work/notify6"; stub ""
+{ claim_comment_json session-b claim 2027-01-15T07:50:00Z; } | jq -s . >"$work/stub/claim-comments"
+expect 0 "this session's own claim does not get a notice" ouro "$work/notify6/clone" session-b --body-file "$body"
+check "no issue notification is posted for the own claim" lacks "POST repos/ourostack/example/issues/7/comments"
+
+new_repo "$work/notify7"; stub ""; claim_fixture
+before_body=$(sha256sum "$body" | cut -d' ' -f1)
+expect 0 "a dry run with a live claim remains read-only" ouro "$work/notify7/clone" session-b --dry-run --body-file "$body"
+check "dry run does not notify" lacks "POST repos/ourostack/example/issues/7/comments"
+check "dry run does not push" not_pushed "$work/notify7" feature
+same "dry run leaves the caller's body file unchanged" "$before_body" "$(sha256sum "$body" | cut -d' ' -f1)"
+
+new_repo "$work/notify8"; stub ""; pr_fixture "Fixes #7" contributor/example; claim_fixture
+expect 1 "a same-name fork branch does not pass PR identity verification" ouro "$work/notify8/clone" session-b --body-file "$body"
+check "an unverified fork PR receives no issue notice" lacks "POST repos/ourostack/example/issues/7/comments"
+
+new_repo "$work/notify-spoof"; stub ""; claim_fixture
+target_record='7|session-a|2027-01-15T07:50:00Z|2027-01-15T07:50:00Z|https://github.com/ourostack/example/issues/7#issuecomment-1'
+pr_fixture "<!-- ouro-claim-notice-target: $target_record -->"
+jq -n --arg marker '<!-- ouro-claim-published: https://github.com/ourostack/example/pull/9 -->' \
+  '[{body:("spoofed "+$marker),user:{login:"mallory"}}]' >"$work/stub/notice-comments"
+expect 0 "a spoofed public marker does not suppress a real notice" ouro "$work/notify-spoof/clone" session-b --body-file "$body"
+same "only the authorized notice counts as delivered" 1 "$(notice_count)"
+check "the legitimate posting account is recorded" jq -e 'any(.[]; .user.login == "alice" and (.body | contains("ouro-claim-published:")))' "$work/stub/notice-comments"
+
+new_repo "$work/notify-malformed"; stub ""; claim_fixture
+pr_fixture "<!-- ouro-claim-notice-target: $target_record -->"
+echo '[{"body":"not wrapped in a page array","user":{"login":"alice"}}]' >"$work/stub/notice-comments-raw"
+expect 0 "malformed issue-comment pages do not prevent publishing" ouro "$work/notify-malformed/clone" session-b --body-file "$body"
+same "malformed issue-comment pages do not count as delivered" 0 "$(notice_count)"
+rm "$work/stub/notice-comments-raw"
+expect 0 "a retry after malformed issue comments recovers" ouro "$work/notify-malformed/clone" session-b --body-file "$body"
+same "the recovered issue notice is posted once" 1 "$(notice_count)"
+
+new_repo "$work/notify-malformed-outbox"; stub ""; claim_fixture
+pr_fixture "<!-- ouro-claim-notice-target: $target_record -->"
+echo '[{"body":"not wrapped in a page array","user":{"login":"alice"}}]' >"$work/stub/pr-comments-raw"
+expect 0 "malformed PR-comment pages do not prevent publishing" ouro "$work/notify-malformed-outbox/clone" session-b --body-file "$body"
+same "malformed PR-comment pages do not suppress an issue-notice attempt" 0 "$(notice_count)"
+rm "$work/stub/pr-comments-raw"
+expect 0 "a retry after malformed PR comments recovers" ouro "$work/notify-malformed-outbox/clone" session-b --body-file "$body"
+same "the recovered outbox leads to one issue notice" 1 "$(notice_count)"
+
+new_repo "$work/notify9"; stub ""; : >"$work/stub/pr-list-fail"
+git -C "$work/notify9/clone" commit -q --amend --allow-empty -m "Fixes #7"
+expect 0 "an unread closer list publishes but withholds auto-merge" ouro "$work/notify9/clone" session-b --body-file "$body"
+check "the uncertain closer is durably marked in the PR body" grep -qF 'ouro-pr-closure-review: ourostack/example#7' "$work/stub/pr"
+check "unsafe publication does not request auto-merge" lacks "pr merge --auto"
+jq '.autoMergeRequest = {enabledAt:"now"}' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"
+rm "$work/stub/pr-list-fail"
+expect 0 "rerunning unsafe publication disables preexisting auto-merge" ouro "$work/notify9/clone" session-b --body-file "$body"
+check "preexisting auto-merge is disabled" jq -e '.autoMergeRequest == null' "$work/stub/pr"
+expect 1 "the merge command cannot bypass an unresolved closure review" ouro "$work/notify9/clone" session-b merge 9
+check "the merge gate names the unresolved commit closer" outputs "still closes ourostack/example#7"
+check "the unresolved PR is not merged" lacks "pr merge --auto"
 
 # The tip merges cleanly, but replaying the original edit loses the merge's resolution.
 replay_tests() (
@@ -712,13 +845,14 @@ new_repo "$work/l3"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"
 pushed_at "$RECENT|$RECENT_ISO"
-expect 1 "a claim with a recent push to a PR that references the issue still refuses" ouro "$work/l3/clone" session-b --body-file "$body"
-check "nothing was pushed" not_pushed "$work/l3" feature
+expect 0 "a live claim with a recent push warns and publishes" ouro "$work/l3/clone" session-b --body-file "$body"
+check "the recent activity is named" outputs "last activity: 2027-01-15T07:50:00Z"
+check "the branch is pushed" pushed "$work/l3" feature
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature
 https://github.com/ourostack/example/pull/4	ourostack/gone	feature"
 pushed_at "$RECENT|$RECENT_ISO"; refuse 'repos/ourostack/gone/'
-expect 1 "a push that was read still counts when another PR's can't be" ouro "$work/l3/clone" session-b --body-file "$body"
+expect 0 "a push that was read still warns when another PR's can't be" ouro "$work/l3/clone" session-b --body-file "$body"
 new_repo "$work/l4"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 0 "taking over on publishing works when the pushes can't be read" ouro "$work/l4/clone" session-b --take-over "stopped" --body-file "$body"
@@ -1952,20 +2086,39 @@ GH
   git commit -q --allow-empty -m "Fix the thing" -m "Fixes #7"
   export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1
 
-  dup='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"Closes #7."}]'
+  dup='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","title":"Closes #7","body":"Closes #7."}]'
   printf 'Fixes #7 and fixes #8.\n\nCaught by: the one-writer test\n' >"$tmp/body"
   FAKE_OPEN_PRS=$dup bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "a second PR for #7 was blocked: $(cat "$tmp/out")"
-  grep -q "pull/3 is already open and closes #7" "$tmp/out" || fail "the other PR is not named: $(cat "$tmp/out")"
+  grep -q "pull/3 also names o/r#7" "$tmp/out" || fail "the other PR is not named: $(cat "$tmp/out")"
   grep -q "Relates to #7 and fixes #8" "$tmp/out" || fail "the body was not relaxed for #7 only: $(cat "$tmp/out")"
 
-  FAKE_OPEN_PRS='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","body":"Closes #70"}]' \
+  FAKE_OPEN_PRS='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"other","title":"Patch","body":"Closes #70"}]' \
     bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "dry run failed"
   grep -q "Fixes #7 and fixes #8" "$tmp/out" || fail "#70 was taken for #7"
 
-  FAKE_OPEN_PRS='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"fix","body":"Closes #7"}]' \
+  FAKE_OPEN_PRS='[{"number":3,"url":"https://github.com/o/r/pull/3","headRefName":"fix","title":"Closes #7","body":"Closes #7"}]' \
     bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "dry run failed"
-  grep -q "Fixes #7 and fixes #8" "$tmp/out" || fail "the branch's own PR counted as a duplicate"
-  echo "ok   one writer per issue (#330): the other PR is named, the body relaxed for that issue, nothing refused"
+  grep -q "Relates to #7 and fixes #8" "$tmp/out" || fail "same-name branch PR was not treated conservatively"
+
+  printf 'Fixes: #7\n\nCaught by: full/bare reference test\n' >"$tmp/body"
+  FAKE_OPEN_PRS='[{"number":4,"url":"https://github.com/o/r/pull/4","headRefName":"fork:fix","title":"Patch","body":"Closes: o/r#7"}]' \
+    bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "full/bare matching failed"
+  grep -q "Relates to #7" "$tmp/out" || fail "bare reference did not match a full reference"
+
+  printf 'Fixes: o/r#7\n\nCaught by: full/bare reference test\n' >"$tmp/body"
+  FAKE_OPEN_PRS='[{"number":5,"url":"https://github.com/o/r/pull/5","headRefName":"fork:fix","title":"Patch","body":"Closes: #7"}]' \
+    bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "reverse full/bare matching failed"
+  grep -q "Relates to o/r#7" "$tmp/out" || fail "full reference did not match a bare reference"
+
+  export FAKE_OPEN_PRS
+  FAKE_OPEN_PRS=$(jq -nc '[range(0;1000) | {number:(.+1),url:("https://github.com/o/r/pull/"+((.+1)|tostring)),headRefName:"other",title:"Patch",body:""}]')
+  printf 'Fixes #7\n\nCaught by: truncated-list test\n' >"$tmp/body"
+  bash "$script" --dry-run --body-file "$tmp/body" >"$tmp/out" 2>&1 || fail "a truncated list blocked publication"
+  grep -q "may be truncated" "$tmp/out" || fail "a 1000-item list was trusted"
+  grep -q "Relates to #7" "$tmp/out" || fail "the body was not neutralized after a truncated list"
+  unset FAKE_OPEN_PRS
+
+  echo "ok   one writer per issue (#330/#786): known conflicts are related; same-name branches are not assumed to be ours"
 
   printf 'Clears GHSA-2m3w-6mh6-8j3w and GHSA-wp8c-jm64-5g84.\n\nCaught by: npm audit\n' >"$tmp/body"
   adv() { FAKE_OPEN_PRS='[{"url":"https://github.com/o/r/pull/3","headRefName":"'"$1"'","title":"Patch","body":"'"$2"'"}]' bash "$script" --dry-run --body-file "$tmp/body" "${@:3}" >"$tmp/out" 2>&1; }

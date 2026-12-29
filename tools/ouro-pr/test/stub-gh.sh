@@ -28,6 +28,39 @@ case "$*" in
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
   "api user "*) echo alice ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  "api --paginate --slurp repos/ourostack/example/issues/"*"/comments?per_page=100")
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    number=$(sed -nE 's|.*issues/([0-9]+)/comments.*|\1|p' <<<"$*")
+    if [ "$number" = 9 ]; then
+      if [ -f "$STUB_DIR/pr-comments-raw" ]; then cat "$STUB_DIR/pr-comments-raw"
+      elif [ -f "$STUB_DIR/pr-comments" ]; then jq -s . "$STUB_DIR/pr-comments"
+      else echo '[[]]'; fi
+    else
+      if [ -f "$STUB_DIR/notice-comments-raw" ]; then cat "$STUB_DIR/notice-comments-raw"
+      elif [ -f "$STUB_DIR/notice-comments" ]; then jq -s . "$STUB_DIR/notice-comments"
+      else echo '[[]]'; fi
+    fi ;;
+  "api --method POST repos/ourostack/example/issues/"*"/comments "*"ouro-pr-claim-notice-target: "*)
+    number=$(sed -nE 's|.*issues/([0-9]+)/comments.*|\1|p' <<<"$*")
+    [ ! -f "$STUB_DIR/outbox-fail" ] || exit 1
+    body=""
+    for arg in "$@"; do case "$arg" in body=*) body=${arg#body=} ;; esac; done
+    file="$STUB_DIR/notice-comments"; [ "$number" = 9 ] && file="$STUB_DIR/pr-comments"
+    if [ -f "$file" ]; then jq --arg body "$body" '. + [{body:$body,user:{login:"alice"}}]' "$file" >"$STUB_DIR/comments-new"
+    else jq -n --arg body "$body" '[{body:$body,user:{login:"alice"}}]' >"$STUB_DIR/comments-new"; fi
+    mv "$STUB_DIR/comments-new" "$file"
+    [ ! -f "$STUB_DIR/outbox-ambiguous" ] || exit 1 ;;
+  "api --method POST repos/ourostack/example/issues/"*"/comments "*"ouro-claim-published: "*)
+    [ ! -f "$STUB_DIR/notice-fail" ] || exit 1
+    body=""
+    for arg in "$@"; do case "$arg" in body=*) body=${arg#body=} ;; esac; done
+    if [ -f "$STUB_DIR/notice-comments" ]; then
+      jq --arg body "$body" --arg author "$(cat "$STUB_DIR/notice-author" 2>/dev/null || echo alice)" '. + [{body:$body,user:{login:$author}}]' "$STUB_DIR/notice-comments" >"$STUB_DIR/comments-new"
+    else
+      jq -n --arg body "$body" --arg author "$(cat "$STUB_DIR/notice-author" 2>/dev/null || echo alice)" '[{body:$body,user:{login:$author}}]' >"$STUB_DIR/comments-new"
+    fi
+    mv "$STUB_DIR/comments-new" "$STUB_DIR/notice-comments"
+    [ ! -f "$STUB_DIR/notice-ambiguous" ] || exit 1 ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
@@ -39,10 +72,14 @@ case "$*" in
     echo "https://example.test/7#issuecomment-2" ;;
   "api repos/ourostack/example/issues/comments/"*)
     if [ -f "$STUB_DIR/edited" ]; then echo false; elif [ ! -f "$STUB_DIR/posted" ]; then echo true
-    else jq -Rrs '{created_at: "now", updated_at: "now", body: sub("^body="; "")} | '"${@: -1}" "$STUB_DIR/posted"; fi ;;
+    else jq -Rrs '{created_at: "now", updated_at: "now", body: sub("^body="; "")}' "$STUB_DIR/posted" | jq -r "${@: -1}"; fi ;;
   "api --method DELETE repos/ourostack/example/issues/comments/"*)
     id=${4##*/}; grep -v "#issuecomment-$id\$" "$STUB_DIR/events" >"$STUB_DIR/kept"; mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
   "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
+  "api --paginate repos/ourostack/example/issues/7/comments "*)
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    if [ -f "$STUB_DIR/claim-comments" ]; then jq -r "${@: -1}" "$STUB_DIR/claim-comments"
+    else cat "$STUB_DIR/events"; fi ;;
   "api --method POST "*) ;;
   "api --method DELETE repos/ourostack/example/issues/"*"/assignees "*)
     [ ! -f "$STUB_DIR/after-unassign" ] || cat "$STUB_DIR/after-unassign" >"$STUB_DIR/events"
@@ -65,12 +102,23 @@ case "$*" in
     esac ;;
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
+    [ ! -f "$STUB_DIR/pr-list-fail" ] || exit 1
+    [ ! -f "$STUB_DIR/publish-open-prs" ] || { cat "$STUB_DIR/publish-open-prs"; exit; }
     echo "[]" ;;
   "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
     echo "" ;;
   "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
-    [ -f "$STUB_DIR/published" ] || exit 1
-    jq -r "${@: -1}" "$STUB_DIR/published" ;;
+    if [ -f "$STUB_DIR/pr" ]; then jq -r "${@: -1}" "$STUB_DIR/pr"
+    elif [ -f "$STUB_DIR/published" ]; then jq -r "${@: -1}" "$STUB_DIR/published"
+    else exit 1; fi ;;
+  "pr view "*" --json url,state,baseRefName,headRefName,headRepository,baseRepository --jq "*)
+    [ -f "$STUB_DIR/pr" ] || exit 1
+    jq '. + {headRefName:(.headRefName // "feature"),
+      headRepository:(.headRepository // {nameWithOwner:"ourostack/example"}),
+      baseRepository:(.baseRepository // {nameWithOwner:"ourostack/example"})}' "$STUB_DIR/pr" | jq -r "${@: -1}" ;;
+  "api --paginate --slurp repos/ourostack/example/pulls/"*"/commits?per_page=100")
+    [ ! -f "$STUB_DIR/fail" ] || exit 1
+    cat "$STUB_DIR/published-commits" 2>/dev/null || echo '[[]]' ;;
   "pr view "*)
     if [ -f "$STUB_DIR/target-repo" ] && [[ "$*" == *" --json url --jq .url" ]]; then
       repo=${GH_REPO:-ourostack/example}
@@ -173,7 +221,23 @@ case "$*" in
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
     if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
   "pr create "*)
-    while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
-    echo "https://github.com/ourostack/example/pull/9" ;;
+    base=main head=feature title=""
+    while [ $# -gt 1 ]; do
+      case "$1" in
+        --body-file) cp "$2" "$STUB_DIR/created-body" ;;
+        --base) base=$2 ;;
+        --head) head=$2 ;;
+        --title) title=$2 ;;
+      esac
+      shift
+    done
+    jq -n --arg url "https://github.com/ourostack/example/pull/9" --arg base "$base" --arg head "$head" --arg title "$title" \
+      --rawfile body "$STUB_DIR/created-body" '{number:9,url:$url,state:"OPEN",baseRefName:$base,headRefName:$head,
+        headRepository:{nameWithOwner:"ourostack/example"},baseRepository:{nameWithOwner:"ourostack/example"},
+        title:$title,body:$body,autoMergeRequest:null}' >"$STUB_DIR/pr"
+    echo "https://github.com/ourostack/example/pull/9"
+    [ ! -f "$STUB_DIR/create-ambiguous" ] || exit 1 ;;
+  "pr merge --disable-auto "*)
+    if [ -f "$STUB_DIR/pr" ]; then jq '.autoMergeRequest = null' "$STUB_DIR/pr" >"$STUB_DIR/pr-new"; mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"; fi ;;
 esac
 exit 0

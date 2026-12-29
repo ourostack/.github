@@ -46,14 +46,14 @@
 #   gh ouro-pr release <issue> --to <name> "<why>"       # hands the claim to that session without releasing it
 # Your session's name is $OURO_SESSION, or --as. A claim stands until its session releases it, or until it lapses: no sign
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue;
-# comments never count. Opening a PR for an open issue with a live claim by another
-# session is refused before anything is pushed; --take-over "<reason>" takes that claim over and proceeds. A lapsed claim
-# is said, and passed. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# comments never count. Publishing with another session's live or uncertain claim proceeds with a warning and a notice after
+# the PR link is verified; --take-over "<reason>" still takes that claim over. A lapsed claim is said and passed.
+# OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
-# One writer per issue: when another open PR already closes an issue this one closes (Fixes #n), it still opens this PR,
-# turns the keyword into "Relates to #n" in its body, and prints the other PR's link to coordinate or close one.
+# One-writer check: known duplicate body closers become "Relates to"; an uncertain or immutable closer is published with
+# auto-merge withheld. Lists are bounded, and simultaneous or cross-repository writers can still race the check.
 #
 # A closing word before an open pull request, here or in another repository, a colon included, would close that one when
 # this merges. This PR still opens, with "Relates to" there in its body.
@@ -196,12 +196,18 @@ warn_queue_replay() {
   say "Submit the new branch with gh ouro-pr --base $quoted"
 }
 
-# The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
-# body on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
+# The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads text
+# on stdin; $1 is owner/name. Another repository's #N never counts, so "fixes other/repo#4" is left out.
 closing_issues() {
-  local esc=${1//./\\.}
-  grep -Eio "(^|[^[:alnum:]_])((close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[[:space:]]+to)[[:space:]]+(${esc})?#[0-9]+)" \
-    | grep -Eo '[0-9]+$' | sort -un || true
+  local repo ref key
+  repo=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  {
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      key=$(issue_key "$1" "$ref") || continue
+      [ "${key%%#*}" = "$repo" ] && printf '%s\n' "${key##*#}"
+    done < <(issue_references "$1")
+  } | sort -un
 }
 
 # Why a pull request fixes something, or nothing when it does not: its title starts with a fix word (Fix, Fixes, Fixed,
@@ -261,6 +267,51 @@ relate_to() {
     | gsub($re; if .code then .code
         elif .ref | IN($refs[]) then "Relates to" + (.gap | ltrimstr(":") | if . == "" then " " else . end) + .ref
         else .word + .gap + .ref end; "i")'
+}
+
+# References in a title, description or commit message that GitHub can close on merge. Keep using closing_word so
+# fenced code, inline code, full repository references, issue URLs and the colon form have the same parsing rules.
+closing_references() {
+  jq -Rrs --arg re "$closing_word" \
+    '[match($re; "gi").captures[] | select(.name == "ref" and .string != null) | .string] | unique[]'
+}
+
+# The issue references a pull request is for, including relation-only references. This uses the same code-fence and
+# inline-code recognition as the closing parser, but relation words are intentionally not added to closing_word.
+issue_references() {
+  local re='(?<code>(?:\A|(?<=\n))[ \t>*+-]*(?:[0-9]+[.)][ \t]+)?(?<fence>`{3,}(?=[^`\n]*(?:\n|\z))|~{3,})(?:.|\n)*?(?:\n[ \t>]*\k<fence>|\z)|``[^`\n]+``|`[^`\n]*`)|\b(?<word>close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs|relates[ \t]+to)(?<gap>:[ \t]*(?:\r?\n[ \t]*)?|[ \t]+(?:\r?\n[ \t]*)?|\r?\n[ \t]*)(?<ref>(?:[[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+|\[[^]\n]*\]\(https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(?:pull|issues)/[0-9]+\))'
+  jq -Rrs --arg re "$re" '[match($re; "gi").captures[] | select(.name == "ref" and .string != null) | .string] | unique[]' |
+    while IFS= read -r ref; do
+      case "$ref" in
+        \[*\]\(https://github.com/*\)) ref=${ref#*\(}; ref=${ref%\)} ;;
+      esac
+      if [[ $ref =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([0-9]+)$ ]]; then
+        [ "${BASH_REMATCH[2]}" = issues ] && printf '%s#%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}"
+      elif [[ $ref =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$ ]]; then
+        printf '%s#%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+      elif [[ $ref =~ ^#([0-9]+)$ ]]; then
+        printf '%s#%s\n' "$1" "${BASH_REMATCH[1]}"
+      fi
+    done
+}
+
+# Normalize a closing reference to lowercase owner/repo#number; a bare #number belongs to $1.
+issue_key() {
+  local repo=$1 ref=$2
+  case "$ref" in
+    \[*\]\(https://github.com/*\)) ref=${ref#*\(}; ref=${ref%\)} ;;
+  esac
+  if [[ $ref =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([0-9]+)$ ]]; then
+    printf '%s#%s\n' "$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')" "${BASH_REMATCH[2]}"
+  elif [[ $ref =~ ^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)$ ]]; then
+    return 1
+  elif [[ $ref =~ ^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#([0-9]+)$ ]]; then
+    printf '%s#%s\n' "$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')" "${BASH_REMATCH[2]}"
+  elif [[ $ref =~ ^#([0-9]+)$ ]]; then
+    printf '%s#%s\n' "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" "${BASH_REMATCH[1]}"
+  else
+    return 1
+  fi
 }
 
 # The clock the claim rules read: OURO_PR_NOW (epoch seconds, set by the tests) or the time now.
@@ -824,9 +875,24 @@ post_wait() {
   [ "$stopped" = 0 ]
 }
 
-# Refuses (exit 1) when an open issue the pull request is for has a live claim by another session, unless --take-over takes
-# it over. A lapsed claim is said and passed. Runs before anything is pushed. A read that fails is said and skipped: it
-# never blocks a publish.
+# Records another session's live or uncertain claim on an issue this pull request mentions. Publishing is not blocked;
+# the target is kept in the pull request body so a retry can still notify the original claimant after a takeover/release.
+claim_notice_targets=()
+closure_review_keys=()
+unsafe_closers=0
+add_claim_notice_target() {
+  local record=$1 prior
+  for prior in "${claim_notice_targets[@]+"${claim_notice_targets[@]}"}"; do
+    [ "$prior" != "$record" ] || return 0
+  done
+  claim_notice_targets+=("$record")
+}
+
+notice_target_marker() {
+  printf '<!-- ouro-claim-notice-target: %s -->' "$1"
+}
+
+# Refuses no publish if an issue or its comments cannot be read. A live/unknown claim is reported and queued for notice.
 check_claims() {
   local name=$1 session=$2 body=$3 now n issue_state assigned events status claim_state who since url last
   now=$(now_epoch)
@@ -849,24 +915,300 @@ check_claims() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
       continue
     fi
-    if [ "$claim_state" = unknown ] && [ "$take_over_set" != 1 ]; then
-      say "$who claimed #$n at $since and may still be on it. Publishing anyway; ask them if this is the same work."
-      continue
+    add_claim_notice_target "$n|$who|$since|$last|$url"
+    if [ "$claim_state" = unknown ]; then
+      say "$who claimed #$n at $since; last activity was $last, but the open PR pushes could not be read. Publishing anyway; ask them if this is the same work."
+    else
+      say "#$n is claimed by $who since $since (last activity: $last; $url). Publishing anyway; coordinate with them if this is the same work."
     fi
     if [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       # In its own shell: a refused assignment is said, and the pull request still goes out.
       [ "$dry" = 1 ] || (say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session") || true
+    fi
+  done
+}
+
+# Add retry metadata to the PR body. It is hidden from the rendered description, but preserves the original notice target
+# if the issue claim changes after an ambiguous or failed notification.
+save_notice_targets() {
+  local body=$1 record marker added=0 saved=$1
+  for record in "${claim_notice_targets[@]+"${claim_notice_targets[@]}"}"; do
+    marker=$(notice_target_marker "$record")
+    grep -qF -- "$marker" "$saved" && continue
+    if [ "$added" = 0 ]; then
+      saved=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+      cp "$body" "$saved" || return 1
+    fi
+    printf '\n\n%s\n' "$marker" >>"$saved"
+    added=1
+  done
+  notice_body_file=$saved
+  return 0
+}
+
+load_notice_targets() {
+  local repo=$1 body=$2 marker record
+  while IFS= read -r marker; do
+    record=${marker#'<!-- ouro-claim-notice-target: '}
+    record=${record%' -->'}
+    valid_notice_target "$repo" "$record" && add_claim_notice_target "$record"
+  done < <(grep -oE '<!-- ouro-claim-notice-target: [^>]+ -->' "$body" || true)
+}
+
+valid_notice_target() {
+  local repo=$1 record=$2 claim_repo number claim_number
+  [[ $record =~ ^([0-9]+)\|([A-Za-z0-9._-]+)\|([^|[:space:]]+)\|([^|[:space:]]+)\|https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([0-9]+)(#issuecomment-[0-9]+)?$ ]] || return 1
+  number=${BASH_REMATCH[1]}
+  claim_repo=$(printf '%s' "${BASH_REMATCH[5]}" | tr '[:upper:]' '[:lower:]')
+  claim_number=${BASH_REMATCH[6]}
+  [ "$claim_repo" = "$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')" ] && [ "$claim_number" = "$number" ]
+}
+
+# Existing PR descriptions are never edited on retry. A PR conversation comment is the outbox for newly discovered targets.
+persist_notice_targets_on_pr() {
+  local repo=$1 pr_url=$2 body=$3 number comments record marker body_marker found saved login
+  number=${pr_url##*/}
+  login=$(gh api user --jq .login) || return 1
+  comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments?per_page=100") || return 1
+  jq -e 'type == "array" and all(.[]; type == "array" and all(.[]; (.body | type == "string") and (.user.login | type == "string")))' <<<"$comments" >/dev/null || return 1
+  saved=$(jq -r --arg login "$login" '[add[] | select(.user.login == $login) | .body // "" | scan("<!-- ouro-pr-claim-notice-target: ([^>]+) -->")] | flatten[]' <<<"$comments") || return 1
+  while IFS= read -r record; do
+    [ -n "$record" ] && valid_notice_target "$repo" "$record" && add_claim_notice_target "$record"
+  done <<<"$saved"
+  for record in "${claim_notice_targets[@]+"${claim_notice_targets[@]}"}"; do
+    valid_notice_target "$repo" "$record" || continue
+    body_marker=$(notice_target_marker "$record")
+    grep -qF -- "$body_marker" "$body" && continue
+    marker="<!-- ouro-pr-claim-notice-target: $record -->"
+    found=$(jq -r --arg marker "$marker" --arg login "$login" 'if any(add[]; .user.login == $login and (.body | contains($marker))) then "yes" else "no" end' <<<"$comments") || return 1
+    if [ "$found" != yes ]; then
+      if ! gh api --method POST "repos/$repo/issues/$number/comments" -f "body=$marker" >/dev/null; then
+        comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments?per_page=100") || return 1
+        found=$(jq -r --arg marker "$marker" --arg login "$login" 'if any(add[]; .user.login == $login and (.body | contains($marker))) then "yes" else "no" end' <<<"$comments") || return 1
+        [ "$found" = yes ] || return 1
+      fi
+    fi
+  done
+  return 0
+}
+
+# Return success only when GitHub confirms this exact URL is an open PR for the current repository, base and branch.
+verify_publish_pr() {
+  local candidate=$1 info actual_url state actual_base actual_head actual_head_repo actual_base_repo
+  info=$(gh pr view "$candidate" --json url,state,baseRefName,headRefName,headRepository,baseRepository \
+    --jq '[.url,.state,.baseRefName,.headRefName,.headRepository.nameWithOwner,.baseRepository.nameWithOwner] | @tsv') || return 1
+  IFS=$'\t' read -r actual_url state actual_base actual_head actual_head_repo actual_base_repo <<<"$info"
+  [ "$actual_url" = "$candidate" ] &&
+    [[ $actual_url == "https://github.com/$name/pull/"[0-9]* ]] &&
+    [[ $actual_url =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$ ]] &&
+    [ "$state" = OPEN ] && [ "$actual_base" = "$base" ] && [ "$actual_head" = "$branch" ] &&
+    [ "$actual_head_repo" = "$origin_name" ] && [ "$actual_base_repo" = "$name" ]
+}
+
+disable_auto_merge() {
+  local pr_url=$1 enabled after
+  enabled=$(gh pr view "$pr_url" --json autoMergeRequest --jq '.autoMergeRequest != null') || return 1
+  [ "$enabled" = true ] || return 0
+  gh pr merge --disable-auto "$pr_url" >/dev/null || return 1
+  after=$(gh pr view "$pr_url" --json autoMergeRequest --jq '.autoMergeRequest != null') || return 1
+  [ "$after" = false ]
+}
+
+# An unsafe issue closer must not bypass the publish gate through `gh ouro-pr merge` or a checkless merge.
+closure_review_pending() {
+  local pr_url=$1 repo=$2 number title body commits refs marker key ref candidate
+  local saved_keys=()
+  number=${pr_url##*/}
+  title=$(gh pr view "$pr_url" --json title --jq .title) || return 2
+  body=$(gh pr view "$pr_url" --json body --jq '.body // ""') || return 2
+  while IFS= read -r marker; do
+    key=${marker#'<!-- ouro-pr-closure-review: '}
+    key=${key%' -->'}
+    [[ $key =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] && saved_keys+=("$key")
+  done < <(grep -oE '<!-- ouro-pr-closure-review: [^>]+ -->' <<<"$body" || true)
+  [ "${#saved_keys[@]}" -gt 0 ] || return 0
+  commits=$(gh api --paginate --slurp "repos/$repo/pulls/$number/commits?per_page=100") || return 2
+  commits=$(jq -er 'if type == "array" and all(.[]; type == "array" and all(.[]; (.commit.message | type == "string")))
+    then [add[] | .commit.message] | join("\n") else error("incomplete commits") end' <<<"$commits") || return 2
+  refs=$({ printf '%s\n' "$title"; printf '%s\n' "$body"; printf '%s\n' "$commits"; } | closing_references)
+  for key in "${saved_keys[@]}"; do
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      candidate=$(issue_key "$repo" "$ref") || continue
+      [ "$candidate" != "$key" ] || { printf '%s\n' "$key"; return 1; }
+    done <<<"$refs"
+  done
+  return 0
+}
+
+# Read-before-post makes normal retries idempotent; it cannot make two simultaneous publishers atomic.
+notice_is_on_issue() {
+  local repo=$1 number=$2 marker comments login
+  marker=$3
+  login=$(gh api user --jq .login) || return 2
+  comments=$(gh api --paginate --slurp "repos/$repo/issues/$number/comments?per_page=100") || return 2
+  jq -er --arg marker "$marker" --arg login "$login" '
+    if type != "array" or (all(.[]; type == "array") | not) then error("incomplete comments")
+    else if any(add[]; .user.login == $login and ((.body // "") | contains($marker))) then "yes" else "no" end end' <<<"$comments"
+}
+
+notify_claim_targets() {
+  local pr_url=$1 record number target since last claim_url marker found message posted
+  [ "$dry" != 1 ] || return 0
+  for record in "${claim_notice_targets[@]+"${claim_notice_targets[@]}"}"; do
+    IFS='|' read -r number target since last claim_url <<<"$record"
+    marker="<!-- ouro-claim-published: $pr_url -->"
+    if found=$(notice_is_on_issue "$name" "$number" "$marker"); then
+      if [ "$found" = yes ]; then
+        say "the notice for $pr_url is already on #$number; not posting it twice."
+        continue
+      fi
+    else
+      say "couldn't read #$number's comments to check for an earlier notice; the PR is published, but no notice was posted. Rerun gh ouro-pr to retry."
       continue
     fi
-    if [ -z "$session" ]; then
-      say "#$n is claimed by $who since $since ($url), and this run has no session name. Set OURO_SESSION or pass --as <name>."
+    message="Published while $target's claim stood (claimed since $since; last activity $last; claim: $claim_url). Pull request: $pr_url"$'\n\n'"$marker"
+    if gh api --method POST "repos/$name/issues/$number/comments" -f "body=$message" >/dev/null; then
+      say "notified $target on #$number with the verified pull request link $pr_url."
+    elif found=$(notice_is_on_issue "$name" "$number" "$marker") && [ "$found" = yes ]; then
+      say "GitHub's response to the notice was unclear, but its marker is on #$number; not posting it again."
     else
-      say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or take the issue over with --take-over \"<reason>\"."
+      say "couldn't confirm the notice on #$number. The PR is published; rerun gh ouro-pr to retry. Concurrent publishes can race the read-before-post check."
     fi
-    say "nothing was pushed or opened."
-    exit 1
   done
+}
+
+# Find issue closers using the shared parser. PR listing is bounded to one complete list per target repository; we do not
+# fetch commits from every open PR. When that leaves a meaningful uncertainty, publication continues without auto-merge.
+add_closure_review_markers() {
+  local body=$1 key marker saved=$1 added=0
+  for key in "${closure_review_keys[@]+"${closure_review_keys[@]}"}"; do
+    marker="<!-- ouro-pr-closure-review: $key -->"
+    grep -qF -- "$marker" "$saved" && continue
+    if [ "$added" = 0 ]; then
+      saved=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+      cp "$body" "$saved" || return 1
+    fi
+    printf '\n\n%s\n' "$marker" >>"$saved"
+    added=1
+  done
+  protected_body_file=$saved
+}
+
+load_closure_review_markers() {
+  local body=$1 marker key
+  while IFS= read -r marker; do
+    key=${marker#'<!-- ouro-pr-closure-review: '}
+    key=${key%' -->'}
+    [[ $key =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] || continue
+    closure_review_keys+=("$key")
+  done < <(grep -oE '<!-- ouro-pr-closure-review: [^>]+ -->' "$body" || true)
+}
+
+protect_issue_writers() {
+  local name=$1 branch=$2 title=$3 body=$4 range=$5
+  local title_refs body_refs commit_refs ref key target_repo open_prs count pr url text refs key_candidate body_key
+  local target_keys="" conflict_keys="" conflict_urls="" uncertain_keys="" issue_list body_to_relate="" repos i
+  title_refs=$(closing_references <<<"$title")
+  body_refs=$(closing_references <"$body")
+  commit_refs=$(git log --format=%B "$range" | closing_references)
+  issue_list=$({ printf '%s\n' "$title_refs" "$body_refs" "$commit_refs"; } | while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    issue_key "$name" "$ref" || continue
+  done | sort -u)
+  [ -n "$issue_list" ] || return 0
+
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    target_repo=${key%%#*}
+    target_keys+="${target_repo}|$key"$'\n'
+  done <<<"$issue_list"
+
+  repos=$(printf '%s\n' "$target_keys" | cut -d'|' -f1 | sort -u)
+  while IFS= read -r target_repo; do
+    [ -n "$target_repo" ] || continue
+    if ! open_prs=$(gh pr list --repo "$target_repo" --state open --limit 1000 --json number,url,headRefName,title,body 2>/dev/null); then
+      while IFS='|' read -r _ key; do
+        [ -n "$key" ] && [ "${key%%#*}" = "$target_repo" ] && uncertain_keys+="$key"$'\n'
+      done <<<"$target_keys"
+      say "couldn't read open pull requests in $target_repo while checking issue closers; these references need human review."
+      continue
+    fi
+    if ! jq -e 'type == "array" and length < 1000 and all(.[]; (.number | type == "number" and . > 0) and
+        (.url | type == "string" and test("^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$")) and
+        (.headRefName | type == "string") and (.title | type == "string") and
+        ((.body == null) or (.body | type == "string")))' <<<"$open_prs" >/dev/null; then
+      while IFS='|' read -r _ key; do
+        [ -n "$key" ] && [ "${key%%#*}" = "$target_repo" ] && uncertain_keys+="$key"$'\n'
+      done <<<"$target_keys"
+      say "the open pull request list in $target_repo was malformed or may be truncated; these references need human review."
+      continue
+    fi
+    count=$(jq 'length' <<<"$open_prs")
+    if [ "$count" -gt 0 ]; then
+      # The shared allowance makes a per-PR commit scan unsafe. If an open PR's title/body does not establish a
+      # conflict, its immutable commit messages remain unknown.
+      while IFS='|' read -r _ key; do
+        [ -n "$key" ] && [ "${key%%#*}" = "$target_repo" ] && uncertain_keys+="$key"$'\n'
+      done <<<"$target_keys"
+      say "open PR commit messages in $target_repo were not individually scanned (to bound shared API calls)."
+    fi
+    for ((i=0; i<count; i++)); do
+      pr=$(jq -c ".[$i]" <<<"$open_prs")
+      url=$(jq -r '.url' <<<"$pr")
+      text=$(jq -r '(.title // "") + "\n" + (.body // "")' <<<"$pr")
+      refs=$(closing_references <<<"$text")
+      while IFS= read -r ref; do
+        [ -n "$ref" ] || continue
+        key_candidate=$(issue_key "$target_repo" "$ref") || continue
+        grep -qFx -- "$key_candidate" <<<"$issue_list" || continue
+        conflict_keys+="$key_candidate"$'\n'
+        conflict_urls+="$key_candidate|$url"$'\n'
+      done <<<"$refs"
+    done
+  done <<<"$repos"
+
+  conflict_keys=$(printf '%s' "$conflict_keys" | sort -u)
+  local review_keys
+  review_keys=$(printf '%s\n%s\n' "$conflict_keys" "$uncertain_keys" | sort -u)
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    for ref in $title_refs $commit_refs; do
+      [ -n "$ref" ] || continue
+      key_candidate=$(issue_key "$name" "$ref") || continue
+      if [ "$key_candidate" = "$key" ]; then
+        unsafe_closers=1
+        closure_review_keys+=("$key")
+        say "another closer may exist for $key, and this title or a commit message closes it. Publishing continues, but auto-merge will stay off; reword the title/commit before merging."
+        break
+      fi
+    done
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      body_key=$(issue_key "$name" "$ref") || continue
+      [ "$body_key" = "$key" ] && body_to_relate+="$ref"$'\n'
+    done <<<"$body_refs"
+  done <<<"$review_keys"
+
+  [ -n "$body_to_relate" ] || return 0
+  local relaxed reports
+  relaxed=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+  relate_to "$(printf '%s\n' "$body_to_relate" | sort -u)" <"$body" >"$relaxed" || {
+    unsafe_closers=1
+    while IFS= read -r key; do [ -n "$key" ] && closure_review_keys+=("$key"); done <<<"$review_keys"
+    say "couldn't safely rewrite a possibly conflicting body closer; publishing continues, but auto-merge will stay off."
+    return 0
+  }
+
+  protected_body_file=$relaxed
+  reports=$(printf '%s\n' "$conflict_urls" | sort -u | awk -F'|' '!seen[$1]++ {print $2 " also names " $1}')
+  if [ -n "$conflict_urls" ]; then
+    say "an open pull request $reports. This PR's body now uses \"Relates to\" for those issues; title and commit messages are left unchanged."
+  else
+    say "This PR's body now uses \"Relates to\" for issue references whose open pull requests could not be fully checked."
+  fi
+  say "This bounded check cannot see commit-only closers, PRs in unrelated repositories, or simultaneous publishes."
 }
 
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
@@ -1114,6 +1456,7 @@ little_allowance() {
 
 main() {
 title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" take_over="" take_over_from="" take_over_set=0 selected_repo="" command=""
+claim_notice_targets=(); closure_review_keys=(); unsafe_closers=0
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1628,6 +1971,21 @@ if [ "${merge_pr:-}" ]; then
   pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   GH_REPO=$pr_repo; export GH_REPO
+  if review_key=$(closure_review_pending "$pr_url" "$pr_repo"); then :
+  else
+    review_status=$?
+    if [ "$dry" != 1 ]; then
+      if ! disable_auto_merge "$pr_url"; then
+        say "could not confirm auto-merge is off for $pr_url; it may still merge."
+      fi
+    fi
+    if [ "$review_status" = 1 ]; then
+      say "not merged: the title or commit message still closes $review_key, which was marked for review. Reword it before merging."
+    else
+      say "not merged: couldn't verify the marked issue closer in $pr_url. Reword or inspect it before merging."
+    fi
+    exit 1
+  fi
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
   waits=$(standing "$held")
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
@@ -1778,31 +2136,52 @@ if [ -z "$url" ] && [ "$probe" != 1 ]; then
   if [ -n "$who" ] && ! grep -qviE "$nobody" <<<"$who"; then unread=1; fi
 fi
 
-# A live claim by another session on an issue this PR is for refuses, or is taken over with --take-over, before anything is
-# pushed. It reads the body as the author wrote it, so it runs before the one-writer check below rewrites closing keywords.
-# A probe builds nothing and skips it; a pull request already open has been published, so there is nothing new to refuse.
-if [ -z "$url" ] && [ "$probe" != 1 ]; then
-  check_claims "$name" "$session" "$body_file"
+# Check the text that will actually be public. Existing PRs keep their published title/body, not this invocation's unused
+# --title/--body-file; the current branch's commits still matter because their messages can close issues independently.
+claim_check_title=$title
+claim_check_body=$body_file
+existing_pr_body="" claim_read_ok=1 protected_body_file=""
+if [ -n "$url" ]; then
+  existing_pr_body=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+  if gh pr view "$url" --json body --jq '.body // ""' >"$existing_pr_body" 2>/dev/null &&
+    claim_check_title=$(gh pr view "$url" --json title --jq '.title' 2>/dev/null); then
+    claim_check_body=$existing_pr_body
+    load_notice_targets "$name" "$existing_pr_body"
+    load_closure_review_markers "$existing_pr_body"
+  else
+    existing_pr_body="" claim_read_ok=0
+    say "couldn't read the existing PR description, so its issue claims and retry markers are not checked."
+  fi
+fi
+claim_check_file=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
+{
+  printf '%s\n' "$claim_check_title"
+  cat "$claim_check_body"
+  git log --format=%B "$range"
+} >"$claim_check_file"
+if [ "$probe" != 1 ] && { [ -z "$url" ] || [ "$claim_read_ok" = 1 ]; }; then
+  check_claims "$name" "$session" "$claim_check_file"
 fi
 
-# One writer per issue: a second session opening a PR that closes an issue another open PR already closes makes a
-# duplicate that is later closed by hand. Nothing is blocked: this PR still opens, but says "Relates to #n" instead of
-# a closing keyword, and the other PR's link is printed so the two sessions can coordinate.
+# A second known issue closer is rewritten only in the PR body. If title/commit or the bounded check is uncertain, publish
+# anyway but leave auto-merge off; the body and title/commit messages are never rewritten in the user's input file.
 if [ -z "$url" ]; then
-  closing='(close[sd]?|fix(e[sd])?|resolve[sd]?) +#[0-9]+'
-  issues=$({ cat "$body_file"; git log --format=%B "$range"; } | grep -o -i -E "$closing" | grep -o -E '[0-9]+' | sort -un || true)
-  if [ -n "$issues" ]; then
-    open_prs=$(gh pr list --state open --limit 100 --json number,url,headRefName,body 2>/dev/null || echo '[]')
-    for n in $issues; do
-      other=$(printf '%s' "$open_prs" | jq -r --arg b "$branch" --arg n "$n" '[.[] | select(.headRefName != $b) | select((.body // "") | test("(?i)(close[sd]?|fix(e[sd])?|resolve[sd]?) +#" + $n + "([^0-9]|$)"))] | first | .url // empty')
-      if [ -n "$other" ]; then
-        say "$other is already open and closes #$n. This PR opens with \"Relates to #$n\" so the issue closes once, by that one. Coordinate with its writer or close one of the two."
-        relaxed=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
-        sed -E "s/(close[sd]?|fix(e[sd])?|resolve[sd]?) +#$n([^0-9]|\$)/Relates to #$n\3/Ig" "$body_file" >"$relaxed"
-        body_file=$relaxed
+  protect_issue_writers "$name" "$branch" "$title" "$body_file" "$range"
+  [ -z "$protected_body_file" ] || body_file=$protected_body_file
+elif [ -n "$existing_pr_body" ]; then
+  immutable_refs=$( { closing_references <<<"$claim_check_title"; git log --format=%B "$range" | closing_references; } | sort -u)
+  while IFS= read -r key; do
+    [ -n "$key" ] || continue
+    while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      key_candidate=$(issue_key "$name" "$ref") || continue
+      if [ "$key_candidate" = "$key" ]; then
+        unsafe_closers=1
+        say "the existing PR still has a title or commit-message closer for $key that was marked for review; auto-merge stays off until it is reworded."
+        break
       fi
-    done
-  fi
+    done <<<"$immutable_refs"
+  done < <(printf '%s\n' "${closure_review_keys[@]+"${closure_review_keys[@]}"}" | sort -u)
 fi
 
 # The same for an open pull request, here or in another repository, that this text would close when it merges.
@@ -1876,6 +2255,19 @@ if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/de
   fi
 fi
 
+# Preserve retry state in the PR without editing a caller's --body-file. The marker is invisible in the rendered body.
+notice_body_file=$body_file
+if [ -z "$url" ] && [ "$dry" != 1 ] && [ "$probe" != 1 ]; then
+  if [ "${#closure_review_keys[@]}" -gt 0 ]; then
+    add_closure_review_markers "$body_file" || { say "could not save the closure review marker; nothing was pushed or opened."; exit 1; }
+  fi
+  [ -z "$protected_body_file" ] || body_file=$protected_body_file
+  if [ "${#claim_notice_targets[@]}" -gt 0 ]; then
+    save_notice_targets "$body_file" || { say "could not save the claim-notice retry marker; nothing was pushed or opened."; exit 1; }
+  fi
+  body_file=$notice_body_file
+fi
+
 if [ "$probe" != 1 ]; then warn_queue_replay; fi
 
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.
@@ -1899,8 +2291,34 @@ if [ -z "$url" ]; then
 else
   say "PR already open: $url"
   text_unused=$text_given
-  held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
+fi
+
+verified_pr_url="" publish_identity_verified=1
+if [ "$dry" != 1 ] && [ "$probe" != 1 ]; then
+  if verify_publish_pr "$url"; then
+    verified_pr_url=$url
+    notice_ready=1
+    if [ -n "$existing_pr_body" ] && [ "${#claim_notice_targets[@]}" -gt 0 ]; then
+      persist_notice_targets_on_pr "$name" "$url" "$existing_pr_body" || notice_ready=0
+    fi
+    if [ "$notice_ready" = 1 ]; then
+      notify_claim_targets "$verified_pr_url"
+    elif [ "${#claim_notice_targets[@]}" -gt 0 ]; then
+      say "couldn't persist the claim-notice retry details on the verified PR; no issue notice was sent. Rerun gh ouro-pr after its comments are readable."
+    fi
+  else
+    publish_identity_verified=0
+    say "the PR URL, base, head branch and head repository could not be verified; no claim notice or merge action will use it."
+  fi
+fi
+
+if [ "$publish_identity_verified" = 0 ]; then
+  say_unread; echo "$url"; exit 1
+fi
+
+if [ "$new_pr" = 0 ] && [ -n "$url" ]; then
+  held=$(holds "$url") || { say "pushed, with auto-merge as it was."; say_unread; echo "$url"; exit 1; }
 fi
 
 if [ -z "$(standing "$held")" ]; then
@@ -1928,6 +2346,20 @@ fi
 
 # A wait on an open pull request stands through a push, so auto-merge stays off.
 waits=$(standing "$held")
+if [ "$unsafe_closers" = 1 ]; then
+  if [ "$dry" = 1 ]; then
+    run gh pr merge --disable-auto "$url"
+    say "dry run: a title/commit closer could conflict, so auto-merge would be disabled. Reword the title/commit before merging."
+  elif disable_auto_merge "$url"; then
+    say "auto-merge is off: a title or commit-message closer may duplicate another issue closer. Reword it and rerun before merging."
+  else
+    say "could not confirm auto-merge is off for this PR. It may still merge; disable it in GitHub and reword the title/commit before merging."
+    say_unread; echo "$url"; exit 1
+  fi
+  say "This bounded check cannot see commit-only closers in other PRs, PRs in unrelated repositories, or simultaneous publishes."
+  [ -z "$waits" ] || say_holds "$url" "$waits"
+  say_unread; echo "$url"; exit 0
+fi
 if [ -n "$waits" ]; then
   say "pushed, with auto-merge left off."
   say_holds "$url" "$waits"
