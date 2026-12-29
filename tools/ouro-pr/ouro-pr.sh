@@ -354,7 +354,7 @@ claim_lapse_seconds=7200
 # makes the first holder's claim, dated by the comment, and a "handed" line each time, with who handed it on in place of the login, dated by that
 # line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
-claim_events() {
+comment_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   gh api --paginate "repos/$1/issues/$2/comments" --jq '
     def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
@@ -380,8 +380,12 @@ claim_events() {
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
-        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end' \
-    | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
+        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end'
+}
+
+# Those lines in the order they count, so a hand-on comes after everything posted up to then.
+claim_events() {
+  comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
 # The open PRs that reference issue $2 (they close, fix or resolve it, or refs or relate to it), as "push|how||epoch|date|url"
