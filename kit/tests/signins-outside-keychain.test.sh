@@ -58,6 +58,16 @@ lock; quick gh api user --jq .login
 ok "locked: gh answers as the account in use ($out, ${took}s)" '[ "$out" = bob575 ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 gh auth switch -u alice575 </dev/null >/dev/null 2>&1; quick gh api user --jq .login
 ok "locked: gh switches accounts ($out, ${took}s)" '[ "$out" = alice575 ] && [ "$(left)" = 0 ]'
+quick gh auth token -h github.com --user bob575
+ok "locked: gh gives a named account's sign-in ($out, ${took}s)" '[ "$out" = tok-bob ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
+quick sh -c 'printf "protocol=https\nhost=github.com\n\n" | gh auth git-credential get'
+ok "locked: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
+echo "== gh, locked before the move, its old entry still there and a token in the file"
+open_it; security add-generic-password -U -a bob575 -s gh:github.com -w old "$KC"; lock
+quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'; echo "     Git: rc $rc, ${took}s, $(grep -c ^password= <<<"$out") password, $(left) security left"
+quick security delete-generic-password -a bob575 -s gh:github.com "$KC"; echo "     taking the old entry out: rc $rc, ${took}s"
+quick gh auth token -h github.com --user bob575; echo "     then the named account: $out, ${took}s, $(left) security left"
+open_it; security delete-generic-password -a bob575 -s gh:github.com "$KC" >/dev/null 2>&1; lock; pkill -f "^(/usr/bin/)?security .*gh:"
 cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
 ok "a second run changes nothing" '[ $rc = 0 ] && cmp -s "$Y" "$T/y"'
 
