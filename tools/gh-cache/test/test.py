@@ -203,7 +203,7 @@ class Cache(unittest.TestCase):
             (("api", "graphql", "-f", "query={secret}"), "gh api graphql"))
         for args, _ in asked_for: self.gh(*args); self.assertEqual(self.err, "", args)
         self.assertEqual([l[1:] for l in self.lines()], [["invoked", "GH", said, os.getcwd()] for _, said in asked_for])
-        r = subprocess.run([self.cache_gh, "api", "graphql", "-f", b"query=\xff query A"], env={**self.env, "LC_ALL": "en_US.UTF-8"}, capture_output=True); self.assertEqual(r.stderr, b"")
+        r = subprocess.run([self.cache_gh, "api", "graphql", "-f", b"query=\xff query A"], env={**self.env, "LC_ALL": "en_US.UTF-8", "FAKE_ECHO": "1"}, capture_output=True); self.assertEqual(r.stderr, b"")
         for l in self.lines(): time.strptime(l[0], "%Y-%m-%dT%H:%M:%SZ")
         self.assertEqual(os.stat(self.home + "/.cache/gh-cache").st_mode & 0o777, 0o700)
 
@@ -223,7 +223,7 @@ class Cache(unittest.TestCase):
         def same(**more):
             a, b = run(self.home + "/real/gh", **more), run(self.cache_gh, **more)
             for r in (a, b): [r[0][2].pop(k, None) for k in ("SHLVL", "PWD", "OLDPWD")] # any shell script changes these
-            self.assertEqual(a, b)
+            self.assertEqual(sorted(a[0][2].items() ^ b[0][2].items()), []); self.assertEqual(a, b)
         same(); same(HOME=None, XDG_CACHE_HOME=None)
         self.assertEqual([l[3] for l in self.lines()], ["gh api graphql A"]); shutil.rmtree(store); os.makedirs(store)
         for day in (0, 86400): os.mkfifo(store + "/" + time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
