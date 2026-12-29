@@ -2367,6 +2367,13 @@ test("main: a caller only re-runs while the central cron still reports for its r
     assert.deepEqual(both.writes, [rerun]);
     assert.equal(both.cloned, false, "it judges nothing");
     assert.match(both.lines.join("\n"), /the central cron still reports here/);
+    const file = /\/([^/]+)\.yml/.exec(n.path)[1];
+    CONFIG.repos["o/r"] = { enabled: true, workflows: ["ci"], ownRerun: [file] };
+    assert.deepEqual((await tick()).writes, [], "the repository's own workflow decides what runs again");
+    CONFIG.repos["o/r"] = { workflows: ["ci"], ownRerun: [file] };
+    assert.ok(!(await tick()).writes.includes(rerun), "nor once it reports");
+    CONFIG.repos["o/r"] = { workflows: ["ci"], ownRerun: ["another"] };
+    assert.ok((await tick()).writes.includes(rerun), "another workflow's rule holds nothing here");
     CONFIG.repos["o/r"] = { workflows: ["ci"] };
     const alone = await tick();
     assert.ok(alone.writes.includes(rerun));
@@ -2389,6 +2396,7 @@ test("the shared workflow starts a machine only for an ending that can change a 
   assert.equal(ask({ event_name: "schedule", event: {} }), true);
   const central = readFileSync(new URL("../../.github/workflows/auto-revert.yml", import.meta.url), "utf8");
   const restores = (y) => /restore-keys: (\S+)/.exec(y)[1];
+  assert.deepEqual([...text.matchAll(/^\s*runs-on: (.+)$/gm)].map((m) => m[1]), ["ubuntu-24.04"], "factory pins every image, and its own test can't read this one");
   assert.ok(!restores(text).startsWith(restores(central)) && !restores(central).startsWith(restores(text)), "neither restores the other's records");
 });
 
