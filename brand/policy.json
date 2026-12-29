@@ -161,6 +161,13 @@
           "threshold": 1
         }
       ]
+    },
+    {
+      "id": "agents/new-app-stack.md",
+      "file": "agents/new-app-stack.md",
+      "find": "## The open one",
+      "reviewed": "2026-12-29",
+      "everyDays": 6
     }
   ],
   "default": {
