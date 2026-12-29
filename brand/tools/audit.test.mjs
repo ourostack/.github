@@ -7,6 +7,28 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
+test("the trial is excluded from coverage while another new repository is reported, and archived repositories are skipped", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brand-audit-coverage-"));
+  const preload = path.join(dir, "fake-github.mjs");
+  fs.writeFileSync(preload, `globalThis.fetch = async (url) => {
+  if (String(url).startsWith("https://api.github.com/orgs/ourostack/repos?")) return Response.json([
+    { name: "throwaway-merge-queue-setting-trial", archived: false, created_at: "2020-01-01T00:00:00Z" },
+    { name: "brand-new-repository", archived: false, created_at: "2020-01-01T00:00:00Z" },
+    { name: "archived-repository", archived: true, created_at: "2020-01-01T00:00:00Z" }
+  ]);
+  return Response.json([]);
+};
+`);
+  const args = ["--import", preload, fileURLToPath(new URL("./audit.mjs", import.meta.url)), "--only", "unregistered:", "--format", "json"];
+  try {
+    const { err, stdout } = await new Promise((r) => execFile("node", args, { timeout: 15000, env: { ...process.env, GH_TOKEN: "unused", BRAND_REF: "" } }, (err, stdout) => r({ err, stdout })));
+    assert.equal(err?.code, 1);
+    assert.deepEqual(JSON.parse(stdout).items.map((item) => item.id).sort(), ["unregistered:about:brand-new-repository", "unregistered:brand-new-repository"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 // The mid-deploy rechecks (settledFetch) take 60 s a file; waiting them out on a build timed out ouroboros-website's tests (#916 there).
 test("an --origin audit calls a mismatched file stale at once, without the mid-deploy rechecks", async () => {
   const urls = [];

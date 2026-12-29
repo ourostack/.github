@@ -15,6 +15,7 @@
     "hyperellipse": "Fork of mikhailmogilnikov/hyperellipse, the corner-shape polyfill Ouro UI's squircles use where a browser has no native corner-shape (ourostack/ouro-ui-core docs/decisions/2026-11-13-squircles-switch-avatars.md). Its main mirrors upstream exactly until we need to tweak it, so it keeps upstream's README; its About line (labs) says why we fork it.",
     "image-gen-mcp": "Archived.",
     "drain-claims-probe": "Throwaway repository for testing issue claims; it needs no README header or social preview.",
+    "throwaway-merge-queue-setting-trial": "Short-lived trial of a merge queue setting, archived once answered; it needs no README header, social preview or product page.",
     "npm-advisories-probe": "Throwaway repository for testing the hourly npm advisory repair job (ourostack/ouroboros#4700); it needs no README header or social preview.",
     "credit-line-probe": "Throwaway repository for testing how a released Desk merges the credit line Copilot's cloud requires (ourostack/desk#4107); it needs no README header or social preview.",
     "npm:ouro.bot": "The ouro.bot npm wrapper ships no README; its page says so. If it ever ships one, add it here.",
@@ -296,6 +297,13 @@
       "repo": "ourostack/drain-claims-probe",
       "family": "tools",
       "held": "Confirm the tools family and set the repository's topic and family property, then remove this hold."
+    },
+    {
+      "id": "about:throwaway-merge-queue-setting-trial",
+      "kind": "github-about",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "family": "tools",
+      "held": "Short-lived trial: remove this About entry when the repository is archived or deleted."
     },
     {
       "id": "about:npm-advisories-probe",
