@@ -62,6 +62,22 @@ class Cache(unittest.TestCase):
         self.assertIn("answer 200 1 yes 5 first", a); self.assertIn("answer 200 2 yes 5 first", b)
         self.assertEqual([x[2] for x in asked], [None, '"first"']); self.assertEqual(self.notes(), ["charged", "free"])
 
+    def helpers(self, store=".cache"): return [l.rstrip("\n").split("\t")[1:] for f in glob.glob(self.home + "/" + store + "/gh-cache/helpers-*.tsv") for l in open(f)]
+
+    def test_a_helper_and_gh_each_write_down_the_helpers_process_id(self):
+        r = subprocess.Popen(["gh", "api", "/thing"], env=self.env, cwd=self.home, stdout=subprocess.PIPE, text=True, executable=self.cache_gh); r.communicate(timeout=60)
+        one, two = self.helpers(); self.assertEqual({one[2], two[2]}, {"gh", "helper"}) # so either one is enough when the other is killed
+        self.assertEqual(one[:2], two[:2]); self.assertEqual(int(one[1]), r.pid); self.assertNotIn(int(one[0]), (0, r.pid)); self.assertEqual(os.path.realpath(one[3]), os.path.realpath(self.home))
+
+    def test_a_helper_is_written_down_from_a_deleted_folder_and_in_another_store(self):
+        gone = self.home + "/gone"; os.makedirs(gone)
+        r = subprocess.run(["/bin/sh", "-c", 'cd "$1" && rmdir "$1" && exec "$2" api /thing', "sh", gone, self.cache_gh], env={**self.env, "XDG_CACHE_HOME": self.home + "/elsewhere"}, capture_output=True, text=True, timeout=60)
+        self.assertIn("5 first", r.stdout); self.assertEqual([x[3] for x in self.helpers("elsewhere")], ["?", "?"]); self.assertEqual(self.helpers(), [])
+
+    def test_gh_runs_when_a_helper_cant_be_written_down(self):
+        for day in (0, 86400): os.makedirs(self.home + "/.cache/gh-cache/" + time.strftime("helpers-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
+        self.assertIn("5 first", self.gh("api", "/thing")); self.assertEqual((self.code, self.err), (0, ""))
+
     def test_a_change_is_seen_at_once(self):
         self.gh("run", "view", "/thing"); thing["value"] = "second"
         self.assertIn("6 second", self.gh("run", "view", "/thing")); self.assertIn("6 second", self.gh("run", "view", "/thing"))

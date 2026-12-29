@@ -18,20 +18,23 @@ An open issue may already cover your problem. Where [`gh-cache`](../tools/gh-cac
 
 When two sessions claim together, the first claim stands. `gh ouro-pr claim` reads the issue again after claiming, tells the second session to take another issue, and deletes its claim, so the issue shows one owner. If GitHub refuses, or the comment was edited since and may hold notes, it says the claim is still there and gives its link.
 
-When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which posts a takeover for the named session without first releasing the claim. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. The equivalent takeover command is `gh ouro-pr claim <issue> --as <name> --take-over "<why>"`.
+When handing the issue back to a named session, **do not release it**: that makes it free for another hand-out. The current holder runs `gh ouro-pr release <issue> --to <name> "<why>"`, which puts the named session's name in the claim without first releasing it. When the claim is under an hour old and has no `Ready for review:` line, it edits that comment and posts nothing, because GitHub stops our whole account from posting when it posts too much; otherwise it posts a takeover. The named session's two hours start then either way. `--as` names the current holder, not the recipient. If the handover fails, do not release the claim; check who holds it before retrying. Taking a claim from another session, `gh ouro-pr claim <issue> --as <name> --take-over "<why>"`, always posts a comment, so use it only when the holder isn't the one handing it on.
 
-## What `gh ouro-pr` refuses
+## Publishing for an issue somebody else has
 
-Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. For each one that is open and carries another session's live claim, it stops and publishes nothing:
+A claim is a note, not a lock. It helps you choose work, and it never stops finished work from being published.
+
+Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. When one is open and carries another session's live claim, it says who has it, since when and when they were last active, and goes on:
 
 ```
-ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>). Coordinate with that session, have it run gh ouro-pr release <issue>, or take the issue over with --take-over "<reason>".
-ouro-pr: nothing was pushed or opened.
+ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway; they hear of it on the issue.
 ```
 
-With no session name set, it refuses the same way and asks for `OURO_SESSION` or `--as`. A claim your own session holds passes. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped: a failed read never blocks a publish.
+Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it.
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). A lapsed claim no longer refuses; `gh ouro-pr` says so in one line and goes on:
+This works without a session name too. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped.
+
+A claim lapses when nothing has happened on it for two hours. Something has happened if a PR that references the issue has been pushed to since (its head commit's date). For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).
@@ -54,7 +57,7 @@ Use it deliberately: the comment is the record that the claimant was overridden,
 
 ## One writer per issue
 
-When another open PR already closes an issue this PR closes, `gh ouro-pr` still opens this PR. It turns the closing keyword into `Relates to #<issue>` in its body, so the issue closes once, by the other PR, and prints that PR's link so the two sessions can coordinate or close one.
+When another open PR already closes an issue this PR closes, `gh ouro-pr` still opens this PR. It turns the closing keyword into `Relates to #<issue>` in its body, so the issue closes once, by the other PR, and prints that PR's link so the two sessions can coordinate or close one. It knows the issue as `#n`, `owner/repo#n` or a link. When the open PRs can't be read, it does the same for an issue another session has claimed; for any other it keeps your words and asks you to look.
 
 A closing word before an open pull request, as in `fixes: owner/repo#n`, closes that pull request when this one merges. `gh ouro-pr` turns it into `Relates to` in the body in the same way, says so and opens the PR. It leaves the title and commit messages alone and says when they need rewording.
 

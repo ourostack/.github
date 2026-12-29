@@ -9,8 +9,8 @@ const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
 
 const HOUR = 60 * 60 * 1000;
-const added = (createdAt) => ({ __typename: "AddedToMergeQueueEvent", createdAt });
-const removedBy = (login, createdAt) => ({ __typename: "RemovedFromMergeQueueEvent", createdAt, actor: { login } });
+const added = (createdAt, login = "someone") => ({ __typename: "AddedToMergeQueueEvent", createdAt, actor: { login } });
+const removedBy = (login, createdAt, reason = "manual") => ({ __typename: "RemovedFromMergeQueueEvent", createdAt, reason, actor: { login } });
 const note = (head, createdAt, login = "ouro-merge-keeper") => ({ body: `Moving.\n<!-- queue-fixes-first: ${head} -->`, createdAt, author: { login } });
 const fix = (number, position, extra = {}) => ({
   id: `pr${number}`, number, headRefOid: `head${number}`, baseRefName: "main", isInMergeQueue: true,
@@ -42,12 +42,12 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
   const inQueue = () => { throw new Error("Pull request is already in the queue"); };
   const put = (pr, jump) => {
     if (pr.isInMergeQueue) inQueue();
-    Object.assign(pr, { isInMergeQueue: true, mergeQueueEntry: { position: jump ? 2 : 99, jump }, timelineItems: { nodes: [pr.timelineItems.nodes.at(-1), added(at())] } });
+    Object.assign(pr, { isInMergeQueue: true, mergeQueueEntry: { position: jump ? 2 : 99, jump }, timelineItems: { nodes: [...pr.timelineItems.nodes, added(at(), "ouro-merge-keeper")].slice(-5) } });
   };
   const act = {
     front: (pr) => put(pr, true),
     back: (pr) => put(pr, false),
-    out: (pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: { nodes: [pr.timelineItems.nodes.at(-1), removedBy("ouro-merge-keeper", at())] } }),
+    out: (pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: { nodes: [...pr.timelineItems.nodes, removedBy("ouro-merge-keeper", at())].slice(-5) } }),
     note: (pr, body) => pr.comments.nodes.push({ body, createdAt: at(), author: { login: "ouro-merge-keeper" } }),
   };
   return {
@@ -230,14 +230,82 @@ test("a call that failed but worked anyway, or an entry someone else put back, i
   assert.equal(fixes[0].mergeQueueEntry.jump, true);
 });
 
-test("a fix that was moved, failed at the front and was queued again waits its turn, until it has new commits", async () => {
-  const again = { comments: { totalCount: 1, nodes: [note("head7", ago(2 * HOUR))] }, timelineItems: { nodes: [removedBy("github-merge-queue", ago(HOUR)), added(ago(HOUR / 2))] } };
-  const g = github({ fixes: [fix(7, 56, again)], builds: [build(1, 0)] });
-  assert.equal(await main(nine, g.deps), false);
-  assert.deepEqual(g.calls, []);
-  const pushed = github({ fixes: [fix(7, 56, { ...again, headRefOid: "newer" })], builds: [build(1, 0)] });
-  await main(nine, pushed.deps);
-  assert.deepEqual(pushed.calls, ["out pr7", "front pr7"]);
+// Moved four hours ago, then what `then` lists: who took it out and put it back since, an hour apart.
+const KEEPER = "ouro-merge-keeper";
+const movedBefore = (...then) => {
+  const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((3 - i) * HOUR), reason), added(ago((3 - i) * HOUR), back)])];
+  return { mergeQueueEntry: { position: 140, jump: false }, comments: { totalCount: 1, nodes: [note("head7", ago(4 * HOUR))] }, timelineItems: { nodes: [added(ago(5 * HOUR)), ...events].slice(-5) } };
+};
+const buildFailed = ["github-merge-queue", "failed_checks"];
+
+test("a moved fix whose build fails in the queue goes first once more when it's queued again, then waits for new commits", async () => {
+  const pr = fix(7, 0, movedBefore(buildFailed));
+  const run = async (startedAgo) => {
+    const g = github({ fixes: [pr], builds: [build(1, startedAgo)] });
+    return { waiting: await main(nine, g.deps), calls: g.calls };
+  };
+  assert.deepEqual(await run(HOUR), { waiting: true, calls: [] }, "it waits for a restart");
+  assert.deepEqual(await run(0), { waiting: false, calls: ["out pr7", "front pr7"] }, "a second go");
+  const later = new Date(NOW + HOUR).toISOString();
+  pr.timelineItems.nodes = [...pr.timelineItems.nodes, removedBy("github-merge-queue", later, "failed_checks"), added(later)].slice(-5);
+  pr.mergeQueueEntry = { position: 140, jump: false };
+  assert.deepEqual(await run(0), { waiting: false, calls: [] }, "no third go");
+  pr.headRefOid = "newer";
+  assert.deepEqual(await run(0), { waiting: false, calls: ["out pr7", "front pr7"] }, "new commits start again");
+});
+
+test("only a build that failed in the queue right after the move earns a second go", async () => {
+  const refused = movedBefore(buildFailed);
+  refused.timelineItems.nodes[2] = added(ago(4 * HOUR), "someone");
+  const byHand = movedBefore(buildFailed);
+  byHand.timelineItems.nodes[1] = removedBy("someone", ago(4 * HOUR));
+  const moves = ["out pr7", "front pr7"];
+  const cases = {
+    "its build failed": [movedBefore(buildFailed), moves],
+    "its build timed out": [movedBefore(["github-merge-queue", "checks_timed_out"]), moves],
+    "it conflicted": [movedBefore(["github-merge-queue", "merge_conflict"]), []],
+    "a person took it out": [movedBefore(["someone", "manual"]), []],
+    "the app's other job took it out": [movedBefore([KEEPER, "manual"]), []],
+    "a person took it out, then its build failed": [movedBefore(["someone", "manual"], buildFailed), []],
+    "the app's other job took it out and put it back, then its build failed": [movedBefore([KEEPER, "manual", KEEPER], buildFailed), []],
+    "its build failed twice since": [movedBefore([...buildFailed, KEEPER], buildFailed), []],
+    "GitHub refused the front, and it hasn't failed since": [movedBefore(), []],
+    "this job couldn't take it out, and a person did": [byHand, []],
+    "GitHub refused to take it back at all, so a person queued it (#994)": [refused, []],
+  };
+  for (const [name, [extra, calls]] of Object.entries(cases)) {
+    const g = github({ fixes: [fix(7, 0, extra)], builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, name);
+  }
+});
+
+test("a second go that GitHub refuses halfway is settled like the first", async () => {
+  // Out, and refused both the front and the end: the next run puts it back.
+  let pr = fix(7, 0, movedBefore(buildFailed));
+  let g = github({ fixes: [pr], builds: [build(1, 0)], answer: (kind) => (kind === "front" || kind === "back" ? "HTTP 502" : null) });
+  await assert.rejects(main(nine, g.deps), /app#7 is OUT of the queue/);
+  g = github({ fixes: [pr], builds: [build(1, 0)] });
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["back pr7"]);
+  // It never left its place: the next run tries again.
+  pr = fix(7, 0, movedBefore(buildFailed));
+  g = github({ fixes: [pr], builds: [build(1, 0)], answer: (kind) => (kind === "out" ? "HTTP 502" : null) });
+  await main(nine, g.deps);
+  assert.equal(pr.mergeQueueEntry.jump, false);
+  g = github({ fixes: [pr], builds: [build(1, 0)] });
+  await main(nine, g.deps);
+  assert.equal(pr.mergeQueueEntry.jump, true);
+});
+
+test("the read asks who moved each entry, and why it left", async () => {
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, HOUR)] });
+  const asked = [];
+  await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
+  const read = asked.find((q) => q.startsWith("query{nodes"));
+  assert.match(read, /timelineItems\(last:5,/);
+  assert.match(read, /on AddedToMergeQueueEvent\{createdAt actor\{login\}\}/);
+  assert.match(read, /on RemovedFromMergeQueueEvent\{createdAt reason actor\{login\}\}/);
 });
 
 test("a pull request that closes an open issue about its repository's red main goes first without a label", async () => {

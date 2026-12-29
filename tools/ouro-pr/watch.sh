@@ -30,8 +30,8 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
   --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line
-  comment, so use it on your own. It prints who wrote it, its link and the command that goes on from there, and it reads them for you
-  while nothing is new. Notes marked as an automatic status are left out, and an edit isn't new words. It can't tell your posts from
+  comment, so use it on your own. It prints who wrote it, its link, how it begins and the command that goes on from there, and it reads
+  them for you while nothing is new. Notes marked as an automatic status are left out, and an edit isn't new words. It can't tell your posts from
   another agent's with the same sign-in, so post first and then wait. It starts from now, and says when that was.
   --since <time, as 2026-01-31T09:30:00Z> does the same from the last time you read them.
   --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
@@ -653,12 +653,20 @@ run() {
 # An edit isn't new words. A line comment drafted before then is new when its review was sent since, so the reviews are read first: every
 # line comment belongs to one. A review without words is an approval or the envelope of line comments. The drain's status notes and the
 # merge keeper's restarts, each marked on a line of its own, ask nothing of anyone; a quoted marker is somebody's answer.
+# How a comment begins goes on the same line, in quotes that its words can't close, so they can't pass for something this says. It is cut before anything else,
+# since cleaning a long one takes many seconds. Every kind of space becomes one, and characters that hide or reorder text go: jq and the
+# one in gh don't agree on those by name. Notes that GitHub hides are shown as they are written: a rule for leaving them out can leave out words
+# that somebody sees, such as those after a note's mark in a code block.
+begins='def begins: sub("^\\s+"; "") | (length > 1500) as $cut | .[0:1500] | explode | map(if . <= 32 or (. >= 127 and . <= 160) or . == 5760 or (. >= 8192 and . <= 8202) or . == 8232 or . == 8233 or . == 8239 or . == 8287 or . == 12288 then 32
+      elif . == 173 or . == 847 or . == 1564 or . == 4447 or . == 4448 or . == 6068 or . == 6069 or . == 6158 or (. >= 8203 and . <= 8207) or (. >= 8234 and . <= 8238) or (. >= 8288 and . <= 8303) or . == 10240 or . == 12644 or . == 65279 or . == 65440 or (. >= 65529 and . <= 65531) or (. >= 119155 and . <= 119162) or (. >= 917504 and . <= 921599) then empty else . end) | implode
+  | gsub("  +"; " ") | ltrimstr(" ") | rtrimstr(" ") | if . == "" and ($cut | not) then "" else (if length > 300 then .[0:300] + "..." elif $cut then . + "..." else . end
+      | split("\\") | join("\\\\") | split("\"") | join("\\\"") | "\"\(.)\"") end;'
 # "hear opening" is the read before the first look. What the first whole read finds up to $there_until may have been there already, such as
 # what whoever waits has just posted, so it's named and doesn't end the wait. One that turns up later does, though it's from that time too.
 # The opening read tells of nothing else, so the next wait still starts from where this one did.
 told_of="" deaf="" next_from=$heard_until unread=() apps="" ahead="" there=" " there_until="" opened=()
 hear() {
-  local i now="" kind page count at who what whole new approval bot review sent when older named=""
+  local i now="" kind page count at who what words whole new approval bot review sent when older named=""
   told_of="" deaf="" unread=()
   for i in "${!kinds[@]}"; do
     [ "${kinds[$i]}" = pull ] && [ -z "${left_out[$i]}" ] || continue
@@ -666,15 +674,16 @@ hear() {
     for kind in "issues/${numbers[$i]}/comments?since=$heard_until&" "pulls/${numbers[$i]}/reviews?" "pulls/${numbers[$i]}/comments?since=$heard_until&"; do
       page=1
       while :; do
-        look "repos/${repos[$i]}/${kind}per_page=100&page=$page" 'length, (.[] | (.submitted_at // .created_at // "") as $at | (.body // "") as $words
+        look "repos/${repos[$i]}/${kind}per_page=100&page=$page" "$begins"' length, (.[] | (.submitted_at // .created_at // "") as $at | (.body // "") as $words
           | (.user.type == "Bot" or ((.user.login // "") | endswith("[bot]"))) as $bot
           | (if .submitted_at and $at >= "'"$heard_until"'" then "sent|\($at)|||\(.id // "")" else empty end),
           (select([(if .pull_request_review_id then "'"$(tr '[:upper:]' '[:lower:]' <<<"${repos[$i]}")"'#pullrequestreview-\(.pull_request_review_id)" else empty end), (if $bot then (.user.login | rtrimstr("[bot]") | ascii_downcase) else empty end), (.html_url // "" | ascii_downcase | sub("^https://github.com/(?<r>[^/]+/[^/]+)/[^#]*#"; "\(.r)#"))] | any(IN('"$skipped"')) | not)
           | select(($at >= "'"$heard_until"'" or .pull_request_review_id) and ($words != "" or ('"$approval"' and .state == "APPROVED")) and ($words | test("(^|\n)[ \t]*<!-- (ouro-drain-status|ourostack:rearm-merges:restarted:[^ ]*) -->[ \t\r]*(\n|$)") | not))
-          | [(if $at >= "'"$heard_until"'" then $at else .updated_at end), (.user.login // "somebody"), (if $bot then "bot" else "" end), (.pull_request_review_id // "" | tostring), .html_url, (if $at >= "'"$heard_until"'" then "" else "older" end)] | join("|")))' || { whole="" deaf=${why:-no answer from gh}; break; }
+          | [(if $at >= "'"$heard_until"'" then $at else .updated_at end), (.user.login // "somebody"), (if $bot then "bot" else "" end), (.pull_request_review_id // "" | tostring), .html_url, (if $at >= "'"$heard_until"'" then "" else "older" end),
+            ($words | begins)] | join("|")))' || { whole="" deaf=${why:-no answer from gh}; break; }
         [ -n "$now" ] || { github_time; now=$at; }
         count=${answer%%$'\n'*} new=${answer#"$count"}
-        while IFS='|' read -r at who bot review what older; do
+        while IFS='|' read -r at who bot review what older words; do
           [ -n "$what" ] || continue
           if [ "$at" = sent ]; then sent+="$what@$who "; continue; fi
           when=$at
@@ -685,14 +694,14 @@ hear() {
           [[ $there != *" $what "* ]] || continue
           if [ -z "${opened[$i]:-}" ] && [[ ! $when > $there_until ]]; then
             there+="$what " skips+=" --skip $what" named=1
-            say "$(link "$i") $who wrote at $at, just as this began, so it doesn't end the wait: $what"
+            say "$(link "$i") $who wrote at $at, just as this began, so it doesn't end the wait: $what${words:+ It begins: $words}"
             continue
           fi
           [ "${1:-}" != opening ] || continue
           told_of=1; [ -z "$bot" ] || [[ $apps == *" $who "* ]] || apps+=" $who "
           # One written since this pass began would end the next wait too, which starts from there.
           [[ $when < $now ]] || ahead+=" --skip $what"
-          say "$(link "$i") $who wrote at $at: $what"
+          say "$(link "$i") $who wrote at $at: $what${words:+ It begins: $words}"
         done <<<"$new"
         [ "$count" = 100 ] || break
         page=$((page + 1))
