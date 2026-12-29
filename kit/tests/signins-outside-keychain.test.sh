@@ -35,7 +35,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.say(200, {"access_token": "tok-new", "refresh_token": "ref-new", "expires_in": 28800, "refresh_token_expires_in": 15897600, "token_type": "bearer"} if "ref-old" in body else {"error": "bad_refresh_token"})
         if "/v1/" in self.path or self.path.startswith("/api/"): return self.say(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "made-up service"}})
         if os.path.exists(f"{T}/refuse") or tok not in who: return self.say(401, {"message": "Bad credentials"})
-        self.say(200, {"data": {"viewer": {"login": who[tok]}}} if "graphql" in self.path else {"login": who[tok]})
+        ends = {"GitHub-Authentication-Token-Expiration": "2026-12-29 17:38:46 UTC"} if os.path.exists(f"{T}/ends") else {}
+        self.say(200, {"data": {"viewer": {"login": who[tok]}}} if "graphql" in self.path else {"login": who[tok]}, **ends)
     do_GET = do_POST = do_HEAD = do
 class U(socketserver.ThreadingMixIn, socketserver.UnixStreamServer): daemon_threads = True
 threading.Thread(target=U(f"{T}/s", H).serve_forever, daemon=True).start()
@@ -72,9 +73,8 @@ echo "== gh, locked before the move, its old entry still there and a token in th
 open_it; security add-generic-password -U -a bob575 -s gh:github.com -w old "$KC"; lock
 quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'
 ok "locked, old entry there: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
-open_it; security add-generic-password -a bob575 -s gh:_refreshable:github.com -w old "$KC"; lock; quick python3 "$KIT/../setup/gh-signin-to-file.py"
-ok "locked: one that renews isn't given up for a copied token that works (${took}s)" '[ $rc = 1 ] && item gh:_refreshable:github.com bob575 && item gh:github.com bob575'
-security delete-generic-password -a bob575 -s gh:_refreshable:github.com "$KC" >/dev/null 2>&1
+touch "$T/ends"; quick python3 "$KIT/../setup/gh-signin-to-file.py"; rm "$T/ends"
+ok "locked: the old one stays while the file's works but ends and can't renew (${took}s)" '[ $rc = 1 ] && item gh:github.com bob575'
 touch "$T/refuse"; quick python3 "$KIT/../setup/gh-signin-to-file.py"; rm "$T/refuse"
 ok "locked: the old one stays while GitHub refuses the file's (${took}s)" '[ $rc = 1 ] && item gh:github.com bob575'
 quick python3 "$KIT/../setup/gh-signin-to-file.py"

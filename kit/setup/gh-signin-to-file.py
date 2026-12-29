@@ -299,8 +299,8 @@ def one_line():
 
 def clear_locked(part, names, active):
     """On a locked keychain an entry can be found and deleted, but not read. So an old one goes once GitHub accepts the account's
-    sign-in in the file, and stays otherwise: it may be the only one. One that renews goes only for another that renews, because a token
-    copied from another Mac works too, until it ends within hours."""
+    sign-in in the file, and stays otherwise: it may be the only one. A token copied
+    from another Mac works too, but ends within hours, so one that can't renew counts only if GitHub names no end for it."""
     kept = []
     for user in names:
         pairs = [(PLAIN, user), (RENEWS, user)] + ([(PLAIN, "")] if user == active else [])
@@ -309,9 +309,10 @@ def clear_locked(part, names, active):
             continue
         mine = "\n".join(part[slice(*entry(part, user))])
         token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
-        ends = "refresh_token: " not in mine and any(RENEWS in item for item in old)
-        said = token and not ends and gh("api", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
-        if not said or said.returncode or said.stdout.strip() != user:
+        said = token and gh("api", "-i", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
+        answer = said.stdout.splitlines() if said and said.returncode == 0 else []
+        ends = any(x.lower().startswith("github-authentication-token-expiration:") for x in answer)
+        if not answer or answer[-1].strip() != user or (ends and "refresh_token: " not in mine):
             kept.append(user)
             continue
         for item in old:
