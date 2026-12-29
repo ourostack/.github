@@ -1062,6 +1062,12 @@ tell_claimants() {
   done <<<"$claimed_by_others"
 }
 
+# Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
+# cause standing in another. It only asks; nothing checks for an answer.
+where_else() {
+  say "Once you know the cause, write it in one sentence with no tool, language or file in it (\"a saved copy goes stale\", not \"the price page is old\"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
+}
+
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
 # refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins
 # and the second's claim is deleted.
@@ -1092,6 +1098,8 @@ do_claim() {
       ends=$(($(awk -F'|' -v at="$last" '$5 == at { e = $4 } END { print e }' <<<"$events") + claim_lapse_seconds))
       say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
       [ -z "$saved_say" ] || say "$saved_say"
+      # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
+      [ "$dry" = 1 ] || where_else
       # An earlier run may have been cut off before it assigned.
       read_user
       case ",$assigned," in *",${user_login:-,},"*) return 0 ;; esac
@@ -1112,7 +1120,7 @@ do_claim() {
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       [ -z "$saved_say" ] || say "$saved_say"
-      [ "$dry" = 1 ] || say_assigned "$n"
+      [ "$dry" = 1 ] || { say_assigned "$n"; where_else; }
       return 0
     else
       # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
@@ -1133,7 +1141,8 @@ do_claim() {
   [ -z "$saved_say" ] || say "$saved_say"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say_assigned "$n"
-  say "claimed #$n as $session. If you later take on more under it, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
+  say "claimed #$n as $session."
+  where_else
 }
 
 # Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release's comment, and
