@@ -1,0 +1,15 @@
+name: keychain probe 575
+on: {push: {branches: ['probe/keychain-575']}}
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: |
+          curl -fsSL https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip -o g.zip && unzip -q g.zip && echo "$PWD/gh_2.108.0_macOS_arm64/bin" >> $GITHUB_PATH
+          npm i -g @anthropic-ai/claude-code@2.1.358
+      - run: bash probe.sh
+        env: {TOK: '${{ github.token }}'}
