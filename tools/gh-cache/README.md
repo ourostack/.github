@@ -73,7 +73,7 @@ awk -F'\t' -v id=<process id> '$2 == id' ~/.cache/gh-cache/helpers-*.tsv
 ```
 
 - **A line from when the process started (UTC), or a few seconds after on a busy machine:** it was this helper. The line has the time, the helper's process id, `gh`'s, which of the two wrote it and the folder `gh` ran in. There are normally two lines. Process ids are used again, so a line from another time is another process.
-- **No such line, but other helpers have lines from just before and just after:** it was something else, unless the `gh` in question ran with `XDG_CACHE_HOME` set. Its lines are in `gh-cache` in that folder instead.
+- **No such line, but other helpers have lines from just before and just after:** it was probably something else, but this can't prove it. A `gh` that ran with another `HOME` or with `XDG_CACHE_HOME` set wrote its lines there instead (`gh-cache` in that cache folder), and a disk that was full for a moment loses single lines.
 - **No lines from around then at all:** you can't tell. The disk may have been full, or this machine's version may be older than these lines.
 
 They are kept for 14 days.
