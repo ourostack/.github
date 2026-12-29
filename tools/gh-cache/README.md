@@ -56,13 +56,13 @@ Agents rerun a run that failed through no fault of their change, and nobody else
 
 ## What it saved
 
-It writes a line for each call to GitHub, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
+It writes a line for each call to GitHub through the cache, apart from what it asks to find the closest issues or say what failed before a rerun: when, whether it counted, what was asked and the folder it was asked from. Other `gh` commands get one `invoked` line before they start, with the command and folder, and the operation name for a named inline GraphQL query. Argument values are not recorded; unrecognized command words are `other`. These lines say what was started, not whether it made an API call or how much it cost. `gh ouro-pr watch` asks GitHub without `gh`, and adds a line here only for the calls that counted. For today, by folder:
 
 ```sh
 cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn | head -20
 ```
 
-`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. These lines are kept for 14 days.
+`charged` counted, `free` was unchanged, `kept` never left this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
 
 ## When a Python crashes
 

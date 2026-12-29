@@ -185,6 +185,46 @@ class Cache(unittest.TestCase):
         for a in (["pr", "view", "1"], ["auth", "status"], ["api", "graphql", "-f", "query={x}"], []): self.assertIn("through nothing", self.gh(*a))
         self.assertIn("args run rerun 5 pid", self.gh("run", "rerun", "5"))
 
+    def test_passthrough_calls_are_logged_without_argument_values(self):
+        os.makedirs(self.home + "/.cache/gh-cache")
+        for args in (("pr", "view", "secret-value"), ("issue", "list"), ("search", "issues", "secret-value"),
+                     ("api", "graphql", "-f", "query=query GetThings($v: String!) { viewer { login } }", "-f", "v=secret-value"),
+                     ("api", "-X", "POST", "graphql", "-f", "query=mutation Update { x }"),
+                     ("-R", "secret-value", "pr", "checks"), ("api", "graphql", "-f", "query={viewer{login}}"), ("custom-secret", "another-secret")):
+            self.gh(*args)
+        entries = [line.rstrip("\n").split("\t") for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
+        self.assertEqual([entry[1:4] for entry in entries], [
+            ["invoked", "GH", "gh pr view"], ["invoked", "GH", "gh issue list"], ["invoked", "GH", "gh search issues"],
+            ["invoked", "GH", "gh api graphql GetThings"], ["invoked", "GH", "gh api graphql Update"],
+            ["invoked", "GH", "gh pr checks"], ["invoked", "GH", "gh api graphql"], ["invoked", "GH", "gh other other"]])
+        self.assertTrue(all(len(entry) == 5 and entry[4] == os.getcwd() for entry in entries))
+        self.assertNotIn("secret", str(entries))
+        self.assertTrue(all(time.strptime(entry[0], "%Y-%m-%dT%H:%M:%SZ") for entry in entries))
+
+    def test_passthrough_preserves_arguments_stdin_and_exit_when_log_fails(self):
+        store = self.home + "/.cache/gh-cache"; os.makedirs(store)
+        for day in (0, 86400): os.makedirs(store + "/" + time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(time.time() + day)))
+        args = ["api", "graphql", "-f", "query=query Example { viewer { login } }", "-f", "token=private", "--input", "-"]
+        env = {**self.env, "FAKE_ECHO": "1", "FAKE_EXIT": "37"}
+        expected = subprocess.run([self.home + "/real/gh", *args], input=b"input\x00bytes\n", env=env, capture_output=True)
+        actual = subprocess.run([self.cache_gh, *args], input=b"input\x00bytes\n", env=env, capture_output=True)
+        self.assertEqual((actual.stdout, actual.stderr, actual.returncode), (expected.stdout, expected.stderr, expected.returncode))
+
+    def test_zsh_passthrough_creates_the_log_without_a_process(self):
+        if not os.path.exists("/bin/zsh"): self.skipTest("zsh is not installed")
+        result = subprocess.run(["/bin/zsh", "-f", self.cache_gh, "api", "graphql", "-f", "query=query Named { viewer { login } }"],
+                                env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        entries = [line.rstrip("\n").split("\t") for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
+        self.assertEqual([entry[1:4] for entry in entries], [["invoked", "GH", "gh api graphql Named"]])
+
+    def test_zsh_keeps_cached_calls_and_fallbacks_working(self):
+        if not os.path.exists("/bin/zsh"): self.skipTest("zsh is not installed")
+        for args, env, expected in ((["api", "/thing"], {}, "through cache"), (["api", "/thing"], {"GH_CACHE_OFF": "1"}, "through nothing")):
+            result = subprocess.run(["/bin/zsh", "-f", self.cache_gh, *args], env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+            self.assertEqual((result.returncode, result.stderr), (0, "")); self.assertIn(expected, result.stdout)
+        self.assertEqual(self.notes(), ["charged", "invoked"])
+
     def run5(self, *jobs, status="queued", attempt=2):
         """GitHub's answers about run 5 of o/r, whose first attempt had these jobs. A job is (name, conclusion, start, [(step, conclusion, seconds)])."""
         when = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + t))

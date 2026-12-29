@@ -2,6 +2,74 @@
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
 # and filing an issue shows the closest open ones first (closest.py). Everything else, and anything that goes wrong
 # here, is the real gh untouched. README.md says why, and how to turn it off.
+if [ -z "${ZSH_VERSION:-}" ] && [ "${BASH_VERSINFO[0]:-0}" -lt 4 ] && [ -x /bin/zsh ]; then
+  exec /bin/zsh -f "$0" "$@"
+fi
+if [ -n "${ZSH_VERSION:-}" ]; then
+  emulate sh
+  setopt BASH_REMATCH
+  zmodload zsh/datetime 2>/dev/null
+  zmodload zsh/files 2>/dev/null && cache_mkdir=1
+fi
+
+note_command() {
+  local now="" first="" second="" query="" arg name="" log folder skip=""
+  local pattern='^[[:space:]]*(query|mutation|subscription)[[:space:]]+([_a-zA-Z][_a-zA-Z0-9]*)'
+  for arg in "$@"; do
+    if [ -n "$skip" ]; then skip=""; continue; fi
+    if [ -z "$first" ]; then
+      case $arg in -R|--repo) skip=1; continue ;; -R?*|--repo=*) continue ;; esac
+      first=$arg
+    elif [ "$first" = api ]; then
+      case $arg in
+        -H|--header|-X|--method|-F|--field|-f|--raw-field|--hostname|--cache|--input|-q|--jq|--template) skip=1 ;;
+        -*) ;;
+        *) [ "$arg" != graphql ] || second=graphql; break ;;
+      esac
+    else
+      second=$arg; break
+    fi
+  done
+  case $first in
+    alias|api|attestation|auth|browse|cache|codespace|completion|config|extension|gist|gpg-key|help|issue|label|org|pr|project|release|repo|ruleset|run|search|secret|ssh-key|status|variable|workflow) ;;
+    "") first=gh ;;
+    *) first=other ;;
+  esac
+  case "$first $second" in
+    "api graphql") ;;
+    api\ *) second="" ;;
+    *" "*)
+      case $second in
+        add|add-key|archive|check|checks|clone|close|code|comment|commits|copy|create|delete|deploy-key|diff|disable|download|edit|enable|fork|import|init|install|issues|list|lock|login|logout|merge|new|pin|preview|prs|publish|ready|refresh|remove|rename|reopen|repositories|rerun|restore|review|revoke|run|set|setup-git|status|sync|token|unarchive|unlock|unpin|update|upgrade|upload|verify|view|watch|workflow) ;;
+        "") ;;
+        *) second=other ;;
+      esac ;;
+  esac
+  if [ "$first $second" = "api graphql" ]; then
+    for arg in "$@"; do
+      case $arg in query=*|-fquery=*|-Fquery=*|--field=query=*|--raw-field=query=*) query=${arg#*query=} ;; esac
+    done
+    if [[ $query =~ $pattern ]]; then
+      name=" ${BASH_REMATCH[2]}"
+    fi
+  fi
+  if [ -n "${ZSH_VERSION:-}" ]; then
+    local TZ=UTC0
+    export TZ
+    strftime -s now '%Y-%m-%dT%H:%M:%SZ' "$EPOCHSECONDS" 2>/dev/null || return 0
+  else
+    TZ=UTC0 printf -v now '%(%Y-%m-%dT%H:%M:%SZ)T' -1 2>/dev/null || return 0
+  fi
+  log=${XDG_CACHE_HOME:-$HOME/.cache}/gh-cache
+  if [ ! -d "$log" ] && [ -n "${cache_mkdir:-}" ]; then mkdir -p -- "$log" 2>/dev/null || return 0; fi
+  [ -d "$log" ] || return 0
+  log=$log/calls-${now%T*}.tsv
+  [ ! -L "$log" ] && { [ ! -e "$log" ] || [ -f "$log" ]; } || return 0
+  folder=${PWD//$'\t'/?}; folder=${folder//$'\n'/?}; folder=${folder//$'\r'/?}
+  { printf '%s\tinvoked\tGH\tgh %s%s%s\t%s\n' "$now" "$first" "${second:+ $second}" "$name" "$folder" >>"$log"; } 2>/dev/null || :
+}
+
+forward() { note_command "$@"; exec "$real" "$@"; }
 real="" first="" past="" self="" kind="" script=""
 # A program that picks the account may look for gh by name and find this one again, which then goes on to the next. GH_CACHE_PASSED
 # says how often it was handed on, which process set it and which programs it ran. It counts only when one of those called this one:
@@ -47,14 +115,15 @@ case "${1:-} ${2:-}" in
 esac
 if [ -n "$rerun" ]; then
   helper=${helper%/*}/rerun.py
-  [ -z "${GH_CACHE_OFF:-}" ] && [ -f "$helper" ] || exec "$real" "$@"
+  [ -z "${GH_CACHE_OFF:-}" ] && [ -f "$helper" ] || forward "$@"
   python=""
   for candidate in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
     [ -x "$candidate" ] || continue
     [ "$candidate" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
     python=$candidate; break
   done
-  [ -n "$python" ] || exec "$real" "$@"
+  [ -n "$python" ] || forward "$@"
+  note_command "$@"
   exec "$python" -I -S "$helper" "$real" "$@"
 fi
 words="" value="" # the first two words, which gh lets -R come before
@@ -70,16 +139,17 @@ case $words in " issue create"|" issue new") ;; *) words=" ${1:-} ${2:-}" ;; esa
 case ${words# } in
   "issue create"|"issue new") helper=${helper%/*}/closest.py proxy="" ;;
   "run view"|"run list"|"run watch"|"workflow view"|"workflow list"|"api "?*) ;;
-  *) exec "$real" "$@" ;;
+  *) forward "$@" ;;
 esac
-case "$1 $* " in "api "*" graphql "*) exec "$real" "$@" ;; esac # one address for every question, so nothing to compare
-[ -z "${GH_CACHE_OFF:-}$proxy" ] && [ -f "$helper" ] || exec "$real" "$@"
+case "$1 $* " in "api "*" graphql "*) forward "$@" ;; esac # one address for every question, so nothing to compare
+[ -z "${GH_CACHE_OFF:-}$proxy" ] && [ -f "$helper" ] || forward "$@"
 # A real Python, never a stand-in that picks one: those can fail, and by then plain gh could no longer take over. macOS's own
 # /usr/bin/python3 is such a stand-in for one of the first two.
 # shellcheck disable=SC2093 # the first one found takes over
 for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
   [ -x "$python" ] || continue
   [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
+  case ${words# } in "issue create"|"issue new") note_command "$@" ;; esac
   exec "$python" -I -S "$helper" "$real" "$@"
 done
-exec "$real" "$@"
+forward "$@"
