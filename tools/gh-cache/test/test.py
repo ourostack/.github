@@ -609,7 +609,7 @@ class Cache(unittest.TestCase):
         asked.clear(); self.assertEqual(set(self.read([*broken, *fine, "repos/o/r"])), {*fine, "repos/o/r"}, self.err); self.assertLessEqual(len(asked), 41 + 60)
         many = ["repos/o/broken/%s/%d" % (kind, n) for kind in ("issues", "pulls", "milestones", "labels", "releases", "deployments", "hooks", "teams") for n in range(30)]
         for a in many: scripted["/" + a] = [bad]
-        asked.clear(); self.assertEqual(set(self.read(many + fine)), set(fine), self.err); self.assertLessEqual(len(asked), 40 + 240)
+        asked.clear(); self.assertEqual(set(self.read(many + fine)), set(fine), self.err); self.assertLessEqual(len(asked), 40 + 8 * (15 * 3 + 8)) # of each kind 8 fail and 7 more can be under way, with 3 tries, and then 8 are picked
         scripted["/late"] = [bad, bad, bad, (0, {}, b""), good]; self.assertEqual(set(self.read(["late"])), {"late"}, self.err)
         many = ["things/%d" % n for n in range(100)]; asked.clear()
         for a in many: scripted["/" + a] = [bad]
