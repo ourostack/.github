@@ -225,6 +225,14 @@ class Cache(unittest.TestCase):
             self.assertEqual((result.returncode, result.stderr), (0, "")); self.assertIn(expected, result.stdout)
         self.assertEqual(self.notes(), ["charged", "invoked"])
 
+    def test_helpers_and_disabled_cache_are_logged_once(self):
+        os.makedirs(self.home + "/.cache/gh-cache")
+        self.gh("api", "/thing", GH_CACHE_OFF="1")
+        self.gh("issue", "create", FAKE_NO_LINK="1")
+        self.gh("run", "rerun", "5", GH_CACHE_OFF="1")
+        entries = [line.rstrip("\n").split("\t")[1:4] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for line in open(f)]
+        self.assertEqual(entries, [["invoked", "GH", "gh api"], ["invoked", "GH", "gh issue create"], ["invoked", "GH", "gh run rerun"]])
+
     def run5(self, *jobs, status="queued", attempt=2):
         """GitHub's answers about run 5 of o/r, whose first attempt had these jobs. A job is (name, conclusion, start, [(step, conclusion, seconds)])."""
         when = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(1700000000 + t))
@@ -311,6 +319,7 @@ class Cache(unittest.TestCase):
 
     def test_any_trouble_means_plain_gh(self):
         self.assertIn("through nothing", self.gh("api", "/thing", GH_CACHE_OFF="1")); self.assertIn("through nothing", self.gh("api", "/thing", HTTPS_PROXY="http://p"))
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True)
         os.makedirs(self.home + "/.cache", exist_ok=True); open(self.home + "/.cache/gh-cache", "w").close()
         self.assertIn("through nothing", self.gh("api", "/thing")); os.unlink(self.home + "/.cache/gh-cache")
         open(self.home + "/.config/gh/config.yml", "w").write("http_unix_socket: /their/own\n"); self.assertIn("through nothing", self.gh("api", "/thing"))

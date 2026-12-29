@@ -115,7 +115,7 @@ case "${1:-} ${2:-}" in
 esac
 if [ -n "$rerun" ]; then
   helper=${helper%/*}/rerun.py
-  [ -z "${GH_CACHE_OFF:-}" ] && [ -f "$helper" ] || forward "$@"
+  if [ -n "${GH_CACHE_OFF:-}" ] || [ ! -f "$helper" ]; then forward "$@"; fi
   python=""
   for candidate in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
     [ -x "$candidate" ] || continue
@@ -142,7 +142,7 @@ case ${words# } in
   *) forward "$@" ;;
 esac
 case "$1 $* " in "api "*" graphql "*) forward "$@" ;; esac # one address for every question, so nothing to compare
-[ -z "${GH_CACHE_OFF:-}$proxy" ] && [ -f "$helper" ] || forward "$@"
+if [ -n "${GH_CACHE_OFF:-}$proxy" ] || [ ! -f "$helper" ]; then forward "$@"; fi
 # A real Python, never a stand-in that picks one: those can fail, and by then plain gh could no longer take over. macOS's own
 # /usr/bin/python3 is such a stand-in for one of the first two.
 # shellcheck disable=SC2093 # the first one found takes over
