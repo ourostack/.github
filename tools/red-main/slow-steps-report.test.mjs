@@ -1,0 +1,176 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { groupIncidents, reconcile, runMonitor, searchRelated, updateSection } from "./slow-steps-report.mjs";
+
+const NOW = Date.parse("2026-12-28T12:00:00Z");
+const event = (run, options = {}) => ({
+  step: "Install dependencies", job: "test", run, url: `https://github.com/ourostack/example/actions/runs/${run}`,
+  at: new Date(NOW - (options.age ?? 60) * 1000).toISOString(), timeout: options.timeout ?? false,
+  kinds: [options.kind ?? "stall"], seconds: 300, median: 6,
+});
+const noSearch = async () => ({ total_count: 0, items: [] });
+
+test("requires two distinct incidents unless a job timed out", () => {
+  assert.equal(groupIncidents("ourostack/example", [event(1), event(1)] )[0].qualifies, false);
+  assert.equal(groupIncidents("ourostack/example", [event(1), event(2)])[0].qualifies, true);
+  assert.equal(groupIncidents("ourostack/example", [event(1, { timeout: true })])[0].qualifies, true);
+});
+
+test("updates only its managed section and preserves human notes", () => {
+  const first = updateSection("Human notes remain.", "ourostack/example", "Install dependencies", [event(1)], [], NOW);
+  const second = updateSection(first, "ourostack/example", "Install dependencies", [event(1), event(2)], [], NOW + 1);
+  assert.ok(second.startsWith("Human notes remain."));
+  assert.equal((second.match(/red-main-slow:.*:start/g) ?? []).length, 1);
+  assert.ok(second.includes("/runs/2"));
+});
+
+test("opens after two distinct runs, and reuses an issue already linking a run", async () => {
+  const calls = [];
+  const issues = [{ number: 9, title: "Existing report", body: "Observed here https://github.com/ourostack/example/actions/runs/1", html_url: "https://github.com/ourostack/example/issues/9" }];
+  const get = async (path) => { calls.push(["GET", path]); return issues; };
+  const send = async (method, path, body) => {
+    calls.push([method, path, body]);
+    if (method === "PATCH" && body.body) issues[0].body = body.body;
+    return { ...issues[0], body: body.body ?? issues[0].body };
+  };
+  const result = await reconcile("ourostack/example", [event(1), event(2)], { get, send, search: noSearch, now: NOW });
+  assert.deepEqual(result.openedOrUpdated, [issues[0].html_url]);
+  assert.ok(issues[0].body.includes("/runs/2"));
+  assert.equal(calls.filter((c) => c[0] === "POST").length, 0);
+});
+
+test("keeps multiple step sections when they reuse one issue", async () => {
+  const runs = [event(1), event(2)];
+  const secondStep = runs.map((e) => ({ ...e, step: "Checkout" }));
+  const issue = { number: 9, title: "Existing report", body: `Observed ${runs[0].url}`, html_url: "https://github.com/ourostack/example/issues/9" };
+  let writes = 0;
+  const result = await reconcile("ourostack/example", [...runs, ...secondStep], {
+    get: async () => [issue],
+    send: async (method, _path, body) => {
+      writes++;
+      issue.body = body.body;
+      return issue;
+    },
+    search: noSearch, now: NOW,
+  });
+  assert.deepEqual(result.openedOrUpdated, [issue.html_url]);
+  assert.equal(writes, 1);
+  assert.equal((issue.body.match(/red-main-slow:.*:start/g) ?? []).length, 2);
+});
+
+test("does not open an issue for one non-timeout incident", async () => {
+  const calls = [];
+  const result = await reconcile("ourostack/example", [event(1)], {
+    get: async () => [],
+    send: async (...args) => { calls.push(args); },
+    search: noSearch, now: NOW,
+  });
+  assert.deepEqual(result.openedOrUpdated, []);
+  assert.equal(calls.length, 0);
+});
+
+test("opens a single timeout and closes only after seven quiet days", async () => {
+  const issues = [];
+  const get = async () => issues;
+  const send = async (method, path, body) => {
+    if (method === "POST") {
+      const issue = { number: 7, title: body.title, body: body.body, html_url: "https://github.com/ourostack/example/issues/7" };
+      issues.push(issue);
+      return issue;
+    }
+    if (body.state === "closed") return { html_url: issues[0].html_url };
+    issues[0].body = body.body;
+    return issues[0];
+  };
+  const created = await reconcile("ourostack/example", [event(1, { timeout: true })], { get, send, search: noSearch, now: NOW });
+  assert.equal(created.openedOrUpdated.length, 1);
+  const quietAt = NOW + 8 * 86400000;
+  const closed = await reconcile("ourostack/example", [], { get, send, search: noSearch, now: quietAt });
+  assert.equal(closed.closed.length, 1);
+});
+
+test("does not close an issue until its last sighting is a week old", async () => {
+  const body = updateSection("", "ourostack/example", "Install dependencies", [event(1, { age: 6 * 86400 })], [], NOW);
+  const calls = [];
+  await reconcile("ourostack/example", [], {
+    get: async () => [{ number: 8, body, html_url: "https://github.com/ourostack/example/issues/8" }],
+    send: async (...args) => { calls.push(args); return {}; },
+    search: noSearch, now: NOW,
+  });
+  assert.equal(calls.filter((call) => call[0] === "PATCH" && call[2]?.state === "closed").length, 0);
+});
+
+test("keeps an issue open for a recent marker even when another marker is old", async () => {
+  const old = updateSection("", "ourostack/example", "Old step", [event(1, { age: 9 * 86400 })], [], NOW);
+  const recent = updateSection(old, "ourostack/example", "Recent step", [event(2)], [], NOW);
+  const calls = [];
+  await reconcile("ourostack/example", [], {
+    get: async () => [{ number: 8, body: recent, html_url: "https://github.com/ourostack/example/issues/8" }],
+    send: async (...args) => { calls.push(args); return {}; },
+    search: noSearch, now: NOW,
+  });
+  assert.equal(calls.filter((call) => call[0] === "PATCH" && call[2]?.state === "closed").length, 0);
+});
+
+test("related issue search includes older closed public matches, never private repos", async () => {
+  let requested;
+  const calls = [];
+  const related = await searchRelated("Install dependencies", "ourostack/example", async (path) => {
+    requested = path;
+    calls.push(path);
+    return { total_count: 3, items: [
+      { id: 4, title: "CI step needs attention: Install dependencies", body: "", html_url: "https://github.com/ourostack/other/issues/4", repository_url: "https://api.github.com/repos/ourostack/other", state: "closed" },
+      { id: 6, title: "Checkout takes longer than usual", body: "Observed a slow Install dependencies step.", html_url: "https://github.com/spoonjoy/other/issues/6", repository_url: "https://api.github.com/repos/spoonjoy/other", state: "closed" },
+      { id: 5, title: "CI step needs attention: Install dependencies", body: "", html_url: "https://github.com/ourostack/private/issues/5", repository_url: "https://api.github.com/repos/ourostack/private", state: "open" },
+    ] };
+  }, new Set(["ourostack/example", "ourostack/other", "spoonjoy/other"]));
+  assert.ok(requested.includes("Install%20dependencies"));
+  assert.equal(calls.length, 2);
+  assert.deepEqual(related.map((item) => item.html_url), [
+    "https://github.com/spoonjoy/other/issues/6", "https://github.com/ourostack/other/issues/4",
+  ]);
+});
+
+test("does not write when issue listing is malformed", async () => {
+  let writes = 0;
+  await assert.rejects(reconcile("ourostack/example", [event(1), event(2)], {
+    get: async () => null,
+    send: async () => { writes++; },
+    search: noSearch, now: NOW,
+  }), /incomplete/);
+  assert.equal(writes, 0);
+});
+
+test("reconciles only after a complete scan of a watched public repository", async () => {
+  let reads = 0;
+  let issueReads = 0;
+  const get = async (path) => {
+    get.calls.total++;
+    reads++;
+    if (path.includes("/orgs/")) return [{ full_name: "ourostack/ouroboros", private: false, archived: false, fork: false }];
+    if (path.includes("/actions/runs?")) return { total_count: 0, workflow_runs: [] };
+    if (path.includes("/issues?")) { issueReads++; return []; }
+    return { total_count: 0, workflow_runs: [] };
+  };
+  get.calls = { total: 0 };
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW });
+  assert.equal(result.completed, 1);
+  assert.equal(result.failed, 0);
+  assert.equal(issueReads, 1);
+  assert.ok(reads >= 3);
+});
+
+test("does not reconcile an issue after an incomplete scan", async () => {
+  let issueReads = 0;
+  const get = async (path) => {
+    get.calls.total++;
+    if (path.includes("/orgs/")) return [{ full_name: "ourostack/ouroboros", private: false, archived: false, fork: false }];
+    if (path.includes("/actions/runs?")) return {};
+    if (path.includes("/issues?")) issueReads++;
+    return {};
+  };
+  get.calls = { total: 0 };
+  const result = await runMonitor({ get, send: async () => ({}), search: noSearch, now: NOW, log: () => {} });
+  assert.equal(result.failed, 1);
+  assert.equal(issueReads, 0);
+});
