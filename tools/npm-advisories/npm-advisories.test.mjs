@@ -41,6 +41,12 @@ test("a patched version goes where package.json already asks for the package, or
   assert.deepEqual(requireVersion(keyed, "a", "2.0.1", "2.0.0", "2.0.0"), { overrides: { "a@0.1.2": "^0.1.3", "a@2.0.0": "^2.0.1" } });
 });
 
+test("two pinned copies of one package each get their patch", () => {
+  const first = requireVersion({}, "a", "3.1.3", "3.1.0", "3.1.0", {});
+  assert.deepEqual(requireVersion(first, "a", "3.5.2", "3.5.0", "3.5.0", {}), { overrides: { "a@3.1.0": "^3.1.3", "a@3.5.0": "^3.5.2" } });
+  assert.deepEqual(requireVersion({ overrides: { "a@3.1.0": "^3.1.3", "a@3.1.2": "^3.1.3" } }, "a", "4.0.0", "3.1.5"), { overrides: { "a@3.1.0": "^4.0.0", "a@3.1.2": "^4.0.0" } });
+});
+
 test("only the vulnerable copies leave the lockfile, with what was nested in them", () => {
   const kept = { "": {}, "node_modules/a": { version: "2.0.0" }, "node_modules/a-b": { version: "1.0.0" } };
   const lock = { lockfileVersion: 3, packages: { ...kept, "node_modules/x/node_modules/a": { version: "1.0.0" }, "node_modules/x/node_modules/a/node_modules/c": { version: "1.0.0" } } };
@@ -51,7 +57,7 @@ test("a pull request names what it installs, and what stays open", () => {
   const moved = movedPackages([forge, { ...forge, name: "gone" }], { packages: { "": {}, "node_modules/x/node_modules/node-forge": { version: "1.5.0" } } });
   assert.deepEqual(moved, ["no gone", "node-forge 1.5.0"]);
   const { body } = pullRequestText([forge], [{ ...forge, name: "stuck" }], ["node-forge 1.5.0"]);
-  assert.match(body, /No update fixes these yet:\n\n- `stuck`/);
+  assert.match(body, /This leaves these open:\n\n- `stuck`/);
 });
 
 test("another pull request's fix counts only while it is on its way to merging", () => {

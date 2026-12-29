@@ -2,7 +2,7 @@ name: npm advisories on main
 
 # A new npm advisory for a package already on ouroboros's main was noticed only when it failed pull requests, and
 # Dependabot can't fix a version package.json's overrides hold (ourostack/ouroboros#4700). Every hour this audits main
-# and opens the pull request that fixes what it finds, or lists in an issue there what no release fixes. A run fails
+# and opens the pull request that fixes what it finds, or lists in an issue there what it couldn't fix. A run fails
 # when npm's audit service doesn't answer.
 #
 # It signs in as the Ouro Merge Keeper app: a pull request opened by a workflow's own token starts no checks.

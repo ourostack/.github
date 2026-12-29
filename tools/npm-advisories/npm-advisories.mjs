@@ -15,7 +15,7 @@ import { basename, join } from "node:path"
 import { pathToFileURL } from "node:url"
 
 const BRANCH_PREFIX = "npm-advisories/"
-const ISSUE_TITLE = "npm advisories on main that no update fixes"
+const ISSUE_TITLE = "npm advisories on main that need a person"
 const LOCKS = ["npm-shrinkwrap.json", "package-lock.json"]
 const DIRECT = ["dependencies", "devDependencies", "optionalDependencies"]
 
@@ -81,7 +81,7 @@ export function patchedVersion(record, name, installed) {
 
 /** Whether an override's value, "1.2.3" or "^1.2.3", accepts an installed version. */
 function allows(spec, installed) {
-  const [, caret, lowest] = /^([\^~]?)(\d+\.\d+\.\d+)/.exec(spec) ?? []
+  const [, caret, lowest] = /^([\^~]?)(\d+\.\d+\.\d+)/.exec(String(spec)) ?? []
   if (!lowest || !installed) return false
   const fixedParts = !caret ? 3 : caret === "^" && !lowest.startsWith("0.") ? 1 : 2
   const start = (version) => version.split(".").slice(0, fixedParts).join(".")
@@ -92,13 +92,13 @@ function allows(spec, installed) {
  * package.json asking for the patched version: where it is a direct dependency there, and otherwise as an override.
  * `from` limits it to the packages that ask for that version, where others install a different one.
  */
-export function requireVersion(manifest, name, version, installed, from) {
+export function requireVersion(manifest, name, version, installed, from, rules = manifest.overrides ?? {}) {
   const next = structuredClone(manifest)
-  // npm matches "name@1.0.0" to what a package asks for, and the first match wins. So the rule that put the vulnerable
-  // version there is raised, since one added for the version it installed would never be reached.
-  const rule = Object.keys(next.overrides ?? {}).find((key) => key.startsWith(`${name}@`) && typeof next.overrides[key] === "string" && allows(next.overrides[key], installed))
-  if (rule) {
-    next.overrides[rule] = `^${version}`
+  // npm matches "name@1.0.0" to what a package asks for, and the first match wins. So each rule `main` already has that
+  // could have put the vulnerable version there is raised: one added for the installed version would never be reached.
+  const raise = Object.keys(rules).filter((key) => key.startsWith(`${name}@`) && allows(rules[key], installed))
+  if (raise.length > 0) {
+    for (const key of raise) next.overrides[key] = `^${version}`
     return next
   }
   if (from && next.overrides?.[name] === undefined) {
@@ -134,7 +134,7 @@ export function pullRequestText(fixed, left, moved, replaced = []) {
     body: [
       "npm published advisories for packages `main` installs. This updates them:",
       list(fixed),
-      ...(left.length > 0 ? ["No update fixes these yet:", list(left)] : []),
+      ...(left.length > 0 ? ["This leaves these open:", list(left)] : []),
       `Installs ${packages}. If a check fails, push the fix to this branch. Closing this opens another within the hour: to accept a risk until a date, add it to \`docs/audit-exceptions.json\`.`,
       ...(replaced.length > 0 ? [`This replaces ${replaced.map(({ number }) => `#${number}`).join(" and ")}, which had commits this one lacks. Bring over the ones it still needs.`] : []),
       "Opened by [npm advisories](https://github.com/ourostack/.github/blob/main/tools/npm-advisories/npm-advisories.mjs).",
@@ -193,10 +193,11 @@ export async function fix(dir, open, isOpen) {
     if (wanted.size > 0) {
       const file = join(dir, "package.json")
       let manifest = readJson(file)
+      const rules = manifest.overrides ?? {}
       for (const { name, from, version } of [...wanted.values()].sort((a, b) => compareVersions(a.version, b.version))) {
         const alone = new Set(lockedVersions(before, name)).size === 1
         const direct = DIRECT.some((kind) => manifest[kind]?.[name] !== undefined) && before.packages[`node_modules/${name}`]?.version === from
-        manifest = requireVersion(manifest, name, version, from, alone || direct ? undefined : from)
+        manifest = requireVersion(manifest, name, version, from, alone || direct ? undefined : from, rules)
       }
       writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`)
       writeFileSync(lock, `${JSON.stringify(withoutLocked(before, new Set(wanted.keys())), null, 2)}\n`)
@@ -246,7 +247,7 @@ async function notBeingFixed(repo, prs, open, lockName, isOpen) {
   return { rest, fixing }
 }
 
-/** One open issue lists what no update fixes; it is closed once nothing is left. */
+/** One open issue lists what the job couldn't fix; it is closed once nothing is left. */
 function reportUnfixable(repo, left, apply) {
   const issue = JSON.parse(run("gh", ["issue", "list", "-R", repo, "--state", "open", "--search", `in:title "${ISSUE_TITLE}"`, "--json", "number,title,body", "--limit", "20"])).find(({ title }) => title === ISSUE_TITLE)
   if (left.length === 0) {
@@ -254,11 +255,11 @@ function reportUnfixable(repo, left, apply) {
     return
   }
   const body = [
-    "npm lists these advisories for packages `main` installs, and the hourly job found no release that fixes them:",
+    "npm lists these advisories for packages `main` installs, and the hourly job couldn't fix them, usually because no patched release exists:",
     left.map(({ name, severity, title, url }) => `- \`${name}\`, ${severity}: [${title}](${url})`).join("\n"),
     "Replace or remove the package, or accept the risk until a date with an entry in `docs/audit-exceptions.json`. The job updates this list and closes the issue when nothing is left.",
   ].join("\n\n")
-  console.log(`No update fixes ${left.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
+  console.log(`Could not fix ${left.map(({ name, url }) => `${name} ${url}`).join(", ")}`)
   if (!apply || issue?.body.trim() === body) return
   if (issue) run("gh", ["issue", "edit", String(issue.number), "-R", repo, "--body", body])
   else console.log(run("gh", ["issue", "create", "-R", repo, "--title", ISSUE_TITLE, "--body", body]).trim())
