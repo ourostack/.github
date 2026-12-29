@@ -517,7 +517,7 @@ question() {
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} autoMergeRequest{enabledAt} mergeQueueEntry{state}
+  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} mergeQueue{id} reviewDecision reviewThreads(last:50){nodes{isResolved}} autoMergeRequest{enabledAt} mergeQueueEntry{state}
   baseRef{refUpdateRule{requiredStatusCheckContexts} rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
@@ -527,8 +527,9 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // ""),
-        # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file.
-        (if .isCrossRepository or (.files.totalCount // 0) > 100 or any(.files.nodes[]?; .path | startswith(".github/workflows/")) then "by hand" else "" end)] | @tsv),
+        # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file, and gives
+        # turns only where there is no queue. One with a review to answer goes last.
+        (if .mergeQueue or .isCrossRepository or (.files.totalCount // 0) > 100 or any(.files.nodes[]?; .path | startswith(".github/workflows/")) then "by hand" elif (.reviewDecision | IN("REVIEW_REQUIRED", "CHANGES_REQUESTED")) or any(.reviewThreads.nodes[]?; .isResolved == false) then "review" else "" end)] | @tsv),
       # The checks rulesets require, and those of a branch protected the older way.
       (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
@@ -654,7 +655,11 @@ judge() {
       else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
       else if (draft == "true") print "idle a draft, and nothing is running"
       # The keeper updates one at a time, the one that lands next. Updating this one early only restarts its checks (ourostack/ouro-md#433).
-      else if (merge == "BEHIND" && itself == "auto" && hand == "" && tolower(repo) ~ /^ourostack\//) print "wait"
+      else if (merge == "BEHIND" && itself == "auto" && hand != "by hand" && tolower(repo) ~ /^ourostack\//) {
+        if (hand != "") print "idle behind its base branch, and others land first until its review and comments are answered"
+        else if (spare != "") print "idle behind its base branch, and others land first while a check that is not required has failed or was cancelled: " spare
+        else print "wait"
+      }
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
       else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
       else if (merge == "UNKNOWN") print "unsure"

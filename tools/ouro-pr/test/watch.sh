@@ -251,7 +251,14 @@ is "one the merge keeper brings up to date in its turn is waited for" 0 "merged"
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good"
 sed -i.bak 's|"isDraft"|"files":{"totalCount":1,"nodes":[{"path":".github/workflows/a.yml"}]},&|' "$STUB_DIR/graphql.1"
 run ourostack/r#1
-is "one that changes a workflow file, which the keeper can't update, needs you" 1 "behind its base branch"
+is "one that changes a workflow file, which the keeper can't update, needs you" 1 "has to be merged into it first"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good"
+sed -i.bak 's|"isDraft"|"reviewThreads":{"nodes":[{"isResolved":false}]},&|' "$STUB_DIR/graphql.1"
+run ourostack/r#1
+is "one with a comment to answer, which the keeper leaves till last, needs you" 1 "until its review and comments are answered"
+fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BEHIND auto false "$good" "$spare"
+run ourostack/r#1
+is "so does one with an optional check that failed" 1 "a check that is not required has failed or was cancelled: extra"
 
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
 run o/r#1

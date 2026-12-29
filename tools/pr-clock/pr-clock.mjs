@@ -115,8 +115,8 @@ function holding(pr, now) {
     case "BEHIND":
       return {
         kind: "behind",
-        text: pr.autoMergeRequest && /^ourostack\//i.test(pr.repository?.nameWithOwner ?? "")
-          ? "behind its base: `rearm-merges` updates it when its turn comes" : "behind its base: update the branch",
+        text: pr.autoMergeRequest && !pr.isMergeQueueEnabled && /^ourostack\//i.test(pr.repository?.nameWithOwner ?? "")
+          ? "behind its base: `rearm-merges` updates it when its turn comes, unless it changes a workflow file: then its owner does" : "behind its base: update the branch",
       };
   }
   if (red.length) return { kind: "red", text: `red: ${namesOf(red)}` };

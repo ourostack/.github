@@ -70,33 +70,46 @@ export function needsUpdate(pr) {
   return Boolean(pr.autoMergeRequest) && pr.mergeStateStatus === "BEHIND";
 }
 
-// Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
 // Every merge puts all the other PRs behind, and only one of them can land next. Updating them all restarted every one's
 // checks after each merge, and all but one of those runs were thrown away (ourostack/ouro-md#433). So one PR at a time
 // has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
-// A PR whose checks take longer than this no longer keeps the others waiting.
+// A PR whose checks take longer than this loses its turn.
 export const TURN_MS = 3 * 60 * 60 * 1000;
 const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
 const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
-const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l.name));
+const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
 // The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
+// GitHub gives null for a linked issue this app may not read.
 const isUrgent = (pr) => labelled(pr, URGENT)
-  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => aboutRedMain(issue) || labelled(issue, ["priority"]));
-// Green checks alone won't land it: a check failed, or somebody has to answer a review first.
-const isStopped = (pr) => ["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state)
-  || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
-  || (pr.reviewThreads?.nodes ?? []).some((thread) => !thread.isResolved);
+  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
+// It won't land by itself: a check failed or never ends, or somebody has to answer a review first.
+function isStopped(pr, now) {
+  const commit = pr.commits?.nodes?.[0]?.commit;
+  const state = commit?.statusCheckRollup?.state;
+  return ["FAILURE", "ERROR"].includes(state)
+    || (["PENDING", "EXPECTED"].includes(state) && now - Date.parse(commit.committedDate) >= TURN_MS)
+    || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
+    || (pr.reviewThreads?.nodes ?? []).some((thread) => thread && !thread.isResolved);
+}
 
 // It's up to date, and merges as soon as the checks that are running pass.
 export function isLanding(pr, now = Date.now()) {
   const commit = pr.commits?.nodes?.[0]?.commit;
-  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr)
+  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now)
     && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
 }
 
-// Who gets the turn first: an urgent fix, then the oldest, and one that is stopped only when nobody else is waiting.
-export const byTurn = (a, b) => isUrgent(b) - isUrgent(a) || isStopped(a) - isStopped(b) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
+// Who gets the turn first: one that is stopped only when nobody else is waiting, then an urgent fix, then the oldest.
+export const byTurn = (now) => (a, b) => isStopped(a, now) - isStopped(b, now) || isUrgent(b) - isUrgent(a) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
 
+// Whether another PR lands before this one. One that changes a workflow file is always tried: GitHub refuses this app that
+// update, and the refusal is what tells its owner to do it.
+function waitsForTurn(pr, turn, now) {
+  if (pr.mergeQueue !== null || !turn || changesWorkflows(pr)) return false;
+  return !isUrgent(pr) || isStopped(pr, now) || isUrgent(turn);
+}
+
+// Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
 export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
@@ -441,9 +454,10 @@ export function processPrs(prs, args, opts = {}) {
   let failed = 0;
   const unmergeable = [];
   const skipped = [];
+  const now = opts.now ?? Date.now();
   const turns = new Map();
-  for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, opts.now)) turns.set(lane(pr), pr);
-  for (const pr of [...prs].sort(byTurn)) {
+  for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, now)) turns.set(lane(pr), pr);
+  for (const pr of [...prs].sort(byTurn(now))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
@@ -457,7 +471,7 @@ export function processPrs(prs, args, opts = {}) {
       } else if (blocker && pr.isInMergeQueue) {
         // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
         continue;
-      } else if (needsUpdate(pr) && pr.mergeQueue === null && turns.has(lane(pr)) && (!isUrgent(pr) || isUrgent(turns.get(lane(pr))))) {
+      } else if (needsUpdate(pr) && waitsForTurn(pr, turns.get(lane(pr)), now)) {
         log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} behind until its turn: ${label(turns.get(lane(pr)))} lands first`);
         if (needsRearm(pr)) {
           acted++;

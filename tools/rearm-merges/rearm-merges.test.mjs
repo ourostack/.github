@@ -380,7 +380,9 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   const redMain = { closingIssuesReferences: { nodes: [{ title: "main is red: Swift tests", labels: { nodes: [] } }] } };
   let refused;
   const writes = [];
-  setTransport((query, { id }) => {
+  const comments = [];
+  setTransport((query, { id, b }) => {
+    if (query.includes("addComment")) comments.push(b);
     if (query.includes("updatePullRequestBranch")) {
       if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
       writes.push(id);
@@ -414,8 +416,17 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
     ["auto-merge is off", { autoMergeRequest: null }, "PENDING", at("17")],
   ]) assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED", ...over }, state, committed)), ["P1"], why);
 
+  // Each merge puts the one that had its turn behind again, still with the checks that never ended.
+  assert.deepEqual(updated(pr(1, {}, "PENDING", at("14")), pr(2)), ["P2"], "one whose checks never end goes last from then on");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "an urgent fix whose checks failed goes last too");
+  assert.deepEqual(updated(pr(3, urgent, "FAILURE"), running(2)), [], "and doesn't interrupt one that is landing");
+  assert.deepEqual(updated(pr(2), pr(1, { closingIssuesReferences: { nodes: [null] } })), ["P1"], "an issue the app may not read stops nothing");
+
   refused = "P1";
   assert.deepEqual(updated(pr(1), pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
+  comments.length = 0;
+  updated(pr(1, { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }), running(2));
+  assert.match(comments[0], /changes a workflow file/, "its owner hears so even while another lands");
 });
 
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
