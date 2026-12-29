@@ -9,7 +9,15 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.script }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { script: run, os: ubuntu-latest }
+          - { script: watch, os: ubuntu-latest }
+          - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,5 +34,4 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - run: bash tools/ouro-pr/test/run.sh
-      - run: bash tools/ouro-pr/test/watch.sh
+      - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh

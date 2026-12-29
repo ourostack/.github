@@ -262,7 +262,9 @@ recall_all() {
     [ -n "${finished[$i]}${hears[$i]}" ] || ! recall_item "$i" || restored=1
   done
   # What was shared before this began says nothing of whether this one's sign-in still works.
-  [ -z "$restored" ] || { had=$had_answer; share; had_answer=$had; }
+  # One that can't be refreshed is trusted for a minute here, not 90 seconds: with nothing else to show that a pull request left the
+  # queue, each short wait has to ask by itself, or it would hear of that later than if it remembered nothing.
+  [ -z "$restored" ] || { had=$had_answer; share 60; had_answer=$had; }
 }
 
 # ask <path> <ETag or nothing>: asks GitHub without gh. Sets $status and $tag, and leaves the answer in $heard/body. Fails when
@@ -378,6 +380,7 @@ shared_folder() {
 # share: puts what the shared answer says of each pull request here in told[], or nothing where it says nothing. Each wait
 # leaves its pull requests in a file named after its process, and whoever finds the answer old asks about everybody's. Nobody
 # waits for that: until the new answer is there the others use the old one, and when that's too old they look by themselves.
+# share [<seconds>]: how old is too old, 90 without it.
 began=$(date +%s) || exit 2
 began=$((began - SECONDS)) waiting_for=""
 share() {
@@ -401,7 +404,7 @@ share() {
     echo "$now" >"$shared/asked"
     if ask_for_all "$now"; then at=$now; fi
   fi
-  [ $((now - at)) -lt 90 ] || return 0
+  [ $((now - at)) -lt "${1:-90}" ] || return 0
   while IFS= read -r line; do
     for i in "${!kinds[@]}"; do
       if [ "${line%%|*}" = "${repos[$i]}#${numbers[$i]}" ]; then told[i]=${line#*|} had_answer=1; fi
