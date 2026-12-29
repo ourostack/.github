@@ -51,6 +51,8 @@ const FORMS = {
   "a checkout on one line": [(r) => `      - uses: actions/checkout@v4\n        with: { repository: ourostack/.github, ref: ${r}, sparse-checkout: tools/lists }`, 2],
   "a whole checkout whose file runs the tool": [(r) => `${checkout(r, "path: ours")}\n      - run: node ours/tools/lists/run.mjs`, 4],
   "a whole checkout run from the tool's folder": [(r) => `${checkout(r, "path: ours")}\n      - run: node run.mjs\n        working-directory: ours/tools/lists`, 4],
+  "a folder with a semicolon after it": [(r) => `${checkout(r, "path: ours")}\n      - run: cd ours/tools/lists; node run.mjs`, 4],
+  "a whole checkout entered first": [(r) => `${checkout(r, "path: ours")}\n      - run: cd ours && node tools/lists/run.mjs`, 4],
   "a checkout of all tools": [(r) => `${checkout(r, "sparse-checkout: tools")}\n      - run: node tools/lists/run.mjs`, 4],
   "a tool that lives in another folder": [(r) => checkout(r, "sparse-checkout: tools/red-main"), 4],
   "a raw file": [raw, 1],
@@ -74,6 +76,15 @@ test("a comment, a tool with no tag and a checkout of something else are not pin
   }
   assert.deepEqual(pins(`#${uses(OLD)}\n${uses(OLD, "untagged")}`, tags), []);
   assert.deepEqual(pins(checkout(`${OLD} # lists/v9`), tags).map((p) => p.tools), [["lists"]]);
+});
+
+test("a checkout isn't blamed for a tool that runs from another one or from a raw file", () => {
+  const art = checkout(OLD, "path: art");
+  const run = "      - run: node ours/tools/lists/run.mjs";
+  const lines = (text) => pins(text, newestTags(refs)).map((p) => [p.line, p.ref]);
+  assert.deepEqual(lines(`${art}\n${checkout(sha("a"), "path: ours")}\n${run}`), [[9, sha("a")]]);
+  assert.deepEqual(lines(`${checkout(OLD, "sparse-checkout: brand", "path: tools")}\n${checkout(sha("a"), "path: ours")}\n${run}`), [[10, sha("a")]]);
+  assert.deepEqual(lines(`${art}\n${raw(sha("a"))}`), [[6, sha("a")]]);
 });
 
 test("one place that takes two tools gets one change, which never takes either back", async () => {

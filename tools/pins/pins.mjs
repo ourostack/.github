@@ -4,6 +4,8 @@
 // repository out, or fetching a raw file at a commit or tag. A caller on a branch such as main already gets each change.
 // Nobody was told when a tag came out, so Spoonjoy kept a version whose lists asked people to try fixes that weren't in the
 // release (spoonjoy/spoonjoy-v2#1749).
+// It reads the commit or tag where a workflow writes it, so it can't see one kept in a variable or another file, or given to
+// `git clone` or `gh api`.
 //
 //   node tools/pins/pins.mjs                 # print them
 //   node tools/pins/pins.mjs --update-issue  # keep one open issue in $GITHUB_REPOSITORY, closed when every pin is current
@@ -35,7 +37,9 @@ const RAW = new RegExp(String.raw`raw\.githubusercontent\.com\/${HOME_RE}\/(${FI
 const CHECKOUT = new RegExp(String.raw`(?:^|[\s{,])repository:\s*["']?${HOME_RE}(?=["'\s,}]|$)`, "i");
 const REF = new RegExp(String.raw`(?:^|[\s{,])ref:\s*["']?(${FIXED})(?=["'\s,}]|$)`, "i");
 
-const paths = (lines) => lines.flatMap((l) => l.split(/[\s"',{}[\]|]+/)).map((w) => w.replace(/^(?:\.?\/)+/, "").replace(/\/+$/, ""));
+const PATH = /(?:^|[\s{,])path:\s*["']?(?:\.?\/)*([^\s"'#,}]+)/;
+
+const paths = (lines) => lines.flatMap((l) => l.split(/[\s"',;=&$(){}[\]|]+/)).map((w) => w.replace(/^(?:\.?\/)+/, "").replace(/\/+$/, ""));
 
 /** Every commit or tag at which a workflow file takes our tools: { line, ref, tools }. */
 export function pins(text, tags) {
@@ -56,19 +60,22 @@ export function pins(text, tags) {
     let from = i, to = i + 1;
     while (from > 0 && !outside(lines[from - 1])) from--;
     while (to < lines.length && !outside(lines[to])) to++;
-    checkouts.push({ from, to });
+    checkouts.push({ from, to, path: lines.slice(from, to).map((l) => PATH.exec(l)?.[1].replace(/\/+$/, "")).find(Boolean) });
   });
-  const others = paths(lines.filter((_, i) => !checkouts.some((c) => i >= c.from && i < c.to)));
-  for (const { from, to } of checkouts) {
+  const under = (word, path) => word.startsWith(`${path}/`) || word.includes(`/${path}/`);
+  const others = paths(lines.filter((_, i) => !checkouts.some((c) => i >= c.from && i < c.to))).filter((w) => !/raw\.githubusercontent\.com/.test(w));
+  for (const { from, to, path } of checkouts) {
     const step = lines.slice(from, to);
     const at = step.findIndex((l) => REF.test(l));
     if (at < 0) continue;
-    const taken = paths(step);
+    const taken = paths(step.map((l) => l.replace(PATH, "")));
+    // What the rest of the file runs from another checkout's folder isn't from this one.
+    const run = others.filter((w) => (path && under(w, path)) || !checkouts.some((c) => c.path && c.path !== path && under(w, c.path)));
     const whole = !step.some((l) => /sparse-checkout:/.test(l)) || taken.includes("tools");
     const tools = all.filter((t) => {
       const has = (words) => words.some((w) => w === folder(t) || w.startsWith(`${folder(t)}/`) || w.includes(`/${folder(t)}/`) || w.endsWith(`/${folder(t)}`));
       const tagged = taken.some((w) => w.replace(/^refs\/tags\//, "").replace(/\d+$/, "") === `${t}/v`);
-      return tagged || has(taken) || (whole && has(others));
+      return tagged || has(taken) || (whole && has(run));
     });
     if (tools.length) found.push({ line: from + at + 1, ref: REF.exec(step[at])[1], tools });
   }
