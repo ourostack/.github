@@ -98,8 +98,8 @@ context() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"%s
 run() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1); code=$?; }
 is() { if [ "$code" = "$2" ] && grep -qF -- "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1: exit $code, wanted $2 and \"$3\" in:"; echo "$out"; fails=1; fi; }
 not() { if grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: \"$2\" is in:"; echo "$out"; fails=1; else echo "ok   $1"; fi; }
-if [ "${1:-}" != left-behind ]; then # up to the part of that name, which is all that macOS changes
 passing=$(check build completed '"success"') running=$(check test in_progress null) red=$(check lint completed '"failure"') off=$(check test completed '"cancelled"')
+if [ "${1:-}" != left-behind ]; then # up to the part of that name, which is all that macOS changes
 
 fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$passing" "$running"
 run o/r#1
