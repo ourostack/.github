@@ -1381,6 +1381,13 @@ agent copilot "bash -c '$its' & perl -e 'sleep 1 until -f \"\$ENV{STUB_DIR}/go\"
 goes_on "one beside other work"; : >"$STUB_DIR/go"
 ends "it"
 [ -f "$STUB_DIR/after" ] && echo "ok   and that work was finished" || { echo "FAIL the work beside it was cut off"; fails=1; }
+agent copilot "bash -c '$its' & : >\"\$STUB_DIR/log2\"; tail -f \"\$STUB_DIR/log2\" | grep -q READY; echo done >\"\$STUB_DIR/after\""
+goes_on "one beside a tail and a grep of something else"
+for ((try = 0; try < 300; try++)); do [ ! -f "$STUB_DIR/after" ] || break; echo READY >>"$STUB_DIR/log2"; sleep 0.1; done
+[ -f "$STUB_DIR/after" ] && echo "ok   and what comes after those runs" || { echo "FAIL what comes after those was cut off"; fails=1; }
+ends "it"
+agent copilot "bash -c '$its' | tail -5 & :"
+ends "one cut short by tail, whose shell had ended before that,"
 # A gh above it, as with the alias, may still have a file of its own to remove.
 mkdir -p "$STUB_DIR/as"; ln -sf "$(command -v perl)" "$STUB_DIR/as/gh"
 agent copilot "\"\$STUB_DIR/as/gh\" -e 'system @ARGV; open F, q(>), \"\$ENV{STUB_DIR}/tidied\"' bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
@@ -1401,6 +1408,8 @@ agent copilot "a=\$(bash -c '$its'); echo \"\$a\" >\"\$STUB_DIR/kept\""
 goes_on "one that a shell keeps in a variable"; answers kept
 agent copilot "bash -c '$its' | cat >\"\$STUB_DIR/kept\"; :"
 goes_on "one that cat writes to a file"; answers kept
+agent copilot "bash -c '$its' | cat >\"\$STUB_DIR/kept\" & :"
+goes_on "and so written, one whose shell has ended"; answers kept
 agent copilot "bash -c '$its --merge-checks'; :"
 goes_on "a merge's own"; over
 agent copilot "exec nohup bash -c 'bash -c \"\$0\" | cat; :' '$its'"

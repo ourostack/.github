@@ -967,13 +967,14 @@ renew() {
 }
 
 # When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
-# A wait ends with its agent only when nobody can hear the answer and nothing else is lost. So all of this has to be true:
+# A wait ends with its agent only when nobody can hear the answer and no other work is cut off. What comes after a wait in the
+# foreground never runs then: nothing told it that the wait was over. So all of this has to be true:
 # - The agent that started it has gone. That's the nearest claude or copilot above it, whatever variables it was given: a claude can
 #   be started from a Copilot that lives on.
-# - Only shells and gh are above it, and beside it those run nothing but a tail, head, cat or grep. With anything else there, it
-#   may have been put in the background with &, before work that has to be finished.
-# - What it, those shells and those filters print goes to a pipe that nobody reads, to the file Claude Code gives a background task,
-#   or to another of those filters. A file, /dev/null, tee, a loop that reads it or a shell that keeps it in a variable can use it.
+# - Only shells and gh are above it, and those run nothing else but the filters it prints into: a tail, head, cat or grep. With
+#   anything else there, it may have been put in the background with &, before work that has to be finished.
+# - What it, those shells and those filters print goes to a pipe that nobody reads or to the file Claude Code gives a background
+#   task. A file, /dev/null, tee, a loop that reads it or a shell that keeps it in a variable can use it.
 # - It wasn't started with nohup, and it isn't a merge's own, which acts on the answer itself.
 # Only macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on. Whatever can't be told, it goes on too.
 #
@@ -989,45 +990,62 @@ find_agent() {
   # Its shell has ended already, or an older watch.sh became this one after the agent had gone. Copilot names itself.
   [ -n "${CLAUDECODE:-}" ] || [ -z "${COPILOT_LOADER_PID:-}" ] || agent="$COPILOT_LOADER_PID copilot"
 }
-# around: the shells and gh above this, nearest first, and on a second line the filters beside it. False when anything else is there.
+# around: the shells and gh above this, on a second line what else those run, and on a third every filter that this may print into,
+# which has no shell above it once that has ended. False when it can't be one that was left behind.
 around() {
   ps -axo pid=,ppid=,comm= 2>/dev/null | awk -v me=$$ '
     { pid = $1; up[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); sub(/^.*\//, ""); sub(/^-/, ""); sub(/ +$/, ""); name[pid] = $0 }
+    function top(p) { return p + 0 <= 1 || name[p] ~ /^(launchd|systemd|init)$/ }
     END {
       if (!(me in up)) exit 1
-      for (p = up[me]; p + 0 > 1 && name[p] ~ /^(sh|bash|dash|zsh|gh)$/; p = up[p]) { shells = shells " " p; above[p] = 1 }
-      if (p + 0 > 1 && name[p] !~ /^(launchd|systemd|init)$/) exit 1
-      for (p in up) if ((up[p] in above) && !(p in above) && p != me) {
-        if (name[p] !~ /^(tail|head|cat|grep)$/) exit 1
-        filters = filters " " p
+      for (p = up[me]; !top(p) && name[p] ~ /^(sh|bash|dash|zsh|gh)$/; p = up[p]) { shells = shells " " p; above[p] = 1 }
+      if (!top(p)) exit 1
+      for (p in up) if (p != me && !(p in above)) {
+        filter = name[p] ~ /^(tail|head|cat|grep)$/
+        if (up[p] in above) { if (!filter) exit 1; beside = beside " " p }
+        if (filter && ((up[p] in above) || top(up[p]))) filters = filters " " p
       }
-      print shells; print filters "."
+      print shells; print beside; print filters "."
     }'
 }
-# unheard <the agent's name> <filters> <all of them>: true when nothing that any of them prints can reach anybody.
+# unheard <the agent's name> <what around said>: true when this prints only to nobody, straight or through filters, those shells
+# do too, and they run nothing but those filters.
 unheard() {
-  local list
+  local shells beside filters list
+  { IFS= read -r shells; IFS= read -r beside; IFS= read -r filters; } <<<"$2"; filters=${filters%.}
   # shellcheck disable=SC2086 # process numbers
-  printf -v list '%s,' $3
-  PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 0,1 -Fpftdn 2>/dev/null | awk -v agent="$1" -v filters=" $2 " -v all="$3" '
+  printf -v list '%s,' $$ $shells $filters
+  PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 0,1 -Fpftdn 2>/dev/null | awk -v agent="$1" -v me=$$ -v shells="$shells" -v beside="$beside" -v filters="$filters " '
     { value = substr($0, 2) }
     /^p/ { pid = value }
     /^f/ { fd = value; type = device = "" }
     /^t/ { type = value }
     /^d/ { device = value }
-    /^n/ && fd == "0" && type == "PIPE" && index(filters, " " pid " ") { filtered["->" device] = 1 }
+    /^n/ && fd == "0" && type == "PIPE" && index(filters, " " pid " ") { reader["->" device] = pid }
     /^n/ && fd == "1" {
-      if (type == "PIPE" && value == "") nowhere[pid] = 1
-      else if (type == "PIPE") goes_to[pid] = value
-      else if (type == "REG" && agent == "claude" && value ~ /\/claude-.*\/tasks\/[^\/]*\.output$/) nowhere[pid] = 1
+      if (type == "PIPE") to[pid] = value
+      else if (type == "REG" && agent == "claude" && value ~ /\/claude-.*\/tasks\/[^\/]*\.output$/) to[pid] = ""
     }
     END {
-      count = split(all, each, " ")
-      for (i = 1; i <= count; i++) if (!(each[i] in nowhere) && !((each[i] in goes_to) && (goes_to[each[i]] in filtered))) exit 1
+      for (p = me; (p in to) && to[p] != ""; p = next_one) {
+        if (!(to[p] in reader)) exit 1
+        next_one = reader[to[p]]
+        if (next_one in fed) exit 1
+        fed[next_one] = 1
+      }
+      if (!(p in to)) exit 1
+      count = split(shells, each, " ")
+      for (i = 1; i <= count; i++) {
+        p = each[i]
+        if (!(p in to)) exit 1
+        if (to[p] != "" && (!(to[p] in reader) || !(reader[to[p]] in fed))) exit 1
+      }
+      count = split(beside, each, " ")
+      for (i = 1; i <= count; i++) if (!(each[i] in fed)) exit 1
     }'
 }
 left_behind() {
-  local pid name now seen shells filters
+  local pid name now seen again
   passes=$((passes + 1))
   [ -n "$agent" ] && [ "$passes" -ge "$check_at" ] || return 1
   check_at=$((passes + quiet_every))
@@ -1037,11 +1055,10 @@ left_behind() {
     [ -n "$now" ] && [ "${now%% *}" != "$name" ] || return 1
   fi
   seen=$(around) || return 1
-  shells=${seen%%$'\n'*} filters=${seen#*$'\n'}; filters=${filters%.}
-  unheard "$name" "$filters" "$$$shells$filters" || return 1
+  unheard "$name" "$seen" || return 1
   [ "$(perl -e 'print $SIG{HUP} // "heard"' 2>/dev/null)" = heard ] || return 1
-  [ "$(around)" = "$seen" ] || return 1 # between two of its commands, a shell has nothing beside this for a moment
-  read -ra above <<<"$shells"
+  again=$(around) && [ "${again%$'\n'*}" = "${seen%$'\n'*}" ] || return 1 # between two of its commands, a shell has nothing beside this for a moment
+  read -ra above <<<"${seen%%$'\n'*}"
 }
 # Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
 # below gh, still has its file to remove.
