@@ -24,7 +24,7 @@ When handing the issue back to a named session, **do not release it**: that make
 
 A claim is a note, not a lock. It helps you choose work, and it never stops finished work from being published.
 
-Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs, relates to or says it is part of (`Part of #<issue>`), all in the same repository. When one is open and carries another session's live claim, it says who has it, since when and when they were last active, and goes on:
+Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for: those its body closes, fixes or resolves, and those it refs or relates to, all in the same repository. When one is open and carries another session's live claim, it says who has it, since when and when they were last active, and goes on:
 
 ```
 ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway; they hear of it on the issue.
@@ -34,7 +34,7 @@ Once the pull request is open, it comments on the issue with the link, so the ot
 
 This works without a session name too. A claim on a closed issue is not checked, and an issue that cannot be read is said so and skipped.
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if an open PR that references the issue has been pushed to since. It references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
+A claim lapses when nothing has happened on it for two hours. Something has happened if an open PR that references the issue has been pushed to since. It references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).

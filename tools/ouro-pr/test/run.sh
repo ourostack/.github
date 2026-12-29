@@ -78,10 +78,7 @@ same "a claim, a takeover, a release and a note are told apart" "claim|a|alice b
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
   'prefixes #8' 'fixes ourostack/example#9' | lib closing_issues ourostack/example | tr '\n' ' ')
 same "closing, fixing, resolving, refs and relates-to count; other repositories and longer words do not" "1 2 3 4 5 9 " "$refs"
-refs=$(printf '%s\n' 'Part of #104.' 'part of: ourostack/example#2' 'Part of https://github.com/ourostack/example/issues/3' 'Part of ourostack/other#4' 'Apart of #5' |
-  lib closing_issues ourostack/example | tr '\n' ' ')
-same "part-of counts as an issue the PR is for, in each form" "2 3 104 " "$refs"
-same "and closes nothing" "" "$(printf 'Part of #104\nPart of: ourostack/example#2\n' | lib closes_here ourostack/example)"
+same "part-of closes nothing" "" "$(printf 'Part of #104\nPart of: ourostack/example#2\n' | lib closes_here ourostack/example)"
 printf 'Part of #104\n' >"$work/part.md"
 same "nor is it a fix" "" "$(lib fix_reason "Add the next step" feature "$work/part.md")"
 same "a dot in the repository name is a dot, not any character" "3 " "$(printf 'Fixes ourostack/.github#3\nFixes ourostackxgithub#4\n' | lib closing_issues ourostack/.github | tr '\n' ' ')"
@@ -194,7 +191,7 @@ expect 0 "status reports a lapsed claim" ouro "$work/c1/clone" "" status 7
 check "the lapsed holder and last activity are named" outputs "lapsed session-a since $OLD_ISO comment https://example.test/c1 last-activity $OLD_ISO"
 # "Part of #n" says the pull request builds some of the issue: its pushes keep the claim live, and it closes nothing (#1045).
 open_pull() { jq -nc --arg n "$1" --arg body "$2" '{html_url: ("https://github.com/ourostack/example/pull/" + $n), body: $body, head: {ref: "feature", repo: {full_name: "ourostack/example"}}}'; }
-for says in "Part of #7." "part of: ourostack/example#7" "Part of https://github.com/ourostack/example/issues/7, the first step."; do
+for says in "Part of #7." "Part of:#7" "Part$(printf '\t')of #7" "part of: ourostack/example#7" "Part of https://github.com/ourostack/example/issues/7, the first step."; do
   stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; open_pull 4 "$says" | jq -s . >"$work/stub/open-pulls"; pushed_at "$RECENT|$RECENT_ISO"
   expect 0 "a push to a pull request that says $says" ouro "$work/c1/clone" "" status 7
   check "keeps the claim live" outputs "claimed session-a since $OLD_ISO"
@@ -662,7 +659,7 @@ check "merge help explains late optional checks" outputs "a check nobody require
 # A claim is a note, not a lock (#786): the pull request opens, and whoever has the issue is told on it.
 note="For session-a: session-b opened https://github.com/ourostack/example/pull/9, which names this issue too."
 told() { logged "api --method POST repos/ourostack/example/issues/7/comments -f body=$note"; }
-for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/ourostack/example/issues/7' 'Relates to #7' 'Refs: https://github.com/ourostack/example/issues/7' 'Part of #7'; do
+for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/ourostack/example/issues/7' 'Relates to #7' 'Refs: https://github.com/ourostack/example/issues/7'; do
   rm -rf "$work/r1"; new_repo "$work/r1"
   stub "$(claim7 session-a)"
   printf '%s\n\nCaught by: a test\n' "$words" >"$work/claimed.md"
@@ -1150,6 +1147,16 @@ stub "$(claim7 session-a)"
 expect 0 "--take-over in a dry run only prints" ouro "$work/t2/clone" session-b --take-over "plan changed" --dry-run --body-file "$body"
 check "the takeover is printed, not posted" outputs "[dry-run] gh api --method POST repos/ourostack/example/issues/7/comments"
 check "nothing is pushed" not_pushed "$work/t2" feature
+# A piece of a larger issue takes nothing from whoever holds the whole, and tells them nothing (#1045).
+printf 'Part of #7\n\nCaught by: a test\n' >"$work/piece.md"
+for how in "" "stopped"; do
+  rm -rf "$work/t5"; new_repo "$work/t5"
+  stub "$(claim7 session-a)"
+  expect 0 "publishing a piece of an issue somebody holds${how:+, with --take-over}" ouro "$work/t5/clone" session-b ${how:+--take-over "$how"} --body-file "$work/piece.md"
+  check "opens the PR" logged "pr create"
+  check "comments nothing on the issue" lacks "--method POST repos/ourostack/example/issues/7/comments"
+  check "and assigns nobody" lacks "--method POST repos/ourostack/example/issues/7/assignees"
+done
 stub "$(claim7 session-a)"
 expect 0 "claim --take-over takes the issue over" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped"
 check "the taker is assigned" logged "--method POST repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
