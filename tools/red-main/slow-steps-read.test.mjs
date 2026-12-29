@@ -22,6 +22,12 @@ test("samples across the day but keeps every failed and rerun attempt", () => {
   assert.ok(sampled.some((r) => r.id === 201));
 });
 
+test("leaves out a scratch branch's runs, so a half-made push there isn't reported as a stall", () => {
+  const branches = ["probe/refused-reads", "diag/queue", "jank-hunt/scroll", "fix/probe/x", "main", undefined];
+  const sampled = sampleRuns(branches.map((head_branch, i) => run(i, { conclusion: "cancelled", run_attempt: 2, head_branch })));
+  assert.deepEqual(sampled.map((r) => r.head_branch), ["fix/probe/x", "main", undefined]);
+});
+
 test("reads earlier attempts and caches completed jobs", async () => {
   const calls = [];
   const get = async (path) => {

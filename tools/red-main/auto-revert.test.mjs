@@ -2409,7 +2409,7 @@ test("config: Tandem counts ci and its Mac guards' tag runs, ignores its newest-
   assert.equal(t.minRedMinutes, 0);
   assert.equal(CONFIG.minRedMinutes, 60);
   assert.deepEqual(CONFIG.repos["ourostack/poopalz"].ignoreJobs, ["Duo tour / "], "its own workflow runs a spoiled tour again");
-  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled));
+  assert.ok(Object.entries(CONFIG.repos).filter(([r]) => r.startsWith("ourostack/") && !["ourostack/anyhoo", "ourostack/poopalz"].includes(r)).every(([, c]) => c.enabled || c.startsRuns === false), "one moved off the central cron starts no runs");
   for (const r of ["hackamore", "ouro-ui-core", "m365crawl", "ouro-ui", "ouro-ui-apple", "anyhoo"]) assert.ok(OWNERS.repos[`ourostack/${r}`], `${r} has an owner`);
 });
 
@@ -6686,7 +6686,7 @@ const hsSrc = (commits = HS_RANGE) => src({
   commits: async (base) => (base === sha("g") ? commits : []),
   order: async () => new Map([sha("g"), sha("c"), sha("d"), sha("b")].map((s, i) => [s, i])),
 });
-async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure" } = {}) {
+async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun-failed-jobs|dispatches|git\/refs/, commits, conclusion = "failure", cfg = {} } = {}) {
   const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(minutes + 60), updated_at: at(minutes + 50) });
   const b = run({ head_sha: sha("b"), conclusion, run_attempt: attempt, created_at: at(minutes + 20), updated_at: at(minutes) });
   const gh = fakeGitHub([b, g], { [b.id]: HS_LOG });
@@ -6698,8 +6698,8 @@ async function hsTick({ minutes = 90, attempt = 1, first = null, refuse = /rerun
   const get = gh.get;
   gh.get = async (p) => (first && /\/attempts\/1\/jobs/.test(p) ? { jobs: first } : get(p.replace(/\/attempts\/\d+/, "")));
   const lines = [];
-  await check("o/r", { minRedMinutes: 60 }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
-  return { issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
+  await check("o/r", { minRedMinutes: 60, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => hsSrc(commits) });
+  return { posts: gh.calls.filter((c) => c[0] === "post").map((c) => c[1]), issue: gh.calls.find((c) => c[0] === "post" && c[1] === "/repos/o/r/issues")?.[2], lines: lines.join("\n") };
 }
 
 test("a dependency bump in the failing test's project is blamed when nothing closer is (#770)", async () => {
@@ -6731,6 +6731,20 @@ test("a red whose re-run failed too is reported when its workflow can't be start
   assert.match(once.issue?.body ?? once.lines, /failed once, and GitHub refused to run it again/, "a skipped first attempt failed nothing");
 });
 
+test("a repository that starts no runs has a red re-run once, reported after its hour when it stays, and no run started (#997)", async () => {
+  const cfg = { startsRuns: false };
+  const refuse = /^nothing$/;
+  const started = (posts) => posts.filter((p) => /dispatches|git\/refs/.test(p));
+  assert.ok(started((await hsTick({ attempt: 2, refuse })).posts).length, "without it, a run is started");
+  const first = await hsTick({ refuse, cfg });
+  assert.equal(first.posts.filter((p) => /rerun-failed-jobs$/.test(p)).length, 1, first.lines);
+  assert.equal(first.issue, undefined, "the re-run decides first");
+  const again = await hsTick({ attempt: 2, refuse, cfg });
+  assert.match(again.issue?.body ?? again.lines, /failed again when its jobs were re-run/);
+  assert.equal((await hsTick({ attempt: 2, minutes: 44, refuse, cfg })).issue, undefined, "not before its hour");
+  assert.deepEqual(started([...first.posts, ...again.posts]), []);
+});
+
 test("pinned: only a pin of the test's own language and nearest project counts", () => {
   const files = new Set(["package.json", "web/package.json", "web/a.test.ts", "b.test.ts", "app/T.swift", "app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"]);
   const by = (file, root) => pinned([{ pr: 1, sha: "s", files: [file] }], [root], files)?.pr ?? null;
@@ -6740,4 +6754,71 @@ test("pinned: only a pin of the test's own language and nearest project counts",
   assert.equal(by("package.json", "app/T.swift"), null, "another language");
   assert.equal(by("app/X.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved", "app/T.swift"), 1);
   assert.equal(by("web/package.json", "b.test.ts"), null, "another project");
+});
+
+test("a release whose newest run on main failed is re-run once, only if its repository names it (#1009)", async () => {
+  // factory's pages, run 50095333454: GitHub answered the deployment with HTTP 500, and nothing ran it again.
+  const release = (over = {}) => run({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7, ...over });
+  const names = { rerunReleases: ["pages"] };
+  const tick = async (runs, { cfg = names, args = ["--apply"], refuse, then = null, status = "queued", lost = false } = {}) => {
+    const sent = [], lines = [];
+    const gh = fakeGitHub([run({ conclusion: "success" })], {});
+    const get = gh.get;
+    gh.get = async (p) => {
+      if (p.includes("/workflows/pages.yml/runs")) {
+        if (sent.length && lost) throw new Error("HTTP 502: Bad Gateway");
+        const now = sent.length && then ? [then, ...runs] : runs;
+        return { total_count: now.length, workflow_runs: now };
+      }
+      const id = p.match(/\/runs\/(\d+)/)?.[1];
+      if (id && p.endsWith(`/runs/${id}`)) return { id: Number(id), status };
+      return get(p);
+    };
+    gh.post = async (p) => { if (refuse) throw new Error("HTTP 403: Resource not accessible by integration"); sent.push(p); };
+    const orig = console.log;
+    console.log = (l) => lines.push(l);
+    CONFIG.repos["o/r"] = cfg;
+    try {
+      await main(["--self", "o/r", ...args], NOW, gh, { source: async () => src() });
+    } finally {
+      console.log = orig;
+      delete CONFIG.repos["o/r"];
+    }
+    return { sent, said: lines.join("\n") };
+  };
+  const failed = release();
+  const again = [`/repos/o/r/actions/runs/${failed.id}/rerun-failed-jobs`];
+  const newer = (conclusion, over = {}) => release({ conclusion, ...over });
+  assert.deepEqual((await tick([failed, newer("success", { id: 1 })])).sent, again);
+  assert.deepEqual((await tick([failed], { cfg: { enabled: true, ...names } })).sent, again, "while the central job still reports, too");
+  const byHour = release({ event: "schedule" });
+  assert.deepEqual((await tick([byHour])).sent, [`/repos/o/r/actions/runs/${byHour.id}/rerun-failed-jobs`], "started by its schedule");
+  for (const [why, n] of [["a skipped run", newer("skipped")], ["a pull request's run", newer("success", { event: "pull_request" })]])
+    assert.deepEqual((await tick([n, failed])).sent, again, why);
+  for (const [why, n] of [
+    ["a newer one passed, whether it released or found the failed one's change taken back", newer("success")],
+    ["a newer one was started by hand", newer("success", { event: "workflow_dispatch" })],
+    ["a newer one is going", newer(null, { status: "in_progress" })],
+    ["a newer one is waiting", newer(null, { status: "pending" })],
+    ["a newer one was cancelled", newer("cancelled")],
+    ["a newer one failed twice", newer("failure", { run_attempt: 2 })],
+  ]) assert.deepEqual((await tick([n, failed])).sent, [], why);
+  for (const [why, r] of [["it failed again", release({ run_attempt: 2 })], ["it was cancelled", release({ conclusion: "cancelled" })], ["it failed yesterday", release({ updated_at: at(24 * 60) })]])
+    assert.deepEqual((await tick([r])).sent, [], why);
+
+  // One that starts between the read and the re-run.
+  const late = release({ status: "in_progress", conclusion: null });
+  assert.deepEqual((await tick([failed], { then: late, status: "pending" })).sent, [...again, `/repos/o/r/actions/runs/${failed.id}/cancel`], "the older one would go after it");
+  assert.deepEqual((await tick([failed], { then: late, status: "in_progress" })).sent, again, "the older one is ahead of it");
+
+  const blind = await tick([failed], { lost: true });
+  assert.deepEqual(blind.sent, again);
+  assert.match(blind.said, /could not check that nothing newer started/);
+
+  assert.deepEqual((await tick([failed], { cfg: {} })).sent, [], "not named");
+  assert.deepEqual((await tick([failed], { cfg: { rerun: false, ...names } })).sent, [], "a repository that re-runs nothing");
+  const dry = await tick([failed], { args: [] });
+  assert.deepEqual(dry.sent, []);
+  assert.match(dry.said, /would re-run its failed jobs once/);
+  assert.match((await tick([failed], { refuse: true })).said, /could not re-run run/);
 });

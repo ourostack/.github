@@ -39,6 +39,7 @@
 #   gh ouro-pr status <number-or-url>                     # where a pull request stands now
 #
 # Claim an issue before you build it, so two sessions never build the same fix:
+#   gh ouro-pr status <issue>                            # claim, lapse, or the last release
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
 #   gh ouro-pr claim <issue> --take-over "<reason>" --from <holder> # takes over the named holder's claim
 # In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
@@ -428,26 +429,30 @@ issue_events() {
 # the latest of: the claim and a push after it. Comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
-# session's claims that came second and that it hasn't released, one a line.
+# session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
+# "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
 claim_status() {
-  local now=$1 lapse=$2 second=${3:-} kind sess from epoch iso url events
-  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state lost=""
+  local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events
+  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state lost="" released=""
   events=$(cat)
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
-          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; released=""
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
       handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; fi ;;
       release)
-        if [ "$sess" = "$hs" ]; then hs=""; fi
+        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; released="$sess|$iso|$url"; fi
         if [ "$sess" = "$second" ]; then lost=""; fi ;;
     esac
   done <<<"$events"
   if [ -n "$second" ]; then printf '%s' "$lost"; return 0; fi
-  [ -n "$hs" ] || return 0
+  if [ -z "$hs" ]; then
+    [ -z "$include_release" ] || printf 'free|%s|\n' "${released:-||}"
+    return 0
+  fi
   last_ep=$hep; last_iso=$hiso
   while IFS='|' read -r kind _ _ epoch iso _; do
     if [ "$kind" = push ] && [ "$epoch" -gt "$last_ep" ]; then last_ep=$epoch; last_iso=$iso; fi
@@ -456,6 +461,27 @@ claim_status() {
   elif printf '%s\n' "$events" | grep '^unread|' >/dev/null; then claim_state=unknown
   else claim_state=lapsed; fi
   printf '%s|%s|%s|%s|%s\n' "$claim_state" "$hs" "$hiso" "$hurl" "$last_iso"
+}
+
+# A single machine-readable line on stdout. A failed read that could change the answer is an error, never a free issue. Pushes
+# that can't be read matter only to a claim that looks lapsed: they never free an issue, and a fresh claim stands without them.
+issue_status() {
+  local name=$1 n=$2 state=$3 events status kind who since url last
+  if [ "$state" = closed ]; then printf 'closed %s#%s\n' "$name" "$n"; return 0; fi
+  if ! events=$(issue_events "$name" "$n"); then
+    say "could not read #$n's comments."; return 1
+  fi
+  status=$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds" "" yes)
+  IFS='|' read -r kind who since url last <<<"$status"
+  case $kind in
+    live|lapsed)
+      [ "$kind" != live ] || kind=claimed
+      printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last" ;;
+    free)
+      if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"
+      else printf 'free no-release\n'; fi ;;
+    *) say "could not read #$n's claim activity, so whether $who's claim from $since has lapsed is unknown."; return 1 ;;
+  esac
 }
 
 # The gh user whose newest claim or takeover is session $1's, from claim_events lines ($2).
@@ -1332,7 +1358,13 @@ gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--t
 HELP
       ;;
     watch) watch_them --help ;;
-    status) echo "gh ouro-pr status <pr-or-url>: says whether it is queued, set to merge, waiting, or unset. For a queued one, also how long it has waited, how many are behind it, and what to do when you have something to add." ;;
+    status) cat <<'HELP'
+gh ouro-pr status <issue-or-pr>: for an issue, prints claimed, lapsed, free, or closed, followed by its details.
+  A free issue names the last effective release comment, if any. An unreadable issue or claim exits nonzero.
+  A number uses GH_REPO or this folder's repository; an issue link or owner/repo#number works from any folder.
+  For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details.
+HELP
+      ;;
     *) return 1 ;;
   esac
 }
@@ -1353,8 +1385,27 @@ case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 if [ "${1:-}" = status ]; then
-  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
-  merge_status "$2"; exit $?
+  [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
+  target=$2
+  if [[ ! $target =~ ^https://github\.com/[^/]+/[^/]+/issues/ ]] && gh pr view "$target" --json url --jq .url >/dev/null 2>&1; then
+    merge_status "$target"; exit $?
+  fi
+  status_repo="" status_number=${target#\#}
+  if [[ $target =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
+    status_repo=${BASH_REMATCH[2]}; status_number=${BASH_REMATCH[4]}
+  fi
+  if [[ ! $status_number =~ ^[0-9]+$ ]]; then merge_status "$target"; exit $?; fi
+  if [ -z "$status_repo" ]; then
+    status_repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner --jq .nameWithOwner 2>/dev/null) ||
+      { say "could not find the repository for #$status_number; use its link."; exit 1; }
+  fi
+  status_type=$(gh api "repos/$status_repo/issues/$status_number" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null) ||
+    { say "could not read $status_repo#$status_number."; exit 1; }
+  case $status_type in
+    open|closed) issue_status "$status_repo" "$status_number" "$status_type"; exit $? ;;
+    pull) merge_status "https://github.com/$status_repo/pull/$status_number"; exit $? ;;
+    *) say "could not read $status_repo#$status_number."; exit 1 ;;
+  esac
 fi
 if [ "${1:-}" = merge ]; then
   [ $# -ge 2 ] || { echo "ouro-pr: merge needs a pull request number or URL" >&2; exit 2; }
@@ -1416,7 +1467,7 @@ while [ $# -gt 0 ]; do
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--take-over \"<reason>\" [--from holder]] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
-      echo "       gh ouro-pr status <pr-or-url>"
+      echo "       gh ouro-pr status <issue-or-pr>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
     *)

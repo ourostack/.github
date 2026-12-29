@@ -42,6 +42,20 @@ jobs:
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: tools
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          path: .ouro-tools
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.tools.outcome != 'success'
+        run: if [ -e .ouro-tools ]; then mv .ouro-tools .ouro-tools-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.tools.outcome != 'success'
+        timeout-minutes: 1
         with:
           repository: ourostack/.github
           ref: main
