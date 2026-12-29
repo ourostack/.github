@@ -11,6 +11,9 @@
 #
 # A wait can last for days, so it takes up a newer watch.sh from main by itself (renew).
 #
+# What one wait learns, the next one on this machine goes on from, so that short waits one after another cost about what one long
+# one does (#1043): see memory, below.
+#
 # A look has to be cheap for the machine too, since a hundred of these may wait on one Mac (#845). So a look that finds nothing
 # new starts one program, curl, and the shell does the rest itself: a gh for each look also read the keychain each time.
 set -uo pipefail
@@ -26,6 +29,7 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   allowance that all our agents share. All of these waits on one machine share one cheap question about their pull requests.
   A failed check that isn't required ends the wait only when a required one in the same workflow run has yet to report.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
+  Short waits one after another cost about what one long one does: go on with the command each prints.
   --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
@@ -192,6 +196,77 @@ works() {
 }
 not_signed_in() { [[ $1 == *"HTTP 401"* || $1 == "signed out" || $1 == *"Maximum number of login attempts"* ]]; }
 
+# memory: what a wait leaves for the next one, in files named after the sign-in. A REST answer is kept with its ETag and only used
+# once GitHub has said "unchanged" to it, so another sign-in's is tried where this one has none. GraphQL has no such answer, so what was
+# last judged of a pull request is kept too (remember), and dropped as soon as there's news.
+memory=${XDG_CACHE_HOME:-$HOME/.cache}/ouro-pr-watch/memory
+slot=""
+# remembering <name>: puts this sign-in's file for it in $slot. recall <name>: puts the one to read in $file.
+remembering() {
+  local who
+  [ ${#1} -le 200 ] && shared_folder || return 1
+  [ -d "$memory" ] || (umask 077; mkdir -p "$memory") || return 1
+  who=${shared##*/} slot=$memory/$1@${who:0:16}
+}
+recall() {
+  remembering "$1" || return 1
+  for file in "$slot" "$memory/$1@"*; do [ ! -f "$file" ] || return 0; done
+  return 1
+}
+# keep <path> <jq>: keeps the answer just given. kept_before <i> <path> <jq>: puts one kept earlier in the lists that look reads.
+keep() {
+  [ -n "$tag" ] && remembering "${1//\//!}" || return 0
+  printf '%s\0%s\0%s' "$tag" "$2" "$answer" >"$memory/.$$" && mv -f "$memory/.$$" "$slot"
+} 2>/dev/null
+kept_before() {
+  local file old="" filter="" got=""
+  recall "${2//\//!}" || return 0
+  { IFS= read -r -d '' old; IFS= read -r -d '' filter; IFS= read -r -d '' got; } <"$file"
+  [ "$filter" != "$3" ] || { paths[$1]=$2; tags[$1]=$old; kept[$1]=$got; }
+} 2>/dev/null
+
+# remember: keeps what was last judged of each pull request still going, and each run's attempt, after every look, so that one
+# that's stopped has left it too. recall_item <i>, and recall_all for each: goes on from that. One older than a long wait goes without looking at a pull
+# request by itself is left alone, and so is all of it for a merge, which acts on the answer.
+# A wait's first look that comes right after the last one's isn't counted ($extra), so that what's asked every so many looks comes
+# no sooner over short waits than over a long one.
+told_last=() counted=() soon=() extra="" whole_every=${every%.*} recall_seconds=${OURO_WATCH_MEMORY_SECONDS:-$((quiet_every * 30))}
+item_name() { name="item!${kinds[$1]}!${repos[$1]/\//!}!${numbers[$1]}!$only_checks"; }
+remember() {
+  local i name
+  [ -z "$merge_checks" ] || return 0
+  for i in "${!kinds[@]}"; do
+    [ -z "${finished[$i]}${hears[$i]}" ] && { [ "${looks[$i]}" -gt 0 ] || [ -n "${heads[$i]}" ]; } || continue
+    item_name "$i"; remembering "$name" || return 0
+    { printf '%s\037' $((began + SECONDS)) "${heads[$i]}" "${seen[$i]}" "${told_seen[$i]}" "${told_last[$i]}" "${merges[$i]}" \
+      "${idle[$i]}" "${idle_at[$i]:-0}" "${counted[$i]:-0}" "${pull_known[$i]}" "${list_seen[$i]}" "${attempts[$i]}" \
+      "${looks[$i]}" "${turns[$i]}" "${told_at[$i]}" "${refused[$i]}" end; echo; } >"$memory/.$$" && mv -f "$memory/.$$" "$slot"
+  done
+} 2>/dev/null
+recall_item() {
+  local i=$1 name file at="" head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end=""
+  [ -z "$merge_checks" ] || return 1
+  item_name "$i"; recall "$name" || return 1
+  IFS=$'\037' read -r at head judged shared_judged shared_last merge was_idle was_idle_at was_counted known listed attempt looked turned judged_at refusals end <"$file"
+  [ "$end" = end ] && [ $((began + SECONDS - at)) -lt "$recall_seconds" ] || return 1
+  heads[i]=$head seen[i]=$judged told_seen[i]=$shared_judged told_last[i]=$shared_last merges[i]=$merge idle[i]=$was_idle
+  idle_at[i]=$was_idle_at counted[i]=$was_counted pull_known[i]=$known list_seen[i]=$listed attempts[i]=$attempt
+  looks[i]=$looked turns[i]=$turned told_at[i]=$judged_at refused[i]=$refusals
+  [ "${whole_every:-0}" -eq 0 ] || [ $((began + SECONDS - was_counted)) -gt "$whole_every" ] || soon[i]=1
+} 2>/dev/null
+recall_all() {
+  local i had restored=""
+  [ ! -d "$memory" ] || find "$memory" -type f -mtime +1 -delete 2>/dev/null
+  for i in "${!kinds[@]}"; do
+    told_last[i]="" idle_at[i]=0 counted[i]=0 soon[i]=""
+    [ -n "${finished[$i]}${hears[$i]}" ] || ! recall_item "$i" || restored=1
+  done
+  # What was shared before this began says nothing of whether this one's sign-in still works.
+  # One that can't be refreshed is trusted for a minute here, not 90 seconds: with nothing else to show that a pull request left the
+  # queue, each short wait has to ask by itself, or it would hear of that later than if it remembered nothing.
+  [ -z "$restored" ] || { had=$had_answer; share 60; had_answer=$had; }
+}
+
 # ask <path> <ETag or nothing>: asks GitHub without gh. Sets $status and $tag, and leaves the answer in $heard/body. Fails when
 # no whole answer came, with the reason in $why. The sign-in goes to curl through a pipe, because other people can read a
 # command line. -q leaves out the user's own curl settings, which might print it.
@@ -248,6 +323,7 @@ look() {
   local path=$1 filter=$2 i=0 got
   while [ "$i" -lt ${#paths[@]} ] && [ "${paths[$i]}" != "$path" ]; do i=$((i + 1)); done
   if still_refused; then return 1; fi
+  [ "$i" -lt ${#paths[@]} ] || kept_before "$i" "$path" "$filter"
   if [ -n "$direct" ] && [ "$SECONDS" -ge "$gh_until" ] && signed_in; then
     if ask "$path" "${tags[$i]:-}"; then
       case $status in
@@ -256,6 +332,7 @@ look() {
         *) why=$(jq -r '.message // empty' <"$heard/body" 2>/dev/null); why="${why%% If you reach out*} (HTTP $status)"; return 1 ;;
       esac
       answer=$got paths[i]=$path tags[i]=$tag kept[i]=$got
+      keep "$path" "$filter"
       return 0
     fi
     [ "$direct" = untried ] || return 1
@@ -285,6 +362,7 @@ look_with_gh() {
   tag=$(awk 'tolower($1) == "etag:" { sub(/^[^ ]* /, ""); print; exit } /^$/ { exit }' <<<"$raw")
   answer=$(awk 'body { print } /^$/ { body = 1 }' <<<"$raw")
   paths[i]=$path; tags[i]=$tag; kept[i]=$answer
+  keep "$path" "$filter"
 }
 
 # This machine's folder for what waits with the same sign-in share, in $shared. Another sign-in may see other pull requests.
@@ -302,6 +380,7 @@ shared_folder() {
 # share: puts what the shared answer says of each pull request here in told[], or nothing where it says nothing. Each wait
 # leaves its pull requests in a file named after its process, and whoever finds the answer old asks about everybody's. Nobody
 # waits for that: until the new answer is there the others use the old one, and when that's too old they look by themselves.
+# share [<seconds>]: how old is too old, 90 without it.
 began=$(date +%s) || exit 2
 began=$((began - SECONDS)) waiting_for=""
 share() {
@@ -325,7 +404,7 @@ share() {
     echo "$now" >"$shared/asked"
     if ask_for_all "$now"; then at=$now; fi
   fi
-  [ $((now - at)) -lt 90 ] || return 0
+  [ $((now - at)) -lt "${1:-90}" ] || return 0
   while IFS= read -r line; do
     for i in "${!kinds[@]}"; do
       if [ "${line%%|*}" = "${repos[$i]}#${numbers[$i]}" ]; then told[i]=${line#*|} had_answer=1; fi
@@ -412,17 +491,18 @@ shared_pull() {
 # somebody's approval has stopped too.
 checks() {
   local page=1 total=0 all="" line stopped=0 pending=0
+  which=""
   while :; do
-    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped" end)' || return 1
+    look "repos/$1/commits/$2/check-runs?per_page=100&page=$page" '"total \(.total_count)", (.check_runs[] | if .status == "waiting" then "stopped \(.id // .name)" elif .status != "completed" then "pending" elif (.conclusion | IN("success", "skipped", "neutral")) then "passed" else "stopped \(.id // .name)" end)' || return 1
     total=${answer%%$'\n'*} total=${total#total }
     all+=$answer$'\n'
     [ $((page * 100)) -lt "${total:-0}" ] || break
     page=$((page + 1))
   done
-  look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped" end' || return 1
+  look "repos/$1/commits/$2/status?per_page=100" '.statuses[] | if .state == "success" then "passed" elif .state == "pending" then "pending" else "stopped \(.id // .context)" end' || return 1
   all+=$answer
   while IFS= read -r line; do
-    case $line in stopped) stopped=$((stopped + 1)) ;; pending) pending=$((pending + 1)) ;; esac
+    case $line in "stopped "*) stopped=$((stopped + 1)) which+=" ${line#stopped }" ;; pending) pending=$((pending + 1)) ;; esac
   done <<<"$all"
   answer="$stopped $pending"
 }
@@ -582,13 +662,20 @@ judge() {
   case $answer in *$'\nrun\t'*$'\nnot\t'*) after_all "$1" ;; *) answer=${answer%%$'\n'*} ;; esac
 }
 
+# told_the_same <i>: the shared answer is still the one that was settled last. settled <i>: it is now. GitHub forgets the merge state whenever the
+# base branch moves, which is no news.
+told_the_same() { [ -n "${told[$1]:-}" ] && [ "${told[$1]/|UNKNOWN|/|${merges[$1]}|}" = "${told_last[$1]}" ]; }
+settled() { told_last[$1]=${told[$1]:-}; told_last[$1]=${told_last[$1]/|UNKNOWN|/|${merges[$1]}|}; }
 # conclude <i>: makes $news of what judge said.
 conclude() {
   local i=$1
+  settled "$i"
+  [[ $answer != *unsure ]] || told_last[i]="" # that settled nothing
+  told_at[i]=${turns[$i]}
   case $answer in
     # The next check may start a minute after the last one ends, so the two that agree are never closer than two usual ones.
     idle*)
-      if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=${turns[$i]}
+      if [ "${idle[$i]}" != "$answer" ]; then idle[i]=$answer idle_at[i]=$((turns[i] + ${extra:-0}))
       elif [ $((turns[i] - idle_at[i])) -ge "$checks_every" ]; then
         news="you ${answer#idle }"
         if [ "$answer" = "idle no checks to wait for" ]; then
@@ -601,13 +688,17 @@ conclude() {
     *) news=$answer ;;
   esac
 }
-# refused_look <i>: REST wouldn't answer. GraphQL's allowance is counted apart, so ask that, at once and then every few looks.
+# refused_look <i>: REST wouldn't answer. GraphQL's allowance is counted apart, so ask that, at once and then every few looks. A wait's
+# first look also asks when the shared answer has moved.
 refused_look() {
   local i=$1 reason=$why
-  if [[ $why != *"HTTP 404"* ]] && ! not_signed_in "$why" && [ $((refused[i] % quiet_every)) -eq 0 ] && judge "${repos[$i]}" "${numbers[$i]}"; then conclude "$i"; fi
+  if [[ $why != *"HTTP 404"* ]] && ! not_signed_in "$why" && { [ $((refused[i] % quiet_every)) -eq 0 ] || { [ "$turn" -eq 0 ] && ! told_the_same "$i"; }; } && judge "${repos[$i]}" "${numbers[$i]}"; then conclude "$i"; fi
   refused[i]=$((refused[i] + 1)) why=$reason
   return 1
 }
+# all_well <i>: checks run and none has stopped, so there's nothing to judge. What was judged before that no longer stands: when the same
+# counts come back, another check may have failed.
+all_well() { seen[$1]="" idle[$1]="" told_at[$1]=${turns[$1]}; }
 # glance <i>: what the shared answer says of pull request i, judged when it changed and there's something to decide.
 glance() {
   local i=$1 state merge head draft itself out stopped running known
@@ -618,13 +709,13 @@ glance() {
   # GitHub forgets it whenever the base branch moves, and works it out again. That's no news.
   if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
   known="$state $merge $draft $itself $out $stopped $running"
-  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then told_seen[i]=$known idle[i]=""; return 0; fi
+  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then all_well "$i"; settled "$i"; told_seen[i]=$known; return 0; fi
+  if told_the_same "$i"; then told_seen[i]=$known; fi # the first look judged by it
   if [ "$known" = "${told_seen[$i]}" ]; then
     if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0
     else [ $((turns[i] - told_at[i])) -ge "$sure_every" ] || return 0; fi
   fi
   judge "${repos[$i]}" "${numbers[$i]}" || return 1
-  told_at[i]=${turns[$i]}
   # Then it's judged again as soon as the shared answer has a merge state, whichever it is.
   if [[ $answer == *unsure ]]; then merge=UNKNOWN merges[i]=""; fi
   told_seen[i]="$state $merge $draft $itself $out $stopped $running"
@@ -633,7 +724,7 @@ glance() {
 # attend <i>: whether a pull request that's only listened to is still open.
 attend() {
   local i=$1 state merged
-  if [ "${turns[$i]}" -gt 1 ]; then
+  if [ "$turn" -gt 0 ]; then
     case ${told[$i]:-} in OPEN*) return 0 ;; '') [ $((turns[i] % checks_every)) -eq 1 ] || return 0 ;; esac
   fi
   look "repos/${repos[$i]}/pulls/${numbers[$i]}" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || return 1
@@ -642,10 +733,10 @@ attend() {
 }
 # These set $news when there's something to say: "good <what>" ends the wait on it, "you <what>" needs whoever asked.
 pull() {
-  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known
-  # The first look is always its own, which finds one that isn't there.
-  if [ "${turns[$i]}" -gt 1 ] && [ -n "${told[$i]:-}" ]; then glance "$i"; return; fi
-  if [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
+  local i=$1 repo=${repos[$1]} number=${numbers[$1]} state merged mergeable head known due=""
+  # The first look is always its own, which finds one that isn't there, and what has happened since the shared answer.
+  if [ -n "${told[$i]:-}" ] && [ "$turn" -gt 0 ]; then glance "$i"; return; fi
+  if [ "$turn" -eq 0 ] || [ "${looks[$i]}" -le "$checks_every" ] || [ -n "${idle[$i]}" ] ||
      [ $((looks[i] % quiet_every)) -eq 0 ] || ! shared_pull "$i"; then
     look "repos/$repo/pulls/$number" '[.state, (.merged | tostring), (.mergeable_state // "unknown"), .head.sha, (.auto_merge != null | tostring)] | join("|")' || { refused_look "$i"; return; }
     pull_known[i]=$answer
@@ -657,14 +748,22 @@ pull() {
   if [ "$state" = closed ]; then news="you closed without merging"; return 0; fi
   # The first look, a new push, and every few looks after that.
   if [ "$head" != "${heads[$i]}" ]; then looks[i]=0; heads[i]=$head; seen[i]=""; idle[i]=""; fi
-  [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || return 0
+  [ "$turn" -eq 0 ] || [ $((looks[i] % checks_every)) -eq 0 ] || [ $((looks[i] % quiet_every)) -eq 0 ] || return 0
   checks "$repo" "$head" || { refused_look "$i"; return; }
-  known+=" $answer"
+  known+=" $answer$which"
   # Judge what changed, what was idle last time, and now and then anyway, since a queue moves without a sign here. While all
-  # is well and something still runs, only now and then.
-  if [ $((looks[i] % quiet_every)) -ne 0 ] || [ "${looks[$i]}" -eq 0 ]; then
-    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then seen[i]="" idle[i]=""; return 0; fi
-    if [ "$known" = "${seen[$i]}" ] && [ -z "${idle[$i]}" ]; then return 0; fi
+  # is well and something still runs, only now and then. On a first look, the shared answer is the sign, so that comes
+  # no sooner than for a wait that goes by the shared answer throughout.
+  if [ "$turn" -eq 0 ] && [ -n "${told[$i]:-}" ]; then [ $((turns[i] - told_at[i])) -lt "$sure_every" ] || due=1
+  elif [ "${looks[$i]}" -ne 0 ] && [ $((looks[i] % quiet_every)) -eq 0 ]; then due=1; fi
+  if [ -z "$due" ] || [ -n "$extra" ]; then
+    if [ "${answer%% *}" = 0 ] && [ "${answer##* }" != 0 ] && [ "$mergeable" != dirty ]; then
+      all_well "$i"
+      if ! told_the_same "$i" || [[ ${told[$i]} != *"|0|true" ]]; then told_seen[i]="" told_last[i]=""; fi
+      return 0
+    fi
+    # An earlier wait's judgement isn't trusted unless the shared answer shows that nothing moved in a queue since.
+    if [ "$known" = "${seen[$i]}" ] && { [ -z "${idle[$i]}" ] || [ -n "$extra" ]; } && { [ "$turn" -gt 0 ] || told_the_same "$i"; }; then return 0; fi
   fi
   judge "$repo" "$number" || return 1
   seen[i]=$known
@@ -870,11 +969,14 @@ unset OURO_WATCH_SO_FAR
 # A wait that names only --hear lasts as long as there's one to listen to. Otherwise those don't hold it up, and none of them is its success.
 named=""
 for i in "${!kinds[@]}"; do [ -n "${hears[$i]}" ] || named=1; done
+recall_all
 while :; do
   need=0 failed="" left=0 listened=0 success=0 unseen=""
   for i in "${!kinds[@]}"; do
     [ -z "${finished[$i]}" ] || continue
-    news="" turns[i]=$((turns[i] + 1))
+    news="" extra=""
+    [ "$turn" -gt 0 ] || [ -z "${soon[$i]}" ] || extra=1
+    [ -n "$extra" ] || { turns[i]=$((turns[i] + 1)) counted[i]=$((began + SECONDS)); }
     look_at=${kinds[$i]}; [ -z "${hears[$i]}" ] || look_at=attend
     if ! "$look_at" "$i"; then
       case $why in
@@ -885,9 +987,10 @@ while :; do
           # its sign-in came from the environment, where no other one can reach it.
           if not_signed_in "$why" && { [ -z "$had_answer" ] || [ -n "${GH_TOKEN:-}${GITHUB_TOKEN:-}" ]; }; then echo "watch: $refusal" >&2; go_on; exit 2; fi ;;
       esac
-    else looks[i]=$((looks[i] + 1)); fi
+    else [ -n "$extra" ] || looks[i]=$((looks[i] + 1)); fi
     case ${kinds[$i]}:$news in "run:you waits"*) held[i]=1 ;; esac
     case ${kinds[$i]}:$news in run:good*|run:you*|"pull:good merged"|"pull:you closed"*|"pull:you isn't there"*) gone[i]=1 ;; esac
+    if [ -n "$news" ] && [ -d "$memory" ]; then item_name "$i"; rm -f "$memory/$name@"*; fi
     [ -z "$heard_until$from_now" ] || news=${news/To wait for that run anyway: gh ouro-pr watch/To wait for that run anyway, add it to the command below:}
     case $news in
       good*) finished[i]=1; [ -n "$named" ] && [ -n "${hears[$i]}" ] || success=1; say "$(link "$i") ${news#good }" ;;
@@ -896,6 +999,7 @@ while :; do
       *) if [ -n "${hears[$i]}" ]; then listened=$((listened + 1)); else left=$((left + 1)); fi ;;
     esac
   done
+  remember
   [ -n "$named" ] || left=$listened
   turn=$((turn + 1)) told_of="" over=""
   [ -z "$minutes" ] || [ $((SECONDS - started)) -lt $((minutes * 60)) ] || over=1
@@ -929,6 +1033,7 @@ while :; do
   if [ -n "$over" ]; then
     last="still going after $minutes minutes"; [ -z "$unseen" ] || last+=", as far as could be seen: the last look was refused"
     for i in "${!kinds[@]}"; do [ -n "${finished[$i]}" ] || say "$(link "$i") $last"; done
+    next_from=$heard_until # nothing was said since, so the next one reads from the same time, and hears "unchanged"
     go_on
     exit 4
   fi

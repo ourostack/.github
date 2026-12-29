@@ -41,7 +41,8 @@ if [ "$body" = cut-off ]; then printf 'HTTP/2.0 200 OK\r\nEtag: W/"cut"\r\n\r\n'
 if [ "$body" = refused ]; then printf 'HTTP/2.0 403 Forbidden\r\n\r\n{}\n'; echo "gh: API rate limit exceeded (HTTP 403)" >&2; exit 1; fi
 if [ "$path" = repos/o/r/commits/aaa/check-runs ] && [ -f "$STUB_DIR/late-check-after-poll" ] &&
     [ ! -f "$STUB_DIR/late-check-registered" ] && [ "$n" = 2 ]; then body='{"total_count":0,"check_runs":[]}'; fi
-tag="W/\"$(cksum <<<"$body" | cut -d' ' -f1)\""
+# GitHub's tags differ from one sign-in to the next; $STUB_DIR/salt stands in for that.
+tag="W/\"$(cksum <<<"$body$(cat "$STUB_DIR/salt" 2>/dev/null)" | cut -d' ' -f1)\""
 if [ "${7:-}" = "If-None-Match: $tag" ]; then echo "304 $path" >>"$STUB_DIR/log"; printf 'HTTP/2.0 304 Not Modified\r\n\r\n'; echo "gh: HTTP 304" >&2; exit 1; fi
 echo "200 $path" >>"$STUB_DIR/log"
 [ ! -f "$STUB_DIR/clock" ] || clock="Date: $(cat "$STUB_DIR/clock")"$'\r\n'
@@ -602,6 +603,113 @@ mine=$HOME/.cache/ouro-pr-watch/$(printf secret-1 | shasum -a 256 | cut -d' ' -f
 if grep -qxF '1|o_/r|aaa' "$mine/o_!r" && grep -qxF '1|o/_r|aaa' "$mine/o!_r"; then echo "ok   repository names cannot collide in the cache"; else echo "FAIL repository cache names collided"; fails=1; fi
 
 long() { fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$running"; }
+
+# Short waits one after another (#1043). A minute is too long for a test, so each begins as one that has waited all but its last
+# second (OURO_WATCH_SO_FAR) and looks a second apart: it looks, sleeps, asks what's shared, looks again and ends.
+short() { OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=${SHARED:-25} OURO_WATCH_SO_FAR=59 run "$@" --for 1; }
+# The calls GitHub answered with something other than "unchanged", which are those that count.
+paid() { echo $(($(grep -c '^200 ' "$STUB_DIR/log") + $(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + $(cat "$STUB_DIR/asks" 2>/dev/null | wc -l))); }
+atmost() { if [ "$2" -le "$3" ]; then echo "ok   $1 ($2, against $3)"; else echo "FAIL $1: $2 calls that count, wanted $3 at most"; fails=1; fi; }
+# Two pull requests in the merge queue and a run, with nothing moving. The shared answer stays fresh throughout, however slow the machine.
+waits_on() {
+  fresh; pull 1 1 open false blocked; pull 2 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
+  one=$(is_told OPEN BLOCKED queue aaa SUCCESS:1); shared 1 "$one" "$one"
+  answer actions/runs/5 1 '{"status":"in_progress","run_attempt":1}'; answer actions/runs/5/attempts/1 1 '{"status":"in_progress"}'
+}
+on=(o/r#1 o/r#2 https://github.com/o/r/actions/runs/5 --comments)
+waits_on; OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=590 run "${on[@]}" --for 10
+is "one long wait runs out" 4 "still going after 10 minutes"
+long_paid=$(paid)
+waits_on; next=("${on[@]}" --for 1)
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  OURO_WATCH_SECONDS=1 OURO_WATCH_SHARED_SECONDS=60 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+  [ "$code" = 4 ] || break
+  read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+done
+is "ten short waits, each going on as the last one said, run out too" 4 "still going after 1 minutes"
+atmost "and cost no more than one long one" "$(paid)" "$long_paid"
+if [ "$(grep -c ' repos/o/r/actions/runs/5$' "$STUB_DIR/log")" = 1 ]; then echo "ok   a run's own address, which is never free, is asked once"; else echo "FAIL the run's address was asked again"; fails=1; fi
+
+# What happens between two of them is said by the next one, at its first look.
+quiet() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; short o/r#1; short o/r#1; }
+quiet; checks aaa 1 "$red"; judged 1 BLOCKED queue false "$bad"; short o/r#1
+is "a check that fails between two short waits is said" 1 "failed: lint"
+short o/r#1
+is "and is still there for one that asks again" 1 "failed: lint"
+quiet; pull 1 1 open false dirty; judged 1 DIRTY queue false "$good"; short o/r#1
+is "and a conflict" 1 "conflicts with its base branch"
+quiet; pull 1 1 closed true unknown; short o/r#1
+is "and a merge" 0 "pull/1 merged"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 short o/r#1
+is "and a queue drop that only the shared answer shows" 1 "taken out of the merge queue"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.* "${XDG_CACHE_HOME:-$HOME/.cache}"/ouro-pr-watch/*/answer; short o/r#1
+is "and one that no shared answer is there to show" 1 "taken out of the merge queue"
+quiet; OUT=$left judged 1 BLOCKED "" false "$good"; rm -f "$STUB_DIR"/told.*; now=$(date +%s)
+{ echo $((now - 65)); tail -n +2 "$mine/answer"; } >"$STUB_DIR/aged"; cp "$STUB_DIR/aged" "$mine/answer"; echo "$now" >"$mine/asked"; short o/r#1
+is "and one since a shared answer that couldn't be refreshed for a minute" 1 "taken out of the merge queue"
+# One look each, so that only the first one can tell.
+glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0 "$@"; }
+quiet; pull 1 1 closed true unknown; shared 1 "$(is_told OPEN BLOCKED queue aaa IN_PROGRESS:1)"; SHARED=0 glimpse
+is "and a merge since the shared answer" 0 "pull/1 merged"
+one_look() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; glimpse; }
+one_look; short o/r#1; judged=$(cat "$STUB_DIR/graphql.looks")
+if [ "$judged" = 2 ]; then echo "ok   what the first look judged isn't judged again at the second"; else echo "FAIL two waits judged $judged times, wanted 2"; fails=1; fi
+one_look; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
+is "and a queue drop, by waits that look only once" 1 "taken out of the merge queue"
+one_look; answer pulls/1 1 refused; glimpse; judged 1 BLOCKED queue false "$bad"; shared 1 "$(is_told OPEN BLOCKED queue aaa FAILURE:1)"; SHARED=0 glimpse
+is "and a failure while REST refuses" 1 "failed: lint"
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 UNKNOWN "" false "$good"; judged 3 CLEAN "" false "$good"; shared 1 "$(is_told OPEN CLEAN "" aaa SUCCESS:1)"
+glimpse --checks; glimpse --checks; glimpse --checks
+is "and what GitHub hadn't worked out for the one before" 0 "its checks passed"
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"
+short o/r#1; short o/r#1; checks aaa 1 "$(check extra in_progress null)" "$(check build completed '"failure"')"; judged 1 BLOCKED auto false "$(context build '"FAILURE"' true)" "$(context extra null false)"; short o/r#1
+is "and a failure where another check failed before, and as many still run" 1 "failed: build"
+again=$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)
+fresh; pull 1 1 open false blocked; checks aaa 1 "$red" "$running"; judged 1 BLOCKED auto false "$spare" "$going"; judged 3 BLOCKED auto false "$bad" "$going"
+shared 1 "$again"; shared 2 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:2)"; shared 3 "$again"
+glimpse; OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=${FAR:-45} run o/r#1 --for 1 # too short for the judgement that comes every so often anyway
+is "and a failure after a rerun that brings the same counts back" 1 "failed: lint"
+# Checks that just run are judged once at most, also where it left the queue before the last push, and where REST refuses.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; OUT=$left judged 1 BLOCKED auto false "$(context test null true 2026-01-01T06:00:00Z)"; shared 1 "$(OUT=$left is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; for _ in 1 2 3; do short o/r#1; done; atmost "short waits don't judge an old queue drop again and again" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
+fresh; pull 1 1 open false blocked; checks aaa 1 "$running"; judged 1 BLOCKED auto false "$going"; shared 1 "$(is_told OPEN BLOCKED auto aaa IN_PROGRESS:1)"
+glimpse; answer pulls/1 1 refused; for _ in 1 2 3; do short o/r#1; done; atmost "nor checks that run while REST refuses" "$(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0)" 1
+quiet; short o/r#1 --comments; read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+answer issues/1/comments 1 "[$(printf '{"created_at":"2090-01-01T00:00:00Z","body":"Wait","html_url":"https://github.com/o/r/pull/1#robin","user":{"login":"robin"}}')]"
+OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+is "and a comment" 1 "robin wrote at"
+read -ra next <<<"$(sed -n 's/^.*to go on waiting: gh ouro-pr watch //p' <<<"$out")"
+OURO_WATCH_SECONDS=1 OURO_WATCH_SO_FAR=59 run "${next[@]}"
+not "which the one after doesn't say again" "robin wrote"
+
+# What needs two looks far enough apart is put together from several short ones.
+fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 CLEAN "" false "$good"
+for _ in 1 2 3 4 5 6 7 8; do short o/r#1; [ "$code" = 4 ] || break; done
+is "one that nothing will merge is said by short waits too" 1 "ready, with nothing set to merge it"
+
+# Another sign-in between two waits: GitHub's tags are its own, so it's answered in full once, and what it can't see is said.
+quiet; echo secret-2 >"$STUB_DIR/sign-in"; echo 2 >"$STUB_DIR/salt"; : >"$STUB_DIR/log"; short o/r#1
+is "another sign-in goes on waiting" 4 "still going"
+if grep -q '^200 ' "$STUB_DIR/log"; then echo "ok   and GitHub answers it in full"; else echo "FAIL the other sign-in's answers were used unasked"; fails=1; fi
+: >"$STUB_DIR/log"; short o/r#1
+atmost "the wait after that pays nothing" "$(grep -c '^200 ' "$STUB_DIR/log")" 0
+quiet; echo secret-2 >"$STUB_DIR/sign-in"; rm "$STUB_DIR/repos_o_r_pulls_1.1"; short o/r#1
+is "one the new sign-in can't see isn't answered from memory" 1 "isn't there"
+quiet; echo secret-1 >"$STUB_DIR/revoked"; run o/r#1 --for 1
+is "and a sign-in that was refused since is said at once" 2 "sign-in was refused"
+
+# Two agents on one machine wait on the same one at once.
+both() {
+  local n
+  for n in 1 2; do (short o/r#1; printf '%s\n%s\n' "$code" "$out" >"$STUB_DIR/both.$n") & done
+  wait
+}
+told_both() { local n; for n in 1 2; do code=$(head -n 1 "$STUB_DIR/both.$n") out=$(cat "$STUB_DIR/both.$n"); is "$1 ($n)" "$2" "$3"; done; }
+quiet; : >"$STUB_DIR/log"; before=$(paid); both
+told_both "two waits at once both go on" 4 "still going"
+atmost "and neither pays for what hasn't changed" "$(paid)" "$before"
+checks aaa 1 "$red"; judged 1 BLOCKED queue false "$bad"; both
+told_both "both are told of a failure" 1 "failed: lint"
 
 # What people say on it (--comments). Times are far in the past or the future, so that the clock can't matter.
 old=2020-01-01T00:00:00Z new=2090-01-01T00:00:00Z
