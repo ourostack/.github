@@ -551,11 +551,19 @@ confirm_claim() {
       holder=$(claimant_user "$who" "$events")
       if [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$before," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
       drop_second_claims "$name" "$n" "$session" "$events"
-      say "$who claimed #$n first ($since, $url). Leave it to them and take another issue; there is nothing to release."
+      if [ "${renew_claim:-0}" = 1 ]; then
+        say "$who holds #$n ($since, $url) after your renewal was posted. Leave it to them; there is nothing to release."
+      else
+        say "$who claimed #$n first ($since, $url). Leave it to them and take another issue; there is nothing to release."
+      fi
       exit 1
     fi
   done
-  say "claimed #$n as $session, but could not read it back. Claim it again before you build. If that keeps happening, ${user_login:-this account} may not be able to write to $name, and then its claims don't count."
+  if [ "${renew_claim:-0}" = 1 ]; then
+    say "your renewal on #$n may have been posted, but could not read it back. Check gh ouro-pr status https://github.com/$name/issues/$n before retrying; the claim may not have been accepted."
+  else
+    say "claimed #$n as $session, but could not read it back. Claim it again before you build. If that keeps happening, ${user_login:-this account} may not be able to write to $name, and then its claims don't count."
+  fi
   exit 1
 }
 
