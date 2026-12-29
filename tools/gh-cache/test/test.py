@@ -450,7 +450,7 @@ class Cache(unittest.TestCase):
         [p.start() for p in ps]; [p.join() for p in ps]; self.assertEqual(sum("5 first" in o for o in out), 12)
 
     def read(self, addresses, *args, **env):
-        r = subprocess.run(["bash", self.home + "/.local/share/gh-cache/bin/gh-cache", "read", *args], input="\n".join(addresses), env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        r = subprocess.run(["bash", self.home + "/.local/share/gh-cache/bin/gh-cache", "read", *args], input="\n".join(addresses), env={**self.env, **env}, capture_output=True, text=True, timeout=180)
         self.err = r.stderr; self.code = r.returncode; return {a["address"]: a for a in map(json.loads, r.stdout.splitlines())}
 
     def test_a_long_list_is_read_by_one_gh_and_both_find_what_the_other_kept(self):
@@ -597,12 +597,37 @@ class Cache(unittest.TestCase):
         for a in bad[1:]: scripted[a] = [good]
         self.assertEqual(set(self.read(bad)), set(bad[1:]))
 
+    def test_what_fails_for_a_while_or_always_keeps_nothing_else_from_being_read(self):
+        good = (200, {"Content-Type": "application/json"}, 1); bad = (502, {}, b"")
+        broken = ["repos/o/r/commits/%040x" % n for n in range(12)]; fine = ["repos/o/r/commits/%040x" % n for n in range(100, 140)]
+        for a in broken: scripted["/" + a] = [bad]
+        for a in fine: scripted["/" + a] = [good]
+        self.assertEqual(set(self.read(broken + fine)), set(fine), self.err); self.assertEqual(self.code, 1)
+        many = ["things/%d" % n for n in range(100)]; asked.clear()
+        for a in many: scripted["/" + a] = [bad]
+        def later(seconds, then):
+            while not asked: time.sleep(.1)
+            time.sleep(seconds); then()
+        threading.Thread(target=later, args=(12, lambda: scripted.update({"/" + a: [good] for a in many})), daemon=True).start()
+        self.assertEqual(len(self.read(many)), 100, self.err); self.assertEqual(self.code, 0)
+        storage = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = storage.server_port; storage.server_close(); back = []; asked.clear()
+        logs = ["/repos/o/r/actions/jobs/%d/logs" % n for n in range(60)]; scripted["/stored"] = [(200, {"Content-Type": "text/plain"}, b"one")]
+        for a in logs: scripted[a] = [(302, {"Location": "http://127.0.0.1:%d/stored" % port}, b"")]
+        def start(): back.append(ThreadingHTTPServer(("127.0.0.1", port), GitHub)); back[0].serve_forever()
+        threading.Thread(target=later, args=(5, start), daemon=True).start()
+        self.assertEqual(len(self.read(logs)), 60, self.err); self.assertEqual(self.code, 0); self.assertEqual(sum(a[1] in logs for a in asked), 60)
+        back[0].shutdown(); back[0].server_close()
+
     def test_no_kind_of_address_goes_on_asking_a_used_up_counter(self):
         empty = (403, {"X-RateLimit-Remaining": "0", "X-RateLimit-Resource": "core", "X-RateLimit-Reset": str(int(time.time()) + 900)}, {}); other = ["repos/o/r/actions/runs/%d/jobs" % n for n in range(10)]
         files = ["repos/o/r%d/contents/docs/f%d.md" % (n % 50, n) for n in range(150)] + ["users/u%d" % n for n in range(50)]
         for a in files: scripted["/" + a] = [empty]
         for a in other: scripted["/" + a] = [(200, {"Content-Type": "application/json"}, 1)]
-        self.assertEqual(set(self.read(other + files)), set(other)); self.assertLessEqual(len(asked), 10 + 32); self.assertIn("all 200 are in", self.err)
+        kinds = ["repos/o/r/%s/%d" % (kind, n) for kind in ("issues", "pulls", "milestones", "check-runs", "labels") for n in range(20)]
+        for a in kinds: scripted["/" + a] = [empty]
+        for every in (other + files, files + other, kinds + files + other):
+            asked.clear(); self.assertEqual(set(self.read(every)), set(other), self.err); self.assertLessEqual(len(asked), 10 + 8 + 7)
+        self.assertIn("all 300 are in", self.err)
 
     def test_a_short_break_in_the_network_ends_nothing(self):
         many = ["r/%d" % n for n in range(100)]; good = (200, {"Content-Type": "application/json"}, 1); away = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = away.server_port; back = []
