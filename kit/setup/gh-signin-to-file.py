@@ -9,7 +9,7 @@ called. It asks the keychain first even when the file has a sign-in, so the keyc
 Nobody signs in again. It never runs `gh auth logout`, which cancels the sign-in at GitHub: on 25 December 2026 a cancel ended all ten.
 No token is printed. Exit: 0 every account on the host is in the file; 1 something failed, and the sign-in is where it was.
 """
-import base64, calendar, fcntl, json, os, re, subprocess, sys, tempfile, time
+import base64, calendar, ctypes, fcntl, json, os, re, subprocess, sys, tempfile, time
 
 HOST = sys.argv[1] if len(sys.argv) > 1 else "github.com"
 FROM = sys.argv[3] if sys.argv[2:3] == ["--from"] else None
@@ -32,6 +32,19 @@ def security(*args):
         return subprocess.run(["/usr/bin/security", *args], capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         stop("the keychain didn't answer in two minutes. Is it locked?")
+
+
+def locked():
+    # `security` would put a password box on the screen to find out.
+    state = ctypes.c_uint32()
+    err = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security").SecKeychainGetStatus(None, ctypes.byref(state))
+    return err == 0 and not state.value & 1
+
+
+def leftovers(names):
+    """The commands that take gh's entries out. Finding and deleting one works while the keychain is locked; reading it doesn't."""
+    pairs = [(s, n) for n in names for s in (PLAIN, RENEWS)] + [(PLAIN, "")]
+    return [f"security delete-generic-password -s {s} -a '{n}'" for s, n in pairs if security("find-generic-password", "-s", s, "-a", n).returncode == 0]
 
 
 def stored(service, user):
@@ -147,6 +160,9 @@ def main():
     active = next((x.split(":", 1)[1].strip() for x in part if x.startswith("    user:")), None)
     if not names or active not in names:
         stop(f"can't tell which accounts gh has in {HOSTS}")
+    if locked() and (old := leftovers(names)):
+        stop("the keychain is locked, so gh's sign-in can't be read out of it, and nothing was changed. Unlock it and run this again.\n"
+             "If it can't be unlocked, sign each account in to the file with gh-device-login.sh, check `gh api user`, then take the old ones out, which needs no password:\n  " + "\n  ".join(old))
     # The one in use first: it's the one that's tried, so if it's refused nothing has moved.
     for user in sorted(names, key=lambda n: n != active):
         plain = stored(PLAIN, user)

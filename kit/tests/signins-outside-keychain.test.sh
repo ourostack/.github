@@ -64,10 +64,14 @@ quick sh -c 'printf "protocol=https\nhost=github.com\n\n" | gh auth git-credenti
 ok "locked: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 echo "== gh, locked before the move, its old entry still there and a token in the file"
 open_it; security add-generic-password -U -a bob575 -s gh:github.com -w old "$KC"; lock
-quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'; echo "     Git: rc $rc, ${took}s, $(grep -c ^password= <<<"$out") password, $(left) security left"
-quick security delete-generic-password -a bob575 -s gh:github.com "$KC"; echo "     taking the old entry out: rc $rc, ${took}s"
-quick gh auth token -h github.com --user bob575; echo "     then the named account: $out, ${took}s, $(left) security left"
-open_it; security delete-generic-password -a bob575 -s gh:github.com "$KC" >/dev/null 2>&1; lock; pkill -f "^(/usr/bin/)?security .*gh:"
+quick sh -c 'printf "protocol=https\nhost=github.com\nusername=alice575\n\n" | gh auth git-credential get'
+ok "locked, old entry there: Git gets one through gh (${took}s)" 'grep -q "^password=tok-" <<<"$out" && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
+quick python3 "$KIT/../setup/gh-signin-to-file.py"
+ok "locked: the script asks nothing and says how to take the old one out (${took}s)" '[ $rc = 1 ] && [ $took -lt 30 ] && [ "$(grep -c "^  security delete" <<<"$out")" = 1 ] && [ "$(left)" = 0 ] && ! pgrep -x SecurityAgent >/dev/null'
+quick sh -c "$(grep "^  security delete" <<<"$out")"
+ok "locked: that takes it out (${took}s)" '[ $rc = 0 ] && [ $took -lt 15 ]'
+quick gh auth token -h github.com --user bob575
+ok "locked: then gh gives the named account's ($out, ${took}s)" '[ "$out" = tok-bob ] && [ $took -lt 15 ] && [ "$(left)" = 0 ]'
 cp "$Y" "$T/y"; quick python3 "$KIT/../setup/gh-signin-to-file.py"
 ok "a second run changes nothing" '[ $rc = 0 ] && cmp -s "$Y" "$T/y"'
 
