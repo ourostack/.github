@@ -1838,9 +1838,10 @@ async function stepsThere(repo, run, f, red, { a, cache = null, same = (n) => n 
     .map((job) => ({ job, passed: own(job).length ? own(job).every((s) => s.conclusion === "success") : job.conclusion === "success" }));
 }
 // Whether the verify runs `done` tried test `f`, passed its step in every job that did, and no log shows the test ran
-// (#1040). A log that can't be read may show it: the next tick reads it again.
+// (#1040). A log that can't be read may show it: the next tick reads it again. A file that failed as a whole stays pending:
+// node:test prints no row for a file that loads, so its log can't show it passing, and a flake would be blamed.
 async function passedUnseen(repo, done, f, red, { a, cache = null, same }) {
-  if (!f.test) return false;
+  if (!f.test || /^\S+\.[cm]?[jt]sx?$/.test(f.test)) return false;
   const tried = [];
   for (const vr of done) tried.push(...(await stepsThere(repo, vr, f, red, { a, cache, same })));
   if (!tried.length || !tried.every((t) => t.passed)) return false;
@@ -3578,10 +3579,14 @@ export function earnedOf(failures, caused = null) {
 // A file that failed as a whole (it never loaded, say on Windows) reports its own path, with backslashes, as its test.
 const failureName = (f) =>
   f.test && f.file && f.test.replace(/\\+/g, "/") === f.file ? `\`${f.file}\` as a whole` : f.test ? `\`${f.test}\`${f.file ? ` in \`${f.file}\`` : ""}` : `job \`${f.job}\`${f.step ? `, step "${f.step}"` : ""}`;
+const UNREAD = "; its log couldn't be read";
+// What a report past REPORT_MAX leaves out, kept in it unseen, so a later tick knows a new failure from one left out (#1041).
+const nameHash = (f) => createHash("sha256").update(failureName(f)).digest("hex").slice(0, 10);
 export function reportLines(c) {
   const at = (r) => `[${short(r.head_sha)}](${r.html_url})`;
   const groups = new Map();
-  for (const r of [...c.failures].sort((x, y) => Number(Boolean(y.confirmed)) - Number(Boolean(x.confirmed))).slice(0, REPORT_MAX)) {
+  const sorted = [...c.failures].sort((x, y) => Number(Boolean(y.confirmed)) - Number(Boolean(x.confirmed)));
+  for (const r of sorted.slice(0, REPORT_MAX)) {
     const k = `${r.first.id}|${r.base?.id ?? ""}`;
     groups.set(k, [...(groups.get(k) ?? []), r]);
   }
@@ -3596,18 +3601,30 @@ export function reportLines(c) {
       const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
       const what = `${failureName(f)}${f.test && jobs ? `, job ${jobs}` : ""}`;
       const seen = r.caused ? `failed at #${c.pr} and passed at its parent in its cause check` : r.unproven ? r.unproven : r.confirmed ? (r.runs >= 2 ? `failed in ${r.runs} main runs` : "failed again at the same commit") : r.flake ? "passed when run again at the same commit" : "failed once so far";
-      out.push(`- ${what}: ${seen}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
+      out.push(`- ${what}: ${seen}${f.unread ? UNREAD : ""}. #${c.pr} ${r.blame?.how ?? "is the one"}.`);
     }
   }
-  if (c.failures.length > REPORT_MAX) out.push("", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
+  if (c.failures.length > REPORT_MAX) out.push("", `<!-- left out: ${sorted.slice(REPORT_MAX).map((r) => nameHash(r.failure)).join(" ")} -->`, "", `And ${c.failures.length - REPORT_MAX} more, in the runs above.`);
   return out;
 }
-// Those of `failures` that the text of a report doesn't name. One of more than REPORT_MAX says only how many it left out.
-function unnamed(failures, text) {
-  const lines = text.split("\n");
-  const named = (f) => lines.some((l) => l.startsWith(`- ${failureName(f)}`) && /^[,:]/.test(l.slice(2 + failureName(f).length)));
+// Those of `failures`, red in `workflow`, that the text of a report (its issue's body, then its comments) doesn't name. A
+// test is the same failure in any workflow; a job is only its own workflow's. While a job's log can't be read, its failure
+// goes by the job's name instead of its tests' names, so either one listed covers the other.
+function unnamed(failures, text, workflow) {
+  const parts = text.split(/^(?=Main's `)/m).map((t) => ({ of: /^Main's `([^`]+)`/.exec(t)?.[1], lines: t.split("\n"), left: new Set(/^<!-- left out: ([0-9a-f ]+) -->$/m.exec(t)?.[1].split(" ")), more: Number(/^And (\d+) more, in the runs above\.$/m.exec(t)?.[1] ?? 0) }));
+  const here = parts.filter((p) => !p.of || p.of === workflow);
+  const jobIn = (l, f) => {
+    const jobs = /^- (?:.*, )?job (`[^`]+`(?:, `[^`]+`)*)[,:]/.exec(l)?.[1] ?? "";
+    return (f.jobs ?? [f.job]).some((j) => jobs.includes(`\`${j}\``));
+  };
+  const named = (f) => {
+    const name = `- ${failureName(f)}`;
+    if ((f.test ? parts : here).some((p) => p.left.has(nameHash(f)) || p.lines.some((l) => l.startsWith(name) && /^[,:]/.test(l.slice(name.length))))) return true;
+    return here.some((p) => p.lines.some((l) => (f.unread || (f.test && l.includes(`${UNREAD}. #`))) && jobIn(l, f)));
+  };
   const left = failures.filter((x) => !named(x.failure));
-  const more = [...text.matchAll(/^And (\d+) more, in the runs above\.$/gm)].reduce((n, m) => n + Number(m[1]), 0);
+  // A report from before `left out` says only how many it left out.
+  const more = parts.reduce((n, p) => n + (p.left.size ? 0 : p.more), 0);
   return left.length > more ? left : [];
 }
 // A report issue's body and the failures its own comments added to it (#1041).
@@ -3637,8 +3654,8 @@ async function closedReport(repo, c, run, { a, src }) {
     });
     if (i?.state !== "closed" || i.title !== reportTitle(c.pr, run)) continue;
     let body = String(i.body ?? "");
-    if (unnamed(c.failures, body).length) body = await reportText(repo, i, a);
-    if (unnamed(c.failures, body).length) continue;
+    if (unnamed(c.failures, body, run.name).length) body = await reportText(repo, i, a);
+    if (unnamed(c.failures, body, run.name).length) continue;
     const fixes = new RegExp(`\\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?):?\\s+(?:https://github\\.com/${name}/issues/|(?:${name})?#)${n}(?![0-9])`, "i");
     if (body.includes(`([run](${run.html_url}))`) || later.some((m) => fixes.test(`${m.subject}\n${m.body ?? ""}`))) return i;
   }
@@ -3672,8 +3689,8 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
   };
   // A failure that became due after the issue was opened is added to it once, as a comment (#1041).
   const add = async () => {
-    const key = (x) => `${repo}#${had.number}|${x.failure.key}`;
-    const listed = (text) => unnamed(c.failures, text).filter((x) => !cache?.commented?.[key(x)]);
+    const key = (x) => `${repo}#${had.number}|${x.failure.test ? "" : `${run.name}|`}${x.failure.key}`;
+    const listed = (text) => unnamed(c.failures, text, run.name).filter((x) => !cache?.commented?.[key(x)]);
     if (!listed(String(had.body ?? "")).length) return;
     const late = listed(await reportText(repo, had, a));
     if (late.length) {
@@ -3689,7 +3706,7 @@ export async function report(repo, c, { run, minutes, apply, a = api, log = cons
         if (/outcome unknown/.test(e.message)) return;
       }
     }
-    if (cache) for (const x of c.failures) (cache.commented ??= {})[key(x)] = now;
+    if (cache) for (const x of c.failures) if (!x.failure.unread || late.includes(x)) (cache.commented ??= {})[key(x)] = now;
   };
   if (had) {
     await add();

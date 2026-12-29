@@ -7136,6 +7136,9 @@ test("a test its verify run passed without showing it ran is reported as unprove
   assert.equal(unread.issues.length, 0, `its log may show it passing\n${unread.lines}`);
   const newer = await tick({ log: ["ok 5 - next"], newer: { conclusion: "success", publish: "success" } });
   assert.equal(newer.issues.length, 0, newer.lines);
+  const whole = TAP("x.test.ts", "x.test.ts");
+  const file = await tick({ tests: [whole, whole], log: ["ok 1 - x works"] });
+  assert.equal(file.issues.length, 0, `a file that loads has no row of its own\n${file.lines}`);
 });
 
 test("a failure that becomes due after its pull request's issue was opened is added to it once (#1041)", async () => {
@@ -7161,6 +7164,39 @@ test("a failure that becomes due after its pull request's issue was opened is ad
   const locked = await beside(90, { open, said, cache: refused, refuse: /dispatches|git\/refs|issues\/500/ });
   assert.match(locked.lines, /could not add to #500/);
   assert.deepEqual((await beside(90, { open, said, cache: refused })).added, [], "refused, it isn't sent each tick");
+});
+
+test("an open report is added to only for a failure it doesn't cover (#1041)", async () => {
+  const at = { first: { id: 1, head_sha: sha("f"), html_url: "https://x/run/1" }, base: { id: 0, head_sha: sha("e"), html_url: "https://x/run/0" }, prs: 1, runs: 2, confirmed: true, blame: { how: "changed a.ts" } };
+  const t = (n, job = "publish") => ({ ...at, failure: { key: `t${n}`, test: `t${n}`, file: "a.test.ts", job } });
+  const j = (over = {}) => ({ ...at, failure: { key: "job publish :: run", test: null, job: "publish", step: "run", ...over } });
+  const unread = j({ unread: true });
+  // Reports `opened` in `ci`, then `later` in `name` with that issue open; the comments the second tick put on the issue.
+  const added = async (opened, later, { name = "ci", edit = (b) => b, cache = {} } = {}) => {
+    const posts = [];
+    const a = (issues) => ({ get: async (p) => (/\/pulls\/7$/.test(p) ? { labels: [] } : /\/issues\?/.test(p) ? issues : []), post: async (p, b) => (posts.push([p, b]), { number: 500, html_url: "https://x/issues/500" }) });
+    const go = (failures, name, issues) => report("o/r", { pr: 7, sha: sha("7"), failures }, { run: { id: 5, name, head_sha: sha("n"), html_url: "https://x/run/5" }, minutes: 90, apply: true, a: a(issues), cache, log: () => {} });
+    await go(opened, "ci", []);
+    const { title, body } = posts[0][1];
+    posts.length = 0;
+    await go(later, name, [{ number: 500, html_url: "https://x/issues/500", title, body: edit(body) }]);
+    return posts.filter(([p]) => p.endsWith("/500/comments")).map(([, b]) => b.body);
+  };
+  assert.deepEqual(await added([t(1)], [unread]), [], "its log unreadable now, it goes by its job");
+  assert.deepEqual(await added([unread], [t(1)]), [], "its log unreadable then");
+  assert.equal((await added([j()], [t(1)])).length, 1, "a job listed for itself says nothing of a test");
+  assert.equal((await added([t(1, "build")], [unread])).length, 1, "another job");
+  const release = await added([j()], [j()], { name: "release" });
+  assert.equal(release.length, 1, "the same job and step in another workflow");
+  assert.match(release[0], /Main's `release` is red[^]*job `publish`, step "run"/);
+  assert.deepEqual(await added([t(1)], [t(1)], { name: "release" }), [], "the same test there is the same failure");
+  const many = Array.from({ length: 23 }, (_, n) => t(n));
+  assert.deepEqual(await added(many, many), [], "those it left out");
+  const more = await added(many, [...many, t(30)]);
+  assert.equal(more.length, 1);
+  assert.match(more[0], /`t30`/);
+  assert.doesNotMatch(more[0], /`t22`/);
+  assert.deepEqual(await added(many, many, { edit: (b) => b.replace(/^<!-- left out.*$/m, "") }), [], "a report from before it kept them");
 });
 
 test("a release whose newest run on main failed is re-run once, only if its repository names it (#1009)", async () => {
