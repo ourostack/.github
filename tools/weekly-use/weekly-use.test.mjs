@@ -136,6 +136,8 @@ test("the agent on a private app is sent nowhere public, and one on a public app
     const hidden = /back-room|pantry/.test(title);
     assert.equal(/`probe\/` branch/.test(body), !hidden);
     assert.equal(/nowhere public/.test(body), hidden);
+    assert.match(body, /This issue is private too/);
+    assert.equal(/Label each one `weekly-use`/.test(body), title.includes("arimendelow/")); // nobody looks for issues there otherwise
     assert.doesNotMatch(body, /undefined/);
   }
   g.items.forEach((i) => close(i));
