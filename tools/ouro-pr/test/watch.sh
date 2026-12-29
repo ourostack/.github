@@ -652,6 +652,8 @@ glimpse() { OURO_WATCH_SHARED_SECONDS=${SHARED:-25} run o/r#1 --for 0 "$@"; }
 quiet; pull 1 1 closed true unknown; shared 1 "$(is_told OPEN BLOCKED queue aaa IN_PROGRESS:1)"; SHARED=0 glimpse
 is "and a merge since the shared answer" 0 "pull/1 merged"
 one_look() { fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"; shared 1 "$(is_told OPEN BLOCKED queue aaa SUCCESS:1)"; glimpse; }
+one_look; short o/r#1; judged=$(cat "$STUB_DIR/graphql.looks")
+if [ "$judged" = 2 ]; then echo "ok   what the first look judged isn't judged again at the second"; else echo "FAIL two waits judged $judged times, wanted 2"; fails=1; fi
 one_look; glimpse; OUT=$left judged 1 BLOCKED "" false "$good"; shared 1 "$(OUT=$left is_told OPEN BLOCKED "" aaa SUCCESS:1)"; SHARED=0 glimpse
 is "and a queue drop, by waits that look only once" 1 "taken out of the merge queue"
 one_look; answer pulls/1 1 refused; glimpse; judged 1 BLOCKED queue false "$bad"; shared 1 "$(is_told OPEN BLOCKED queue aaa FAILURE:1)"; SHARED=0 glimpse

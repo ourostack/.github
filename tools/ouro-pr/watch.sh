@@ -706,6 +706,7 @@ glance() {
   if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
   known="$state $merge $draft $itself $out $stopped $running"
   if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then told_seen[i]=$known idle[i]=""; return 0; fi
+  if told_the_same "$i"; then told_seen[i]=$known; fi # the first look judged by it
   if [ "$known" = "${told_seen[$i]}" ]; then
     if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0
     else [ $((turns[i] - told_at[i])) -ge "$sure_every" ] || return 0; fi
