@@ -604,23 +604,24 @@ renew() {
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
-  OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$starter exec bash -c "$new" watch "${again[@]}"
+  OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$claude exec bash -c "$new" watch "${again[@]}"
   unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
 }
 
 # When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
 # An agent's wait has been left behind when its agent has gone, only shells and gh are above it, and nobody reads what the topmost
-# of those prints: a pipe with no other end, or the file Claude Code gives each background task. Any other file, /dev/null or a
-# pipe that something reads means it was detached on purpose. A merge goes on too, because it acts on the answer itself. Only
+# of those prints: a pipe with no other end, or the file Claude Code gives each background task. Any other file, /dev/null, a pipe
+# that something reads or nohup means it was detached on purpose. A merge goes on too, because it acts on the answer itself. Only
 # macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on.
 #
-# starter is the agent: Copilot names its own process, and otherwise it's the first thing seen above this that isn't a shell or gh.
-# While that lives this goes on, even one put in the background with &, and nothing is started to find out (#845). If none was
-# ever seen, this was on its own from the start, so it goes on too.
-starter=${OURO_WATCH_AGENT:-${COPILOT_LOADER_PID:-}} passes=0 walk_at=0 above=()
+# starter is the agent: the claude seen above this, or the process Copilot names as itself. While that lives this goes on, even one
+# put in the background with &, and nothing is started to find out (#845). Without one it goes on too. Claude's file looks the same
+# while Claude lives, so for that only a claude seen here will do: Copilot's variable can be left over from whatever started it.
+claude=${OURO_WATCH_AGENT:-} passes=0 walk_at=0 above=()
+starter=${claude:-${COPILOT_LOADER_PID:-}}
 left_behind() {
-  local pid=$$ parent name list line top="" heard_by=""
+  local pid=$$ parent name list line top="" heard_by="" other=""
   passes=$((passes + 1))
   [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] && [ -z "$merge_checks" ] || return 1
   if [ -n "$starter" ] && kill -0 "$starter" 2>/dev/null; then return 1; fi
@@ -634,12 +635,13 @@ left_behind() {
       case ${name#-} in
         sh|bash|dash|zsh|gh) above+=("$pid") ;;
         launchd|systemd|init) break ;;
-        *) starter=$pid; return 1 ;;
+        claude) claude=$pid starter=$pid; return 1 ;;
+        *) other=1 ;;
       esac
     fi
     top=$pid pid=$parent
   done
-  [ -n "$starter" ] || return 1
+  [ -n "$starter" ] && [ -z "$other" ] || return 1
   printf -v list '%s,' $$ ${above[@]+"${above[@]}"}
   list=$(PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 1 -Fptn 2>/dev/null)
   while IFS= read -r line; do
@@ -650,13 +652,13 @@ left_behind() {
       n*)
         case $name$line in
           tPIPEn) line=nobody ;;
-          tREGn*/claude-*/tasks/*.output) line=nobody ;;
+          tREGn*/claude-*/tasks/*.output) [ -n "$claude" ] || return 1; line=nobody ;;
           tREG*) return 1 ;;
         esac
         [ "$pid" != "$top" ] || heard_by=$line ;;
     esac
   done <<<"$list"
-  [ "$heard_by" = nobody ]
+  [ "$heard_by" = nobody ] && [ "$(perl -e 'print $SIG{HUP} // "heard"' 2>/dev/null)" = heard ]
 }
 # Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
 # below gh, still has its file to remove.

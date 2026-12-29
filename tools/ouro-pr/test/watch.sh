@@ -98,6 +98,7 @@ context() { printf '{"name":"%s","conclusion":%s,"isRequired":%s,"startedAt":"%s
 run() { out=$(perl -e 'alarm 90; exec @ARGV' bash "$here/../watch.sh" "$@" 2>&1); code=$?; }
 is() { if [ "$code" = "$2" ] && grep -qF -- "$3" <<<"$out"; then echo "ok   $1"; else echo "FAIL $1: exit $code, wanted $2 and \"$3\" in:"; echo "$out"; fails=1; fi; }
 not() { if grep -qF -- "$2" <<<"$out"; then echo "FAIL $1: \"$2\" is in:"; echo "$out"; fails=1; else echo "ok   $1"; fi; }
+if [ "${1:-}" != left-behind ]; then # up to the part of that name, which is all that macOS changes
 passing=$(check build completed '"success"') running=$(check test in_progress null) red=$(check lint completed '"failure"') off=$(check test completed '"cancelled"')
 
 fresh; pull 1 1 open false blocked; pull 1 9 closed true unknown; checks aaa 1 "$passing" "$running"
@@ -685,16 +686,20 @@ run o/r#1
 log=$(cat "$HOME"/.cache/gh-cache/calls-*.tsv); rm -r "$STUB_DIR/home/.cache"
 [ "$(cut -f2-4,6- <<<"$log" | grep pulls/1 | paste -sd'|' -)" = $'charged\tGET\t/repos/o/r/pulls/1|refused\tGET\t/repos/o/r/pulls/1\tcore\t1767272280|charged\tGET\t/repos/o/r/pulls/1' ] && echo "ok   calls that count are in gh-cache's log" || { echo "FAIL gh-cache's log has: $log"; fails=1; }
 
-# A stand-in for the agent starts a wait whose answer goes to a pipe, as an agent's tools do, and is killed while it waits.
+fi
+# left-behind: a stand-in for the agent starts a wait whose answer goes to a pipe, as an agent's tools do, and is killed while it waits.
 alive() { kill -0 "$(cat "$STUB_DIR/wait.pid")" 2>/dev/null; }
 looked() { cat "$STUB_DIR/repos_o_r_pulls_1.looks" 2>/dev/null || echo 0; }
 # until_looks <n>: false if the wait has gone before it has looked n times.
 until_looks() { local try; for ((try = 0; try < 600; try++)); do [ "$(looked)" -lt "$1" ] || return 0; [ ! -f "$STUB_DIR/wait.pid" ] || alive || return 1; sleep 0.1; done; return 1; }
 gone() { local try; for ((try = 0; try < 300; try++)); do alive || return 0; sleep 0.1; done; return 1; }
-# agent <COPILOT_CLI> <what its shell runs> [<the process Copilot names as itself>] [<CLAUDECODE>]
+# agent <copilot|claude|nobody> <what its shell runs> [<the process Copilot names as itself, if not the stand-in>]
 agent() {
   fresh; pull 1 1 open false blocked; checks aaa 1 "$running"
-  watch="$here/../watch.sh" COPILOT_CLI=$1 CLAUDECODE=${4:-} COPILOT_LOADER_PID=${3:-} OURO_WATCH_SECONDS=0.05 perl -e '
+  local copilot="" claude=""; case $1 in copilot) copilot=1 ;; claude) claude=1 ;; esac
+  ln -sf "$(command -v perl)" "$STUB_DIR/bin/$1"
+  watch="$here/../watch.sh" COPILOT_CLI=$copilot CLAUDECODE=$claude COPILOT_LOADER_PID=${3:-} OURO_WATCH_SECONDS=0.05 "$STUB_DIR/bin/$1" -e '
+    $ENV{COPILOT_LOADER_PID} ||= $$ if $ENV{COPILOT_CLI};
     pipe(my $r, my $w); if (!fork) { open(STDOUT, ">&", $w); exec "bash", "-c", $ARGV[0] } close $w; open(my $o, ">", "$ENV{STUB_DIR}/heard"); $o->autoflush; print $o $_ while <$r>; sleep 60' "$2" 2>/dev/null &
   starter=$!
   until_looks 25 && alive && echo "ok   a wait goes on while its agent lives" || { echo "FAIL the wait ended while its agent lived"; fails=1; }
@@ -703,25 +708,29 @@ agent() {
 over() { kill "$(cat "$STUB_DIR/wait.pid")" 2>/dev/null; gone; }
 its='echo $$ >"$STUB_DIR/wait.pid"; exec bash "$watch" o/r#1'
 if [ "$(uname)" = Darwin ]; then # nothing else shows that nobody reads a pipe
-agent 1 "bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
+agent copilot "bash -c '$its'; echo went on >\"\$STUB_DIR/after\""
 gone && echo "ok   it ends once its agent has gone" || { echo "FAIL it outlived its agent"; fails=1; over; }
 sleep 0.5; [ ! -f "$STUB_DIR/after" ] && echo "ok   and nothing after it runs" || { echo "FAIL its shell went on to the next command"; fails=1; }
-agent 1 "bash -c '$its' | tail -5; :"
+agent copilot "bash -c '$its' | tail -5; :"
 gone && echo "ok   and so does one whose answer is cut short by tail" || { echo "FAIL one piped into tail outlived its agent"; fails=1; over; }
-agent "" "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :" "" 1
+agent claude "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :"
 gone && echo "ok   and one that Claude Code ran in the background" || { echo "FAIL one of Claude Code's outlived it"; fails=1; over; }
 fi
-agent 1 "bash -c '$its' >/dev/null; :"
+agent copilot "mkdir -p \"\$STUB_DIR/claude-501/it/tasks\"; exec >\"\$STUB_DIR/claude-501/it/tasks/b1.output\"; bash -c '$its'; :"
+until_looks $(($(looked) + 40)) && echo "ok   one of Claude Code's goes on when only a Copilot from before it has gone" || { echo "FAIL one of Claude Code's took a Copilot for its agent"; fails=1; }; over
+agent copilot "exec nohup bash -c 'bash -c \"\$0\" | tee \"\$STUB_DIR/kept\"; :' '$its'"
+until_looks $(($(looked) + 40)) && echo "ok   one under nohup goes on" || { echo "FAIL one under nohup ended"; fails=1; }; over
+agent copilot "bash -c '$its' >/dev/null; :"
 until_looks $(($(looked) + 40)) && echo "ok   one that writes to /dev/null goes on" || { echo "FAIL one that writes to /dev/null ended"; fails=1; }; over
-agent 1 "exec > >(exec cat >\"\$STUB_DIR/kept\"); bash -c '$its'; :"
+agent copilot "exec > >(exec cat >\"\$STUB_DIR/kept\"); bash -c '$its'; :"
 until_looks $(($(looked) + 40)) && echo "ok   one that something still reads goes on" || { echo "FAIL one that something still reads ended"; fails=1; }; over
-agent 1 "bash -c '$its' >\"\$STUB_DIR/kept\"; :"
+agent copilot "bash -c '$its' >\"\$STUB_DIR/kept\"; :"
 until_looks $(($(looked) + 40)) && echo "ok   one that writes to a file goes on" || { echo "FAIL one that writes to a file ended"; fails=1; }; over
-agent 1 "exec >\"\$STUB_DIR/kept\"; bash -c '$its' | cat; :"
+agent copilot "exec >\"\$STUB_DIR/kept\"; bash -c '$its' | cat; :"
 until_looks $(($(looked) + 40)) && echo "ok   so does one whose shell does" || { echo "FAIL one whose shell writes to a file ended"; fails=1; }; over
-agent 1 "bash -c '$its'; :" $$
+agent copilot "bash -c '$its'; :" $$
 until_looks $(($(looked) + 40)) && echo "ok   so does one whose agent lives on without its shell" || { echo "FAIL one in the background ended while its agent lived"; fails=1; }; over
-agent "" "bash -c '$its'; :"
+agent nobody "bash -c '$its'; :"
 until_looks $(($(looked) + 40)) && echo "ok   and one that no agent started" || { echo "FAIL one that no agent started ended"; fails=1; }; over
 
 # Through ouro-pr.sh: in a clone it runs the watch.sh beside it. Anywhere else, such as the shared temp folder the alias

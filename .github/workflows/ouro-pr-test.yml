@@ -17,7 +17,7 @@ jobs:
       - run: bash tools/ouro-pr/test/watch.sh
   watch-macos:
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - run: bash tools/ouro-pr/test/watch.sh
+      - run: bash tools/ouro-pr/test/watch.sh left-behind
