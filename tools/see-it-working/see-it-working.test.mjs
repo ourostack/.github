@@ -293,6 +293,8 @@ test("a whole issue already listed covers its linked untried pull even when the 
   const paged = repo({ ...more, history: [manyLinks] });
   assert.deepEqual(paged.wrote, []);
   assert.equal(paged.asked.filter((a) => a.includes("issue(number:$number)") && a.includes("--paginate") && a.includes("endCursor=first100")).length, 1);
+  const mergeCommit = { oid: "c11", committedDate: at(8), repository: { nameWithOwner: "o/r" } };
+  assert.deepEqual(repo({ ...more, history: [issue(9, [], { timelineItems: { nodes: [{ closer: mergeCommit }] } })] }).wrote, []);
 });
 
 test("old issue histories are fetched only for candidate pulls, in batches", () => {

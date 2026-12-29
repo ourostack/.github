@@ -238,7 +238,10 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   }
   for (const issue of historical.values()) complete(issue, "timelineItems");
   for (const p of candidates) {
-    if ([...historical.values()].some((issue) => listed(issue, Date.parse(p.mergedAt)) && issue.timelineItems.nodes.some((n) => (n.source ?? n.closer)?.mergeCommit?.oid === p.mergeCommit.oid))) continue;
+    if ([...historical.values()].some((issue) => listed(issue, Date.parse(p.mergedAt)) && issue.timelineItems.nodes.some((n) => {
+      const change = n.source ?? n.closer;
+      return change?.repository?.nameWithOwner === repo && (change.oid ?? change.mergeCommit?.oid) === p.mergeCommit.oid;
+    }))) continue;
     const tags = outIn({ repo, oid: p.mergeCommit.oid, pull: p.number });
     if (tags?.length) fixes.push({ number: p.number, alone: true, line: `- pull request #${p.number} in ${[...new Set(tags)].join(" and ")}` });
   }
