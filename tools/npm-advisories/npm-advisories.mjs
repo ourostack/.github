@@ -96,10 +96,9 @@ export function requireVersion(manifest, name, version, installed, from, rules =
   const next = structuredClone(manifest)
   // npm matches "name@1.0.0" to what a package asks for, and the first match wins. So each rule `main` already has that
   // could have put the vulnerable version there is raised: one added for the installed version would never be reached.
-  const raise = Object.keys(rules).filter((key) => key.startsWith(`${name}@`) && allows(rules[key], installed))
-  if (raise.length > 0) {
-    for (const key of raise) next.overrides[key] = `^${version}`
-    return next
+  // One is added all the same, because another package may ask for the vulnerable version itself.
+  for (const key of Object.keys(rules)) {
+    if (key.startsWith(`${name}@`) && allows(rules[key], installed)) next.overrides[key] = `^${version}`
   }
   if (from && next.overrides?.[name] === undefined) {
     next.overrides = { ...next.overrides, [`${name}@${from}`]: `^${version}` }
