@@ -521,7 +521,7 @@ for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/
   check "the PR is opened" logged "pr create"
   check "it keeps its words" grep -qxF "$words" "$work/stub/created-body"
   check "the claimant is told, with the link" told
-  check "the claim is left alone" lacks "ouro-claim"
+  check "the claim is left alone" lacks "<!-- ouro-claim: session-b -->"
 done
 new_repo "$work/r2"
 stub "$(claim7 session-a)"

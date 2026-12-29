@@ -307,6 +307,7 @@ closes_def='def closes: [match($re; "gi").captures[] | select(.name == "ref").st
   | select((.[0] | ascii_downcase) == ($name | ascii_downcase)) | {n: .[1], ref: $ref};'
 
 # The issues in repository $1 that the text on stdin closes, as "number<tab>what the text says", one a line.
+# shellcheck disable=SC2016 # jq variables, not shell ones
 closes_here() { jq -Rrs --arg re "$closing_word" --arg name "$1" "$closes_def"' closes | "\(.n)\t\(.ref)"'; }
 
 # The open pull requests the text on stdin would close, one a line, as written there. $1 is owner/name.
