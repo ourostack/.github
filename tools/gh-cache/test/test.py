@@ -586,6 +586,30 @@ class Cache(unittest.TestCase):
             self.assertEqual(r.returncode, 1, r.stderr); self.assertIn("couldn't be written", r.stderr); self.assertEqual([len(json.loads(l)["answer"]) for l in open(out)], [size])
             self.read(["a", "b", "c"], "-o", out); self.assertEqual((self.code, sorted(json.loads(l)["address"] for l in open(out))), (0, ["a", "b", "c"]))
 
+    def test_no_connection_waits_for_the_disk(self):
+        good = {"ETag": '"1"', "Content-Type": "application/json"}; every = ["r/%d" % n for n in range(24)]; out = self.home + "/answers"; script = self.home + "/.local/share/gh-cache/current/read.py"
+        for a in every: scripted["/" + a] = [(200, good, 1)]
+        # nothing is written until all have been asked for
+        slow = """import os, sys, threading
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import gh_cache, read
+asked, all_asked, late = [], threading.Event(), []
+def held(do):
+    def then(*args, **named):
+        if not all_asked.wait(20): late.append(do.__name__)
+        return do(*args, **named)
+    return then
+def fetch(*args, do=read.Reader.fetch):
+    got = do(*args); asked.append(1)
+    if len(asked) == 24: all_asked.set()
+    return got
+gh_cache.note, gh_cache.keep, read.Answers.saw, read.Reader.fetch = held(gh_cache.note), held(gh_cache.keep), held(read.Answers.saw), fetch
+code = read.main(sys.argv[2:])
+print(sorted(set(late))); sys.stdout.flush(); os._exit(code)"""
+        r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="\n".join(every), env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
+        self.assertEqual((r.returncode, r.stdout), (0, "[]\n"), r.stderr); self.assertEqual(len(open(out).readlines()), 24)
+        asked.clear(); self.read(every); self.assertIn("24 were unchanged and free", self.err)  # all were kept by the time it ended
+
     def test_what_is_down_is_found_out_once_and_the_rest_is_read(self):
         good = (200, {"Content-Type": "application/json"}, 1); others = ["things/%d" % n for n in range(20)]
         for a in others: scripted["/" + a] = [good]

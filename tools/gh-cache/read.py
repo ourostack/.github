@@ -80,6 +80,32 @@ def learn():
         shutil.rmtree(folder, ignore_errors=True)
 
 
+class Behind:
+    """Writes files on threads of its own. On a busy Mac a small file can take longer to write than GitHub takes to answer, and a
+    connection shouldn't wait for that."""
+    def __init__(self):
+        self.work = queue.Queue(64)  # when this is full the connections do wait, so that answers don't pile up in memory
+        self.threads = [threading.Thread(target=self.run, daemon=True) for _ in range(CONNECTIONS)]
+        for thread in self.threads:
+            thread.start()
+
+    def run(self):
+        for do, args, named in iter(self.work.get, None):
+            try:
+                do(*args, **named)
+            except Exception:
+                pass  # what's kept or written down is never worth an answer
+
+    def do(self, do, *args, **named):
+        self.work.put((do, args, named))
+
+    def finish(self):
+        for _ in self.threads:
+            self.work.put(None)
+        for thread in self.threads:
+            thread.join()
+
+
 class Reader:
     """Asks GitHub, and says which address is next. When 8 in a row of one kind fail in one repository, those are set aside and the others go
     on. Every few seconds one of those set aside is asked for, from any repository. One answer, and they are all back. So neither a fault that
@@ -103,6 +129,7 @@ class Reader:
         self.down = {}  # and which of those is down
         self.over = None  # why nothing more can be read, whatever the address
         self.count = {"charged": 0, "free": 0, "kept": 0}
+        self.behind = Behind()
 
     def tell(self, text):
         print("gh-cache read: " + text, file=sys.stderr, flush=True)
@@ -269,7 +296,7 @@ class Reader:
             if old and log:
                 self.note("kept", path, key)
                 for name in filter(None, before):
-                    gh_cache.keep(name, *old)
+                    self.behind.do(gh_cache.keep, name, *old)
                 return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
             while time.time() < self.quiet_until and not self.over:
                 time.sleep(min(1, max(0, self.quiet_until - time.time())))
@@ -325,7 +352,7 @@ class Reader:
                     raise Unread("it leads from one address to the next without end")
                 return self.follow(got["location"], (*before, log))
             if answer.status == 200 and "etag" in got and len(body) <= gh_cache.BIGGEST and gh_cache.worth_keeping(body, got.get("content-encoding"), None):
-                gh_cache.keep(key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
+                self.behind.do(gh_cache.keep, key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
             return answer.status, got, text
 
     def follow(self, to, names):
@@ -340,7 +367,7 @@ class Reader:
         if names[-1] and answer.status == 200:
             small = gzip.compress(text, 6)
             for name in filter(None, names if len(small) <= gh_cache.BIGGEST else ()):
-                gh_cache.keep(name, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
+                self.behind.do(gh_cache.keep, name, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
         return answer.status, got, text
 
     def text(self, body, headers):
@@ -353,12 +380,9 @@ class Reader:
         with self.lock:
             if how in self.count:
                 self.count[how] += 1
-            gh_cache.note(how, "GET", path, *counter)
+        self.behind.do(gh_cache.note, how, "GET", path, *counter, at=time.time())
         if key:
-            try:
-                os.utime(os.path.join(gh_cache.STORE, key))
-            except OSError:
-                pass
+            self.behind.do(os.utime, os.path.join(gh_cache.STORE, key))
 
     def read(self, path):
         """What's written out for one address."""
@@ -497,12 +521,15 @@ class Answers:
         (self.good.add if good else self.good.discard)(address)
 
     def has(self, address):
-        with self.lock:
-            now = os.stat(self.name)
-            if (now.st_ino, now.st_size) != (self.which, self.end):
-                with self.opened():
-                    pass
-            return address in self.good
+        if self.lock.acquire(blocking=False):  # when it's taken, an answer is being added, and that looks at what's new too
+            try:
+                now = os.stat(self.name)
+                if (now.st_ino, now.st_size) != (self.which, self.end):
+                    with self.opened():
+                        pass
+            finally:
+                self.lock.release()
+        return address in self.good
 
     def add(self, address, good, line):
         with self.lock, self.opened() as f:
@@ -661,6 +688,10 @@ def main(args):
             unread = {a: w for a, w in unread.items() if a not in file.good}
         except (OSError, ValueError) as e:
             reader.tell("%s couldn't be tidied: %s" % (out, e))
+    try:
+        reader.behind.finish()
+    except KeyboardInterrupt:
+        status = 130
     c = reader.count
     reader.tell("read %d of %d in %d seconds. GitHub counted %d calls; %d were unchanged and free, and %d were kept here%s" % (
         len(to_do) - len(unread), len(to_do), time.time() - began, c["charged"], c["free"], c["kept"],
