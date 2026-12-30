@@ -59,7 +59,7 @@ When the time comes, look again within those two hours:
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.
 - **You won't go on with it:** push the work, then release it or hand it on.
 
-A claim that comes during the wait is second, whatever you later change in yours. A claim that replaces a lapsed one says so in its first line, and stands even if a wait is then written on the lapsed one.
+Until then `gh ouro-pr claim` refuses anybody else. Once somebody has replaced a lapsed claim, a wait written on the old one brings nothing back.
 
 ## Taking an issue over
 

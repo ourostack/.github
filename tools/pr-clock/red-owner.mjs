@@ -41,41 +41,25 @@ function claimWait(lines) {
 function claimsIn({ body, createdAt, updatedAt }) {
   const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
-  const over = /^Claimed by \S+: .*It replaces the claim by ([\w.-]+), which lapsed\./.exec(body)?.[1];
   const lines = unfenced(body);
   const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
-    .map(([, release, session], _, all) => ({ release, session, from, over, at, edited, renewal: body.startsWith("Claim renewed by "), wait: all.length === 1 && !release ? claimWait(lines) : null }));
+    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
   const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
   return [{ ...marks[0], session: handed[0][1], wait: null }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
     at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
 }
 
-// Whether a claim made over the lapse after the holder's last one takes the issue: rival_claim in tools/ouro-pr/ouro-pr.sh says why.
-function rival(held, { over, at }) {
-  if (over === held.session) return "takes";
-  if (held.claims.some(({ wait, edited }) => wait && (edited >= at || at - wait.until <= LAPSE))) return "second";
-  return held.claims.some(({ edited }) => edited >= at) ? "doubtful" : "takes";
-}
-
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
 // session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
 export function claimOn(comments) {
-  let held = null, doubt = null;
+  let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
   for (const event of all) {
-    const { release, session, from, by, at, renewal } = event;
-    if (release) {
-      if (held?.session === session) held = doubt = null;
-      if (doubt?.session === session) doubt = null;
-    } else if (by) {
-      if (by === held?.session) { held = { session, at, claims: [event] }; doubt = null; }
-    } else if (held?.session === session) held = { session, at, claims: [...held.claims, event] };
-    else if (!held || from === held.session) { held = { session, at, claims: [event] }; doubt = null; }
-    else if (renewal && doubt?.session === session) { held = { session, at, claims: [...doubt.claims, event] }; doubt = null; }
-    else if (at - held.at > LAPSE) {
-      const takes = rival(held, event);
-      if (takes !== "second") { doubt = takes === "doubtful" ? held : null; held = { session, at, claims: [event] }; }
+    const { release, session, from, by, at } = event;
+    if (release) { if (held?.session === session) held = null; }
+    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
+      held = { session, at, claims: [...(!by && held?.session === session ? held.claims : []), event] };
     }
   }
   if (!held) return null;

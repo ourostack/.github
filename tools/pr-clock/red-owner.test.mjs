@@ -115,17 +115,11 @@ test("a claim that waits is its holder's until two hours after its time, however
   assert.match(whoHas([issue([claim("drain-1", "2026-12-25T03:00:00Z")])], "2026-12-29T03:00:00Z"), /Nobody has it/u);
 });
 
-test("a claim that came second stays second when the wait is moved or taken out, and one that replaced a lapsed claim stands", () => {
-  const waits = (until) => `Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: ${until}\n\n<!-- ouro-claim: a -->`;
-  const plain = "Claimed by a: building this now.\n\n<!-- ouro-claim: a -->";
-  const edited = (body, updatedAt) => ({ ...said(body, "2026-12-24T00:00:00Z"), updatedAt });
-  const second = said("Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", "2026-12-25T01:00:00Z");
-  const replaces = said("Claimed by b: building this now. It replaces the claim by a, which lapsed.\n\n<!-- ouro-claim: b -->", "2026-12-25T01:00:00Z");
-  const renews = said("Claim renewed by a: still working on this.\n\n<!-- ouro-claim: a -->", "2026-12-25T02:00:00Z");
-  const holder = (...comments) => claimOn(comments).session;
-  assert.equal(holder(edited(waits("2026-12-26T00:00Z"), "2026-12-24T00:00:00Z"), second), "a");
-  assert.equal(holder(edited(waits("2026-12-27T00:00Z"), "2026-12-25T23:00:00Z"), second), "a");
-  assert.equal(holder(edited(plain, "2026-12-25T02:01:00Z"), second, renews), "a");
-  assert.equal(holder(edited(waits("2026-12-27T00:00Z"), "2026-12-25T23:00:00Z"), replaces), "b");
-  assert.equal(holder(edited(plain, "2026-12-25T02:01:00Z"), replaces, renews), "b");
+test("a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one", () => {
+  const waits = { ...said("Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: 2026-12-30T19:00Z\n\n<!-- ouro-claim: a -->", "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z" };
+  const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
+  const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
+  assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
+  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
 });

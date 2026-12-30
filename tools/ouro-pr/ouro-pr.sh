@@ -381,9 +381,7 @@ claim_lapse_seconds=7200
 # line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A claim with a line that opens
 # "Blocked" or "Waiting for" and a line "Look again by: <time>", as Desk's drains write on one they keep, also makes a "waits|session|edited|until|until_at|url"
 # line, with the comment's last edit and the latest such time. It needs both: a time alone may be only its writer's own next look. Desk reads the
-# same two lines (waitTimes and paused in its plugins/desk/mcp/src/runtime), so neither may be laxer. Every claim also makes a
-# "meta|session|replaced|edited|renewal|url" line: the session whose lapsed claim it says it replaces, its last edit, and 1 when it opens
-# "Claim renewed by". A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# same two lines (issueWaits and paused in its plugins/desk/mcp/src/runtime), so neither may be laxer. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
 comment_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -414,10 +412,6 @@ comment_events() {
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end,
-      (if $writer then $ms[] | select(.r | not)
-          | ["meta", .s, ([$c.body | capture("^Claimed by \\S+: [^\n]*It replaces the claim by (?<o>[A-Za-z0-9._-]+), which lapsed[.]").o] | first // ""),
-             (($c.updated_at // $iso) | fromdateiso8601), (if $c.body | startswith("Claim renewed by ") then 1 else "" end), $c.html_url] | join("|")
-      else empty end),
       (if $writer and ($ms | length) == 1 and ($ms[0].r | not) and ($lines | keeps) then
         [$lines[] | capture("^ {0,3}Look again by:[ \\t]*(?<m>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\\s*$")
           | (.m + ":00Z") as $m | (try ($m | fromdateiso8601) catch empty) | select(todateiso8601 == $m)] | max // empty
@@ -470,23 +464,10 @@ waits_until() {
   awk -F'|' -v who="$1" -v urls=" $2" '$1 == "waits" && $2 == who && index(urls, " " $6 " ") && $4 + 0 > most { most = $4 + 0; at = $5 } END { if (at) print most "|" at }'
 }
 
-# Whether claim $4, made at epoch $3 over the lapse ($5) after the last claim of session $1, takes the issue from it: "takes",
-# "second" or "doubtful". $2 has the links of the claims $1 has made since it took the issue. A comment shows only what it says now, so an
-# edit after claim $4 may have moved or removed a wait that ran then. Whoever replaces a lapsed claim says so in the claim (do_claim), and
-# that settles it. Otherwise a wait written since counts as moved, and a claim that lost its wait since is in doubt until $1 renews.
-rival_claim() {
-  awk -F'|' -v who="$1" -v urls=" $2" -v at="$3" -v url="$4" -v lapse="$5" '
-    $1 == "meta" && $6 == url && $3 == who { says = 1 }
-    $2 == who && index(urls, " " $6 " ") {
-      if ($1 == "waits" && ($3 + 0 >= at + 0 || at - $4 <= lapse + 0)) waits = 1
-      if ($1 == "meta" && $4 + 0 >= at + 0) edited = 1
-    }
-    END { print says ? "takes" : waits ? "second" : edited ? "doubtful" : "takes" }'
-}
-
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
 # claim stands until a release from its own session, a takeover that names it, or a claim made more than the lapse after
-# it, unless the first one waited then (rival_claim). A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
+# it. A wait doesn't change who holds it, only until when that claim is live: do_claim posts no other claim meanwhile, and
+# a comment shows only what it says now, so nobody could tell later whether a wait ran then. A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
 # decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
 # the latest of: the claim, a push after it, and the time the claim says it waits until, which can be still to come. Other comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
@@ -495,31 +476,19 @@ rival_claim() {
 # "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events
-  local hs="" hep="" hiso="" hurl="" hurls="" doubt="" doubt_urls="" takes wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
+  local hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
   events=$(cat)
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
-        takes=second
-        if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ "$kind|$from" = "takeover|$hs" ]; then takes=takes
-        elif [ "$sess" = "$doubt" ] && grep -F "meta|$sess|" <<<"$events" | grep -F "|1|$url" >/dev/null; then
-          # It renews only what it still held, so the claim in doubt came second.
-          takes=back; [ "$hs" != "$second" ] || lost+=${hurls// /$'\n'}
-        elif [ $((epoch - hep)) -gt "$lapse" ]; then takes=$(rival_claim "$hs" "$hurls" "$epoch" "$url" "$lapse" <<<"$events"); fi
-        if [ "$takes" = second ]; then
-          [ "$sess" != "$second" ] || lost+="$url"$'\n'
-        else
-          case $takes in
-            doubtful) doubt=$hs; doubt_urls=$hurls; hurls="" ;;
-            back) hurls=$doubt_urls; doubt="" ;;
-            *) [ "$sess" = "$hs" ] || { hurls=""; doubt=""; } ;;
-          esac
+        if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
+          [ "$sess" = "$hs" ] || hurls=""
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls+="$url "; released=""
+        elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
-      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; doubt=""; fi ;;
+      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; fi ;;
       release)
-        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; hurls=""; doubt=""; released="$sess|$iso|$url"; fi
-        if [ "$sess" = "$doubt" ]; then doubt=""; fi
+        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; hurls=""; released="$sess|$iso|$url"; fi
         if [ "$sess" = "$second" ]; then lost=""; fi ;;
     esac
   done <<<"$events"
@@ -1255,8 +1224,6 @@ do_claim() {
       exit 1
     elif [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
-      # A later edit to the old claim can't show what it said now, so this one does (rival_claim).
-      opening+=" It replaces the claim by $who, which lapsed."
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       [ -z "$saved_say" ] || say "$saved_say"
