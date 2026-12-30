@@ -1,6 +1,9 @@
 name: Branch prune tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/branch-prune/**", ".github/workflows/branch-prune*.yml"]
   pull_request:
     paths: ["tools/branch-prune/**", ".github/workflows/branch-prune*.yml"]
 

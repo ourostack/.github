@@ -1,6 +1,9 @@
 name: Orphan-runs tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/orphan-runs/**", ".github/workflows/orphan-runs*.yml", ".github/workflows/closed-pr-runs*.yml"]
   pull_request:
     paths: ["tools/orphan-runs/**", ".github/workflows/orphan-runs*.yml", ".github/workflows/closed-pr-runs*.yml"]
 

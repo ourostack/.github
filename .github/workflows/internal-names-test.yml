@@ -1,6 +1,9 @@
 name: Internal names tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/internal-names/**", ".github/workflows/internal-names*.yml"]
   pull_request:
     paths: ["tools/internal-names/**", ".github/workflows/internal-names*.yml"]
 

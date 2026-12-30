@@ -16,7 +16,7 @@ on:
   schedule:
     - cron: "9-59/10 * * * *"
   workflow_dispatch:
-  push:
+  push: # Only the tests: the schedule does the rest.
     branches: [main]
     paths: ["tools/rearm-merges/**", ".github/workflows/rearm-merges.yml"]
   pull_request:
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rearm-merges-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: rearm-merges-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -52,7 +52,7 @@ jobs:
         run: node --test tools/rearm-merges/rearm-merges.test.mjs
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -62,7 +62,7 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
       - name: Re-arm
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # Reads job logs in public repositories, which the app may not.

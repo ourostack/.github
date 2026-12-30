@@ -14,6 +14,9 @@ on:
       ref:
         description: Say what it would do for another commit of ouroboros, and change nothing
         default: ""
+  push: # Only the tests: the schedule does the rest.
+    branches: [main]
+    paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
   pull_request:
     paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
 
@@ -21,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: npm-advisories-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: npm-advisories-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -47,7 +50,7 @@ jobs:
         run: node --test tools/npm-advisories/npm-advisories.test.mjs
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -59,6 +62,7 @@ jobs:
           permission-issues: write
       # A pull request tries the last commit whose overrides held a vulnerable node-forge, and changes nothing.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name != 'push'
         id: ouroboros
         timeout-minutes: 2
         continue-on-error: true
@@ -68,10 +72,10 @@ jobs:
           path: ouroboros
           token: ${{ steps.app.outputs.token || github.token }}
       - name: The checkout failed or hung, so move it aside and try once more
-        if: steps.ouroboros.outcome != 'success'
+        if: github.event_name != 'push' && steps.ouroboros.outcome != 'success'
         run: if [ -e ouroboros ]; then mv ouroboros ouroboros-stalled; fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.ouroboros.outcome != 'success'
+        if: github.event_name != 'push' && steps.ouroboros.outcome != 'success'
         timeout-minutes: 2
         with:
           repository: ourostack/ouroboros
@@ -80,9 +84,11 @@ jobs:
           token: ${{ steps.app.outputs.token || github.token }}
       # ouroboros's own Node, whose npm writes the lockfile its checks expect.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: github.event_name != 'push'
         with:
           node-version: 22
       - name: Fix main's advisories
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           APPLY: ${{ (github.event_name == 'pull_request' || inputs.ref) && ' ' || '--apply' }}

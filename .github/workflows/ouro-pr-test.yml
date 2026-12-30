@@ -1,6 +1,9 @@
 name: ouro-pr tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/ouro-pr/**", ".github/workflows/ouro-pr*.yml"]
   pull_request:
     paths: ["tools/ouro-pr/**", ".github/workflows/ouro-pr*.yml"]
 

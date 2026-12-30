@@ -1,6 +1,9 @@
 name: See-it-working tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/see-it-working/**", ".github/workflows/see-it-working*.yml"]
   pull_request:
     paths: ["tools/see-it-working/**", ".github/workflows/see-it-working*.yml"]
 

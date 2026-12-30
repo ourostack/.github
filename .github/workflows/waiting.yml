@@ -6,9 +6,9 @@ on:
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
-  push:
+  push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/waiting/**", ".github/workflows/waiting.yml"]
+    paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
   pull_request:
     paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
 
@@ -17,7 +17,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: waiting-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: waiting-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -42,6 +42,7 @@ jobs:
       - name: Test the list
         run: node --test tools/waiting/waiting.test.mjs
       - name: Look, and update the issue (a pull request only prints it)
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

@@ -1,6 +1,9 @@
 name: API allowance tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/api-allowance/**", ".github/workflows/api-allowance*.yml"]
   pull_request:
     paths: ["tools/api-allowance/**", ".github/workflows/api-allowance*.yml"]
 

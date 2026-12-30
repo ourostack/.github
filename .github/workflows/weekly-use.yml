@@ -6,9 +6,9 @@ on:
   schedule:
     - cron: "41 15 * * *"
   workflow_dispatch:
-  push:
+  push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/weekly-use/weekly-use.mjs", ".github/workflows/weekly-use.yml"]
+    paths: ["tools/weekly-use/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/weekly-use.yml"]
   pull_request:
     paths: ["tools/weekly-use/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/weekly-use.yml"]
 
@@ -17,7 +17,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: weekly-use-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: weekly-use-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -41,6 +41,7 @@ jobs:
           sparse-checkout: tools
       - run: node --test tools/weekly-use/weekly-use.test.mjs
       - name: Ask for today's uses (a pull request only prints them)
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
