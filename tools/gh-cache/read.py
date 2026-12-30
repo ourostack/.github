@@ -677,11 +677,17 @@ def main(args):
                 if what:
                     reader.tried(what)
 
+    reading, stops = [True], []
+
     def stop(*_):
-        for name in (signal.SIGINT, signal.SIGTERM):
-            signal.signal(name, lambda *_: os._exit(130))  # asked twice, it doesn't tidy up first
-        raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+        stops.append(time.time())
+        if len(stops) == 1 and reading:
+            raise KeyboardInterrupt
+        if stops[-1] - stops[0] > 2:  # one stop can arrive as two signals, but who asks again later wants it to end now
+            os._exit(130)
+    for name in (signal.SIGTERM, signal.SIGINT):
+        if signal.getsignal(name) != signal.SIG_IGN:
+            signal.signal(name, stop)
     unread = dict.fromkeys(to_do, STOPPED)
     status, odd, some = 0, {}, []
     threads = [threading.Thread(target=work, daemon=True) for _ in range(min(CONNECTIONS, len(to_do)))]
@@ -715,6 +721,7 @@ def main(args):
             if time.time() - told > 60:
                 told = time.time()
                 reader.tell("%d of %d so far" % (n, len(to_do)))
+        reading.clear()
     except KeyboardInterrupt:
         status = 130
         reader.stop([t for t in threads if t.ident])
@@ -726,6 +733,7 @@ def main(args):
             except (OSError, ValueError):
                 pass
     except (OSError, ValueError) as e:
+        reading.clear()
         reader.stop(threads)
         unread = {a: "the answers couldn't be written: %s" % e if w == STOPPED else w for a, w in unread.items()}
     if file:
@@ -735,6 +743,7 @@ def main(args):
         except (OSError, ValueError) as e:
             reader.tell("%s couldn't be tidied: %s" % (out, e))
     reader.behind.finish()
+    status = 130 if stops else status
     c = reader.count
     reader.tell("read %d of %d in %d seconds. GitHub counted %d calls; %d were unchanged and free, and %d were kept here%s" % (
         len(to_do) - len(unread), len(to_do), time.time() - began, c["charged"], c["free"], c["kept"],
