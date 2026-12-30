@@ -14,7 +14,7 @@ if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then ec
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # $STUB_DIR/racing file is a comment another run posts just before an edit, a
 # "slow" file the seconds an edit takes, with a
-# "lost-answer" file its answer fails, and an "edits-left" file says how many more it makes.
+# "lost-answer" file its answer fails, with a "lost-comment" file a new comment's does, and an "edits-left" file says how many more it makes.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
@@ -34,7 +34,10 @@ if [ -f "$STUB_DIR/comments" ]; then
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
       save --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
+      if [ -f "$STUB_DIR/lost-comment" ]; then echo "HTTP 502" >&2; exit 1; fi
       echo "https://example.test/7#issuecomment-$(jq length "$STUB_DIR/comments")"; exit ;;
+    "api --method GET repos/ourostack/example/issues/7/comments "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
+    "api --method DELETE repos/ourostack/example/issues/comments/"*) save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
   esac
 fi
 # With a $STUB_DIR/github.git repository, the claims kept in issue 7's ref are read from it, as GitHub returns its commits.
@@ -71,6 +74,7 @@ case "$*" in
   "api user "*) echo alice ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: Fri, 15 Jan 2027 08:00:00 GMT\r\n\r\n{}\n' ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  "api --method GET repos/ourostack/example/issues/"*"/comments "*) ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
@@ -106,9 +110,12 @@ case "$*" in
         cat "$STUB_DIR/events"
         # What the comments become once they've been read: another run posted in between.
         if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
-      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)$(case "$*" in *pull_request*) echo "|$([ ! -f "$STUB_DIR/is-pull" ] || echo pull)" ;; esac)" ;;
+      *assignees*pull_request*)
+        pull=""; [ ! -f "$STUB_DIR/is-pull" ] || pull=pull
+        echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)|$pull" ;;
+      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)" ;;
       *'if .pull_request then'*)
-        if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
+        if [ -f "$STUB_DIR/status-pull" ] || [ -f "$STUB_DIR/is-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;
   "pr list "*)

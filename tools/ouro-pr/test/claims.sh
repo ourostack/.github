@@ -42,8 +42,8 @@ in_ref() {
   tree=$(github mktree </dev/null); head=$(github rev-parse -q --verify refs/ouro-claims/7)
   github update-ref refs/ouro-claims/7 "$(printf '%s\n' "$1" | GIT_AUTHOR_NAME=$who GIT_AUTHOR_EMAIL=x@y GIT_COMMITTER_NAME=$who GIT_COMMITTER_EMAIL=x@y GIT_AUTHOR_DATE="@$at +0000" GIT_COMMITTER_DATE="@$at +0000" git --git-dir="$work/stub/github.git" commit-tree "$tree" ${head:+-p "$head"})"
 }
-in_comment() { # in_comment <text> <minutes ago>
-  jq --arg body "$1" --argjson at $((NOW - $2 * 60)) '. + [{body: $body, created_at: ($at | todateiso8601), updated_at: ($at | todateiso8601), html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
+in_comment() { # in_comment <text> <minutes ago> [login]
+  jq --arg body "$1" --arg who "${3:-alice}" --argjson at $((NOW - $2 * 60)) '. + [{body: $body, created_at: ($at | todateiso8601), updated_at: ($at | todateiso8601), html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: $who}}]' "$work/stub/comments" >"$work/new" && mv "$work/new" "$work/stub/comments"
 }
 claimed() { printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$1" "$1"; }
 released() { printf 'Released by %s: %s\n\n<!-- ouro-claim-release: %s -->' "$1" "$2" "$1"; }
@@ -53,6 +53,9 @@ standing() { ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-2; }
 comments() { jq length "$work/stub/comments"; }
 commits() { github rev-list --count refs/ouro-claims/7 2>/dev/null || echo 0; }
 has() { if grep -F -- "$2" "$work/out" >/dev/null; then ok "$1"; else bad "$1" "$work/out"; fi; }
+# unanswered: GitHub takes the next push, and its answer never comes.
+unanswered() { printf '#!/bin/sh\n[ -f "%s" ] || { : >"%s"; sleep 12; }\n' "$work/stub/answered" "$work/stub/answered" >"$work/stub/github.git/hooks/post-receive"; chmod +x "$work/stub/github.git/hooks/post-receive"; }
+unassigned() { grep -c 'method DELETE repos/ourostack/example/issues/7/assignees' "$work/stub/log"; }
 no_comments='method POST repos/ourostack/example/issues/7/comments'
 # elsewhere <function> <args...>: what another session does just before GitHub takes this one's push.
 elsewhere() {
@@ -169,6 +172,27 @@ has "it's told why" "b claimed #7 at the same moment"
 same "and the other has the issue" "claimed b" "$(standing)"
 new_issue; elsewhere in_comment "$(released b "done")" 0
 expect 0 "any other comment at that moment changes nothing" ouro a claim "$ISSUE"
+new_issue; elsewhere in_comment "$(claimed b)" -1 # The other gives way too, and takes its comment back once this one has gone.
+echo "echo \"echo '[]' >'$work/stub/comments'\" >'$work/stub/meanwhile'" >>"$work/stub/meanwhile"
+expect 0 "when both give way, the one that finishes last claims it again" ouro a claim "$ISSUE"
+same "so somebody has it" "claimed a 3 0" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 130; elsewhere in_comment "$(claimed b)" -1
+expect 1 "a lapsed claim that is renewed as another session claims in a comment gives way" ouro a claim "$ISSUE" --renew
+same "to the other" "claimed b" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10; elsewhere in_comment "$(claimed b)" -1
+expect 0 "a claim that is still live doesn't, when it's renewed" ouro a claim "$ISSUE" --renew
+same "because the other came second" "claimed a" "$(standing)"
+for where in in_ref in_comment; do
+  new_issue; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
+  expect 1 "a session gives way to another account's ($where)" ouro a claim "$ISSUE"
+  same "and its own account is taken off the issue" 1 "$(unassigned)"
+  new_issue; echo bob,alice >"$work/stub/assignees"; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
+  expect 1 "a session whose account was on the issue before gives way ($where)" ouro a claim "$ISSUE"
+  same "and leaves it there" 0 "$(unassigned)"
+done
+new_issue; elsewhere in_ref "$(claimed b)" 0
+expect 1 "a session gives way to one of the same account" ouro a claim "$ISSUE"
+same "which stays on the issue" 0 "$(unassigned)"
 new_issue; in_ref "$(released b "done")" -5
 expect 0 "a claim after a commit whose date is later than now" ouro a claim "$ISSUE"
 same "is dated no earlier" "claimed a since 2027-01-15T08:05:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
@@ -180,8 +204,25 @@ new_issue; rm "$work/stub/ourostack/example.git"
 expect 0 "a claim git can't keep is made" ouro a claim "$ISSUE"
 same "as a comment" "claimed a 0 1" "$(standing) $(commits) $(comments)"
 new_issue; echo "sleep 8" >"$work/stub/meanwhile"
-OURO_PR_FETCH_WAIT=3 expect 0 "a claim doesn't wait for a git server that doesn't answer" ouro a claim "$ISSUE"
+OURO_PR_CLAIMS_WAIT=3 expect 0 "a claim doesn't wait for a git server that doesn't answer" ouro a claim "$ISSUE"
 same "it's a comment too" "claimed a 1" "$(standing) $(comments)"
+new_issue; echo "sleep 8" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
+OURO_PR_CLAIMS_WAIT=3 expect 1 "a claim that got no answer from git, and no comment, isn't called made" ouro a claim "$ISSUE"
+has "nor refused" "it isn't known whether this was done"
+new_issue; unanswered
+OURO_PR_CLAIMS_WAIT=5 expect 0 "a claim git took is made, though the answer got lost" ouro a claim "$ISSUE"
+same "and needs no comment" "claimed a 1 0" "$(standing) $(commits) $(comments)"
+new_issue; unanswered; elsewhere in_comment "$(claimed b)" -1
+OURO_PR_CLAIMS_WAIT=5 expect 1 "and it still gives way to a comment of the same moment" ouro a claim "$ISSUE"
+same "which has the issue" "claimed b" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10; unanswered
+OURO_PR_CLAIMS_WAIT=5 expect 0 "notes git took are added, though the answer got lost" ouro a claim "$ISSUE" --says "Branch: x"
+new_issue; in_ref "$(claimed a)" 10; echo "sleep 8" >"$work/stub/meanwhile"
+OURO_PR_CLAIMS_WAIT=3 expect 1 "notes that got no answer aren't called added" ouro a claim "$ISSUE" --says "Branch: x"
+has "nor refused" "it isn't known what your claim"
+new_issue; rm "$work/stub/ourostack/example.git"; : >"$work/stub/lost-comment"
+expect 0 "a comment GitHub took is found, though the answer got lost" ouro a claim "$ISSUE"
+same "and isn't posted again" "claimed a 1" "$(standing) $(comments)"
 new_issue; rm "$work/stub/ourostack/example.git"; echo "$no_comments" >"$work/stub/refuse"
 expect 1 "a claim that neither takes isn't made" ouro a claim "$ISSUE"
 same "nor is the issue assigned" 0 "$(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
@@ -199,6 +240,12 @@ same "for whoever looks next" "free released-by 1 2" "$(standing) $(commits) $(c
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 same "in git" "claimed b 2 0" "$(standing) $(commits) $(comments)"
+new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed a)" 100
+expect 0 "a claim on a pull request is handed on" ouro a release "$ISSUE" --to b "it's theirs"
+same "in a comment" "claimed b 0 2" "$(standing) $(commits) $(comments)"
+echo "$no_comments" >"$work/stub/refuse"
+expect 1 "one whose release GitHub refuses isn't released" ouro b release "$ISSUE" "nothing was started"
+same "because nobody would see it in git" "claimed b 0 2" "$(standing) $(commits) $(comments)"
 
 # Notes on a claim.
 new_issue; in_ref "$(claimed a)" 130
@@ -209,6 +256,25 @@ same "a wait in them keeps the claim, and a claim's marks in them do nothing" "c
 same "the notes before are gone" 0 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Branch: x')"
 expect 1 "another session can't add any" ouro b claim "$ISSUE" --says "mine"
 same "and nothing is written" 3 "$(commits)"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "notes copied from a claim that was handed on are added" ouro a claim "$ISSUE" --says $'Handed on by a at 2027-01-15T07:55:00Z: yours\r\nBranch: x'
+same "and change neither who has it nor since when" "claimed a since 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
+later() { NOW=$((NOW + 10800)) standing; }
+wait=$'Waiting for: a push.\nLook again by: 2027-01-16T00:00Z'
+new_issue; in_ref "$(claimed a)" 130
+expect 0 "a claim says what it waits for" ouro a claim "$ISSUE" --says "$wait"
+expect 0 "is renewed" ouro a claim "$ISSUE" --renew
+same "and still waits" "claimed a" "$(later)"
+expect 0 "and then says something else" ouro a claim "$ISSUE" --says "Branch: x"
+same "so it no longer waits" "lapsed a" "$(later)"
+new_issue; in_comment "$wait"$'\n\n'"$(claimed a)" 130
+expect 0 "a claim in a comment that waits is renewed" ouro a claim "$ISSUE" --renew
+same "and still waits" "claimed a" "$(later)"
+expect 0 "and then says something else" ouro a claim "$ISSUE" --says "Branch: x"
+same "so the comment's wait is struck" "lapsed a 1" "$(later) $(grep -c 'No longer: Look again by: 2027-01-16T00:00Z' "$work/stub/comments")"
+new_issue; in_comment "$wait"$'\n\n'"$(claimed a)" 130; ouro a claim "$ISSUE" --renew >/dev/null 2>&1; echo 'method PATCH' >"$work/stub/refuse"
+expect 1 "when GitHub refuses that edit" ouro a claim "$ISSUE" --says "Branch: x"
+has "it says where the wait still is" "counts until you take it out there: https://example.test/7#issuecomment-1"
 new_issue; in_comment "$(claimed a)" 10
 expect 1 "notes for a claim in a comment go there" ouro a claim "$ISSUE" --says "Branch: x"
 has "and it gives the comment" "https://example.test/7#issuecomment-1"

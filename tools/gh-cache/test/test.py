@@ -1,4 +1,5 @@
-import glob, gzip, json, os, plistlib, pty, select, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
+import faulthandler, glob, gzip, json, os, plistlib, pty, select, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
 asked = []; heads = []; lines = []; answers = {}; scripted = {}; thing = {"value": "first", "size": 0}
@@ -51,6 +52,8 @@ class GitHub(BaseHTTPRequestHandler):
 
 
 class Cache(unittest.TestCase):
+    maxDiff = None
+
     def setUp(self):
         asked.clear(); heads.clear(); lines.clear(); answers.clear(); scripted.clear(); thing.update(value="first", size=0)
         self.home = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, self.home, True)
@@ -353,6 +356,28 @@ class Cache(unittest.TestCase):
         self.assertTrue(p.stdout.readline().startswith("rerun started")); time.sleep(1); self.assertEqual(asked, []); p.send_signal(signal.SIGTERM) # nothing is asked while the rerun is still starting
         self.assertEqual(p.stdout.read(), "got 15\n"); self.assertEqual(p.wait(20), -signal.SIGTERM); self.assertEqual(p.stderr.read(), ""); p.stdout.close(); p.stderr.close()
         self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", FAKE_KILL="1"); self.assertEqual((self.code, self.err), (-signal.SIGKILL, ""))
+
+    def test_a_signal_just_after_gh_starts_reaches_it(self):
+        # Sends the signal from inside the helper, as soon as gh has started and before the helper's next line runs.
+        early = "import os, signal, subprocess\nclass Early(subprocess.Popen):\n    def __init__(self, *a, **k):\n        super().__init__(*a, **k)\n        if a[0][1:3] == %r and '--json' not in a[0]: open(os.environ['HOME'] + '/started', 'w').write(str(self.pid)); os.kill(os.getpid(), signal.SIGTERM)\nsubprocess.Popen = Early\n"
+        for name, args, env in (("rerun.py", ["run", "rerun", "5", "-R", "o/r"], {"FAKE_RERUN": "1", "FAKE_SLEEP": "60"}),
+                                ("signin.py", ["auth", "status"], {"FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "60"}),
+                                ("api_filter.py", ["api", "/thing", "--jq", "."], {"FAKE_API_RESULT": "partial", "FAKE_API_SLEEP": "60"}),
+                                ("closest.py", ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], {"FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"})):
+            with self.subTest(name=name):
+                helper = self.home + "/.local/share/gh-cache/current/" + name; whole = open(helper).read(); open(helper, "w").write(early % (args[:2],) + whole)
+                p = subprocess.Popen(["gh", *args], executable=self.cache_gh, env={**self.env, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                code = p.wait(40); gh = int(open(self.home + "/started").read()); os.unlink(self.home + "/started")
+                try: os.kill(gh, signal.SIGKILL); went_on = True
+                except ProcessLookupError: went_on = False
+                self.assertEqual((went_on, code), (False, 128 + signal.SIGTERM if name == "closest.py" else -signal.SIGTERM))
+
+    def test_gh_starts_ignoring_what_its_caller_ignored(self): # as under nohup, or in a script's background job
+        for args in (["run", "rerun", "5", "-R", "o/r"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
+            for ignored in ([], [signal.SIGHUP, signal.SIGINT]):
+                with self.subTest(args=args, ignored=ignored):
+                    subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (1, 2, 3, 15)])
+                    self.assertEqual(json.load(open(self.home + "/inherited")), [ignored, []]); os.unlink(self.home + "/inherited")
 
     def test_a_rerun_keeps_its_open_files_and_its_output(self):
         self.run5(self.FAILED); go = lambda line: subprocess.run(["bash", "-c", line], env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -881,43 +906,70 @@ os._exit(read.main(sys.argv[2:]))"""
         r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="r/1\nr/2\ngone", env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
         self.assertEqual(r.returncode, 130, r.stderr); self.assertIn("read 2 of 3", r.stderr); self.assertIn("To go on:", r.stderr); self.assertNotIn("Traceback", r.stderr)
 
-    def test_what_is_down_is_found_out_once_and_the_rest_is_read(self):
-        good = (200, {"Content-Type": "application/json"}, 1); others = ["things/%d" % n for n in range(20)]
-        for a in others: scripted["/" + a] = [good]
+    def others(self):
+        others = ["things/%d" % n for n in range(20)]
+        for a in others: scripted["/" + a] = [self.good]
+        return others
+
+    def test_storage_that_is_down_is_found_out_once_and_the_rest_is_read(self):
+        others = self.others()
         logs = ["/repos/o/r/actions/jobs/%d/logs" % n for n in range(200)]
         for a in logs: scripted[a] = [(302, {"Location": "http://127.0.0.1:1/stored"}, b"")]
         self.assertEqual(set(self.read(logs + others)), set(others)); self.assertIn("the storage GitHub keeps this in", self.err); self.assertLessEqual(len(asked), 20 + 40)
-        bad = ["/repos/o/r/actions/runs/%d/jobs" % n for n in range(200)]; asked.clear()
+
+    def test_a_kind_that_is_down_is_found_out_once_and_the_rest_is_read(self):
+        others = self.others(); bad = ["/repos/o/r/actions/runs/%d/jobs" % n for n in range(200)]
         for a in bad: scripted[a] = [(502, {}, b"")]
         self.assertEqual(set(self.read(bad + others)), set(others)); self.assertIn("GitHub answered 502", self.err); self.assertLessEqual(len(asked), 20 + 90)
-        for a in bad[1:]: scripted[a] = [good]
+
+    def test_one_that_is_down_keeps_none_of_its_kind_from_being_read(self):
+        bad = ["/repos/o/r/actions/runs/%d/jobs" % n for n in range(200)]; scripted[bad[0]] = [(502, {}, b"")]
+        for a in bad[1:]: scripted[a] = [self.good]
         self.assertEqual(set(self.read(bad)), set(bad[1:]))
 
-    def test_what_fails_for_a_while_or_always_keeps_nothing_else_from_being_read(self):
-        good = (200, {"Content-Type": "application/json"}, 1); bad = (502, {}, b"")
-        broken = ["repos/o/r/commits/%040x" % n for n in range(12)]; fine = ["repos/o/r/commits/%040x" % n for n in range(100, 140)]
-        for a in broken: scripted["/" + a] = [bad]
-        for a in fine: scripted["/" + a] = [good]
-        self.assertEqual(set(self.read(broken + fine)), set(fine), self.err); self.assertEqual(self.code, 1)
-        broken = ["repos/o/broken/commits/%040x" % n for n in range(300)]
-        for a in broken: scripted["/" + a] = [bad]
-        asked.clear(); self.assertEqual(set(self.read([*broken, *fine, "repos/o/r"])), {*fine, "repos/o/r"}, self.err); self.assertLessEqual(len(asked), 41 + 60)
-        many = ["repos/o/broken/%s/%d" % (kind, n) for kind in ("issues", "pulls", "milestones", "labels", "releases", "deployments", "hooks", "teams") for n in range(30)]
-        for a in many: scripted["/" + a] = [bad]
-        asked.clear(); self.assertEqual(set(self.read(many + fine)), set(fine), self.err); self.assertLessEqual(len(asked), 40 + 8 * (15 * 3 + 8)) # of each kind 8 fail and 7 more can be under way, with 3 tries, and then 8 are picked
-        scripted["/late"] = [bad, bad, bad, (0, {}, b""), good]; self.assertEqual(set(self.read(["late"])), {"late"}, self.err)
-        many = ["things/%d" % n for n in range(100)]; asked.clear()
-        for a in many: scripted["/" + a] = [bad]
-        def later(seconds, then):
+    good = (200, {"Content-Type": "application/json"}, 1); bad = (502, {}, b"")
+
+    def fine(self):
+        fine = ["repos/o/r/commits/%040x" % n for n in range(100, 140)]
+        for a in fine: scripted["/" + a] = [self.good]
+        return fine
+
+    def later(self, seconds, then):
+        def wait():
             while not asked: time.sleep(.1)
             time.sleep(seconds); then()
-        threading.Thread(target=later, args=(12, lambda: scripted.update({"/" + a: [good] for a in many})), daemon=True).start()
+        threading.Thread(target=wait, daemon=True).start()
+
+    def test_what_fails_keeps_nothing_else_from_being_read(self):
+        broken = ["repos/o/r/commits/%040x" % n for n in range(12)]; fine = self.fine()
+        for a in broken: scripted["/" + a] = [self.bad]
+        self.assertEqual(set(self.read(broken + fine)), set(fine), self.err); self.assertEqual(self.code, 1)
+
+    def test_a_broken_repository_keeps_no_other_from_being_read(self):
+        broken = ["repos/o/broken/commits/%040x" % n for n in range(300)]; fine = self.fine()
+        for a in broken: scripted["/" + a] = [self.bad]
+        self.assertEqual(set(self.read([*broken, *fine, "repos/o/r"])), {*fine, "repos/o/r"}, self.err); self.assertLessEqual(len(asked), 41 + 60)
+
+    def test_many_kinds_that_fail_keep_no_other_from_being_read(self):
+        fine = self.fine(); many = ["repos/o/broken/%s/%d" % (kind, n) for kind in ("issues", "pulls", "milestones", "labels", "releases", "deployments", "hooks", "teams") for n in range(30)]
+        for a in many: scripted["/" + a] = [self.bad]
+        self.assertEqual(set(self.read(many + fine)), set(fine), self.err); self.assertLessEqual(len(asked), 40 + 8 * (15 * 3 + 8)) # of each kind 8 fail and 7 more can be under way, with 3 tries, and then 8 are picked
+
+    def test_what_fails_for_a_while_is_read_in_the_end(self):
+        scripted["/late"] = [self.bad, self.bad, self.bad, (0, {}, b""), self.good]; self.assertEqual(set(self.read(["late"])), {"late"}, self.err)
+
+    def test_everything_failing_for_a_while_is_read_in_the_end(self):
+        many = ["things/%d" % n for n in range(100)]
+        for a in many: scripted["/" + a] = [self.bad]
+        self.later(12, lambda: scripted.update({"/" + a: [self.good] for a in many}))
         self.assertEqual(len(self.read(many)), 100, self.err); self.assertEqual(self.code, 0)
-        storage = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = storage.server_port; storage.server_close(); back = []; asked.clear()
+
+    def test_storage_down_for_a_while_is_read_in_the_end(self):
+        storage = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); port = storage.server_port; storage.server_close(); back = []
         logs = ["/repos/o/r/actions/jobs/%d/logs" % n for n in range(60)]; scripted["/stored"] = [(200, {"Content-Type": "text/plain"}, b"one")]
         for a in logs: scripted[a] = [(302, {"Location": "http://127.0.0.1:%d/stored" % port}, b"")]
         def start(): back.append(ThreadingHTTPServer(("127.0.0.1", port), GitHub)); back[0].serve_forever()
-        threading.Thread(target=later, args=(5, start), daemon=True).start()
+        self.later(5, start)
         self.assertEqual(len(self.read(logs)), 60, self.err); self.assertEqual(self.code, 0); self.assertEqual(sum(a[1] in logs for a in asked), 60)
         back[0].shutdown(); back[0].server_close()
 
@@ -1174,9 +1226,34 @@ os._exit(read.main(sys.argv[2:]))"""
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 
-if len(sys.argv) == 1: # many of these wait, so four processes share them
-    names = unittest.TestLoader().getTestCaseNames(Cache)
-    runs = [subprocess.Popen([sys.executable, __file__, *("Cache." + n for n in names[i::4])]) for i in range(4)]
-    sys.exit(any([r.wait() for r in runs]))
+# Each test runs in a process of its own, so one that stalls is named and stopped, and the others still run. What it says goes to
+# a file, because a pipe stays open for as long as anything the test left behind holds it.
+running = set()
+def stop(p):
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError): pass # it has ended: a Mac says the second when only that is left of the group
+def alone(name):
+    began = time.time()
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "-v", "Cache." + name], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True); running.add(p)
+        try: ended = "ok" if p.wait(LIMIT) == 0 else "FAIL"
+        except subprocess.TimeoutExpired:
+            ended = "STALLED"; p.send_signal(signal.SIGUSR1); time.sleep(2) # it says where it is stuck
+            stop(p); p.wait()
+        running.discard(p); out.seek(0); said = out.read().decode(errors="replace").strip()
+    if ended == "ok" and "\nOK (skipped=" in said: ended = "skipped"
+    print("%-7s %5.1fs %s%s" % (ended, time.time() - began, name, "" if ended == "ok" else "\n" + said), flush=True)
+    return ended
+
+LIMIT = 240 # seconds for one test: above every limit inside one, which says more when it fires, and within the job's own
+if len(sys.argv) == 1: # many of these wait, so eight run at a time
+    for ending in (signal.SIGTERM, signal.SIGHUP): signal.signal(ending, signal.default_int_handler) # as Ctrl-C does, because the tests aren't in this one's group
+    pool = ThreadPoolExecutor(8)
+    try: ends = list(pool.map(alone, unittest.TestLoader().getTestCaseNames(Cache)))
+    except KeyboardInterrupt:
+        for p in list(running): stop(p)
+        os._exit(130)
+    print("%d of %d passed%s" % (ends.count("ok"), len(ends), ", %d skipped" % ends.count("skipped") if "skipped" in ends else "")); sys.exit(not set(ends) <= {"ok", "skipped"})
+faulthandler.register(signal.SIGUSR1)
 server = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=server.serve_forever, daemon=True).start()
 unittest.main(warnings="ignore")
