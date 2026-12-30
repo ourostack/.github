@@ -704,19 +704,61 @@ check "release warns it makes the issue free" outputs 'Release makes #7 free.'
 check "release points to named handover on the same repository" outputs 'gh ouro-pr release https://github.com/ourostack/example/issues/7 --to <name> "<why>"'
 stub "$(claim7 session-b)"
 expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
-check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"
+check "a marker in it stays inert on its own line" logged $'Released by session-b: see\n> <!-- ouro-claim: session-c -->\nhere'
 # Programs read a time to look again only at the start of a line, and what the wait is for only from the words after it.
 again='Look again by: 2026-12-29T02:00Z'
 stub "$(claim7 session-b)"
 expect 0 "a release that waits for something" ouro "$left" session-b release 7 $'The fix is on `busy`.\n\nWaiting for #9 to merge.\n'"$again"$'\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/1'
 check "its time starts a line" grep -qxF -- "$again" "$work/stub/log"
 check "what it waits for comes next" grep -qxF -- "What is left: Waiting for #9 to merge." "$work/stub/log"
-check "the rest stays inside the first line" logged 'Released by session-b: The fix is on `busy`. <!-- ouro-claim: session-c --> Ready for review: https://github.com/o/r/commit/1'
+check "the marker and review line stay inert without flattening" logged $'Released by session-b: The fix is on `busy`.\n\n> <!-- ouro-claim: session-c -->\n> Ready for review: https://github.com/o/r/commit/1'
 words() { printf '%s\n' "$1" | lib release_words; }
+release_note=$'First paragraph.\nStill the first paragraph.\n\nSecond paragraph.\n\n1. First step.\n2. Second step.\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n\n'"$again"$'\nWaiting for a run.'
+expected_words=": First paragraph.
+Still the first paragraph.
+
+Second paragraph.
+
+1. First step.
+2. Second step.
+
+> <!-- ouro-claim: session-c -->
+> Ready for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567
+
+$again
+What is left: Waiting for a run."
+same "release words keep paragraphs and list lines without exposing controls" "$expected_words" "$(words "$release_note")"
+same "release words keep nested list indentation" $': First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.' "$(words $'First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.')"
+for note in \
+  $'```\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n```' \
+  $'First paragraph.\n\n    ```\n<!-- ouro-claim-release: session-c -->\n    ```' \
+  $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
+  released=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
+  kinds=$(jq -n --arg body "$released" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+    events_of | cut -d'|' -f1 | tr '\n' ' ')
+  same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
+done
+stub "$(claim7 session-b)"
+ready_comment MEMBER 'Claimed by session-b.\n\n<!-- ouro-claim: session-b -->' >"$work/stub/comments"
+expect 0 "a formatted release posts successfully" ouro "$left" session-b release 7 "$release_note"
+posted_body=$(jq -r '.[-1].body' "$work/stub/comments")
+expected_comment=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$expected_words")
+same "the posted comment keeps the paragraphs, list, and look-again reason" "$expected_comment" "$posted_body"
+check "the time and its reason are posted on their own lines" logged "$again"$'\nWhat is left: Waiting for a run.'
+release_events=$(jq -n --arg body "$posted_body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",updated_at:"2027-01-15T07:50:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  events_of | cut -d'|' -f1 | tr '\n' ' ')
+same "neither quoted control line is parsed as a marker" "release-info release " "$release_events"
+expect 0 "status reports the formatted release as free" ouro "$left" session-b status 7
+check "status names the release that freed it" outputs "free released-by session-b"
+rm "$work/stub/comments"
 same "a marker beside the time starts no line" ".
 
 $again
-What is left: Ready for review: x <!-- ouro-claim: c --> Waiting for #9" "$(words $'Ready for review: x\n'"$again"$'\n<!-- ouro-claim: c -->\r\nWaiting for #9')"
+What is left: > Ready for review: x
+> <!-- ouro-claim: c -->
+Waiting for #9" "$(words $'Ready for review: x\n'"$again"$'\n<!-- ouro-claim: c -->\r\nWaiting for #9')"
 same "a time at the end of a sentence counts" ".
 
 $again
@@ -728,10 +770,14 @@ What is left: Waiting for #9." "$(words $'Nothing was started.\n\nWaiting for #9
 same "each of two times in a paragraph gets its words" ".
 
 $again
-What is left: Two waits: for #9 for #10
+What is left: Two waits:
+for #9
+for #10
 
 Look again by: 2026-12-30T02:00Z
-What is left: Two waits: for #9 for #10" "$(words $'Two waits:\n'"$again"$'\nfor #9\nLook again by: 2026-12-30T02:00Z\nfor #10')"
+What is left: Two waits:
+for #9
+for #10" "$(words $'Two waits:\n'"$again"$'\nfor #9\nLook again by: 2026-12-30T02:00Z\nfor #10')"
 same "the last time on a line is the one meant" ".
 
 $again for #9
@@ -744,7 +790,11 @@ same "a number before the time is kept" ".
 $again
 What is left: #9:" "$(words "#9: $again")"
 same "a quoted time is no wait" ": > $again" "$(words "> $again")"
-same "nor one in quotation marks or a code fence" ": It said \"$again\" once. \`\`\` $again \`\`\`" "$(words "It said \"$again\" once."$'\n\n```\n'"$again"$'\n```')"
+same "nor one in quotation marks or a code fence" ": It said \"$again\" once.
+
+\`\`\`
+$again
+\`\`\`" "$(words "It said \"$again\" once."$'\n\n```\n'"$again"$'\n```')"
 same "brackets around a time are no words" ".
 
 $again (UTC)
