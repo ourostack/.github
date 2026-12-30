@@ -88,10 +88,15 @@ function hasGo(pr) {
 
 const isBehind = (pr) => Boolean(pr.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1) && hasGo(pr);
 
-// The app cannot enqueue workflow changes. A partial file list cannot prove that taking an entry out is safe.
-const canRequeue = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr.files.length === pr.changedFiles
-  && pr.files.every((file) => typeof file.filename === "string" && !file.filename.startsWith(".github/workflows/")
-    && (!file.previous_filename || !file.previous_filename.startsWith(".github/workflows/")));
+// With both names of a renamed file, because a merge carries what the base changed under the old name into the new one.
+const workflowsOf = (pr) => [...new Set(pr.files.map((file) => [file.filename, file.previous_filename].filter(Boolean))
+  .filter((names) => names.some((name) => name.startsWith(".github/workflows/"))).flat())];
+
+const hasAllFiles = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr.files.length === pr.changedFiles
+  && pr.files.every((file) => typeof file.filename === "string");
+
+// Whether GitHub would let this job put it back. A partial file list can't show that. `newWorkflow` is from `makesNewWorkflow`.
+const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 
 export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
 
@@ -140,12 +145,42 @@ export function justRestarted(entries, now) {
 }
 
 const isIn = (err) => /already in the queue/i.test(err.message);
+const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
+const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge https://github.com/${slug(pr)}/pull/${pr.number}\``;
+
+const staysMarker = (pr) => `<!-- queue-fixes-first-stays: ${pr.headRefOid} -->`;
+const wasToldItStays = (pr) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(staysMarker(pr)));
+
+// This job may not write workflow files, so GitHub refuses to queue a pull request for it when merging it makes a version of
+// one that no branch has yet (#1093, tried on a merge, a rebase and a squash queue). It makes none while the base still has the
+// file as it was where the branch started, because the merged file is then the branch's own. A rebase queue replays each
+// commit, so with the base merged into the branch, the versions in between may be new: that counts as new too.
+// Asking GitHub instead means trying to queue it, which could undo somebody's removal, and is wrong while it's being built.
+async function makesNewWorkflow(pr, { gql, readCompare }) {
+  const paths = workflowsOf(pr);
+  if (!paths.length) return false;
+  const { base_commit: base, merge_base_commit: start, total_commits: total, commits } = await readCompare(pr);
+  if (commits.length !== total) throw new Error(`GitHub listed ${commits.length} of its ${total} commits`);
+  if (commits.some((commit) => commit.parents.length > 1)) return true;
+  const at = { base: base.sha, start: start.sha, head: pr.headRefOid };
+  const object = (name, expression) => `${name}:object(expression:${JSON.stringify(expression)}){oid}`;
+  const { repository: found } = await gql(`query{repository(owner:"${pr.repository.owner.login}",name:"${pr.repository.name}"){${Object.entries(at)
+    .flatMap(([name, sha]) => [object(name, sha), ...paths.map((path, i) => object(`${name}${i}`, `${sha}:${path}`))]).join(" ")}}}`, {});
+  // A commit GitHub can't find would look like one without the file.
+  if (Object.keys(at).some((name) => !found[name])) throw new Error("GitHub doesn't have one of its commits");
+  const oid = (name) => found[name]?.oid;
+  return paths.some((_, i) => oid(`base${i}`) !== oid(`start${i}`) && oid(`base${i}`) !== oid(`head${i}`));
+}
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
 // reads what happened.
-export async function moveToFront(pr, { gql, sleep, log }) {
+export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log }) {
   if (!canRequeue(pr)) return;
+  if (await makesNewWorkflow(pr, { gql, readCompare })) {
+    log(`${label(pr)} stays where it is, because GitHub wouldn't let this job put it back`);
+    return;
+  }
   await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
     await gql(OUT, { id: pr.id });
@@ -164,7 +199,8 @@ export async function moveToFront(pr, { gql, sleep, log }) {
       refused = err.message;
     }
   }
-  await gql(BACK, { id: pr.id, head: pr.headRefOid }).catch((err) => {
+  await gql(BACK, { id: pr.id, head: pr.headRefOid }).catch(async (err) => {
+    if (!isIn(err) && isWorkflowRefusal(err)) await gql(NOTE, { id: pr.id, body: `This fix is out of the queue, and GitHub won't let this job put it back, because this job may not write workflow files. Most likely \`${pr.baseRefName}\` has just changed one that this changes too. To queue it again, ${toGoFirst(pr)}.` }).catch((e) => log(e.message));
     if (!isIn(err)) throw new Error(`${label(pr)} is OUT of the queue until the next look puts it back. GitHub refused the front (${refused}) and the end (${err.message})`);
   });
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
@@ -195,7 +231,7 @@ async function failedInQueue(prs, gql, ended) {
   return prs.filter((pr) => runLinks(pr).some((url) => ended.get(url)));
 }
 
-async function findFixes(gql, readFiles, log, ended) {
+async function findFixes(gql, readFiles, readCompare, log, ended) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
@@ -204,9 +240,10 @@ async function findFixes(gql, readFiles, log, ended) {
   for (const pr of found) {
     try {
       pr.files = await readFiles(pr);
+      if (hasAllFiles(pr)) pr.newWorkflow = await makesNewWorkflow(pr, { gql, readCompare });
     } catch (err) {
       pr.files = null;
-      log(`${label(pr)}: changed files could not be read, so it cannot move to the front: ${err.message}`);
+      log(`${label(pr)}: what it changes could not be read, so it cannot move to the front: ${err.message}`);
     }
   }
   return found;
@@ -215,8 +252,8 @@ async function findFixes(gql, readFiles, log, ended) {
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
 // try a run.
-export async function look({ gql, readFiles = realFiles, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), dryRun = false }) {
-  const found = await findFixes(gql, readFiles, log, ended);
+export async function look({ gql, readFiles = realFiles, readCompare = realCompare, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), dryRun = false }) {
+  const found = await findFixes(gql, readFiles, readCompare, log, ended);
   let again = false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
@@ -235,6 +272,13 @@ export async function look({ gql, readFiles = realFiles, sleep, log, now, failed
         if (!isIn(err)) throw err;
       }));
     }
+  }
+  // Said as soon as it's queued, so that whoever wrote it can still do something about it.
+  for (const pr of found.filter((p) => p.newWorkflow && isBehind(p) && !isHeld(p) && !wasToldItStays(p))) {
+    log(`${label(pr)} keeps its place, because GitHub wouldn't let this job put it back`);
+    if (dryRun) continue;
+    await gql(NOTE, { id: pr.id, body: `This fix can't go to the front of the queue as it is. It changes a workflow file, and either \`${pr.baseRefName}\` has changed that file since this branch started or this branch has a merge commit. This job may not write workflow files, so GitHub might not let it put this back in the queue. It keeps its place, so if that's soon enough, there's nothing to do.\n\nTo give it a chance to go first, ${toGoFirst(pr)}. That takes it out of the queue until its checks pass again. Then it can go to the front ([the rule](${RULE})).\n${staysMarker(pr)}` })
+      .catch((err) => log(`${label(pr)}: it couldn't be told why: ${err.message}`));
   }
   const coming = found.filter(canSoonGoFirst);
   if (coming.length) {
@@ -260,7 +304,7 @@ export async function look({ gql, readFiles = realFiles, sleep, log, now, failed
     // GitHub puts each jump behind the earlier ones, so this is the order they get. A build holds everything ahead of it,
     // so the others, which go at a later look, are built with the fixes for the queue.
     prs.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
-    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, sleep, log }));
+    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log }));
   }
   return again;
 }
@@ -273,18 +317,20 @@ async function realGql(query, vars) {
   }
 }
 
-function realFiles(pr) {
+function rest(args) {
   try {
-    return JSON.parse(execFileSync("gh", ["api", `repos/${slug(pr)}/pulls/${pr.number}/files?per_page=100`, "--paginate", "--slurp"],
-      { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })).flat();
+    return JSON.parse(execFileSync("gh", ["api", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
   } catch (err) {
     throw new Error(String(err.stderr || err.message).trim());
   }
 }
 
+const realFiles = (pr) => rest([`repos/${slug(pr)}/pulls/${pr.number}/files?per_page=100`, "--paginate", "--slurp"]).flat();
+const realCompare = (pr) => rest([`repos/${slug(pr)}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}?per_page=100`]);
+
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
-export async function main(argv, { gql = realGql, readFiles = realFiles, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
+export async function main(argv, { gql = realGql, readFiles = realFiles, readCompare = realCompare, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
   const dryRun = argv.includes("--dry-run");
   const minutes = argv.includes("--minutes") ? Number(argv[argv.indexOf("--minutes") + 1]) : 0;
   const end = now() + minutes * 60 * 1000;
@@ -295,7 +341,7 @@ export async function main(argv, { gql = realGql, readFiles = realFiles, sleep =
   for (;;) {
     again = "waiting";
     try {
-      again = await look({ gql, readFiles, sleep, log, now, failed, tried, ended, dryRun });
+      again = await look({ gql, readFiles, readCompare, sleep, log, now, failed, tried, ended, dryRun });
     } catch (err) {
       if (!mayPass(err)) throw err;
       log(`GitHub didn't answer: ${err.message.split("\n")[0]}`);
