@@ -499,6 +499,15 @@ function updateBranch(pr, log = console.log, name = label(pr)) {
   }
 }
 
+// Runs a step of a restart, and says how the PR is left when it fails.
+function halfway(pr, left, step) {
+  try {
+    return step();
+  } catch (err) {
+    throw Object.assign(new Error(`left ${left} by a restart of its checks: ${errorText(err).trim().split("\n")[0]}`), { halfway: true });
+  }
+}
+
 export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
   const sha = pr.commits?.nodes?.[0]?.commit?.oid;
   if (!sha) return false;
@@ -518,8 +527,10 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
     if (passes(err)) throw err;
   }
   gql(CLOSE, { id: pr.id });
-  gql(REOPEN, { id: pr.id });
-  gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).${refused ? ` That turned auto-merge off, and the merge keeper left it off, because ${refused}. To turn it on again, run \`gh ouro-pr merge ${pr.url}\`.` : ""}\n\n${marker}` });
+  // From here on the PR isn't as it was found, and the next look may not see it, so an error isn't one to try again later.
+  halfway(pr, "closed", () => gql(REOPEN, { id: pr.id }));
+  const armed = pr.autoMergeRequest ? "without auto-merge" : "without a comment";
+  halfway(pr, armed, () => gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).${refused ? ` That turned auto-merge off, and the merge keeper left it off, because ${refused}. To turn it on again, run \`gh ouro-pr merge ${pr.url}\`.` : ""}\n\n${marker}` }));
   if (pr.autoMergeRequest && !refused) {
     const { headline, body } = messageFor(pr);
     const method = pr.autoMergeRequest.mergeMethod ?? "SQUASH";
@@ -528,6 +539,7 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
     } catch (err) {
       log(`reopened ${label(pr)}, could not restore auto-merge: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
       if (NO_WORKFLOW_SCOPE.test(errorText(err))) sayOff(pr, "Auto-merge is off here");
+      else if (passes(err)) halfway(pr, armed, () => { throw err; });
     }
   }
   log(`reopened ${label(pr)} to start PR checks on ${sha.slice(0, 7)}`);
@@ -592,7 +604,10 @@ export function processPrs(open, args, opts = {}) {
     } catch (err) {
       const msg = String(err.stderr ?? err.message).trim().split("\n")[0];
       // Only fail on actual errors, not on unmergeable PRs
-      if (/not mergeable|CONFLICTING/i.test(msg)) {
+      if (err.halfway) {
+        console.log(`::error title=restart::${label(pr)}: ${msg}`);
+        failed++;
+      } else if (/not mergeable|CONFLICTING/i.test(msg)) {
         unmergeable.push(`${label(pr)} (${msg})`);
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);

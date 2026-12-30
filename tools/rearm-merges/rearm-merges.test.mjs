@@ -165,6 +165,21 @@ test("restarting a PR's checks tells the owner when that loses auto-merge for go
   assert.match(b, /turned auto-merge off.*gh ouro-pr merge u/);
 });
 
+test("a restart that stops halfway turns the run red, whatever stopped it (#1118)", (t) => {
+  const pr = { ...takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#8)" }, lastMove: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: "a" }] } }), url: "u",
+    commits: { nodes: [{ commit: { oid: "h", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: null } }] } };
+  t.after(() => setTransport(null));
+  const failedAt = (step) => {
+    setTransport((query) => {
+      if (query.includes(step)) throw new Error("API rate limit exceeded for installation ID 1. (HTTP 403)");
+      return { node: { comments: { nodes: [] } } };
+    });
+    return processPrs([{ ...pr }], new Set(), { log: () => {} }).failed;
+  };
+  assert.equal(failedAt("closePullRequest"), 0, "nothing changed yet");
+  for (const step of ["reopenPullRequest", "addComment", "enablePullRequestAutoMerge"]) assert.equal(failedAt(step), 1, step);
+});
+
 test("a green PR somebody is still waiting on isn't merged until the wait ends (#731)", () => {
   const said = (...bodies) => ({ ...green, mergeStateStatus: "CLEAN", comments: { nodes: bodies.map((body) => ({ body, authorAssociation: "MEMBER" })) } });
   assert.equal(readyWithoutAutoMerge(said("Waiting on ten runs, because it failed once", "Pushed a fix")), false);
