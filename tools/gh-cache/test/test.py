@@ -1,4 +1,4 @@
-import glob, gzip, json, os, plistlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import glob, gzip, json, os, plistlib, select, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
 asked = []; heads = []; lines = []; answers = {}; scripted = {}; thing = {"value": "first", "size": 0}
@@ -69,6 +69,20 @@ class Cache(unittest.TestCase):
         self.err = r.stderr; self.code = r.returncode; return r.stdout
 
     def notes(self): return [l.split("\t")[1] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]
+
+    def test_test_progress_is_visible_before_a_test_finishes(self):
+        name = "Cache.test_a_rerun_gets_its_signals_and_ends_as_gh_does"
+        p = subprocess.Popen([sys.executable, __file__, name], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready, _, _ = select.select([p.stderr], [], [], 15)
+            self.assertTrue(ready, "test start was not reported")
+            self.assertIn("START " + name, p.stderr.readline())
+            self.assertIsNone(p.poll())
+            _, err = p.communicate(timeout=60)
+            self.assertEqual(p.returncode, 0, err)
+            self.assertIn("END " + name, err)
+        finally:
+            if p.poll() is None: p.kill(); p.communicate()
 
     def test_second_look_is_free_and_the_same(self):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")
@@ -924,9 +938,19 @@ os._exit(read.main(sys.argv[2:]))"""
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 
+class ProgressResult(unittest.TextTestResult):
+    def startTest(self, test):
+        os.write(2, f"START {test.__class__.__name__}.{test._testMethodName}\n".encode())
+        super().startTest(test)
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        os.write(2, f"END {test.__class__.__name__}.{test._testMethodName}\n".encode())
+
+
 if len(sys.argv) == 1: # many of these wait, so four processes share them
     names = unittest.TestLoader().getTestCaseNames(Cache)
     runs = [subprocess.Popen([sys.executable, __file__, *("Cache." + n for n in names[i::4])]) for i in range(4)]
     sys.exit(any([r.wait() for r in runs]))
 server = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=server.serve_forever, daemon=True).start()
-unittest.main(warnings="ignore")
+unittest.main(warnings="ignore", testRunner=unittest.TextTestRunner(verbosity=0, resultclass=ProgressResult))
