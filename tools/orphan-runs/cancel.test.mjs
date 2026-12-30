@@ -44,7 +44,7 @@ function clock() {
 
 // A repository as GitHub shows it. groups: what the queues hold. branches: the groups with a branch, the same ones unless GitHub
 // kept one too long. trouble(what, id, world): called for each request, to refuse it or to change the world first.
-function repository({ runs = [], groups = [group(1)], branches, trouble = quiet, allowance = 1000, slow = 1, page = 100 } = {}) {
+function repository({ runs = [], groups = [group(1)], branches, trouble = quiet, allowance = 1000, slow = 1 } = {}) {
   const time = clock();
   const world = { ...time, runs: [...runs], groups, branches, calls: 0, spent: 0, posts: [], logs: [], limit: allowance };
   const took = { rate: 300, list: 1100, branches: 500, entries: 700, stop: 460 };
@@ -65,13 +65,11 @@ function repository({ runs = [], groups = [group(1)], branches, trouble = quiet,
     if (id) world.posts.push(url.split("/").slice(-2).join("/"));
     const said = trouble(what, id || url, world, args);
     if (said) return said;
-    if (what === "branches") return JSON.stringify((world.branches ?? world.groups).map((g) => ({ ref: `refs/heads/${ref(g.pr, "base", g.queue)}`, object: { sha: g.sha } })));
+    if (what === "branches") return JSON.stringify((world.branches ?? world.groups.filter((g) => !g.state)).map((g) => ({ ref: `refs/heads/${ref(g.pr, "base", g.queue)}`, object: { sha: g.sha } })));
     if (what === "entries") {
-      const [queue, after] = ["b=", "after="].map((k) => args.find((a) => a.startsWith(k))?.slice(k.length));
-      const all = world.groups.filter((g) => g.queue === queue);
-      const from = Number(after ?? 0);
-      const nodes = all.slice(from, from + page).map((g) => ({ id: `e${g.pr}`, headCommit: g.unmade ? null : { oid: g.sha }, pullRequest: { number: g.pr } }));
-      return JSON.stringify({ data: { repository: { mergeQueue: { entries: { totalCount: all.length, pageInfo: { hasNextPage: from + page < all.length, endCursor: String(from + page) }, nodes } } } } });
+      const numbers = [...args.at(-1).matchAll(/p(\d+): pullRequest\(number: \1\)/g)].map((m) => Number(m[1]));
+      const place = (g) => g && { state: g.state ?? "AWAITING_CHECKS", headCommit: g.unmade || g.state ? null : { oid: g.sha } };
+      return JSON.stringify({ data: { repository: Object.fromEntries(numbers.map((n) => [`p${n}`, { mergeQueueEntry: place(world.groups.find((g) => g.pr === n)) ?? null }])) } });
     }
     if (what === "stop") {
       if (ends.has(id)) refuse("gh: Cannot cancel a workflow run that is completed. (HTTP 409)");
@@ -132,22 +130,39 @@ test("a dropped group whose branch GitHub never deletes loses its runs, in any q
   assert.deepEqual(empty.left(), []);
 });
 
-test("a group still in the queue keeps its runs past the hundredth place, and before its entry names a commit", async () => {
+test("a group in the queue throughout keeps its runs, however long the queue is and whatever leaves it meanwhile", async () => {
   const groups = Array.from({ length: 230 }, (_, i) => group(i + 1));
-  const world = repository({ runs: [mk(1, 230), mk(2, 150), mk(3, 999)], groups, branches: [...groups, group(999)] });
-  await world.once();
-  assert.deepEqual(world.left(), [1, 2]);
-  const unmade = repository({ runs: [mk(1, 1)], groups: [{ ...group(1), unmade: true }] });
-  await unmade.once();
-  assert.deepEqual(unmade.left(), [1]);
+  const runs = [mk(1, 230), mk(2, 101), mk(3, 60), mk(4, 999)];
+  for (const leaving of [0, 1, 3, 50]) {
+    const world = repository({ runs, groups, branches: [...groups, group(999)], trouble: (what, _, w) => { if (what === "entries") w.groups = groups.slice(leaving).reverse(); } });
+    await world.once();
+    assert.deepEqual(world.left(), [1, 2, 3]);
+  }
 });
 
-test("a run whose branch exists is left alone while it is new, or when its queue's list isn't whole", async () => {
+test("a pull request back in the queue: its old group's runs go, and its new group's stay", async () => {
+  for (const state of ["QUEUED", "UNMERGEABLE"]) {
+    const world = repository({ runs: [mk(2, 2)], groups: [group(1), { ...group(2), state }], branches: [group(1), group(2)] });
+    await world.once();
+    assert.deepEqual(world.left(), [], state);
+  }
+  const old = mk(2, 2, { head_sha: "old", head_branch: ref(2, "older") });
+  for (const unmade of [true, false]) for (const minutes of [1, 20]) {
+    const now = mk(3, 2, { created_at: at(START - minutes * 60_000) });
+    const world = repository({ runs: [now, old], groups: [{ ...group(2), unmade }], trouble: (what) => what === "branches" && JSON.stringify([now, old].map((r) => ({ ref: `refs/heads/${r.head_branch}`, object: { sha: r.head_sha } }))) });
+    await world.once();
+    assert.deepEqual(world.left(), [3], `${unmade} ${minutes}`);
+  }
+  const alone = repository({ runs: [mk(1, 1)], groups: [{ ...group(1), unmade: true }] });
+  await alone.once();
+  assert.deepEqual(alone.left(), [1]);
+});
+
+test("a run whose branch exists is left alone while it is new, or when its place in the queue can't be read", async () => {
   const branches = [group(1), group(2)];
   const cases = {
     new: { runs: [mk(2, 2, { created_at: at(START - 60_000) })] },
-    "no queue": { trouble: (what) => what === "entries" && JSON.stringify({ data: { repository: { mergeQueue: null } } }) },
-    "an entry missing": { trouble: (what) => what === "entries" && JSON.stringify({ data: { repository: { mergeQueue: { entries: { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [{ id: "e1", headCommit: { oid: "sha1" } }] } } } } }) },
+    "no answer": { trouble: (what) => what === "entries" && JSON.stringify({ data: { repository: { p2: null } } }) },
     "refused": { trouble: (what) => { if (what === "entries") refuse("gh: Resource not accessible by integration (HTTP 403)"); } },
     "GitHub's trouble": { trouble: (what) => { if (what === "entries") refuse("gh: Bad Gateway (HTTP 502)"); } },
   };
@@ -177,9 +192,10 @@ test("a cleanup never stops itself, wherever it is among the orphans", async () 
 });
 
 // Cleanups that start `apart` seconds after each other. The first `dead` of them are listed as running and do nothing.
-async function together({ cleanups, dropped, apart, dead = 0, ...over }) {
+async function together({ cleanups, dropped, apart, dead = 0, used = 0, ...over }) {
   const helpers = Array.from({ length: cleanups }, (_, i) => mk(9000 + i, 1, { path: PATH, status: "in_progress", created_at: at(START) }));
   const world = repository({ runs: [...helpers, ...many(dropped, 100, (i) => 100 + i)], ...over });
+  world.spent = used;
   const totals = await world.finish(helpers.slice(dead).map(async (h, i) => {
     await world.sleep(i * apart * 1000);
     return world.clean({ self: String(h.id) });
@@ -219,14 +235,27 @@ test("one cleanup ends in time whatever it finds, says what it left, and the nex
   }
 });
 
-test("it leaves a fifth of the API allowance, and stops nothing it can't afford", async () => {
-  const world = repository({ runs: many(200, 100, (i) => 100 + i), allowance: 100 });
-  assert.equal((await world.once()).failed, 0);
-  assert.ok(world.spent <= 100, `${world.spent}`);
-  assert.match(world.logs.at(-2), /^::warning.*allowance/);
-  const posts = world.posts.length;
-  await world.once();
-  assert.equal(world.posts.length, posts);
+test("a fifth of the API allowance is left however many cleanups there are, and the next one stops the rest", async () => {
+  const rows = [[12, 200, 0, 700], [12, 200, 3, 700], [21, 200, 0, 700], [21, 200, 3, 700], [21, 200, 0, 750], [21, 1000, 0, 0], [21, 1000, 12, 0], [21, 400, 0, 0], [1, 200, 0, 0, 100], [1, 10, 0, 700], [40, 300, 1, 300], [21, 200, 0, 790], [21, 200, 0, 850]];
+  for (const [cleanups, dropped, apart, used, allowance = 1000] of rows) {
+    const { world, left, totals } = await together({ cleanups, dropped, apart, used, allowance });
+    const name = `${cleanups} cleanups, ${dropped} runs, ${apart} s apart, ${used} used: ${world.spent} spent, ${left} left`;
+    if (used <= allowance * 0.8) assert.ok(world.spent <= allowance * 0.8, name);
+    else assert.deepEqual([world.spent, left], [used, dropped], name);
+    assert.equal(totals.reduce((n, t) => n + t.failed, 0), 0, name);
+    if (dropped === 400 || dropped === 10) assert.equal(left, 0, name);
+    if (left > 0) assert.ok(world.logs.some((l) => /^::warning.*allowance/.test(l)), name);
+    for (let hour = 0; world.left().some((id) => id < 9000); hour++) {
+      world.spent = 0;
+      await world.once({ self: "9000" });
+      assert.ok(hour < 20, name);
+    }
+  }
+});
+
+test("an API allowance that can't be read doesn't stop the cleanup", async () => {
+  const world = repository({ runs: [mk(2, 2)], trouble: (what) => { if (what === "rate") refuse("gh: Bad Gateway (HTTP 502)"); } });
+  assert.deepEqual(await world.once(), { cancelled: 1, failed: 0 });
 });
 
 test("a run GitHub won't force is cancelled the ordinary way", async () => {

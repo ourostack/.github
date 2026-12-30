@@ -8,8 +8,8 @@ It force-cancels them. After an ordinary cancel, a job with `if: always()` still
 waited 26 minutes and then ran for 3 seconds. Nobody reads what a dropped group's last job reports.
 
 A run's group has left the queue when its branch under `gh-readonly-queue/` is gone. GitHub makes that branch before the group's runs
-and deletes it when the group leaves, but now and then it never does. So a run older than five minutes also counts when its queue's
-whole list has no entry for it. If that list can't be read in full, the run is left alone.
+and deletes it when the group leaves, but now and then it never does. So a run older than five minutes also counts when its pull
+request's place in the queue shows that it has no group now, or another one. If that can't be read, the run is left alone.
 
 A restarted queue starts one cleanup for each group. They share the dropped runs out between them, and each looks again after its
 share, so the runs of a cleanup that died are stopped by another. A cleanup stops early, with a warning, after two and a half minutes
