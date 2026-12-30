@@ -45,7 +45,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -55,12 +55,12 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
     const no = [pr.isInMergeQueue && "Pull request is already in the queue",
       isNew(pr, repo) && "Pull request refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"].filter(Boolean);
     if (no.length) throw new Error(no.join(" and "));
-    Object.assign(pr, { isInMergeQueue: true, mergeQueueEntry: { position: jump ? 2 : 99, jump }, timelineItems: { nodes: [...pr.timelineItems.nodes, added(at(), "ouro-merge-keeper")].slice(-5) } });
+    Object.assign(pr, { isInMergeQueue: true, mergeQueueEntry: { position: jump ? 2 : 99, jump }, timelineItems: { nodes: [...pr.timelineItems.nodes, added(at(), "ouro-merge-keeper")].slice(-20) } });
   };
   const act = {
     front: (pr) => put(pr, true),
     back: (pr) => put(pr, false),
-    out: (pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: { nodes: [...pr.timelineItems.nodes, removedBy("ouro-merge-keeper", at())].slice(-5) } }),
+    out: (pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null, timelineItems: { nodes: [...pr.timelineItems.nodes, removedBy("ouro-merge-keeper", at())].slice(-20) } }),
     note: (pr, body) => pr.comments.nodes.push({ body, createdAt: at(), author: { login: "ouro-merge-keeper" } }),
   };
   return {
@@ -72,7 +72,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{p0:") ? "merges" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -89,6 +89,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         }
         if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
+        if (kind === "merges") return Object.fromEntries([...query.matchAll(/(p\d+):resource\(url:"https:\/\/github\.com\/ourostack\/app\/pull\/(\d+)"/g)].map(([, as, n]) => [as, n in merged ? { mergedAt: merged[n] } : null]));
         if (kind === "blobs") return { repository: Object.fromEntries([...query.matchAll(/(\w+):object\(expression:"([^":]+):?([^"]*)"/g)].map(([, as, commit, path]) =>
           [as, !repo[commit] ? null : !path ? { oid: commit } : repo[commit][path] ? { oid: repo[commit][path] } : null])) };
         if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
@@ -554,7 +555,7 @@ test("a call that failed but worked anyway, or an entry someone else put back, i
 const KEEPER = "ouro-merge-keeper";
 const movedBefore = (...then) => {
   const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((then.length - i) * HOUR), reason), added(ago((then.length - i) * HOUR), back)])];
-  return { mergeQueueEntry: { position: 140, jump: false }, comments: { totalCount: 1, nodes: [note("head7", ago(4 * HOUR))] }, timelineItems: { nodes: [added(ago(5 * HOUR)), ...events].slice(-5) } };
+  return { mergeQueueEntry: { position: 140, jump: false }, comments: { totalCount: 1, nodes: [note("head7", ago(4 * HOUR))] }, timelineItems: { nodes: [added(ago(5 * HOUR)), ...events].slice(-20) } };
 };
 const buildFailed = ["github-merge-queue", "failed_checks"];
 
@@ -567,7 +568,7 @@ test("a moved fix whose build fails in the queue goes first once more when it's 
   assert.deepEqual(await run(HOUR), { waiting: true, calls: [] }, "it waits for a restart");
   assert.deepEqual(await run(0), { waiting: false, calls: ["out pr7", "front pr7"] }, "a second go");
   const later = new Date(NOW + HOUR).toISOString();
-  pr.timelineItems.nodes = [...pr.timelineItems.nodes, removedBy("github-merge-queue", later, "failed_checks"), added(later)].slice(-5);
+  pr.timelineItems.nodes = [...pr.timelineItems.nodes, removedBy("github-merge-queue", later, "failed_checks"), added(later)].slice(-20);
   pr.mergeQueueEntry = { position: 140, jump: false };
   assert.deepEqual(await run(0), { waiting: false, calls: [] }, "no third go");
   pr.headRefOid = "newer";
@@ -636,6 +637,152 @@ test("a moved fix the merge keeper took out because its build failed goes first 
     await main(nine, g.deps);
     assert.deepEqual(g.calls, calls, name);
   }
+});
+
+test("a moved fix that stepped aside for a pull request that then merged goes first once more", async () => {
+  const LATER = ago(90 * 60_000); // It left the queue two hours ago and was queued again an hour ago.
+  const says = (body, createdAt = ago(2 * HOUR - 3000), authorAssociation = "MEMBER") => ({ body, createdAt, authorAssociation, author: { login: "someone" }, url: "https://github.com/ourostack/app/pull/7#issuecomment-55" });
+  const ended = says("No longer waiting: it merged\n\n<!-- ouro-hold-ended: 55 -->", ago(HOUR + 20_000));
+  const aside = (hold, { who = "someone", why = "manual", before = [], after = [ended], then = [] } = {}) => {
+    const extra = movedBefore([who, why], ...then);
+    if (!then.length) extra.timelineItems.nodes = [...extra.timelineItems.nodes.slice(0, 3), removedBy(who, ago(2 * HOUR), why), added(ago(HOUR))];
+    const nodes = [...before, ...extra.comments.nodes, ...(typeof hold === "string" ? [says(hold)] : [hold]), ...after];
+    return { ...extra, comments: { totalCount: nodes.length, nodes } };
+  };
+  const moves = ["out pr7", "front pr7"];
+  const WAIT = "Waiting on the test correction #9 to merge, because queue run 1 failed.\n\nLook again by: 2026-12-28T03:00Z";
+  const cases = {
+    "the one it waited for merged": [aside(WAIT), { 9: LATER }, moves],
+    "it named it in full": [aside("**Waiting on** ourostack/app#9, because its build failed"), { 9: LATER }, moves],
+    "it named it by its link": [aside("Waiting on https://github.com/ourostack/app/pull/9 to merge"), { 9: LATER }, moves],
+    "it named it only as what ends the wait": [aside("Waiting on a test correction, because its build failed\n\nWhat ends the wait: #9 merging"), { 9: LATER }, moves],
+    "it named it as what ends the wait on the same line": [aside("Waiting on the test correction, because its build failed. What ends the wait: #9 merging.\n\nLook again by: 2026-12-28T03:00Z"), { 9: LATER }, moves],
+    "it named it as what ends the wait in a list": [aside("Waiting on the test correction, because its build failed\n\nLook again by: 2026-12-28T03:00Z\n- **What ends the wait:** #9 merging"), { 9: LATER }, moves],
+    "it named it on the line below": [aside("Waiting on the test correction, because its build failed\n\nWhat ends the wait:\n- #9 merging"), { 9: LATER }, moves],
+    "what ends the wait names it only as a reason, on the same line": [aside("Waiting on a try on a real phone. What ends the wait: the try, because #9 changed the screen"), { 9: LATER }, []],
+    "what ends the wait names it only as a reason, in a list": [aside("Waiting on a try on a real phone\n\n- What ends the wait: the try, because #9 changed the screen"), { 9: LATER }, []],
+    "what ended the wait closed without merging": [aside("Waiting on the test correction, because its build failed. What ends the wait: #9 merging."), { 9: null }, []],
+    "it named it as what ends the wait, without a colon": [aside("Waiting on the test correction, because its build failed\n\nWhat ends the wait: the test correction, because its build failed\n\nWhat ends the wait is #9 merging"), { 9: LATER }, moves],
+    "without a colon it named it only as a reason": [aside("Waiting on a try on a real phone\n\nWhat ends the wait is the try passing, because #9 changed the screen"), { 9: LATER }, []],
+    "it named who looks after it": [aside("Waiting on the test correction. What ends the wait: #9 merging. Who looks: the #10 worker."), { 9: LATER }, moves],
+    "only the one that names who looks merged": [aside("Waiting on the test correction. What ends the wait: #9 merging. Who looks: the #10 worker."), { 9: null, 10: LATER }, []],
+    "it named it only to say who looks": [aside("Waiting on a try on a real phone, because CI has none. What ends the wait: the try passing. Who looks: the #9 worker."), { 9: LATER }, []],
+    "it named it only to say who looks, on a later line": [aside("Waiting on a try on a real phone, because CI has none\n\nWhat ends the wait: the try passing, who looks: the #9 worker"), { 9: LATER }, []],
+    "it named it after a semicolon": [aside("Waiting on a review of the new test; #9 to merge, because its build failed"), { 9: LATER }, moves],
+    "it named it after an i.e.": [aside("Waiting on a correction of the flaky test (i.e. #9) to merge, because its build failed"), { 9: LATER }, moves],
+    "it named it after a semicolon in what ends the wait": [aside("Waiting on the new test, because its build failed\n\nWhat ends the wait: the new test is reviewed; #9 merges"), { 9: LATER }, moves],
+    "it named it only to say who looks, after a semicolon": [aside("Waiting on a try on a real phone, because CI has none\n\nWhat ends the wait: the try passing; who looks: the #9 worker"), { 9: LATER }, []],
+    "it named it only in a later sentence": [aside("Waiting on a try on a real phone. It was #9 that changed the screen."), { 9: LATER }, []],
+    "it named it only to say who runs it": [aside("Waiting on a try on a real phone, because CI has none\n\nWhat ends the wait: the try passing, who runs it: the #9 worker"), { 9: LATER }, []],
+    "it named it, then who runs it": [aside("Waiting on the test correction, because its build failed\n\nWhat ends the wait: #9 merging, who runs it: the #10 worker"), { 9: LATER }, moves],
+    "only the one that names who runs it merged": [aside("Waiting on the test correction, because its build failed\n\nWhat ends the wait: #9 merging, who runs it: the #10 worker"), { 9: null, 10: LATER }, []],
+    "it named it only in another sentence": [aside("Waiting on a try on a real phone. It was #9 that changed the screen."), { 9: LATER }, []],
+    "it named it beside an issue": [aside("Waiting on #8's correction #9"), { 9: LATER }, moves],
+    "the hold came just before it left": [aside(says(WAIT, ago(2 * HOUR + 3000))), { 9: LATER }, moves],
+    "the one it waited for closed without merging": [aside(WAIT), { 9: null }, []],
+    "the one it waited for had merged before it left": [aside(WAIT), { 9: ago(3 * HOUR) }, []],
+    "it waited for something else": [aside("Waiting on a try on a real phone, because CI has none"), { 9: LATER }, []],
+    "it named the merged one only as a reason": [aside("Waiting on a try on a real phone, because #9 changed the screen"), { 9: LATER }, []],
+    "it waited for another repository's": [aside("Waiting on ourostack/other#9 to merge"), { 9: LATER }, []],
+    "the hold still stands": [aside(WAIT, { after: [] }), { 9: LATER }, []],
+    "the hold was written after it was queued again": [aside(says(WAIT, ago(HOUR - 3000)), { after: [says(ended.body, ago(HOUR / 2))] }), { 9: LATER }, []],
+    "somebody without write access wrote it": [aside(says(WAIT, undefined, "NONE")), { 9: LATER }, []],
+    "it left because of a conflict": [aside(WAIT, { who: "github-merge-queue", why: "merge_conflict" }), { 9: LATER }, []],
+    "the app's other job took it out": [aside(WAIT, { who: KEEPER }), { 9: LATER }, []],
+    "this commit already had its second go": [aside(WAIT, { before: [note("head7", ago(6 * HOUR))] }), { 9: LATER }, []],
+  };
+  for (const [name, [extra, merged, calls]] of Object.entries(cases)) {
+    const g = github({ fixes: [fix(7, 0, extra)], builds: [build(1, 0)], merged });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, name);
+  }
+});
+
+test("after a second go for stepping aside, the same commit gets no third, whatever takes it out then", async () => {
+  const hold = (id, createdAt) => ({ body: "Waiting on #9 to merge", createdAt, authorAssociation: "MEMBER", author: { login: "someone" }, url: `https://github.com/ourostack/app/pull/7#issuecomment-${id}` });
+  const end = (id, createdAt) => ({ ...hold(0, createdAt), body: `No longer waiting: merged\n<!-- ouro-hold-ended: ${id} -->` });
+  const pr = fix(7, 0, movedBefore(["someone", "manual"]));
+  pr.comments.nodes.push(hold(55, ago(HOUR)), end(55, ago(HOUR)));
+  const run = async () => {
+    const g = github({ fixes: [pr], builds: [build(1, 0)], merged: { 9: ago(HOUR - 1000) } });
+    await main(nine, g.deps);
+    return g.calls;
+  };
+  assert.deepEqual(await run(), ["out pr7", "front pr7"]);
+  const later = new Date(NOW + HOUR).toISOString();
+  const moved = structuredClone(pr);
+  for (const why of [["someone", "manual"], ["github-merge-queue", "failed_checks"]]) {
+    Object.assign(pr, structuredClone(moved), { mergeQueueEntry: { position: 140, jump: false } });
+    pr.timelineItems.nodes = [...pr.timelineItems.nodes, removedBy(why[0], later, why[1]), added(later)].slice(-20);
+    pr.comments.nodes.push(hold(56, later), end(56, later));
+    assert.deepEqual(await run(), [], why[1]);
+  }
+});
+
+test("a moved fix that stepped aside and also left for a failed build or another such wait still has its one second go", async () => {
+  const by = { login: "someone" };
+  const said = (body, hours) => ({ body, createdAt: ago(hours * HOUR), authorAssociation: "MEMBER", author: by, url: `https://github.com/ourostack/app/pull/7#issuecomment-${hours}` });
+  const wait = (number) => (hours) => [said(`Waiting on #${number} to merge, because its test fails`, hours), said(`No longer waiting: merged\n<!-- ouro-hold-ended: ${hours} -->`, hours)];
+  const nothing = () => [];
+  const person = ["someone", "manual"];
+  // Each step is who took it out and why, and what they said then; the last was an hour ago.
+  const left = (...steps) => {
+    const extra = movedBefore();
+    const start = ago((steps.length + 1) * HOUR);
+    const exits = steps.flatMap(([[login, reason]], i) => [removedBy(login, ago((steps.length - i) * HOUR), reason), added(ago((steps.length - i) * HOUR))]);
+    extra.timelineItems.nodes = [removedBy(KEEPER, start), added(start, KEEPER), ...exits].slice(-20);
+    const nodes = [note("head7", start), ...steps.flatMap(([, say], i) => say(steps.length - i))];
+    return { ...extra, comments: { totalCount: nodes.length, nodes } };
+  };
+  const failed = [buildFailed, nothing];
+  const nine9 = [person, wait(9)], ten = [person, wait(10)];
+  const soon = (hours) => ago(hours * HOUR - 1000);
+  const moves = ["out pr7", "front pr7"];
+  const long = Array.from({ length: 9 }, () => failed);
+  const cases = {
+    "failed, then waited": [[failed, nine9], { 9: soon(1) }, moves],
+    "waited twice": [[nine9, ten], { 9: soon(2), 10: soon(1) }, moves],
+    "waited, then failed": [[nine9, failed], { 9: soon(2) }, moves],
+    "waited twice, and the second closed without merging": [[nine9, ten], { 9: soon(2), 10: null }, []],
+    "waited, then conflicted": [[nine9, [["github-merge-queue", "merge_conflict"], nothing]], { 9: soon(2) }, []],
+    "waited, then a person took it out without a word": [[nine9, [person, nothing]], { 9: soon(2) }, []],
+    "failed twice": [[failed, failed], {}, []],
+    "one read can't hold all its exits": [[...long, nine9], { 9: soon(1) }, []],
+  };
+  for (const [name, [steps, merged, calls]] of Object.entries(cases)) {
+    const pr = fix(7, 0, left(...steps));
+    const go = async () => {
+      const g = github({ fixes: [pr], builds: [build(1, 0)], merged });
+      await main(nine, g.deps);
+      return g.calls;
+    };
+    assert.deepEqual(await go(), calls, name);
+    if (!calls.length) continue;
+    const later = new Date(NOW + HOUR).toISOString();
+    pr.timelineItems.nodes.push(removedBy("github-merge-queue", later, "failed_checks"), added(later));
+    pr.mergeQueueEntry = { position: 140, jump: false };
+    assert.deepEqual(await go(), [], `${name}: no third go`);
+  }
+});
+
+test("when what it waited for can't be read yet, the job looks again, and says the fix still waits if its time runs out", async () => {
+  const at = (body, url) => ({ body, createdAt: ago(HOUR), authorAssociation: "MEMBER", author: { login: "someone" }, url });
+  for (const [lasts, error, calls, waits] of [[false, "HTTP 502", ["out pr7", "front pr7"], false], [true, "HTTP 502", [], true], [true, "Could not resolve", [], false]]) {
+    const pr = fix(7, 0, movedBefore(["someone", "manual"]));
+    pr.comments.nodes.push(at("Waiting on #9", "x-55"), at("No longer waiting: merged", "x-56"));
+    let reads = 0;
+    const g = github({ fixes: [pr], builds: [build(1, 0)], merged: { 9: ago(HOUR - 1000) }, answer: (kind) => (kind === "merges" && (reads++ === 0 || lasts) ? error : null) });
+    assert.equal(await main(nine, g.deps), waits, error);
+    assert.deepEqual(g.calls, calls, error);
+  }
+});
+
+test("when what it waited for can't be read, the fix keeps its place and the others still move", async () => {
+  const pr = fix(7, 0, movedBefore(["someone", "manual"]));
+  pr.comments.nodes.push({ body: "Waiting on #9", createdAt: ago(HOUR), authorAssociation: "MEMBER", author: { login: "someone" }, url: "x-55" }, { body: "No longer waiting: merged", createdAt: ago(HOUR), authorAssociation: "MEMBER", author: { login: "someone" }, url: "x-56" });
+  const g = github({ fixes: [pr, fix(8, 61)], builds: [build(1, 0)], answer: (kind) => (kind === "merges" ? "HTTP 502" : null) });
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
 });
 
 test("a fix the merge keeper took out because its build failed stays out until somebody queues it again", async () => {
@@ -829,7 +976,7 @@ test("the read asks who moved each entry, and why it left", async () => {
   const asked = [];
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   const read = asked.find((q) => q.startsWith("query{nodes"));
-  assert.match(read, /timelineItems\(last:5,/);
+  assert.match(read, /timelineItems\(last:20,/);
   assert.match(read, /labels\(first:20\)\{nodes\{name\}\}/);
   assert.match(read, /on AddedToMergeQueueEvent\{createdAt actor\{login\}\}/);
   assert.match(read, /on RemovedFromMergeQueueEvent\{createdAt reason actor\{login\}\}/);
@@ -851,6 +998,33 @@ test("a fix for something a person is hitting goes first at a restart, and an or
   await main(nine, g.deps);
   assert.match(g.logs[0], /#7 waits until the queue restarts/);
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("a fix that only relates to an open issue a person is hitting goes first without a label", async () => {
+  const hit = (extra = {}) => issue("They hear nothing.", { labels: { nodes: [{ id: "L0", name: "bug" }, { id: "L1", name: "priority" }] }, ...extra });
+  const open = { 1: hit(), 2: issue("Nicer words", { labels: { nodes: [{ name: "bug" }] } }), 3: hit({ state: "CLOSED" }), 4: hit({ repository: { nameWithOwner: "ourostack/moved" } }), 5: hit({ id: "PR_5" }) };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [body, calls]] of Object.entries({
+    "an issue labelled `priority`": ["Relates to #1. It stays open until it's tried.", moved],
+    "one of two issues": ["Relates to #2 and #1", moved],
+    "an issue nobody is hitting": ["Relates to #2", []],
+    "a closed issue": ["Relates to #3", []],
+    "an issue that moved to another repository": ["Relates to #4", []],
+    "a pull request": ["Relates to #5", []],
+    "a mention": ["Found beside #1.", []],
+  })) {
+    const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[says(7, body)]], open, builds: [build(1, 0)] });
+    const asked = [];
+    const labelled = [];
+    await main(nine, { ...g.deps, gql: async (query, vars) => {
+      asked.push(query);
+      if (query.includes("addLabelsToLabelable")) return void labelled.push(`${vars.label} ${vars.id}`, g.calls.length);
+      return g.deps.gql(query, vars);
+    } });
+    assert.deepEqual(g.calls, calls, what);
+    assert.deepEqual(labelled, calls.length ? ["L1 pr7", 0] : [], `${what}: it gets the label once, before it leaves the queue`);
+    assert.ok(asked.filter((query) => query.startsWith("query{i0:")).every((query) => query.includes("labels(first:20){nodes{id name}}")), "it asks for the labels");
+  }
 });
 
 test("the search for labelled pull requests and issues asks for `priority`", async () => {

@@ -85,7 +85,14 @@ def note(issues):
 
 def file(real, args):
     """Runs gh, passes its output on, and gives its exit code, or 1 when it says it worked and gives no link."""
-    gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE, close_fds=False)  # --body-file <(...) is an open file this process was given
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, signals)  # as in rerun.py: a signal waits until it can be passed on
+    try:
+        gh = subprocess.Popen([real] + args, stdout=subprocess.PIPE, close_fds=False,  # --body-file <(...) is an open file this process was given
+                              preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held))
+    except BaseException:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
+        raise
     # A caller's timeout can kill this outright. Without the guard gh would go on, and file what the caller takes for failed.
     try:
         ours, theirs = os.pipe()
@@ -97,8 +104,9 @@ def file(real, args):
         os.read(ours, 1)  # returns once this process has gone
         os.kill(gh.pid, signal.SIGKILL)
         os._exit(0)
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+    for s in signals:
         signal.signal(s, lambda number, _: gh.send_signal(number))
+    signal.pthread_sigmask(signal.SIG_SETMASK, held)
     out = gh.stdout.read()
     if guard:
         os.kill(guard, signal.SIGKILL)
