@@ -69,6 +69,9 @@
 # earlier one changes mostly the same files (at least 60% of all the files either changes), the end of the output names it,
 # three at most, unless this PR names it or builds on it. It never refuses or waits. Probes skip it.
 #
+# When this conflicts with a pull request already in the merge queue, the end of the output names it and its files, the front
+# one first, three at most (#1156). It never refuses or waits, because one ahead may also leave the queue. Probes skip it.
+#
 # A fix says what catches it next time: a new PR whose title starts with a fix word (Fix..., Hotfix..., fix:), whose branch
 # has a fix segment (fix/..., .../fix-...) or whose body fixes an issue (Fixes #n) is refused before anything is pushed
 # unless its body has a "Caught by: <check>" line, or "Caught by: none, <why no check can>". Probes skip it.
@@ -164,6 +167,7 @@ say_unread() {
     unread=""
   fi
   say_same_files
+  say_queue_clash
   say_too_long
 }
 # Some repositories limit how long their agent instructions may be. Their check says so minutes later, when the agent that
@@ -221,6 +225,62 @@ say_same_files() {
   printf '%s\n' "$found" >&2
   say "If $which fixes the same fault, comment there with what yours adds and close yours$close. If yours does something else, leave $leave open."
 }
+# The pull requests in the merge queue that this one conflicts with, the front one first, three at most, as
+# "number<tab>title<tab>files". It leaves out those this one builds on and those GitHub will drop anyway. It reads Git's own
+# storage and changes no file. $1 is a file with this one's files, one a line.
+queue_clashes() {
+  local commits rows number oid title out status said=0 refs=()
+  commits=$(git rev-list "$range") || return 0
+  # A list of files stops at 100, so a longer one is compared whatever it shows.
+  # shellcheck disable=SC2016
+  rows=$(gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
+      query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
+        mergeQueue(branch:$base){entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+          nodes{position state pullRequest{number title url headRefOid changedFiles files(first:100){nodes{path}}}}}}}}' 2>/dev/null |
+    jq -rs --arg url "$url" --rawfile mine "$1" --rawfile commits <(printf '%s' "$commits") '
+      ($mine | split("\n")) as $mine | ($commits | split("\n")) as $commits
+      | [.[].data.repository.mergeQueue.entries.nodes[]? | select(.state != "UNMERGEABLE") | {position} + .pullRequest
+          | .headRefOid as $head | select(.url != $url and ($commits | index($head)) == null)
+          | select(.changedFiles > 100 or any(.files.nodes[].path; . as $f | $mine | index($f)))]
+      | sort_by(.position)[] | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"') || return 0
+  [ -n "$rows" ] || return 0
+  while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <<<"$rows"
+  (git_silently fetch -q --no-tags "$base_remote" "${refs[@]}") || return 0
+  while IFS=$'\t' read -r number oid title; do
+    status=0
+    # A partial clone would fetch each missing file by itself, so it fails here instead.
+    out=$(GIT_NO_LAZY_FETCH=1 git -c core.quotePath=false merge-tree --write-tree --name-only --no-messages HEAD "$oid" 2>/dev/null </dev/null) || status=$?
+    [ "$status" = 1 ] || continue
+    printf '%s\t%s\t%s\n' "$number" "$title" "$(sed 1d <<<"$out" | awk 'NR <= 3 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 3) printf " and %d more", NR - 3 }')"
+    said=$((said + 1)); [ "$said" -lt 3 ] || return 0
+  done <<<"$rows"
+}
+# In ouroboros two in three that conflicted with one ahead saw it merge, hours later, and were dropped after their writer had
+# gone (#1156). One in three saw it come to nothing, so this only tells: it never refuses, waits or holds anything. It takes 30
+# seconds at most (OURO_PR_QUEUE_WAIT changes that), and a failed read says nothing. A shallow clone lacks what it compares.
+say_queue_clash() {
+  [ "$dry" != 1 ] && [ "$probe" != 1 ] && [ -z "${queue_clash_said:-}" ] || return 0
+  queue_clash_said=1
+  local at pid watcher number title files links="" it="it" them="It"
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-queue.XXXXXX") || return 0
+  git -c core.quotePath=false diff --name-only "$base_oid...HEAD" >"$at/mine" 2>/dev/null && [ -s "$at/mine" ] || return 0
+  queue_clashes "$at/mine" >"$at/found" 2>/dev/null </dev/null &
+  pid=$!
+  (sleep "${OURO_PR_QUEUE_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null || true
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  [ -s "$at/found" ] || return 0
+  say "this conflicts with what is already in the merge queue, ahead of it:"
+  while IFS=$'\t' read -r number title files; do
+    printf '  #%s %s (%s) https://github.com/%s/pull/%s\n' "$number" "$title" "$files" "$name" "$number" >&2
+    links="$links https://github.com/$name/pull/$number"
+  done <"$at/found"
+  [ "$(wc -l <"$at/found")" -eq 1 ] || { it="one of them"; them="Any of them"; }
+  say "If $it merges first, GitHub can't merge this one and drops it from the queue. $them may also leave the queue without merging, so leave this one as it is. To hear when that is settled: gh ouro-pr watch $url$links. If $it merged, merge $base into this branch, resolve the conflict, push, and run gh ouro-pr again."
+}
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
 
@@ -243,12 +303,18 @@ replay_conflict() {
     esac
   done <<<"$list"
 }
-# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
-fetch_briefly() {
-  local ssh pid watcher status=0
+# Git, asking for no password or passphrase and printing nothing. It takes the place of the shell it runs in, so killing that
+# stops Git: run it with & or in ( ).
+git_silently() {
+  local ssh
   ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || true)}
   [ -n "$ssh$(printenv GIT_SSH || true)" ] || ssh=ssh # Git prefers a command to GIT_SSH's program
-  GIT_TERMINAL_PROMPT=0 env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git fetch -q --no-tags "$1" "$2" >/dev/null 2>&1 </dev/null &
+  GIT_TERMINAL_PROMPT=0 exec env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git "$@" >/dev/null 2>&1 </dev/null
+}
+# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
+fetch_briefly() {
+  local pid watcher status=0
+  git_silently fetch -q --no-tags "$1" "$2" &
   pid=$!
   (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
   watcher=$!

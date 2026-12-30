@@ -2649,6 +2649,104 @@ END
 )
 same_files_tests || fails=1
 
+# .github#1156, 29 December: 50 of 60 pull requests ouroboros's queue dropped conflicted with one already ahead of them as they
+# joined, and their writers had gone by the time it merged.
+queue_clash_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/queue-clash"
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_QUEUE" ;;
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/50" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  printf '%s\n' 1 2 3 4 5 6 7 8 9 >far; cp far near; cp far wide
+  git add -A; git commit -q -m base; git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_QUEUE="$tmp/queue" FAKE_ASKED="$tmp/asked"
+  printf 'A line.\n\nRead by: a fresh agent.\nCaught by: this test.\n' >"$tmp/body"
+  ahead() { # ahead <number> <line> <file...>: a pull request that changes that line, as the queue lists it
+    local n=$1 line=$2; shift 2
+    git checkout -q -b "b$n" main
+    for f in "$@"; do sed "${line}s/.*/from $n/" "$f" >"$tmp/new"; cat "$tmp/new" >"$f"; done
+    git commit -qam "Change $n"; git push -q origin "HEAD:refs/pull/$n/head"
+    entry "$n" "$(git rev-parse HEAD)" "$@"
+    git checkout -q main; git branch -qD "b$n"
+  }
+  entry() { # entry <number> <head> <file...>
+    local n=$1 oid=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: .}] as $files
+      | {position: $n, state: "QUEUED", pullRequest: {number: $n, title: "Number \($n)", url: "https://github.com/o/r/pull/\($n)", headRefOid: $oid, changedFiles: ($files | length), files: {nodes: $files}}}' >>"$tmp/entries"
+  }
+  page() { jq '{data: {repository: {mergeQueue: {entries: {nodes: .}}}}}'; }
+  publish() { : >"$tmp/asked"; bash "$script" --title "Add a line" --body-file "$tmp/body" "$@" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "already in the merge queue" "$tmp/out"; then fail "$1"; fi; }
+  named() { grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' '; }
+
+  ahead 11 9 near          # the same file, too far away to conflict
+  ahead 12 1 wide          # a conflict only in a file this one doesn't change, so not one with this
+  ahead 14 1 far near
+  ahead 13 1 near
+  jq -s '.[:2]' "$tmp/entries" | page >"$tmp/none"
+  { jq -s '.[:3]' "$tmp/entries" | page; jq -s '.[3:]' "$tmp/entries" | page; } >"$tmp/queue"
+
+  git checkout -q -b mine main; printf '%s\n' mine 2 3 4 5 6 7 8 9 | tee far >near; git commit -qam "Change both"
+  publish
+  tail -n 5 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the end is different"
+ouro-pr: this conflicts with what is already in the merge queue, ahead of it:
+  #13 Number 13 (near) https://github.com/o/r/pull/13
+  #14 Number 14 (far, near) https://github.com/o/r/pull/14
+ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear when that is settled: gh ouro-pr watch https://github.com/o/r/pull/50 https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
+https://github.com/o/r/pull/50
+END
+  FAKE_QUEUE="$tmp/none" publish
+  silent "one that changes the same file elsewhere was named"
+  jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
+  FAKE_QUEUE="$tmp/no-queue" publish
+  silent "a branch without a queue named one"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  FAKE_QUEUE="$tmp/leaving" publish
+  silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
+  FAKE_QUEUE="$tmp/long" publish
+  same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
+  FAKE_NO_READ=1 publish
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
+  publish --probe
+  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
+
+  ahead 15 1 near; ahead 16 1 near
+  jq -s . "$tmp/entries" | page >"$tmp/five"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/five" publish
+  same "at most three are named, the front ones" "#13 #14 #15 " "$(named)"
+
+  # Built on 13 and changing the same line again: 13 merging leaves nothing to resolve.
+  git fetch -q origin refs/pull/13/head; git checkout -q -b onit FETCH_HEAD
+  printf '%s\n' again 2 3 4 5 6 7 8 9 >near; git commit -qam "Build on it"
+  publish
+  same "one this builds on isn't named" "#14 " "$(named)"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not"
+)
+queue_clash_tests || fails=1
+
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (
   set -euo pipefail
