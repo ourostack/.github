@@ -16,7 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, macos-15] # it runs on Macs, with their own Python
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 5
+    timeout-minutes: 8 # above the 4 minutes one test may take, so a stalled one is named
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout

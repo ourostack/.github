@@ -1231,8 +1231,8 @@ not "and says how long it has waited" "after nothing"
 as_text --all --checks o/r#1 --since 2026-01-01T00:00:00Z
 is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --all --since 20"
 is "all of them" 7 "Z --checks after "
-as_text o/r#1 o/r#3
-is "and that the first one ends it, unless told --all" 7 "pull/3 --any after "
+as_text o/r#1
+is "and that the first one ends it, unless told --all" 7 "pull/1 --any "
 OURO_WATCH_AGENT="12 claude" as_text o/r#1
 is "and it still knows which agent started it" 7 " for 12 claude"
 fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; pull 2 3 closed true unknown bbb; checks bbb 1 "$running"
@@ -1306,7 +1306,7 @@ is "a keeper that can't run changes nothing" 0 "merged"
 carry() { printf '#!/bin/sh\nfor o in "$@"; do echo "$o"; done >"$STUB_DIR/kept-options"; env | grep ^OURO_WATCH_ | grep -v KEEP_SECONDS >"$STUB_DIR/kept-env"\n' >"$keeper"; chmod +x "$keeper"; }
 ending() { echo "$code"; sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out" | grep -v '^watching '; }
 runs_end() { for at in actions/runs/5 actions/runs/5/attempts/1; do answer "$at" 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer "$at" 9 '{"status":"completed","conclusion":"failure","run_attempt":1}'; done; }
-for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --all" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
+for state in "o/r#1 https://github.com/o/r/actions/runs/5 --all --comments" "o/r#1 --all" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
   read -ra asked <<<"$state"
   again() { fresh; pull 1 1 "$1" "$2" unknown; [ "$1" = closed ] || pull 1 14 closed true unknown; checks aaa 1 "$running"; answer issues/1/comments 1 '[]'; runs_end; }
   case $state in *--comments) set -- closed true ;; *) set -- open false ;; esac

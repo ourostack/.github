@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Moves a fix for a merge queue, a red main or something a person is hitting now to the front of its merge queue at
-// a moment when that costs almost nothing: once, and once more if its build then fails there and it's queued again.
+// a moment when that costs almost nothing: once, and once more if it's queued again after its build then failed there or it
+// stepped aside for another pull request that has merged since (#1192).
 // Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
 // somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails. That may never happen, so after RESTART_MS it goes anyway
-// (#1144). One labelled `fixes-the-queue` goes in front of the others, because without it their builds can fail on the very
-// problem it fixes (#1025).
+// (#1144), as long as this job's last move in that queue is as long ago. One labelled `fixes-the-queue` goes in front of the
+// others, because without it their builds can fail on the very problem it fixes (#1025).
+// One that conflicts with a pull request that stays ahead of it keeps its place and is told so: GitHub couldn't build it there.
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
@@ -16,10 +18,11 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { everyWait, standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
 import { MARKER as OWN_TESTS_MARKER, jobLog, whatFailed } from "../rearm-merges/own-tests.mjs";
+import { baseConflictChecker } from "../rearm-merges/base-conflicts.mjs";
 import { comparePath, hasNewVersion, versionsQuery } from "../rearm-merges/new-workflow.mjs";
 
 const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
@@ -34,16 +37,17 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 // How long a queued fix waits for the queue to restart by itself. In ouroboros, on 28 to 30 December 2026, it did so about every
 // 100 minutes, then not at all for over an hour once a failed build no longer stopped the ones behind it. After a restart it
 // took a median of 77 minutes to merge anything, so with a much shorter wait the pull requests that aren't fixes might never
-// merge. All the fixes that are ready go together, so one that waits this long was queued after the last move, which keeps the
-// restarts this job makes about this far apart. One whose optional checks ended late can still make one sooner (#1144).
+// merge (#1144). All the fixes that are ready go together, and this job's last move in the queue has to be this long ago too. The
+// fix's own wait isn't enough: one that is queued for longer and only then gets a label is due at once, and on 30 December four of
+// those helped restart the queue six times in 78 minutes, with nothing merged.
 export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
 // A comment on the issue can link that run too, but then the issue or the comment has to name a test that failed in it: comments also link runs that failed on
 // something else (#1172). A comment that links another issue may be about that one, so there only the name in this issue counts.
-// For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
-// somebody has tried it (#1105).
+// For those last two, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// somebody has tried it (#1105), and most fixes for what a person is hitting do.
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
@@ -55,23 +59,31 @@ const FIXES = `query{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id number title body updatedAt repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
-const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id number state title body updatedAt repository{nameWithOwner}}}`).join(" ")}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id number state title body updatedAt labels(first:20){nodes{id name}} repository{nameWithOwner}}}`).join(" ")}}`;
 const remarks = (ids) => `query{comments:nodes(ids:${JSON.stringify(ids)}){... on Issue{id comments(last:100){nodes{body bodyHTML}}}}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT", "detailsUrl")} ${jobs("stopped", "CANCELLED", "detailsUrl annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
-// Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
+const merges = (urls) => `query{${urls.map((url, i) => `p${i}:resource(url:"${url}"){... on PullRequest{mergedAt}}`).join(" ")}}`;
+// How many of its last queue events one read holds.
+const EVENTS = 20;
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue changedFiles repository{owner{login} name} labels(first:20){nodes{name}}
   mergeQueueEntry{position jump} autoMergeRequest{enabledAt}
   mergeable commits(last:1){nodes{commit{statusCheckRollup{state}}}}
   comments(last:100){totalCount nodes{body createdAt authorAssociation author{login} url}}
-  timelineItems(last:5,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
+  timelineItems(last:${EVENTS},itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
-const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
-  entries(first:50){nodes{position jump pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){object(expression:$branch){oid} mergeQueue(branch:$branch){
+  configuration{mergeMethod} entries(first:50){nodes{position jump state pullRequest{number headRefOid} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+// The pull requests that changed last, with what shows that this job moved them.
+const HISTORY = `query($owner:String!,$name:String!,$branch:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(baseRefName:$branch,orderBy:{field:UPDATED_AT,direction:DESC},first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{updatedAt
+    comments(last:50){nodes{body createdAt author{login}}}
+    timelineItems(last:${EVENTS},itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt actor{login}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
+const LABEL = "mutation($id:ID!,$label:ID!){addLabelsToLabelable(input:{labelableId:$id,labelIds:[$label]}){clientMutationId}}";
 const NOTE = "mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}";
 
 const slug = (pr) => `${pr.repository.owner.login}/${pr.repository.name}`;
@@ -86,6 +98,7 @@ const mayPass = (err) => TRANSIENT.test(err.message) || QUOTA_OUT.test(err.messa
 const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >= 100;
 
 const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
+const eventsSinceMove = (pr) => pr.timelineItems.nodes.filter((e) => e.createdAt >= moveNotes(pr).at(-1)?.createdAt);
 const moveNotes = (pr) => pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
 
 // In ouroboros the merge keeper takes an entry out once its build and two on top fail on the same thing, before GitHub would, so
@@ -97,18 +110,54 @@ const failedOwnTests = (pr, event) => event?.__typename === "RemovedFromMergeQue
     && !pr.timelineItems.nodes.some((e) => e !== event && e.createdAt > c.createdAt && e.createdAt < event.createdAt));
 const buildFailed = (pr, event) => ["failed_checks", "checks_timed_out"].includes(event?.reason) || failedOwnTests(pr, event);
 
-// The queue's events since the move: this job took it out and put it back, its build in the queue failed, and it was queued
-// again. The failure can be somebody else's flaky test, so that earns a second go. If this job isn't the one that put it
-// back, GitHub may refuse to let it, as it does for a workflow file (#994), so it isn't taken out again.
-const failedOnce = (pr, [out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER && buildFailed(pr, failed);
+// Each time it left the queue since the move, with when it had last joined before that and when it joined again. Null if this job
+// isn't the one that took it out and put it back for the move: then GitHub may refuse to let it, as it does for a workflow file
+// (#994), so it isn't taken out again. Null too if the events go back further than one read holds.
+function exitsSinceMove(pr) {
+  const since = eventsSinceMove(pr);
+  if (since.length >= EVENTS || since[0]?.__typename !== "RemovedFromMergeQueueEvent" || since.slice(0, 2).some((e) => e.actor?.login !== KEEPER)) return null;
+  return since.flatMap((event, i) => (i < 2 || event.__typename !== "RemovedFromMergeQueueEvent" ? []
+    : [{ event, joined: since[i - 1].createdAt, again: since[i + 1]?.createdAt }]));
+}
+
+// The pull requests that a hold says it waits for: those in the sentence that says what it waits on and in each that says what
+// ends the wait, which `gh ouro-pr wait` takes anywhere in the text. Those after "because" are a reason, and other sentences say
+// who looks or what else happened. `other/repo#1` is another repository's.
+const WHAT_ENDS = /what ends the wait[*_`]*(?::|\s+(?:is|will be)\b|\s*[—–-])[\s*_`:+-]*([^\n]*)/gi;
+function waitsFor(hold, repo) {
+  const what = [hold.said, ...[...hold.body.matchAll(WHAT_ENDS)].map((end) => end[1])]
+    .map((words) => words.split(/\bbecause\b|\bwho (?:looks|starts|runs)\b|(?<!\b(?:i\.e|e\.g|cf|vs))[.!?][*_`)\]]*\s/i)[0]).join("\n");
+  const own = repo.replaceAll(".", "\\.");
+  const names = new RegExp(`(?:https://github\\.com/${own}/pull/|(?<![\\w/.-])(?:${own})?#)(\\d+)\\b`, "gi");
+  return [...new Set([...what.matchAll(names)].map((name) => name[1]))].slice(0, 5);
+}
+
+// The pull requests somebody took it out to wait for at this exit. A hold counts if it was written before it was queued again:
+// `gh ouro-pr wait` takes it out first and comments a few seconds later.
+function steppedAsideFor(pr, { event, joined, again }) {
+  if (event.reason !== "manual" || event.actor?.login === KEEPER) return [];
+  return everyWait(pr).filter((hold) => hold.createdAt >= joined && !(hold.createdAt > again)).flatMap((hold) => waitsFor(hold, slug(pr)));
+}
+
+// Whether, since the move, it stepped aside for a pull request that merged after it left, and left for nothing else but that and
+// failed builds. GitHub has to say what merged.
+async function readStepAside(pr, gql) {
+  const exits = moveNotes(pr).length === 1 ? (exitsSinceMove(pr) ?? []).filter(({ event }) => !buildFailed(pr, event)) : [];
+  const asides = exits.map((exit) => ({ left: exit.event.createdAt, numbers: steppedAsideFor(pr, exit) }));
+  if (!asides.length || asides.some(({ numbers }) => !numbers.length)) return false;
+  const all = [...new Set(asides.flatMap(({ numbers }) => numbers))];
+  const found = await gql(merges(all.map((number) => `https://github.com/${slug(pr)}/pull/${number}`)), {});
+  return asides.every(({ left, numbers }) => numbers.some((number) => found[`p${all.indexOf(number)}`]?.mergedAt > left));
+}
 
 // This commit may still be moved: this job never tried to, or it hasn't left the queue since the last try, or it earned a
-// second go. A try GitHub refused outright counts as one, so then there is no second go. Without a limit, a broken pull
-// request would restart the queue over and over.
+// second go, because its build failed once, which can be somebody else's flaky test, or because it stepped aside. A try GitHub
+// refused outright counts as one, so then there is no second go. Without a limit, a broken pull request would restart the queue
+// over and over.
 function hasGo(pr) {
-  const notes = moveNotes(pr);
-  const since = pr.timelineItems.nodes.filter((e) => e.createdAt >= notes.at(-1)?.createdAt);
-  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(pr, since));
+  if (!eventsSinceMove(pr).some((e) => e.__typename === "RemovedFromMergeQueueEvent")) return true;
+  const exits = exitsSinceMove(pr);
+  return moveNotes(pr).length === 1 && Boolean(pr.steppedAside || (exits?.length === 1 && buildFailed(pr, exits[0].event)));
 }
 
 const isBehind = (pr) => Boolean(pr.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1) && hasGo(pr);
@@ -181,9 +230,69 @@ const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.m
   && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
   && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
+// When this job last moved a pull request in this queue, or 0 if that is longer ago than RESTART_MS. It asks every pull request
+// that changed since, because one that was moved may have merged or left. GitHub's search missed notes that were
+// up to two hours old. A note with no removal by this app just after it is a move GitHub refused, which restarted nothing. One that
+// GitHub took out and then wouldn't put first does count, because taking it out can restart builds too.
+const MOVE_MS = 60 * 1000;
+async function readLastMove({ owner, name, branch }, gql, now) {
+  let last = 0;
+  for (let after = null; ;) {
+    const { nodes, pageInfo } = (await gql(HISTORY, { owner, name, branch, ...(after && { after }) })).repository.pullRequests;
+    for (const pr of nodes) {
+      const outs = pr.timelineItems.nodes.filter((e) => e.actor?.login === KEEPER).map((e) => Date.parse(e.createdAt));
+      const notes = pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes("<!-- queue-fixes-first: ")).map((c) => Date.parse(c.createdAt));
+      last = Math.max(last, ...notes.filter((at) => outs.some((out) => out >= at && out - at < MOVE_MS)));
+    }
+    if (!pageInfo.hasNextPage || now - Date.parse(nodes.at(-1).updatedAt) >= RESTART_MS) return now - last < RESTART_MS ? last : 0;
+    after = pageInfo.endCursor;
+  }
+}
+
+// Which of these fixes conflict with something that would be ahead of them once they've moved: a pull request that jumped earlier, or
+// a fix that goes in front of them now. `goers` is in the order they'd go. One GitHub can't build is in nobody's way
+// (../rearm-merges/base-conflicts.mjs). One that conflicts with the base is listed with no numbers: that is its own trouble, not the
+// others'. One that can't be tested moves as before. A branch stacked on an older version of one ahead can look like a conflict that
+// a rebase queue would settle; it then keeps its place until that one has merged or left.
+export function findClashes({ repo, base, baseOid, queueMethod, entries, goers }, { log, makeChecker = baseConflictChecker }) {
+  const clashes = new Map();
+  const at = (state, number, headRefOid) => ({ repo, base, baseOid, queueMethod, state, pullRequest: { number, headRefOid, mergeable: "MERGEABLE" } });
+  const staying = entries.filter((e) => e.jump && e.state !== "UNMERGEABLE").map((e) => at(e.state, e.pullRequest.number, e.pullRequest.headRefOid));
+  if (staying.length + goers.length < 2) return clashes;
+  const asked = goers.map((pr) => at("UNMERGEABLE", pr.number, pr.headRefOid));
+  const checker = makeChecker([...staying, ...goers.flatMap((pr, i) => [asked[i], at("QUEUED", pr.number, pr.headRefOid)])]);
+  try {
+    for (const entry of asked) {
+      const { number } = entry.pullRequest;
+      const verdict = checker.check(entry);
+      if (verdict === "conflict") {
+        clashes.set(number, []);
+        continue;
+      }
+      const { numbers, unread } = verdict === "clean" ? checker.ahead(entry) : { numbers: [], unread: "some" };
+      const real = numbers.filter((n) => clashes.get(n)?.length !== 0);
+      if (real.length) clashes.set(number, real);
+      if (unread) log(`${repo}#${number}: ${unread} of those ahead of it couldn't be tested for a conflict (${verdict})`);
+    }
+  } finally {
+    checker.close();
+  }
+  return clashes;
+}
+
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
 const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge https://github.com/${slug(pr)}/pull/${pr.number}\``;
+
+const clashMarker = (pr, number) => `<!-- queue-fixes-first-clash: ${pr.headRefOid} ${number} -->`;
+// tools/rearm-merges tells it too, once GitHub has tried to build it.
+const knowsClash = (pr, number) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && (c.body.includes(clashMarker(pr, number))
+  || c.body.match(/<!-- ourostack:rearm-merges:clash:([\d,]+) -->/)?.[1].split(",").includes(String(number))));
+function clashNote(pr, numbers) {
+  const them = numbers.map((n) => `#${n}`).join(", ").replace(/, (?=[^,]*$)/, " and ");
+  const many = numbers.length > 1;
+  return `This fix keeps its place in the queue for now, because it conflicts with ${them}, already at the front. GitHub couldn't build it behind ${many ? "those" : "that one"} ([the rule](${RULE})).\n\n- **If ${them} ${many ? "leave" : "leaves"} without merging,** there's nothing to do: this can go to the front at the next chance.\n- **If ${many ? "one of them" : them} merges,** the queue drops this. Then ${toGoFirst(pr)}. To be ready for that, settle the conflict now on another branch, because GitHub takes no push to this one while it's queued.\n${numbers.map((n) => clashMarker(pr, n)).join("\n")}`;
+}
 
 const staysMarker = (pr) => `<!-- queue-fixes-first-stays: ${pr.headRefOid} -->`;
 const wasToldItStays = (pr) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(staysMarker(pr)));
@@ -204,12 +313,13 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
-// reads what happened.
-export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted" }) {
-  if (!canRequeue(pr)) return;
+// reads what happened. `onOut` runs once it's out, or may be. Returns false unless
+// GitHub put it in front.
+export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted", onOut = () => {} }) {
+  if (!canRequeue(pr)) return false;
   if (await makesNewWorkflow(pr, { gql, readCompare })) {
     log(`${label(pr)} stays where it is, because GitHub wouldn't let this job put it back`);
-    return;
+    return false;
   }
   await gql(NOTE, { id: pr.id, body: `${why}, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
@@ -218,6 +328,7 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
     if (!mayPass(err)) throw err;
     log(`${label(pr)}: GitHub answered the removal with an error: ${err.message}`);
   }
+  onOut();
   let refused;
   for (const wait of [0, 3000, 10000, 30000]) {
     await sleep(wait);
@@ -225,7 +336,8 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
       await gql(FRONT, { id: pr.id, head: pr.headRefOid });
       return;
     } catch (err) {
-      if (isIn(err)) return;
+      // It may be in front already, or never have left its place.
+      if (isIn(err)) return (await gql(waiting([pr.id]), {}).catch(() => null))?.nodes[0]?.mergeQueueEntry?.jump === true;
       refused = err.message;
     }
   }
@@ -285,6 +397,10 @@ async function findRelating(gql) {
 }
 
 const ownIssues = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner);
+// The `priority` label of an open issue in its own repository that somebody is hitting now, when it says it relates to one.
+const URGENT_LABEL = "priority";
+const urgentLabel = (pr) => ownIssues(pr).flatMap((issue) => issue.labels?.nodes ?? []).find((l) => l.name === URGENT_LABEL)?.id;
+
 const linksIn = (text, repo) => (text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${repo}/`));
 const runLinks = (pr) => ownIssues(pr).flatMap((issue) => linksIn(issue.body, issue.repository.nameWithOwner));
@@ -417,10 +533,12 @@ async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, { gql, readLog, log, known })].map((pr) => pr.id))];
+  const relating = await findRelating(gql);
+  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...relating];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...relating.filter(urgentLabel), ...await failedInQueue(linking, { gql, readLog, log, known })].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
+    pr.owedLabel = pr.labels.nodes.some((l) => l.name === URGENT_LABEL) ? undefined : relating.filter((p) => p.id === pr.id).map(urgentLabel)[0];
     try {
       pr.files = await readFiles(pr);
       if (hasAllFiles(pr)) pr.newWorkflow = await makesNewWorkflow(pr, { gql, readCompare });
@@ -428,26 +546,44 @@ async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
       pr.files = null;
       log(`${label(pr)}: what it changes could not be read, so it cannot move to the front: ${err.message}`);
     }
+    try {
+      pr.steppedAside = await readStepAside(pr, gql);
+    } catch (err) {
+      pr.asideUnread = mayPass(err);
+      log(`${label(pr)}: what it waited for could not be read: ${err.message}`);
+    }
   }
   return found;
 }
 
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
-// try a run.
-export async function look({ gql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep, log, now, failed = [], tried = new Set(), known = nothingKnown(), dryRun = false }) {
+// try a run. `moves` keeps when each queue was last moved in: only one run at a time moves anything, so it's read once.
+export async function look({ gql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep, log, now, failed = [], tried = new Set(), known = nothingKnown(), moves = new Map(), clashed = new Map(), readClashes = findClashes, dryRun = false }) {
   const found = await findFixes({ gql, readFiles, readCompare, readLog, log, known });
   let again = known.unread ? "waiting" : false;
-  const act = async (what, change) => {
-    if (tried.has(what)) return;
+  // The search for "Relates to" finds only what is queued. With the label it's still found once it's out of the queue, by this
+  // job, by tools/rearm-merges, and by an agent that looks for an urgent release.
+  for (const pr of found.filter((p) => p.owedLabel && !isHeld(p))) {
+    const what = `${label(pr)} gets the label \`${URGENT_LABEL}\` of the issue it relates to`;
+    if (tried.has(what)) continue;
     tried.add(what);
     log(dryRun ? `would do: ${what}` : what);
-    if (dryRun) return;
+    if (!dryRun) await gql(LABEL, { id: pr.id, label: pr.owedLabel }).catch((err) => log(`${label(pr)} couldn't get it: ${err.message}`));
+  }
+  const act = async (what, change) => {
+    if (tried.has(what)) return false;
+    tried.add(what);
+    log(dryRun ? `would do: ${what}` : what);
+    if (dryRun) return true;
     again = "moved";
-    await change().catch((err) => {
+    try {
+      return (await change()) !== false;
+    } catch (err) {
       log(err.message);
       if (!mayPass(err) || /of the queue/.test(err.message)) failed.push(err.message);
-    });
+      return false;
+    }
   };
   for (const pr of found) {
     if (leftOut(pr)) {
@@ -468,37 +604,113 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
     again ||= "waiting";
     log(`${coming.map(label).join(", ")} can go first once its checks pass`);
   }
+  const unread = found.map((pr) => ({ ...pr, steppedAside: true })).filter((pr) => pr.asideUnread && (canGoFirst(pr) || canSoonGoFirst(pr)));
+  if (unread.length) {
+    again ||= "waiting";
+    log(`${unread.map(label).join(", ")} may go first once GitHub says whether what it waited for has merged`);
+  }
+  // `clashed` keeps each answer for the run, because every look asks again while one that conflicts waits.
+  const clashesNow = (queue) => {
+    const key = JSON.stringify([queue.repo, queue.baseOid, queue.entries.filter((e) => e.jump && e.state !== "UNMERGEABLE").map((e) => e.pullRequest.headRefOid), queue.goers.map((pr) => pr.headRefOid)]);
+    try {
+      if (!clashed.has(key)) clashed.set(key, readClashes(queue, { log }));
+    } catch (err) {
+      log(`${queue.repo}: what conflicts could not be tested, so fixes move as if nothing did: ${err.message}`);
+      clashed.set(key, new Map());
+    }
+    return clashed.get(key);
+  };
   const queueOf = (pr) => `${slug(pr)} ${pr.baseRefName}`;
-  for (const [queue, ready] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
-    const leading = found.filter((pr) => queueOf(pr) === queue && isLeading(pr, now()));
-    const { repository: { owner, name }, baseRefName: branch } = ready[0];
+  for (const [queue, all] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
+    const { repository: { owner, name }, baseRefName: branch } = all[0];
     const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
     const entries = repository.mergeQueue?.entries.nodes ?? [];
     // While a fix is first, GitHub is about to merge or drop it, so a jump that throws its build away can wait for that.
     const isFirst = found.some((pr) => queueOf(pr) === queue && pr.mergeQueueEntry?.position === 1 && !pr.mergeQueueEntry.jump);
     const goesNow = (pr) => !isFirst && isOverdue(pr, entries, now());
-    // Once one has been queued for LEAD_MS, all that are ready stop waiting for the fixes for the queue, or a new one of those
-    // each time could keep them there for good.
-    const waited = ready.some((pr) => goesNow(pr) && queuedFor(pr, now()) >= LEAD_MS);
-    const prs = leading.length && !waited ? ready.filter(fixesQueue) : ready;
-    if (prs.length < ready.length) {
+    // Asked once, so that the time a download takes doesn't use up a restart.
+    const fresh = justRestarted(entries, now());
+    // GitHub puts each jump behind the earlier ones, so this is the order they get.
+    all.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
+    const list = (prs) => `${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")}`;
+    // The fixes that go now, all in one go because each move starts the builds behind it again, or nothing if they have to wait.
+    // Those in `stuck` can't go, so they are no reason to move and nothing waits for them.
+    const decide = async (stuck) => {
+      const ready = all.filter((pr) => !stuck.has(pr.number));
+      const leading = found.filter((pr) => queueOf(pr) === queue && !stuck.has(pr.number) && isLeading(pr, now()));
+      // Once one has been queued for LEAD_MS, all that are ready stop waiting for the fixes for the queue, or a new one of those
+      // each time could keep them there for good.
+      const waited = ready.some((pr) => goesNow(pr) && queuedFor(pr, now()) >= LEAD_MS);
+      // When every fix for the queue is ready too, the others only wait to go behind it, so their time counts as well.
+      const prs = waited || leading.every((pr) => ready.includes(pr)) ? ready : ready.filter(fixesQueue);
+      if (prs.length < ready.length) {
+        again ||= "waiting";
+        log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
+      }
+      if (!prs.length) return null;
       again ||= "waiting";
-      log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
+      if (!fresh && !prs.some(goesNow)) {
+        log(`${list(prs)} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
+        return null;
+      }
+      try {
+        if (!moves.has(queue)) moves.set(queue, await readLastMove({ owner: owner.login, name, branch }, gql, now()));
+      } catch (err) {
+        if (!mayPass(err)) failed.push(err.message);
+        log(`${slug(prs[0])}: when a fix last moved there could not be read, so nothing moves before the next look: ${err.message}`);
+        return null;
+      }
+      // A restart that this job made itself isn't a free one: moving again would start every build a second time.
+      const last = moves.get(queue);
+      const restarted = fresh && now() - last >= 2 * FRESH_MS;
+      if (!restarted && now() < last + RESTART_MS) {
+        log(`${list(prs)} waits until the queue restarts by itself, or until ${new Date(last + RESTART_MS).toISOString().slice(11, 16)} UTC, ${RESTART_MS / 3600000} hours after the last move there`);
+        return null;
+      }
+      return { prs, restarted };
+    };
+    // Finding conflicts takes a download, so that waits until something would move. A fix that conflicts with what is at the front
+    // already can't go, so it's all decided again without it. One that conflicts with a fix in this go stays behind that one, but
+    // its wait still counts: the move it's due for takes the other to the front.
+    const jumped = new Set(entries.filter((e) => e.jump).map((e) => e.pullRequest.number));
+    const stuck = new Map();
+    let go;
+    let clashes;
+    while ((go = await decide(stuck))) {
+      clashes = clashesNow({ repo: slug(all[0]), base: branch, baseOid: repository.object?.oid, queueMethod: repository.mergeQueue?.configuration?.mergeMethod, entries, goers: go.prs });
+      const more = go.prs.filter((pr) => clashes.has(pr.number) && (!clashes.get(pr.number).length || clashes.get(pr.number).some((n) => jumped.has(n))));
+      if (!more.length) break;
+      for (const pr of more) stuck.set(pr.number, clashes.get(pr.number).filter((n) => jumped.has(n)));
     }
-    if (!prs.length) continue;
-    again ||= "waiting";
-    const restarted = justRestarted(entries, now());
-    // When every fix for the queue is ready too, the others only wait to go behind it, so theirs counts as well.
-    const due = leading.every((pr) => ready.includes(pr)) ? ready : prs;
-    if (!restarted && !due.some(goesNow)) {
-      log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
+    const goers = go?.prs ?? [];
+    const asked = all.filter((pr) => stuck.has(pr.number) || goers.includes(pr));
+    if (!goers.length && !stuck.size) continue;
+    // Somebody may have taken one out, pushed to it or put it on hold during the download.
+    let current;
+    try {
+      current = (await gql(waiting(asked.map((pr) => pr.id)), {})).nodes.filter(Boolean);
+    } catch (err) {
+      if (!mayPass(err)) failed.push(err.message);
+      log(`${list(asked)} couldn't be read again, so nothing moves before the next look: ${err.message}`);
       continue;
     }
-    const why = restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
-    // GitHub puts each jump behind the earlier ones, so this is the order they get. A build holds everything ahead of it,
-    // so the others, which go at a later look, are built with the fixes for the queue.
-    prs.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
-    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why }));
+    const still = (pr) => current.some((p) => p.id === pr.id && p.isInMergeQueue && p.headRefOid === pr.headRefOid && !isHeld(p));
+    const stays = async (pr, numbers) => {
+      log(`${label(pr)} keeps its place, because it conflicts with ${numbers.length ? `${numbers.map((n) => `#${n}`).join(", ")}, at the front` : branch}`);
+      const news = numbers.filter((n) => !knowsClash(pr, n));
+      if (dryRun || !news.length) return;
+      await gql(NOTE, { id: pr.id, body: clashNote(pr, news) }).catch((err) => log(`${label(pr)}: it couldn't be told why: ${err.message}`));
+    };
+    for (const pr of all.filter((p) => stuck.has(p.number) && still(p))) await stays(pr, stuck.get(pr.number));
+    const why = go?.restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
+    const moved = new Set();
+    for (const pr of goers.filter(still)) {
+      const ahead = (clashes.get(pr.number) ?? []).filter((n) => moved.has(n));
+      if (ahead.length) await stays(pr, ahead);
+      else if (await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why, onOut: () => moves.set(queue, now()) }))) moved.add(pr.number);
+      // Nothing gets in front of a fix for the queue whose move failed.
+      else if (fixesQueue(pr)) break;
+    }
   }
   return again;
 }
@@ -524,18 +736,20 @@ const realCompare = (pr) => rest([comparePath(slug(pr), pr.baseRefName, pr.headR
 
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
-export async function main(argv, { gql = realGql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
+export async function main(argv, { gql = realGql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, readClashes = findClashes, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
   const dryRun = argv.includes("--dry-run");
   const minutes = argv.includes("--minutes") ? Number(argv[argv.indexOf("--minutes") + 1]) : 0;
   const end = now() + minutes * 60 * 1000;
   const failed = [];
   const tried = new Set();
   const known = nothingKnown();
+  const moves = new Map();
+  const clashed = new Map();
   let again;
   for (;;) {
     again = "waiting";
     try {
-      again = await look({ gql, readFiles, readCompare, readLog, sleep, log, now, failed, tried, known, dryRun });
+      again = await look({ gql, readFiles, readCompare, readLog, sleep, log, now, failed, tried, known, moves, clashed, readClashes, dryRun });
     } catch (err) {
       if (!mayPass(err)) throw err;
       log(`GitHub didn't answer: ${err.message.split("\n")[0]}`);

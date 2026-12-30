@@ -9,14 +9,19 @@ def main(command):
     except OSError:
         os.execv(command[0], command)
     with output:
-        child = subprocess.Popen(command, stdout=output, close_fds=False)
+        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+        held = signal.pthread_sigmask(signal.SIG_BLOCK, signals)  # as in rerun.py: a signal waits until it can be passed on
         def forward(number, _):
             try:
                 child.send_signal(number)
             except ProcessLookupError:
                 pass
-        signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-        before = {s: signal.signal(s, forward) for s in signals}
+        try:
+            child = subprocess.Popen(command, stdout=output, close_fds=False,
+                                     preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held))
+            before = {s: signal.signal(s, forward) for s in signals}
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, held)
         status = child.wait()
         for s in before:
             signal.signal(s, before[s])
