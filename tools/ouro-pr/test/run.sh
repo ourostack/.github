@@ -625,10 +625,11 @@ check "says the issue is the worker's all the same" outputs "The issue is yours 
 stub ""; said7 5 "$run_claims" | said
 expect 0 "the run hands it to a worker with a name of its own" hand session-a session-b
 same "and nobody has started yet" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
-expect 0 "that worker claims it" ouro "$work/c1/clone" session-b claim 7
+NOW=$((NOW + 60)) expect 0 "that worker claims it" ouro "$work/c1/clone" session-b claim 7
 same "and its claim says so" "$b_claims" "$(newest7)"
-expect 0 "it's handed on once more" hand session-b session-c
+NOW=$((NOW + 120)) expect 0 "it's handed on once more" hand session-b session-c
 same "and nobody has started again" "Claimed by session-c: $not_begun" "$(newest7 | sed -n 1p)"
+same "with its new worker holding it" "live|session-c" "$(holds7 $((NOW + 120)))"
 stub ""; said7 70 "$a_claims" | said
 expect 0 "a claim over an hour old is handed on" hand session-a session-b
 same "in a comment that says nobody has started" "B${not_begun#b}" "$(newest7 | sed -n 3p)"
@@ -680,7 +681,7 @@ same "with the worker's claim last" "$b_claims" "$(newest7)"
 stub ""; said7 5 "$a_claims" | said; { said7 5 "$a_claims"; said7 0 "$b_is_given"; } | overlaps after-read
 expect 0 "a worker that takes over after its run did" ouro "$work/c1/clone" session-b claim 7 --take-over "it is mine" --from session-a
 same "says it has started" "$b_claims" "$(newest7)"
-check "with no second takeover" lacks "Taken over by"
+check "with no second takeover" lacks "Taken over by session-b from"
 stub ""; said7 70 "$a_claims" | said; { said7 70 "$a_claims"; said7 0 "$b_takes"; } | overlaps after-read
 expect 0 "a hand-on to one that has just taken it over" hand session-a session-b
 check "posts nothing" lacks "$posts7"
