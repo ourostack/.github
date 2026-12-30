@@ -44,7 +44,11 @@ export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Dat
 export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git } = {}) {
   const started = now();
   const repos = new Map();
-  const candidates = entries.filter((e) => ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable) && !BUILDING.has(e.state));
+  // GitHub can call a PR MERGEABLE, which is about its base, while it can't build it in the queue (ourostack/ouroboros#5510).
+  const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state));
+  // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way: GitHub builds without it.
+  const aheadOf = (entry) => entry.state !== "UNMERGEABLE" ? [] : entries.slice(0, entries.indexOf(entry))
+    .filter((e) => e.repo === entry.repo && e.base === entry.base && e.state !== "UNMERGEABLE" && OID.test(e.pullRequest?.headRefOid ?? ""));
   const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
   const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
   const dirs = [];
@@ -72,7 +76,8 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         if (run(["init", "-q"]) !== 0 ||
             run(["remote", "add", "origin", `https://github.com/${repo}.git`]) !== 0) return state.error;
         const heads = candidates.filter((e) => e.repo === repo && e.base === base && Number.isSafeInteger(e.pullRequest?.number) && e.pullRequest.number > 0);
-        const refs = heads.map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
+        const ahead = heads.map((e) => [e, aheadOf(e)]);
+        const refs = [...new Set([...heads, ...ahead.flatMap(([, them]) => them)])].map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
         const status = runGit(dir, ["fetch", "--filter=blob:none", "--no-tags", "origin",
           `+refs/heads/${base}:refs/keeper/base`, ...refs], deadline - now(), env);
         if (status !== 0) return state.error;
@@ -81,11 +86,32 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         const oids = heads.map((e) => e.pullRequest.headRefOid).filter((oid) => OID.test(oid ?? ""));
         runGit(dir, ["-c", `alias.warm=!printf '%s\\n' ${oids.join(" ")} | xargs -P ${WARM_JOBS} -n 1 git merge-tree --write-tree ${baseOid} >/dev/null 2>&1`, "warm"],
           deadline - now() - WARM_RESERVE_MS, env);
+        const pairs = ahead.filter(([e]) => OID.test(e.pullRequest.headRefOid ?? "")).flatMap(([e, them]) => them.map((a) => `${a.pullRequest.headRefOid} ${e.pullRequest.headRefOid}`));
+        if (pairs.length) {
+          runGit(dir, ["-c", `alias.warm-ahead=!printf '%s\\n' ${pairs.join(" ")} | xargs -P ${WARM_JOBS} -n 2 git merge-tree --write-tree >/dev/null 2>&1`, "warm-ahead"],
+            deadline - now() - WARM_RESERVE_MS, env);
+        }
         state = { dir, deadline };
         repos.set(repo, state);
       }
       if (state.error) return state.error;
       return checkBaseConflict(state.dir, baseOid, pr.headRefOid, { queueMethod: entry.queueMethod, deadline: state.deadline, env, now, runGit });
+    },
+    // The PRs ahead that an entry which is clean on its base conflicts with, by number, front first: GitHub can't build it on top
+    // of them. Ask check() first. unread counts those that couldn't be tested.
+    ahead(entry) {
+      const state = repos.get(entry.repo);
+      const them = aheadOf(entry);
+      const numbers = [];
+      let unread = 0;
+      for (const { pullRequest: { number, headRefOid } } of them) {
+        const left = state?.dir ? state.deadline - now() : 0;
+        const merge = left > 0 ? runGit(state.dir, ["merge-tree", "--write-tree", headRefOid, entry.pullRequest.headRefOid], Math.min(COMMAND_BUDGET_MS, left), env) : null;
+        // Exit 1 also means there is no commit both come from.
+        if (merge === 1 && runGit(state.dir, ["merge-base", headRefOid, entry.pullRequest.headRefOid], COMMAND_BUDGET_MS, env) === 0) numbers.push(number);
+        else if (merge !== 0) unread++;
+      }
+      return { numbers, unread };
     },
     close() {
       for (const dir of dirs) {
