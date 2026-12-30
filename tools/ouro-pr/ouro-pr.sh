@@ -225,60 +225,62 @@ say_same_files() {
   printf '%s\n' "$found" >&2
   say "If $which fixes the same fault, comment there with what yours adds and close yours$close. If yours does something else, leave $leave open."
 }
-# The pull requests in the merge queue that this one conflicts with, the front one first, three at most, as
-# "number<tab>title<tab>files". It leaves out those this one builds on and those GitHub will drop anyway. It reads Git's own
-# storage and changes no file. $1 is a file with this one's files, one a line.
-queue_clashes() {
-  local commits rows number oid title out status said=0 refs=()
-  commits=$(git rev-list "$range") || return 0
-  # A list of files stops at 100, so a longer one is compared whatever it shows.
+# The pull requests in the merge queue that commit $2 conflicts with, the front one first, into $1/found as
+# "number<tab>title<tab>files". It leaves out those $2 builds on and those GitHub will drop anyway. It moves no branch and
+# changes no file. A list of files stops at 100, so a longer one is compared whatever it shows.
+find_queue_clashes() {
+  local commits number refs=()
+  git -c core.quotePath=false diff --name-only "$base_oid...$2" >"$1/mine" && [ -s "$1/mine" ] && commits=$(git rev-list "$base_oid..$2") || return 0
   # shellcheck disable=SC2016
-  rows=$(gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
+  gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
         mergeQueue(branch:$base){entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
-          nodes{position state pullRequest{number title url headRefOid changedFiles files(first:100){nodes{path}}}}}}}}' 2>/dev/null |
-    jq -rs --arg url "$url" --rawfile mine "$1" --rawfile commits <(printf '%s' "$commits") '
-      ($mine | split("\n")) as $mine | ($commits | split("\n")) as $commits
+          nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path}}}}}}}}' >"$1/queue" || return 0
+  jq -rs --rawfile mine "$1/mine" --rawfile commits <(printf '%s' "$commits") '
+      ($mine | split("\n") | map(select(. != ""))) as $mine | ($commits | split("\n")) as $commits
       | [.[].data.repository.mergeQueue.entries.nodes[]? | select(.state != "UNMERGEABLE") | {position} + .pullRequest
-          | .headRefOid as $head | select(.url != $url and ($commits | index($head)) == null)
+          | .headRefOid as $head | select(($commits | index($head)) == null)
           | select(.changedFiles > 100 or any(.files.nodes[].path; . as $f | $mine | index($f)))]
-      | sort_by(.position)[] | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"') || return 0
-  [ -n "$rows" ] || return 0
-  while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <<<"$rows"
-  (git_silently fetch -q --no-tags "$base_remote" "${refs[@]}") || return 0
-  while IFS=$'\t' read -r number oid title; do
-    status=0
-    # A partial clone would fetch each missing file by itself, so it fails here instead.
-    out=$(GIT_NO_LAZY_FETCH=1 git -c core.quotePath=false merge-tree --write-tree --name-only --no-messages HEAD "$oid" 2>/dev/null </dev/null) || status=$?
-    [ "$status" = 1 ] || continue
-    printf '%s\t%s\t%s\n' "$number" "$title" "$(sed 1d <<<"$out" | awk 'NR <= 3 { printf "%s%s", (NR > 1 ? ", " : ""), $0 } END { if (NR > 3) printf " and %d more", NR - 3 }')"
-    said=$((said + 1)); [ "$said" -lt 3 ] || return 0
-  done <<<"$rows"
+      | sort_by(.position)[] | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
+  while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <"$1/rows"
+  (git_silently fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
+  # One that was pushed to since then wasn't fetched. Comparing it would make a partial clone fetch the whole history.
+  cut -f2 "$1/rows" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype)' | paste - "$1/rows" | sed -n $'s/^commit\t//p' >"$1/ahead"
+  # One Git for them all, because starting one each took minutes on a busy Mac.
+  cut -f2 "$1/ahead" | sed "s/^/$2 /" | GIT_TERMINAL_PROMPT=0 git merge-tree --stdin --name-only --no-messages | tr '\0' '\n' |
+    awk -F'\t' -v ahead="$1/ahead" '
+      part == 0 { conflict = ($0 == "0"); getline row < ahead; split(row, pr, "\t"); files = ""; n = 0; part = 1; next }
+      part == 1 { part = 2; next }
+      $0 != "" { if (++n <= 3) files = files (n > 1 ? ", " : "") $0; next }
+      { if (conflict) print pr[1] "\t" pr[3] "\t" files (n > 3 ? " and " n - 3 " more" : ""); part = 0 }' >"$1/found"
 }
-# In ouroboros two in three that conflicted with one ahead saw it merge, hours later, and were dropped after their writer had
-# gone (#1156). One in three saw it come to nothing, so this only tells: it never refuses, waits or holds anything. It takes 30
-# seconds at most (OURO_PR_QUEUE_WAIT changes that), and a failed read says nothing. A shallow clone lacks what it compares.
+# In ouroboros two in three that conflicted with one ahead saw one merge, hours later, and were dropped after their writer had
+# gone (#1156). One in three saw all of them come to nothing, so this only tells: it never refuses, waits or holds anything.
+# It starts before the push, and at the end say_queue_clash waits 30 seconds more at most (OURO_PR_QUEUE_WAIT changes that).
+# A failed read says nothing. A shallow clone lacks what it compares.
+start_queue_clashes() {
+  [ "$dry" != 1 ] && [ "$probe" != 1 ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
+  queue_at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-queue.XXXXXX") || { queue_at=""; return 0; }
+  find_queue_clashes "$queue_at" "$(git rev-parse HEAD)" >/dev/null 2>&1 </dev/null &
+  queue_pid=$!
+}
 say_queue_clash() {
-  [ "$dry" != 1 ] && [ "$probe" != 1 ] && [ -z "${queue_clash_said:-}" ] || return 0
-  queue_clash_said=1
-  local at pid watcher number title files links="" it="it" them="It"
-  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
-  at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-queue.XXXXXX") || return 0
-  git -c core.quotePath=false diff --name-only "$base_oid...HEAD" >"$at/mine" 2>/dev/null && [ -s "$at/mine" ] || return 0
-  queue_clashes "$at/mine" >"$at/found" 2>/dev/null </dev/null &
-  pid=$!
-  (sleep "${OURO_PR_QUEUE_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
+  [ -n "${queue_at:-}" ] || return 0
+  local watcher number title files links="" it="it" them="It" found
+  (sleep "${OURO_PR_QUEUE_WAIT:-30}" && kill "$queue_pid") >/dev/null 2>&1 &
   watcher=$!
-  wait "$pid" 2>/dev/null || true
+  wait "$queue_pid" 2>/dev/null || true
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
-  [ -s "$at/found" ] || return 0
+  found=$(awk -F'\t' -v mine="${url##*/}" '$1 != mine && ++n <= 3' "$queue_at/found" 2>/dev/null) || found=""
+  queue_at=""
+  [ -n "$found" ] || return 0
   say "this conflicts with what is already in the merge queue, ahead of it:"
   while IFS=$'\t' read -r number title files; do
     printf '  #%s %s (%s) https://github.com/%s/pull/%s\n' "$number" "$title" "$files" "$name" "$number" >&2
     links="$links https://github.com/$name/pull/$number"
-  done <"$at/found"
-  [ "$(wc -l <"$at/found")" -eq 1 ] || { it="one of them"; them="Any of them"; }
+  done <<<"$found"
+  [[ $found != *$'\n'* ]] || { it="one of them"; them="Any of them"; }
   say "If $it merges first, GitHub can't merge this one and drops it from the queue. $them may also leave the queue without merging, so leave this one as it is. To hear when that is settled: gh ouro-pr watch $url$links. If $it merged, merge $base into this branch, resolve the conflict, push, and run gh ouro-pr again."
 }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
@@ -2462,6 +2464,7 @@ if [[ "$name" == ourostack/* ]] && [ "$(gh api "repos/$name" --jq .private 2>/de
 fi
 
 if [ "$probe" != 1 ]; then warn_queue_replay; fi
+start_queue_clashes
 
 # Push without force. A rejected push means the remote moved: rebase or merge, then rerun.
 if [ "$(git rev-parse HEAD)" != "$(git rev-parse --verify --quiet "refs/remotes/origin/$branch" || true)" ]; then
