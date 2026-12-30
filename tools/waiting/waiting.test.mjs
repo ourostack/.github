@@ -197,6 +197,17 @@ test("a skipped-only cancellation that was still open at the replay time keeps w
   ], "2026-12-27T10:00:00Z"), [1]);
 });
 
+test("cancelled jobs aren't read once a newer pass has answered the wait", async () => {
+  const read = [];
+  const waiting = await unanswered(runsOf([
+    [3, "success", "2026-12-27T03:00:00Z", "2026-12-27T03:01:00Z", [["test", "success", 3], ["report", "skipped"]]],
+    [2, "success", "2026-12-27T02:00:00Z", "2026-12-27T02:01:00Z", [["test", "success", 3]]],
+    [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T01:01:00Z"],
+  ]), "2026-12-27T10:00:00Z", async (run) => { read.push(run.id); return madeOf(run); });
+  assert.deepEqual(waiting, []);
+  assert.deepEqual(read, [3, 2]);
+});
+
 // Spoonjoy's two-phone walks of 26 and 27 December: the first waited a day for its Mac, and passed.
 const walks = [
   [52045416306, "cancelled", "2026-12-27T02:37:00Z", "2026-12-27T03:41:00Z", [["See whether a walk ran today", "cancelled", 5], ["Chef and cook on two phones", "cancelled"], ["Say how the walk went", "cancelled"]]],

@@ -84,10 +84,6 @@ export async function unanswered(runs, at, jobsOf) {
     if (run.created_at > at || run.event === "workflow_dispatch" || run.event.startsWith("pull_request")) continue;
     const came = outcome(run, at);
     if (came === "nothing to do") { idle = true; continue; }
-    if (came === "no answer") {
-      const jobs = await jobsOf(run);
-      if (jobs.length && jobs.every((job) => job.status === "completed" && job.conclusion === "skipped" && job.completed_at <= at)) { idle = true; continue; }
-    }
     if (came === "answer") {
       if (doubtful.length) { unread.push(run); continue; }
       if (await settle(run)) { ended = true; break; }
@@ -101,6 +97,11 @@ export async function unanswered(runs, at, jobsOf) {
   // A pass that skipped nothing a run before it was waiting for is an answer like any other.
   for (const { names, newer } of doubtful) {
     if (newer < waiting.length && !(await skippedTheWork(names, waiting.slice(newer), at, jobsOf))) { waiting.length = newer; ended = true; }
+  }
+  for (let i = waiting.length - 1; i >= 0; i--) {
+    if (outcome(waiting[i], at) !== "no answer") continue;
+    const jobs = await jobsOf(waiting[i]);
+    if (jobs.length && jobs.every((job) => job.status === "completed" && job.conclusion === "skipped" && job.completed_at <= at)) { idle = true; waiting.splice(i, 1); }
   }
   // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
