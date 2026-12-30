@@ -600,6 +600,62 @@ test("only a build that failed in the queue right after the move earns a second 
   }
 });
 
+test("a moved fix the merge keeper took out because its build failed goes first once more, then waits for new commits", async () => {
+  const said = (createdAt, login = KEEPER) => ({ body: "Taken out of the merge queue.\n<!-- ourostack:rearm-merges:own-tests -->", createdAt, author: { login } });
+  const after = (comment, ...then) => {
+    const extra = movedBefore([KEEPER, "manual"], ...then);
+    extra.comments.nodes.push(comment);
+    return { ...extra, comments: { ...extra.comments, totalCount: 2 } };
+  };
+  const moves = ["out pr7", "front pr7"];
+  const cases = {
+    "it said so just before": [after(said(ago(HOUR + 1000))), moves],
+    "it said so about an earlier removal": [after(said(ago(3 * HOUR))), []],
+    "it said so only afterwards": [after(said(ago(HOUR - 1000))), []],
+    "it said so in the same second": [after(said(ago(HOUR))), moves],
+    "a person took it out just after it said so": [(() => {
+      const extra = movedBefore(["someone", "manual"]);
+      extra.comments = { totalCount: 2, nodes: [...extra.comments.nodes, said(ago(HOUR + 1000))] };
+      return extra;
+    })(), []],
+    "it was queued again between the comment and the removal": [(() => {
+      const extra = after(said(ago(HOUR + 3000)));
+      extra.timelineItems.nodes[2] = added(ago(HOUR + 2000), KEEPER);
+      return extra;
+    })(), []],
+    "this commit already had its second go": [(() => {
+      const extra = after(said(ago(HOUR + 1000)));
+      extra.comments = { totalCount: 3, nodes: [note("head7", ago(6 * HOUR)), ...extra.comments.nodes] };
+      return extra;
+    })(), []],
+    "somebody else said so": [after(said(ago(HOUR + 1000), "someone")), []],
+    "its build failed again since": [after(said(ago(2 * HOUR + 1000)), buildFailed), []],
+  };
+  for (const [name, [extra, calls]] of Object.entries(cases)) {
+    const g = github({ fixes: [fix(7, 0, extra)], builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, name);
+  }
+});
+
+test("a fix the merge keeper took out because its build failed stays out until somebody queues it again", async () => {
+  // The move and the way back in can share a second, and then the move looks unfinished.
+  const at = ago(2 * HOUR);
+  const g = github({ fixes: [fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null,
+    comments: { totalCount: 2, nodes: [note("head7", at), { body: "<!-- ourostack:rearm-merges:own-tests -->", createdAt: ago(HOUR + 1000), author: { login: KEEPER } }] },
+    timelineItems: { nodes: [removedBy(KEEPER, at), added(at, KEEPER), removedBy(KEEPER, ago(HOUR))] } })], builds: [build(1, HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, []);
+});
+
+test("a move that failed halfway is finished, even with a comment left from a removal that never happened", async () => {
+  const g = github({ fixes: [fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null,
+    comments: { totalCount: 2, nodes: [{ body: "<!-- ourostack:rearm-merges:own-tests -->", createdAt: ago(HOUR + 150000), author: { login: KEEPER } }, note("head7", ago(HOUR + 1000))] },
+    timelineItems: { nodes: [added(ago(3 * HOUR)), removedBy(KEEPER, ago(HOUR))] } })], builds: [build(1, HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["back pr7"]);
+});
+
 const forQueue = { labels: { nodes: [{ name: "fixes-the-queue" }] } };
 // A fix for the queue that isn't queued yet, with auto-merge on.
 const onItsWay = (extra = {}) => fix(9, 0, { ...forQueue, isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
@@ -730,6 +786,8 @@ test("a fix for the queue that is stuck, can't join or is for another queue does
     "it has no go left": [onItsWay(refused), moves],
     "it is first in the queue, however long that took": [onItsWay({ ...queued(9 * HOUR), ...state("SUCCESS"), mergeQueueEntry: { position: 1, jump: false } }), stays],
     "its build in the queue just failed": [onItsWay(dropped(HOUR)), stays],
+    "the merge keeper took it out because its build failed": [onItsWay({ ...dropped(HOUR), timelineItems: { nodes: [added(ago(9 * HOUR)), removedBy(KEEPER, ago(HOUR))] },
+      comments: { totalCount: 1, nodes: [{ body: "<!-- ourostack:rearm-merges:own-tests -->", createdAt: ago(HOUR + 1000), author: { login: KEEPER } }] } }), stays],
     "its dropped build edits a workflow": [onItsWay({ ...dropped(HOUR), files: [{ filename: ".github/workflows/ci.yml" }] }), stays],
     "its dropped build has an incomplete file list": [onItsWay({ ...dropped(HOUR), files: [] }), moves],
     "its build in the queue failed long ago": [onItsWay(dropped(LEAD_MS)), moves],

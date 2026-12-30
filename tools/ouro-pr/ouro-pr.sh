@@ -35,7 +35,7 @@
 #   gh ouro-pr status <number-or-url> says how long it has waited and how many are behind it.
 #
 # Wait for pull requests or runs without spending the allowance all our agents share (tools/ouro-pr/watch.sh):
-#   gh ouro-pr watch <number-or-url>... [--any]            # until all have merged or passed, or the first does with --any
+#   gh ouro-pr watch <number-or-url>... [--all]            # until the first has merged or passed, or every one with --all
 #   gh ouro-pr watch <number-or-url>... --comments         # the same, or until somebody writes on one
 #   gh ouro-pr status <number-or-url>                     # where a pull request stands now
 #
@@ -135,7 +135,7 @@ run_main_copy() {
 say() { printf 'ouro-pr: %s\n' "$*" >&2; }
 say_watch() {
   local park
-  say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. If your next work waits for one of these, add --any, or watch that one by itself."
+  say "to hear when it merges or needs you, without asking again and again, and what anyone writes on it: gh ouro-pr watch $1 --since $(date -u +%Y-%m-%dT%H:%M:%SZ). If an earlier wait on it gave you a --since, use that one. With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
   # A Copilot that only waits holds about 350 MB. Said here, because a watch in the background shows its agent nothing until it ends.
   [ -n "${COPILOT_CLI:-}" ] && [ -n "${HOME:-}" ] || return 0
   park="$HOME/desk/agent-capacity/_team/scripts/park"
@@ -419,8 +419,14 @@ now_epoch() { printf '%s' "${OURO_PR_NOW:-$(date +%s)}"; }
 # Epoch seconds $1 as 14:05, or in the form $2, in UTC, with macOS's date or Linux's.
 utc_time() { date -u -r "$1" "+${2:-%H:%M}" 2>/dev/null || date -u -d "@$1" "+${2:-%H:%M}"; }
 
+# Epoch $1 as a UTC time, with its day when that isn't $2's.
+utc_when() {
+  if [ "$(utc_time "$1" %F)" = "$(utc_time "$2" %F)" ]; then utc_time "$1"; else utc_time "$1" "%Y-%m-%d %H:%M"; fi
+}
+
 # A claim with no sign of life for this long lapses. A sign of life is a push since the claim
-# to an open PR that references the issue (its head commit's date).
+# to an open PR that references the issue (its head commit's date). A claim that says it waits until a time counts
+# that time as one too (waits_until), so whoever looks again then has these two hours to move it or finish.
 claim_lapse_seconds=7200
 
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
@@ -435,7 +441,10 @@ claim_lapse_seconds=7200
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A claim handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:" for each time. It
 # makes the first holder's claim, dated by the comment, and a "handed" line each time, with who handed it on in place of the login, dated by that
-# line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
+# line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A claim with a line that opens
+# "Blocked" or "Waiting for" and a line "Look again by: <time>", as Desk's drains write on one they keep, also makes a "waits|session|edited|until|until_at|url"
+# line, with the comment's last edit and the latest such time. It needs both: a time alone may be only its writer's own next look. Desk reads the
+# same two lines (issueWaits and paused in its plugins/desk/mcp/src/runtime), so neither may be laxer. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
 # epoch seconds, so the script needs nothing else installed.
 comment_events() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -445,6 +454,8 @@ comment_events() {
       | if .open == null then (if $m then .open = $m else .out += [$l] end)
         elif $m and $m[0:1] == .open[0:1] and ($m | length) >= (.open | length) and ($l | test("^\\s*[`~]+\\s*$")) then .open = null
         else . end) | .out;
+    def waits: any(.[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i"));
+    def keeps: any(.[]; test("^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)"; "i"));
     .[] | . as $c | ($c.user.login // "") as $who | (($c.body // "") | unfenced) as $lines
     | [$lines[] | capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null)] as $handed
     | $c.created_at as $iso | ($iso | fromdateiso8601) as $t
@@ -453,7 +464,7 @@ comment_events() {
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
     | (if $writer then
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
-          | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
+          | ["ready", .r, (if $lines | waits then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $iso, $c.html_url] | join("|")
       elif ($handed | length) > 0 and ($ms | length) == 1 and ($ms[0].r | not) then
@@ -463,7 +474,12 @@ comment_events() {
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
-        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end'
+        ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end,
+      (if $writer and ($ms | length) == 1 and ($ms[0].r | not) and ($lines | keeps) then
+        [$lines[] | capture("^ {0,3}Look again by:[ \\t]*(?<m>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\\s*$")
+          | (.m + ":00Z") as $m | (try ($m | fromdateiso8601) catch empty) | select(todateiso8601 == $m)] | max // empty
+          | ["waits", $ms[0].s, (($c.updated_at // $iso) | fromdateiso8601), ., todateiso8601, $c.html_url] | join("|")
+      else empty end)'
 }
 
 # Those lines in the order they count, so a hand-on comes after everything posted up to then.
@@ -505,29 +521,37 @@ issue_events() {
   printf '%s\n' "$pushes"
 }
 
+# Until when session $1 says it waits, in any of its claims $2 (links with a space after each), as "epoch|date", from events on stdin.
+# Prints nothing when it says no such thing.
+waits_until() {
+  awk -F'|' -v who="$1" -v urls=" $2" '$1 == "waits" && $2 == who && index(urls, " " $6 " ") && $4 + 0 > most { most = $4 + 0; at = $5 } END { if (at) print most "|" at }'
+}
+
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
 # claim stands until a release from its own session, a takeover that names it, or a claim made more than the lapse after
-# it. A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
+# it. A wait doesn't change who holds it, only until when that claim is live: do_claim posts no other claim meanwhile, and
+# a comment shows only what it says now, so nobody could tell later whether a wait ran then. A claim is handed on only by the session that holds it then. Any other claim counts for nothing, so when two sessions claim together only the first has the issue. A push never
 # decides who holds it, because a pull request's head commit keeps only the date of its last push. Its last sign of life is
-# the latest of: the claim and a push after it. Other comments never count. Prints nothing when no claim stands,
+# the latest of: the claim, a push after it, and the time the claim says it waits until, which can be still to come. Other comments never count. Prints nothing when no claim stands,
 # else "live|session|claimed_at|claim_url|last_activity", or the same with "lapsed" when the last sign is over the lapse,
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
 # session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
 # "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events
-  local hs="" hep="" hiso="" hurl="" last_ep last_iso claim_state lost="" released=""
+  local hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
   events=$(cat)
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
-          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; released=""
+          [ "$sess" = "$hs" ] || hurls=""
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls+="$url "; released=""
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
-      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; fi ;;
+      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; fi ;;
       release)
-        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; released="$sess|$iso|$url"; fi
+        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; hurls=""; released="$sess|$iso|$url"; fi
         if [ "$sess" = "$second" ]; then lost=""; fi ;;
     esac
   done <<<"$events"
@@ -540,6 +564,8 @@ claim_status() {
   while IFS='|' read -r kind _ _ epoch iso _; do
     if [ "$kind" = push ] && [ "$epoch" -gt "$last_ep" ]; then last_ep=$epoch; last_iso=$iso; fi
   done <<<"$events"
+  IFS='|' read -r wait_ep wait_iso <<<"$(waits_until "$hs" "$hurls" <<<"$events")"
+  if [ "${wait_ep:-0}" -gt "$last_ep" ]; then last_ep=$wait_ep; last_iso=$wait_iso; fi
   if [ $((now - last_ep)) -le "$lapse" ]; then claim_state=live
   elif printf '%s\n' "$events" | grep '^unread|' >/dev/null; then claim_state=unknown
   else claim_state=lapsed; fi
@@ -565,6 +591,13 @@ issue_status() {
       else printf 'free no-release\n'; fi ;;
     *) say "could not read #$n's claim activity, so whether $who's claim from $since has lapsed is unknown."; return 1 ;;
   esac
+}
+
+# When the claim whose last sign of life is $1 waits until that time and it's still to come, says so, for the end of a sentence about it.
+still_waits() {
+  local now; now=$(now_epoch)
+  awk -F'|' -v at="$1" -v now="$now" '$1 == "waits" && $5 == at && $4 + 0 > now + 0 { found = 1 } END { exit !found }' <<<"$2" && printf ' It waits until %s, and is kept until then.' "$1"
+  return 0
 }
 
 # The gh user whose newest claim or takeover is session $1's, from claim_events lines ($2).
@@ -797,7 +830,7 @@ take_over_issue() {
 # Hands session $3's claim on issue $2 on to session $4, for reason $5, by editing the claim's own comment. Most claims are handed on
 # minutes after they're made, and GitHub stops our whole account from posting past a number of comments an hour, but not from editing
 # (#963). Given the issue's events ($6). Returns 1, having changed nothing, when a comment of its own is needed: the claim is over an
-# hour old, so people may have answered it; it was posted from another account; another program keeps writing in it; or it says where
+# hour old, so people may have answered it; it says what its holder waits for, which isn't the next one's wait; it was posted from another account; another program keeps writing in it; or it says where
 # finished work is, which find_saved_work dates by the comment's last edit. Only the holder may do this: two sessions that take a claim
 # over must each leave a comment, or both could think they have it.
 hand_on_claim() {
@@ -812,7 +845,7 @@ hand_on_claim() {
     "<!-- ouro-claim: '"$session"' -->" as $mark | "Claimed by '"$session"': " as $claimed | "Taken over by '"$session"' from " as $taken
     | (.body | gsub("\r"; "")) as $b | ($b | split("\n")) as $lines | .updated_at as $edited
     | select(.user.login == "'"$user_login"'" and '"$now"' - (.created_at | fromdateiso8601) <= 3600)
-    | select(($b | test("`{3}|~{3}|Ready for review:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
+    | select(($b | test("`{3}|~{3}|Ready for review:|Look again by:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
     | (if $b | startswith($claimed) then "Claimed by '"$to"': " + ($b | ltrimstr($claimed))
        elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
     | split("\n") | map(select(. != $mark) | (capture("^(?<by>Handed on by [A-Za-z0-9._-]+ at )(?<t>[0-9T:-]+Z)(?<why>: .*)$") // null) as $h
@@ -1118,7 +1151,7 @@ post_wait() {
 # claim over. A lapsed claim is said and passed, and so is a read that fails. Runs before anything is pushed.
 claimed_by_others="" # "issue|session" lines
 check_claims() {
-  local name=$1 session=$2 body=$3 now n issue_state assigned events status claim_state who since url last
+  local name=$1 session=$2 body=$3 now n issue_state assigned events status claim_state who since url last waits
   now=$(now_epoch)
   for n in $(closing_issues "$name" <"$body"); do
     if ! issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null); then
@@ -1148,7 +1181,8 @@ check_claims() {
     if [ "$claim_state" = unknown ]; then
       say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else
-      say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway; they hear of it on the issue."
+      waits=$(still_waits "$last" "$events")
+      say "#$n is claimed by $who since $since ($url)$([ -n "$waits" ] || printf ', last active %s' "$last").$waits Publishing anyway; they hear of it on the issue."
     fi
     [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, start each later command with it, as in: OURO_SESSION=$who gh ouro-pr. And ignore the comment on #$n."
     claimed_by_others+="$n|$who"$'\n'
@@ -1187,7 +1221,7 @@ where_else() {
 # and the second's claim is deleted.
 # This session's own live claim is left alone unless --renew is requested in its last hour.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends holder opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder opening="Claimed by $session: building this now."
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
@@ -1216,14 +1250,25 @@ do_claim() {
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ "$who|$claim_state" = "$session|live" ]; then
       ends=$(($(awk -F'|' -v at="$last" '$5 == at { e = $4 } END { print e }' <<<"$events") + claim_lapse_seconds))
-      if [ "$renew_claim" = 1 ] && [ $((ends - now)) -le $((claim_lapse_seconds / 2)) ]; then
+      # A renewal doesn't count the time the claim waits until: whoever goes on with the work renews first and takes the wait out after,
+      # so what is left has to stand without it.
+      plain_ends=$ends; waits=$(awk -F'|' -v at="$last" '$1 == "waits" && $5 == at { print 1; exit }' <<<"$events")
+      if [ -n "$waits" ]; then
+        plain_ends=0; plain=$(grep -v '^waits|' <<<"$events")
+        IFS='|' read -r claim_state who _ _ last <<<"$(claim_status "$now" "$claim_lapse_seconds" <<<"$plain")"
+        if [ "$who|$claim_state" = "$session|live" ]; then plain_ends=$(($(awk -F'|' -v at="$last" '$5 == at { e = $4 } END { print e }' <<<"$plain") + claim_lapse_seconds)); fi
+        who=$session; claim_state=live
+      fi
+      if [ "$renew_claim" = 1 ] && [ $((plain_ends - now)) -le $((claim_lapse_seconds / 2)) ]; then
         opening="Claim renewed by $session: still working on this."
         say "renewing your claim on #$n before it lapses."
       else
         if [ "$renew_claim" = 1 ]; then
-          say "#$n is yours until $(utc_time "$ends") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_time $((ends - claim_lapse_seconds / 2))) UTC."
+          say "#$n is yours until $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
+        elif [ -n "$waits" ]; then
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. Move that time if it still waits then. If the work goes on, run this with --renew first, then take the wait out."
         else
-          say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A push to its pull request makes that later."
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC. A push to its pull request makes that later."
         fi
         [ -z "$saved_say" ] || say "$saved_say"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
@@ -1261,7 +1306,7 @@ do_claim() {
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"
-      say "#$n is claimed by $who since $since ($url). Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
+      say "#$n is claimed by $who since $since ($url).$(still_waits "$last" "$events") Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
       exit 1
     fi
   fi
@@ -1300,22 +1345,35 @@ find_left_work() {
   elif [ -n "$branch" ] && [ "$branch" != "${base#origin/}" ]; then left_note="$place has no commits or changes of its own."; fi
 }
 
-# A release's words on standard input, as its comment gives them: on one line, so nothing in them reads as a marker or a "Ready for
-# review:" line. A time to look again comes after it, with its "Look again by:" at the start of a line, because programs read the
-# time only there, and what the wait is for only from the words after it (#903). Those words are the rest of the time's paragraph,
-# behind a label for the same reason as the one line; each of several times gets them all. A time with no words takes the paragraph
-# before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
+# A release's words on standard input, as its comment gives them: paragraphs and lines stay separate, except lines that could read
+# as a claim marker or a "Ready for review:" line are quoted. A time to look again comes after it, with its "Look again by:" at the
+# start of a line, because programs read the time only there, and what the wait is for only from the words after it (#903). Those
+# words are the rest of the time's paragraph, behind a label; each of several times gets them all. A time with no words takes the
+# paragraph before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
 release_words() {
   tr '\r' ' ' | sed 's/[[:space:]]*$//' | awk '
-    function add(more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : " ") more }
+    function add(more) { sub(/[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : "\n") more }
+    function fence_after(line, open, marker) {
+      if (match(line, /^[[:space:]]{0,3}(```+|~~~+)/)) {
+        marker = substr(line, 1, RLENGTH); sub(/^[[:space:]]+/, "", marker)
+        if (open == "") return marker
+        if (substr(marker, 1, 1) == substr(open, 1, 1) && length(marker) >= length(open) && line ~ /^[[:space:]]*[`~]+[[:space:]]*$/) return ""
+      }
+      return open
+    }
     BEGIN { RS = ""; again = "look again by[*_`]*[ \t]*:[*_` \t]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
     { n = split($0, line, "\n")
       for (i = 1; i <= n; i++) {
         low = tolower(line[i]); at = 0
-        if (low ~ /^[ \t]*(```|~~~)/) fenced = !fenced
+        next_fence = fence_after(line[i], fenced)
+        if (next_fence != fenced) fenced = next_fence
         else if (!fenced && low !~ /^[ \t]*([-+*][ \t]+)?>/) while (match(substr(low, at + 1), again)) { at += RSTART; size = RLENGTH }
+        protected = (line[i] ~ /^[[:space:]]*<!--[ \t]*ouro-claim(-release)?: [A-Za-z0-9._-]+[ \t]*-->[[:space:]]*$/ || line[i] ~ /^[[:space:]]*Ready for review:/)
+        line_out = line[i]
+        if (protected) sub(/^([ \t]*)/, "&> ", line_out)
         head = substr(line[i], 1, at - 1)
-        if (!at || head ~ /("|“)$/) { add(line[i]); continue }
+        if (protected) sub(/^([ \t]*)/, "&> ", head)
+        if (!at || head ~ /("|“)$/) { add(line_out); continue }
         sub(/[ \t]*[*_`(]*$/, "", head)
         if (head !~ /^[ \t]*([-+*]|[0-9]+[.)]|#+)?[ \t]*(\[ \])?$/) add(head)
         times[NR]++; time[NR, times[NR]] = substr(line[i], at + size - 10)
@@ -1327,9 +1385,14 @@ release_words() {
         from = (i > 1 && !times[i - 1] && said[i - 1] != "") ? i - 1 : i + 1
         if (!times[from]) { said[i] = said[from]; said[from] = "" }
       }
-      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : " ") said[i]
-      printf "%s", (first == "" ? "." : ": " first)
-      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) printf "\n\nLook again by: %s%s", time[i, k], (said[i] == "" ? "" : "\nWhat is left: " said[i])
+      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : "\n\n") said[i]
+      split(first, line, "\n")
+      out = (first == "" ? "." : (fence_after(line[1], "") == "" ? ": " : ":\n") first)
+      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) out = out "\n\nLook again by: " time[i, k] (said[i] == "" ? "" : "\nWhat is left: " said[i])
+      # The real release marker is appended after this text and must not end up inside an unclosed example.
+      n = split(out, line, "\n"); fenced = ""
+      for (i = 1; i <= n; i++) fenced = fence_after(line[i], fenced)
+      printf "%s%s", out, (fenced == "" ? "" : "\n" fenced)
     }'
 }
 
@@ -1609,7 +1672,7 @@ while [ $# -gt 0 ]; do
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
       echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
       echo "       gh ouro-pr claim <issue> [--as name] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
-      echo "       gh ouro-pr watch <pr, run or url>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
+      echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
       echo "       gh ouro-pr status <issue-or-pr>"
       echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
