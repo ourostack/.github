@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, main, moveToFront } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, RESTART_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -21,7 +21,7 @@ const fix = (number, position, extra = {}) => ({
   changedFiles: 1, files: [{ filename: "src/app.js" }],
   ...extra,
 });
-const build = (position, startedAgo) => ({ position, headCommit: { checkSuites: { nodes: startedAgo === null ? [] : [{ createdAt: ago(startedAgo) }] } } });
+const build = (position, startedAgo, number = 1000 + position) => ({ position, pullRequest: { number }, headCommit: { checkSuites: { nodes: startedAgo === null ? [] : [{ createdAt: ago(startedAgo) }] } } });
 
 // An open issue about a red main and the pull requests that close it.
 const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { nodes: [] }, repository: { nameWithOwner: "ourostack/app" },
@@ -30,6 +30,11 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
 // A queued pull request that closes an issue with this text.
 const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
+// A queued pull request with this description, as GitHub shows it: `#n` becomes a link to an issue, and `!n` one to a pull request.
+const shown = (path, text) => `<a class="issue-link js-issue-link" data-id="1" data-url="https://github.com/ourostack/${path}" href="https://github.com/ourostack/${path}">${text}</a>`;
+const says = (number, html) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
+  bodyHTML: html.replace(/other#(\d+)/g, (_, n) => shown(`other/issues/${n}`, `ourostack/other&#35;${n}`)).replace(/(?<!&)#(\d+)/g, (all, n) => shown(`app/issues/${n}`, all)).replace(/!(\d+)/g, (_, n) => shown(`app/pull/${n}`, `#${n}`)) });
+const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 const CI = ".github/workflows/ci.yml";
@@ -40,7 +45,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -67,7 +72,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -78,6 +83,11 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
           seen.looks++;
           return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
+        if (kind === "relating") {
+          const page = Number(vars.after ?? 0);
+          return { relating: { pageInfo: { hasNextPage: page + 1 < relating.length, endCursor: `${page + 1}` }, nodes: relating[page] } };
+        }
+        if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "blobs") return { repository: Object.fromEntries([...query.matchAll(/(\w+):object\(expression:"([^":]+):?([^"]*)"/g)].map(([, as, commit, path]) =>
           [as, !repo[commit] ? null : !path ? { oid: commit } : repo[commit][path] ? { oid: repo[commit][path] } : null])) };
@@ -265,6 +275,81 @@ test("a fix whose issue links a run that failed in the queue goes first without 
   }
 });
 
+test("a fix that only relates to an open issue about a failed queue run goes first without a label", async () => {
+  const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "pull_request", checkSuite: { conclusion: "FAILURE" } } };
+  const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }), 5: issue(`${RUN}1`, { id: "PR_5" }) };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [body, calls]] of Object.entries({
+    "an issue about a failed queue run": ["<p>Gives it time.</p>\n<p>Relates to #1. It stays open until it's tried.</p>", moved],
+    "one of two issues": ["Relates to #2 and #1", moved],
+    "an issue whose run wasn't the queue's": ["Relates to #2", []],
+    "a closed issue": ["Relates to #3", []],
+    "an issue that moved to another repository": ["Relates to #4", []],
+    "a number nobody has": ["Relates to #9", []],
+    "a pull request": ["Relates to !5", []],
+    "a pull request linked as an issue": ["Relates to #5", []],
+    "a pull request and an issue": ["Relates to !5 and #1", moved],
+    "an issue named after the pull request it replaces": ["Replaces #8. Relates to #1.", moved],
+    "a mention": ["The same machine as in #1.", []],
+  })) {
+    const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[], [says(7, body)]], open, ran, builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+});
+
+test("only a sentence that starts with `Relates to` says what a pull request is for", () => {
+  const numbers = (html) => relatesTo(says(7, html)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
+  for (const [html, expected] of [
+    ["<p dir=\"auto\">relates to: #1</p>", ["1"]],
+    ["<ul>\n<li>Relates to #1, #2, and #3.</li>\n</ul>", ["1", "2", "3"]],
+    ["<p>Relates to #1. Replaces #2 and #3.</p>", ["1"]],
+    ["<p>Replaces #2 (see <a href=\"https://example.test\">why</a>). Relates to #1.</p>", ["1"]],
+    ["<p>Relates to #1<br>\nRelates to #2<br>\nRelates to #1</p>", ["1", "2"]],
+    ["<h2>What</h2>\n<p><strong>Relates to</strong> #1</p>", ["1"]],
+    ["<p>Relates to !3 and #1</p>\n<p>Relates to #2, other#3, and #4</p>", ["1", "2", "4"]],
+    ["<p><code>make</code> is the command.</p>\n<p>Relates to #1</p>", ["1"]],
+    ["<p>Relates to <a href=\"https://github.com/OuroStack/App/issues/1#issuecomment-2\">the flaky test</a></p>", ["1"]],
+    ["<p>It said \"no\". Relates to #1</p>", ["1"]],
+    ["<p>It said \"It failed.\" Relates to #1</p>", ["1"]],
+    ["<p>It failed on a 13\" Mac. Relates to #1</p>", ["1"]],
+    ["<p>It's the agents' queue. Relates to #1</p>", ["1"]],
+    ["<p>It said 'Done. Relates to #1' before.</p>", []],
+    ["<p>It said “Done. Relates to #1” before.</p>", []],
+    ["<p>It has failed since the '90s. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>It lets 'em finish. Relates to #1. It's the agents' queue.</p>", ["1"]],
+    ["<p><code>make</code>'s output is cut. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>!5's test is flaky. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>The \"daemon\"'s wait is short. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>It broke in Dec '26. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>'Til then it waits. Relates to #1. The agents' queue.</p>", ["1"]],
+    ["<p>It said 'Cause: a timeout. Relates to #1' before.</p>", []],
+    ["<p>It said '2 tests failed. Relates to #1' before.</p>", []],
+    ["<p>It said—\"Done. Relates to #1\"—and closed.</p>", []],
+    ["<p>It said:\"Done. Relates to #1\" there.</p>", []],
+    ["<p>The \"Done. Relates to #1\"-style line is only an example.</p>", []],
+    ["<p><del>Relates to #1</del></p>", []],
+    ["<p>Relates to <del>#2</del>, #1, <del>#3</del>, and #4</p>", ["1", "4"]],
+    ["<p>Relates to <del>#2</del> #1</p>", ["1"]],
+    ["<p>Relates to <del>#2, #3</del> and #1 <del>#5</del>, #4</p>", ["1", "4"]],
+    ["<p><del>#2</del> Relates to #1</p>", ["1"]],
+    ["<p>Relates to: <del>#2</del>, #1</p>", ["1"]],
+    ["<p><strong>Relates to:</strong> <del>#2</del>, and #1</p>", ["1"]],
+    ["<p>Relates to: <del>#1</del></p>", []],
+    ["<pre class=\"notranslate\"><code>Relates to #1\n</code></pre>\n<p>Relates to #2</p>", ["2"]],
+    ["<blockquote>\n<p>a</p>\n<blockquote>\n<p>b</p>\n</blockquote>\n<p>Relates to #1</p>\n</blockquote>", []],
+    ["<p><code>Done. Relates to #1</code></p>", []],
+    ["<p>!5 said \"Replaces #2. Relates to #1\" and was closed.</p>", []],
+    ["<p>This no longer relates to #1</p>", []],
+    ["<p>This no longer<br>\nrelates to #1</p>", []],
+    ["<p>Refs #1</p>", []],
+    ["<p>Relates to how #1 was found</p>", []],
+    ["<p>Relates to other#1</p>", []],
+    ["<p>Relates to !1</p>", []],
+    ["", []],
+  ]) assert.deepEqual(numbers(html), expected, html);
+});
+
 test("a linked run that has ended is read once, and one still running is read again", async () => {
   const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "merge_group", checkSuite: { conclusion: null } } };
   const read = [];
@@ -287,6 +372,65 @@ test("it keeps looking while a fix waits, and moves it when the queue restarts",
   const g = github({ fixes: [fix(7, 56)], builds: (looks) => [build(1, looks < 4 ? 30 * 60_000 : 0)] });
   await main(nine, g.deps);
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+const queuedFor = (ms) => ({ timelineItems: { nodes: [added(ago(ms))] } });
+
+test("a fix queued for two hours goes to the front without a restart, and the other ready fixes go with it", async () => {
+  const old = [build(1, 50 * 60_000), build(2, 20 * 60_000)];
+  const early = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS - 1000)), fix(8, 61)], builds: old });
+  await main([], early.deps);
+  assert.deepEqual(early.calls, []);
+  assert.match(early.logs.join(), /#7, #8 waits until the queue restarts, or until it has been queued for 2 hours/);
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(60_000)), fix(9, 70)];
+  const g = github({ fixes, labelled: fixes.slice(0, 2), builds: old });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+  assert.match(fixes[0].comments.nodes[0].body, /^A fix has been queued for 2 hours and the queue hasn't restarted by itself, so/);
+});
+
+test("a fix that is ready just after such a move has its own two hours, so the queue isn't restarted again soon", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS))];
+  const builds = [build(1, HOUR)];
+  await main([], github({ fixes, builds }).deps);
+  fixes.push(fix(8, 170, queuedFor(0)));
+  const next = github({ fixes, builds });
+  assert.equal(await main(nine, next.deps), true);
+  assert.deepEqual(next.calls, []);
+});
+
+test("a fix already being built keeps its place without a restart, because a jump would throw its build away", async () => {
+  const g = github({ fixes: [fix(7, 9, queuedFor(9 * HOUR))], builds: [build(1, HOUR), build(9, HOUR, 7), { position: 10, headCommit: null, pullRequest: { number: 8 } }] });
+  assert.equal(await main([], g.deps), true);
+  assert.deepEqual(g.calls, []);
+  const both = github({ fixes: [fix(7, 9, queuedFor(HOUR)), fix(8, 10, queuedFor(RESTART_MS))], builds: [build(1, HOUR), build(9, HOUR, 7), { position: 10, headCommit: null, pullRequest: { number: 8 } }] });
+  await main([], both.deps);
+  assert.deepEqual(both.calls, ["out pr7", "front pr7", "out pr8", "front pr8"], "its build restarts anyway");
+});
+
+test("a fix that conflicts, or that GitHub twice wouldn't let out, doesn't restart the queue", async () => {
+  const tried = (...agos) => ({ comments: { totalCount: agos.length, nodes: agos.map((ms) => note("head7", ago(ms))) } });
+  const moves = ["out pr7", "front pr7"];
+  for (const [extra, calls] of [[{ mergeable: "CONFLICTING" }, []], [{ mergeable: "UNKNOWN" }, moves], [tried(HOUR), moves], [tried(HOUR, HOUR / 2), []], [tried(3 * HOUR, HOUR), moves]]) {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), ...extra })], builds: [build(1, HOUR)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, JSON.stringify(extra));
+  }
+});
+
+test("the build of a fix that jumped earlier doesn't count, because the next jump goes behind it", async () => {
+  for (const [builds, calls] of [
+    [[{ ...build(1, HOUR), jump: true }, build(2, 0)], ["out pr7", "front pr7"]],
+    [[{ ...build(1, HOUR), jump: true }], ["out pr7", "front pr7"]],
+    [[{ ...build(1, 0), jump: true }, build(2, HOUR)], []],
+    [[], []],
+  ]) {
+    const g = github({ fixes: [fix(7, 56)], builds });
+    const asked = [];
+    await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
+    assert.deepEqual(g.calls, calls);
+    assert.match(asked.find((query) => query.startsWith("query($owner")), /entries\(first:50\)\{nodes\{position jump pullRequest\{number\}/);
+  }
 });
 
 test("a run says a fix still waits when it is queued or about to be, and not once it has moved or can't join", async () => {
@@ -409,7 +553,7 @@ test("a call that failed but worked anyway, or an entry someone else put back, i
 // Moved four hours ago, then what `then` lists: who took it out and put it back since, an hour apart.
 const KEEPER = "ouro-merge-keeper";
 const movedBefore = (...then) => {
-  const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((3 - i) * HOUR), reason), added(ago((3 - i) * HOUR), back)])];
+  const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((then.length - i) * HOUR), reason), added(ago((then.length - i) * HOUR), back)])];
   return { mergeQueueEntry: { position: 140, jump: false }, comments: { totalCount: 1, nodes: [note("head7", ago(4 * HOUR))] }, timelineItems: { nodes: [added(ago(5 * HOUR)), ...events].slice(-5) } };
 };
 const buildFailed = ["github-merge-queue", "failed_checks"];
@@ -510,6 +654,60 @@ test("the other fixes wait for a fix for the queue that is on its way, then go b
   Object.assign(lead, { isInMergeQueue: true, mergeQueueEntry: { position: 141, jump: false }, autoMergeRequest: null, commits: fix(9, 0).commits });
   await main([], g.deps);
   assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("a fix for the queue goes first without a restart too, and the others follow at the restart that makes", async () => {
+  const fixes = [fix(7, 56), fix(9, 140, { ...forQueue, ...queuedFor(RESTART_MS) })];
+  const g = github({ fixes, builds: () => [build(1, fixes[1].mergeQueueEntry?.jump ? 0 : HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("no fix waits more than three hours for the fixes for the queue on their way, with or without a restart", async () => {
+  for (const started of [0, HOUR]) {
+    for (const [queued, calls] of [[LEAD_MS - 1000, []], [LEAD_MS, ["out pr7", "front pr7"]]]) {
+      const g = github({ fixes: [fix(7, 56, queuedFor(queued)), onItsWay()], builds: [build(1, started)] });
+      await main([], g.deps);
+      assert.deepEqual(g.calls, calls);
+    }
+  }
+});
+
+test("once one fix has waited three hours, all that are ready go in one restart", async () => {
+  const g = github({ fixes: [fix(7, 56, queuedFor(LEAD_MS)), fix(8, 61, queuedFor(LEAD_MS - 60_000)), onItsWay()], builds: [build(1, HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+});
+
+test("nothing jumps over a fix that is first in the queue, unless the queue has just restarted or that one jumped", async () => {
+  const at = (jump, extra) => fix(8, 0, { ...queuedFor(3 * HOUR), mergeQueueEntry: { position: 1, jump }, ...extra });
+  const go = ["out pr7", "front pr7"];
+  for (const [mine, first, started, calls] of [[forQueue, at(false, forQueue), HOUR, []], [{}, at(false), HOUR, []], [{}, at(false), 0, go], [{}, at(true), HOUR, go]]) {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(LEAD_MS), ...mine }), first], builds: [build(1, started, 8), build(2, started)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls);
+  }
+});
+
+test("an old fix that can't go by itself doesn't end the others' wait for a fix for the queue", async () => {
+  const triedTwice = { comments: { totalCount: 2, nodes: [note("head7", ago(HOUR)), note("head7", ago(HOUR / 2))] } };
+  for (const [why, extra, number] of [["it conflicts", { mergeable: "CONFLICTING" }], ["it is being built", {}, 7], ["it was tried twice", triedTwice]]) {
+    for (const started of [0, HOUR]) {
+      const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), ...extra }), fix(8, 61, queuedFor(RESTART_MS)), onItsWay()], builds: [build(1, started, number)] });
+      await main([], g.deps);
+      assert.deepEqual(g.calls, [], why);
+    }
+  }
+});
+
+test("a fix queued for two hours takes a newer fix for the queue in front of it, but not while another is on its way or first", async () => {
+  const newer = fix(8, 140, { ...forQueue, ...queuedFor(60_000) });
+  const first = fix(9, 1, { ...forQueue, ...queuedFor(9 * HOUR) });
+  for (const [others, queued, calls] of [[[newer], RESTART_MS, ["out pr8", "front pr8"]], [[newer, onItsWay()], RESTART_MS, []], [[first], RESTART_MS, []], [[first], 9 * HOUR, []]]) {
+    const g = github({ fixes: [fix(7, 56, queuedFor(queued)), ...others], builds: [build(1, HOUR)] });
+    assert.equal(await main([], { ...g.deps, sleep: async (ms) => { if (ms === 20_000) throw new Error("one look"); } }).catch((err) => err.message), calls.length ? "one look" : true);
+    assert.deepEqual(g.calls, calls);
+  }
 });
 
 test("a fix for the queue that is stuck, can't join or is for another queue doesn't keep the others waiting", async () => {
@@ -627,7 +825,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
   graphql) cat "${dir}/answer.json" ;;

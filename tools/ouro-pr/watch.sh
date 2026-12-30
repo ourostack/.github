@@ -449,7 +449,7 @@ commits(last:1){nodes{commit{statusCheckRollup{contexts(first:1){checkRunCountsB
     # One that a new state of GitHub's falls in is "stopped", and judge knows better.
     piece=$(jq -r '(.data // error("refused")) | to_entries[] | select(.value.pullRequest) | .key[1:] as $n | .value.pullRequest
       | [(.commits.nodes[0].commit.statusCheckRollup.contexts // {}) | (.checkRunCountsByState, .statusContextCountsByState)[]? | select(.count > 0)] as $checks
-      | [$n, .state, .mergeStateStatus, .headRefOid, .isDraft, (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end), (.timelineItems.nodes[0].createdAt // ""),
+      | [$n, .state, .mergeStateStatus, .headRefOid, .isDraft, (if .mergeQueueEntry.state == "UNMERGEABLE" then "stuck" elif .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end), (.timelineItems.nodes[0].createdAt // ""),
          ([$checks[] | select(.state | IN("SUCCESS", "SKIPPED", "NEUTRAL", "COMPLETED", "PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED") | not) | .count] | add // 0),
          (any($checks[]; .state | IN("PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED")))] | map(tostring) | join("|")' "$heard/told.$n") || return 1
     while IFS= read -r line; do [ -z "$line" ] || out+="${names[${line%%|*}]}|${line#*|}"$'\n'; done <<<"$piece"
@@ -528,7 +528,7 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     ... on CheckRun{name startedAt status conclusion isRequired(pullRequestNumber:$number) checkSuite{status workflowRun{databaseId event workflow{name databaseId}}}}
     ... on StatusContext{name:context startedAt:createdAt conclusion:state isRequired(pullRequestNumber:$number)}}}}}}}}}}' --jq '
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
-    | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
+    | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry.state == "UNMERGEABLE" then "stuck" elif .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
         (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // ""),
         # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file, and gives
@@ -646,6 +646,8 @@ judge() {
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"
       else if (early != "") print "you failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs
+      # It may only be waiting for one ahead of it to leave, so this is told once a later look agrees.
+      else if (itself == "stuck") print "idle in the merge queue, where GitHub calls it UNMERGEABLE: it conflicts with its base branch or with one ahead of it. To see which commit: gh ouro-pr status"
       else if (running || itself == "queued") {
         print (merge == "UNKNOWN" ? "wait, unsure" : "wait")
         for (r in lost) {
@@ -722,7 +724,7 @@ glance() {
   # GitHub forgets it whenever the base branch moves, and works it out again. That's no news.
   if [ "$merge" = UNKNOWN ] && [ -n "${merges[$i]}" ]; then merge=${merges[$i]}; else merges[i]=$merge; fi
   known="$state $merge $draft $itself $out $stopped $running"
-  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ]; then all_well "$i"; settled "$i"; told_seen[i]=$known; return 0; fi
+  if [ "$state$stopped$running" = OPEN0true ] && [ "$merge" != DIRTY ] && [ -z "$out" ] && [ "$itself" != stuck ]; then all_well "$i"; settled "$i"; told_seen[i]=$known; return 0; fi
   if told_the_same "$i"; then told_seen[i]=$known; fi # the first look judged by it
   if [ "$known" = "${told_seen[$i]}" ]; then
     if [ -n "${idle[$i]}" ] && [ "$merge" != UNKNOWN ]; then [ $((turns[i] - idle_at[i])) -ge "$checks_every" ] || return 0

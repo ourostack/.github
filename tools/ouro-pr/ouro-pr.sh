@@ -224,21 +224,72 @@ say_same_files() {
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
 
+# The first commit of $1..$2 that doesn't apply by itself on $1 with those before it, as a REBASE queue replays them, and the
+# files it conflicts in. Nothing when they all apply, or when the whole branch conflicts, which GitHub says itself. Fails when
+# it can't tell. It works in Git's own storage and changes no file.
+replay_conflict() {
+  local onto=$1 list commit out status
+  list=$(git rev-list --reverse --topo-order --no-merges "$1..$2" 2>/dev/null) || return 1
+  [[ $list == *$'\n'* ]] || return 0 # one commit replays exactly when the branch merges
+  status=0; git merge-tree --write-tree "$1" "$2" >/dev/null 2>&1 || status=$?
+  [ "$status" != 1 ] || return 0
+  while read -r commit; do
+    status=0
+    out=$(git merge-tree --write-tree --name-only --no-messages --merge-base="$commit^" "$onto" "$commit" 2>/dev/null </dev/null) || status=$?
+    case $status in
+      0) onto=$out ;;
+      1) printf '%s: %s\n' "$(git log -1 --format='%h (%s)' "$commit")" "$(sed 1d <<<"$out" | paste -sd, - | sed 's/,/, /g')"; return 0 ;;
+      *) return 1 ;;
+    esac
+  done <<<"$list"
+}
+# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
+fetch_briefly() {
+  local ssh pid watcher status=0
+  ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || true)}
+  [ -n "$ssh$(printenv GIT_SSH || true)" ] || ssh=ssh # Git prefers a command to GIT_SSH's program
+  GIT_TERMINAL_PROMPT=0 env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git fetch -q --no-tags "$1" "$2" >/dev/null 2>&1 </dev/null &
+  pid=$!
+  (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null || status=$?
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  return "$status"
+}
+# The same for pull request $2 of $1, whose head is $3 and base branch $4, from a clone of that repository. A shallow one
+# lacks the commits to compare, and fetching them can take the whole history.
+replay_conflict_of() {
+  local remote base
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 1
+  remote=$(git config --get-regexp '^remote\..*\.url$' 2>/dev/null | awk -v repo="$1" '
+    { at = tolower($2); sub(/\/$/, "", at); sub(/\.git$/, "", at); whole = at; sub(/^.*github\.com(:[0-9]+)?[:\/]/, "", at) }
+    at == tolower(repo) && at != whole { print $2; exit }')
+  [ -n "$remote" ] || return 1
+  fetch_briefly "$remote" "refs/heads/$4" || return 1
+  base=$(git rev-parse FETCH_HEAD) || return 1
+  # Asking a partial clone whether it has the head would make Git fetch the whole history for it, with no time limit.
+  fetch_briefly "$remote" "refs/pull/$2/head" || return 1
+  replay_conflict "$base" "$3"
+}
+
 # A conflict can be resolved on either side of a merge. For publication the local
 # tip is authoritative; for `merge` the caller may be in an unrelated checkout.
 warn_queue_replay() {
-  local url=${1:-} target repo number method merges left right quoted
+  local url=${1:-} target repo number method merges left right quoted merged="" count head conflict="" unsure=""
   if [ -z "$url" ]; then
     merges=$(git rev-list --parents --merges "$range") || return 0
     target=""
     while read -r _ left right _; do
       [ -n "$right" ] || continue
       if git merge-base --is-ancestor "$left" "$base_oid" || git merge-base --is-ancestor "$right" "$base_oid"; then
-        target=$base
+        merged=yes
         break
       fi
     done <<<"$merges"
-    [ -n "$target" ] || return 0
+    target=$base
+    conflict=$(replay_conflict "$base_oid" HEAD) || unsure=yes
+    [ -n "$merged$conflict$unsure" ] || return 0
     # shellcheck disable=SC2016
     method=$(gh api graphql -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!){repository(owner:$owner,name:$repo){
@@ -250,7 +301,7 @@ warn_queue_replay() {
     # A parent missing from a complete PR commit list is reachable from its base.
     # On a partial page only trust the exact base tip.
     # shellcheck disable=SC2016
-    target=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo##*/}" -F number="$number" -f query='
+    merged=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo##*/}" -F number="$number" -f query='
       query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
         baseRefName baseRefOid headRefOid mergeable mergeStateStatus mergeQueue{configuration{mergeMethod}}
         commits(last:100){totalCount nodes{commit{oid parents(first:2){nodes{oid}}}}}
@@ -259,13 +310,25 @@ warn_queue_replay() {
       | select(.mergeQueue.configuration.mergeMethod == "REBASE" and .mergeable != "CONFLICTING" and .mergeStateStatus != "DIRTY")
       | . as $pr | [.commits.nodes[].commit.oid] as $ids
       | select($pr.headRefOid and $ids[-1] == $pr.headRefOid and ($ids | all(. != null)))
-      | select(any(.commits.nodes[].commit.parents.nodes | select(length == 2) | .[].oid; . as $side |
-          $side and ($side == $pr.baseRefOid or (($ids | length) == $pr.commits.totalCount and ($ids | index($side)) == null))))
-      | .baseRefName // empty' 2>/dev/null) || return 0
+      | any(.commits.nodes[].commit.parents.nodes | select(length == 2) | .[].oid; . as $side |
+          $side and ($side == $pr.baseRefOid or (($ids | length) == $pr.commits.totalCount and ($ids | index($side)) == null)))
+      | [(if . then "yes" else "no" end), $pr.commits.totalCount, $pr.headRefOid, ($pr.baseRefName // empty)] | map(tostring) | join(" ")' 2>/dev/null) || return 0
+    [ -n "$merged" ] || return 0
+    read -r merged count head target <<<"$merged"
+    [ "$merged" = yes ] || merged=""
+    if [ "$count" -gt 1 ]; then conflict=$(replay_conflict_of "$repo" "$number" "$head" "$target") || unsure=yes; fi
   fi
-  [ -n "$target" ] || return 0
+  [ -n "$merged$conflict$unsure" ] || return 0
   printf -v quoted '%q' "$target"
-  say "Warning: the PR branch merged $target. The REBASE queue skips merge commits, so a resolved conflict can return."
+  if [ -n "$merged" ]; then
+    say "Warning: the PR branch merged $target. The REBASE queue skips merge commits, so a resolved conflict can return."
+  elif [ -n "$conflict" ]; then
+    say "Warning: the REBASE queue replays each commit on $target by itself, and can't merge this one, though GitHub may call it mergeable."
+  else
+    say "Couldn't check that each commit applies to $target by itself, which its merge queue needs. That takes a clone of ${repo:-$name} with its whole history, a fetch that works, and Git 2.45 or newer."
+    return 0
+  fi
+  if [ -n "$conflict" ]; then say "This commit conflicts there: $conflict"; fi
   say "On a fresh branch from the latest $target, use git merge --squash with the PR head. Check the diff, make one commit and retest."
   say "Submit the new branch with gh ouro-pr --base $quoted"
 }
@@ -919,7 +982,7 @@ merge_status() {
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
     query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-      state isInMergeQueue mergeQueueEntry{position enqueuedAt mergeQueue{entries(first:1){totalCount}}} autoMergeRequest{enabledAt}
+      state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{entries(first:1){totalCount}}} autoMergeRequest{enabledAt}
     }}}' --jq '.data.repository.pullRequest' 2>/dev/null); then
     say "could not read merge status for $url. Try again."
     return 1
@@ -946,7 +1009,12 @@ merge_status() {
     behind=$(jq -r '((.mergeQueueEntry.mergeQueue.entries.totalCount // 0) - (.mergeQueueEntry.position // 1)) as $behind |
       if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
     say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
-    say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
+    if [ "$(jq -r '.mergeQueueEntry.state // ""' <<<"$info")" = UNMERGEABLE ]; then
+      say "GitHub calls it UNMERGEABLE there: it conflicts with its base branch or with one ahead of it, and the queue can't merge it like that."
+      warn_queue_replay "$url"
+    else
+      say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
+    fi
     say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."

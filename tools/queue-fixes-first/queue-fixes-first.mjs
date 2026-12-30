@@ -3,8 +3,9 @@
 // a moment when that costs almost nothing: once, and once more if its build then fails there and it's queued again.
 // Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
 // somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
-// restarted anyway, as it does when an entry at the front fails. One labelled `fixes-the-queue` goes in front of the
-// others, because without it their builds can fail on the very problem it fixes (#1025).
+// restarted anyway, as it does when an entry at the front fails. That may never happen, so after RESTART_MS it goes anyway
+// (#1144). One labelled `fixes-the-queue` goes in front of the others, because without it their builds can fail on the very
+// problem it fixes (#1025).
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
@@ -27,9 +28,17 @@ const QUEUE_LABEL = "fixes-the-queue";
 // How long the other fixes wait for one labelled for the queue at each step on its way in. From auto-merge to joining, such
 // fixes took 29 to 87 minutes in ouroboros on 28 and 29 December 2026, and ouro-ui#7483 took 161.
 export const LEAD_MS = 3 * 60 * 60 * 1000;
+// How long a queued fix waits for the queue to restart by itself. In ouroboros, on 28 to 30 December 2026, it did so about every
+// 100 minutes, then not at all for over an hour once a failed build no longer stopped the ones behind it. After a restart it
+// took a median of 77 minutes to merge anything, so with a much shorter wait the pull requests that aren't fixes might never
+// merge. All the fixes that are ready go together, so one that waits this long was queued after the last move, which keeps the
+// restarts this job makes about this far apart. One whose optional checks ended late can still make one sooner (#1144).
+export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
+// For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
@@ -39,6 +48,9 @@ const FIXES = `query{
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
+const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
+  pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
@@ -50,7 +62,7 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
   timelineItems(last:5,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
-  entries(first:30){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+  entries(first:50){nodes{position jump pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
@@ -98,6 +110,9 @@ const hasAllFiles = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr
 // Whether GitHub would let this job put it back. A partial file list can't show that. `newWorkflow` is from `makesNewWorkflow`.
 const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 
+// How long it has been queued without a break.
+const queuedFor = (pr, now) => now - Date.parse(pr.timelineItems.nodes.findLast((e) => e.__typename === "AddedToMergeQueueEvent")?.createdAt);
+
 export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
 
 // Nothing stops it: its checks haven't failed, it doesn't conflict and it isn't on hold.
@@ -134,15 +149,21 @@ export function leftOut(pr) {
     && !events.some((e) => e.__typename === "AddedToMergeQueueEvent" && e.createdAt > note.createdAt));
 }
 
-// Every build in progress is new, so restarting them loses a few minutes at most. A build whose checks haven't
-// started counts as new.
+// Every build a jump would restart is new, so that loses a few minutes at most. A build whose checks haven't started counts
+// as new. One that jumped earlier stays ahead of the next jump and keeps its build, so its age doesn't matter.
 export function justRestarted(entries, now) {
   const built = entries.filter((e) => e.headCommit);
-  return built.length > 0 && built.every((e) => {
+  return built.length > 0 && built.filter((e) => !e.jump).every((e) => {
     const started = e.headCommit.checkSuites?.nodes?.[0]?.createdAt;
     return !started || now - Date.parse(started) < FRESH_MS;
   });
 }
+
+// It has waited long enough for a restart, no build of it is running that a jump would throw away, and nothing says the jump
+// would be for nothing: it conflicts, or two tries since then changed nothing.
+const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.mergeable !== "CONFLICTING"
+  && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
+  && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
@@ -175,13 +196,13 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
 // reads what happened.
-export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log }) {
+export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted" }) {
   if (!canRequeue(pr)) return;
   if (await makesNewWorkflow(pr, { gql, readCompare })) {
     log(`${label(pr)} stays where it is, because GitHub wouldn't let this job put it back`);
     return;
   }
-  await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
+  await gql(NOTE, { id: pr.id, body: `${why}, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
     await gql(OUT, { id: pr.id });
   } catch (err) {
@@ -206,7 +227,55 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-const runLinks = (pr) => pr.closingIssuesReferences.nodes.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
+// The issues in its own repository that a pull request says it relates to, at the start of a paragraph or sentence. Anywhere
+// else, or in a quote, crossed out, in code or in a comment, it only mentions them. It reads the description as GitHub shows
+// it, so GitHub decides what is code and which numbers are issues. A line can also start within a wrapped sentence, so there
+// it takes a capital.
+const NAMED = "(?:\u0001\\d+|\u0002)"; // An issue in the same repository, or anything else on GitHub with a number.
+const ISSUES = `${NAMED}(?:(?:,| and|, and)\\s+${NAMED})*`;
+// A quotation opens before a word and closes after one, so an inch mark or an apostrophe is neither. Nor is the one in '26 or '90s,
+// or one right after code, a link or a quotation, as in `make`'s.
+const QUOTED = [/(?<![\w`\u0002])["“](?=\S)([^]*?)["”](?!\w)/g, /(?<![\w`\u0002])['‘](?!(?:\d\ds?|em|til|tis|twas|n)\b)(?=\S)([^]*?)['’](?!\w)/gi];
+const unquoted = (text) => QUOTED.reduce((rest, quoted) => rest.replace(quoted, (_, said) => `\`${/[.!?]\s*$/.test(said) ? "." : ""}`), text);
+const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo]\\b(?:[:,\\s]|and\\b)*(${ISSUES})`, "g");
+export function relatesTo({ bodyHTML, repository: { nameWithOwner: repo } }) {
+  let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`")
+    .replace(/<(del|s|strike)\b[^>]*>[^]*?<\/\1>/g, "\u0003").replace(/(?:, and|,| and)? ?\u0003(?=,| and\b)/g, "").replaceAll("\u0003", "");
+  for (let before; before !== html;) {
+    before = html;
+    html = html.replace(/<blockquote\b(?:(?!<blockquote\b)[^])*?<\/blockquote>/g, "<p>");
+  }
+  const link = new RegExp(`<a\\b[^>]*\\shref="https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/(\\d+)(?:#[^"]*)?"[^>]*>[^]*?</a>`, "gi");
+  const other = /<a\b[^>]*\shref="https:\/\/github\.com\/[^"\/]+\/[^"\/]+\/(?:issues|pull)\/\d+[^"]*"[^>]*>[^]*?<\/a>/g;
+  const text = html.replace(link, "\u0001$1").replace(other, "\u0002").replace(/\s+/g, " ").replace(/(?:<br\b[^>]*> ?)+/g, "\n")
+    .replace(/<\/?(?:p|li|ul|ol|h[1-6]|hr|div|section|table|thead|tbody|tr|td|th|details|summary)\b[^>]*>/g, "\n\n").replace(/<[^>]*>/g, "").replaceAll("&quot;", '"');
+  const numbers = text.split("\n\n").flatMap((part) => [...unquoted(part).matchAll(SAID)])
+    .flatMap((said) => [...said[1].matchAll(/\u0001(\d+)/g)].map((issue) => issue[1]));
+  return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
+}
+
+// GitHub answers a pull request's number as an open Issue too; only its id tells them apart.
+const isOpenIssue = (issue) => issue?.state === "OPEN" && !issue.id.startsWith("PR_");
+
+async function findRelating(gql) {
+  const prs = [];
+  for (let after = null; ;) {
+    const { nodes, pageInfo } = (await gql(RELATING, after ? { after } : {})).relating;
+    prs.push(...nodes.map((pr) => ({ ...pr, urls: relatesTo(pr) })).filter((pr) => pr.urls.length));
+    if (!pageInfo.hasNextPage) break;
+    after = pageInfo.endCursor;
+  }
+  const urls = [...new Set(prs.flatMap((pr) => pr.urls))];
+  const issues = {};
+  for (let i = 0; i < urls.length; i += 100) {
+    const some = urls.slice(i, i + 100);
+    const found = await gql(related(some), {});
+    some.forEach((url, j) => { issues[url] = found[`i${j}`]; });
+  }
+  return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter(isOpenIssue) }));
+}
+
+const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
   .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
 
@@ -235,7 +304,8 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql, ended)].map((pr) => pr.id))];
+  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
     try {
@@ -288,23 +358,34 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
   const queueOf = (pr) => `${slug(pr)} ${pr.baseRefName}`;
   for (const [queue, ready] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
     const leading = found.filter((pr) => queueOf(pr) === queue && isLeading(pr, now()));
-    const prs = leading.length ? ready.filter(fixesQueue) : ready;
+    const { repository: { owner, name }, baseRefName: branch } = ready[0];
+    const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
+    const entries = repository.mergeQueue?.entries.nodes ?? [];
+    // While a fix is first, GitHub is about to merge or drop it, so a jump that throws its build away can wait for that.
+    const isFirst = found.some((pr) => queueOf(pr) === queue && pr.mergeQueueEntry?.position === 1 && !pr.mergeQueueEntry.jump);
+    const goesNow = (pr) => !isFirst && isOverdue(pr, entries, now());
+    // Once one has been queued for LEAD_MS, all that are ready stop waiting for the fixes for the queue, or a new one of those
+    // each time could keep them there for good.
+    const waited = ready.some((pr) => goesNow(pr) && queuedFor(pr, now()) >= LEAD_MS);
+    const prs = leading.length && !waited ? ready.filter(fixesQueue) : ready;
     if (prs.length < ready.length) {
       again ||= "waiting";
       log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
     }
     if (!prs.length) continue;
-    const { repository: { owner, name }, baseRefName: branch } = prs[0];
-    const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
     again ||= "waiting";
-    if (!justRestarted(repository.mergeQueue?.entries.nodes ?? [], now())) {
-      log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts`);
+    const restarted = justRestarted(entries, now());
+    // When every fix for the queue is ready too, the others only wait to go behind it, so theirs counts as well.
+    const due = leading.every((pr) => ready.includes(pr)) ? ready : prs;
+    if (!restarted && !due.some(goesNow)) {
+      log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
       continue;
     }
+    const why = restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
     // GitHub puts each jump behind the earlier ones, so this is the order they get. A build holds everything ahead of it,
     // so the others, which go at a later look, are built with the fixes for the queue.
     prs.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
-    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log }));
+    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why }));
   }
   return again;
 }
