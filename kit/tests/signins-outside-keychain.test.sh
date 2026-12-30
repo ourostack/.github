@@ -107,6 +107,8 @@ put alice575 tok-ended; put bob575 tok-bob; python3 "$S"; r=$?
 ok "open: an ended one in the keychain goes, and the file's good one stays" '[ $r = 0 ] && ! item gh:github.com && [ "$(gh auth token -u alice575)" = tok-alice ] && [ "$(gh api user --jq .login)" = bob575 ]'
 two tok-dead; put alice575 tok-alice; python3 "$S"; r=$?
 ok "open: a good one in the keychain takes over from an ended one in the file" '[ $r = 0 ] && ! item gh:github.com && [ "$(gh auth token -u alice575)" = tok-alice ]'
+two tok-alice; sed -i '' 's/^            oauth_token: tok-alice/            refreshable_oauth_token: {access_token: tok-alice, refresh_token: ref-old, expires_at: "2099-01-01T00:00:00Z"}/' "$Y"; put alice575 tok-new; touch "$T/ends"; python3 "$S"; r=$?; rm "$T/ends"
+ok "open: one that works but soon ends goes, and the file's renewing one stays" '[ $r = 0 ] && ! item gh:github.com && grep -q "alice575: {.*refresh_token: ref-old" "$Y"'
 two tok-dead; put alice575 tok-ended; cp "$Y" "$T/y"; python3 "$S"; r=$?
 ok "open: when neither is good, both stay" '[ $r = 1 ] && cmp -s "$Y" "$T/y" && item gh:github.com alice575'
 security delete-generic-password -a alice575 -s gh:github.com "$KC" >/dev/null

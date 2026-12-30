@@ -332,18 +332,20 @@ def one_line():
 
 
 def accepted(user, token, renews):
-    """Whether GitHub takes this token as this account's, and it lasts. A token copied from another Mac works too, but ends within hours, so
-    one that can't renew counts only if GitHub names no end for it."""
+    """What GitHub says to this token as this account's: "lasts", "ends", or None when it didn't accept it. One copied from another Mac works,
+    but ends within hours, so one that can't renew lasts only if GitHub names no end for it."""
     said = gh("api", "-i", "--hostname", HOST, "user", "--jq", ".login", token=token)
     answer = said.stdout.splitlines() if said.returncode == 0 else []
     ends = any("github-authentication-token-expiration" in x.lower() for x in answer)
-    return bool(answer) and answer[-1].strip() == user and (renews or not ends)
+    if not answer or answer[-1].strip() != user:
+        return None
+    return "ends" if ends and not renews else "lasts"
 
 
 def file_lasts(part, user):
     mine = "\n".join(part[slice(*entry(part, user))])
     token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
-    return bool(token) and accepted(user, token[1], "refresh_token: " in mine)
+    return bool(token) and accepted(user, token[1], "refresh_token: " in mine) == "lasts"
 
 
 def take_out(user, items):
@@ -402,13 +404,14 @@ def main():
             stop(f"{user}'s sign-in in the keychain isn't in a form this knows")
         if record and soon(record):
             stop(f"gh is about to renew {user}'s sign-in, which mustn't happen during the move. Run this again in half an hour")
-        # An ended one mustn't replace a good one. With none in the file there is nothing to lose, but the one in use is always tried.
+        # One that has ended, or soon will, mustn't replace one that lasts. With none in the file there is nothing to lose, but the one in use is always tried.
         if user == active or any("oauth_token:" in x for x in part[slice(*entry(part, user))]):
-            if not accepted(user, plain or record["access_token"], True):
-                if not file_lasts(part, user):
-                    stop(f"GitHub didn't confirm {user}'s sign-in in the keychain, nor one in the file that works and lasts, so both were left. If GitHub couldn't be reached, run this again")
+            said = accepted(user, plain or record["access_token"], bool(record))
+            if said != "lasts" and file_lasts(part, user):
                 take_out(user, kept_for([user], active))
                 continue
+            if not said:
+                stop(f"GitHub didn't confirm {user}'s sign-in in the keychain, nor one in the file that works and lasts, so both were left. If GitHub couldn't be reached, run this again")
         before = read()
         wrote = with_signin(before, user, user == active, plain, record)
         write(wrote)
