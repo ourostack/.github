@@ -528,8 +528,9 @@ class Cache(unittest.TestCase):
             if time.time() > end or (times and len(asked_) >= times): return [a.split()[0] for a in asked_]
             time.sleep(0.05)
 
-    def appears(self, path):
-        for _ in range(200):
+    def appears(self, path, wait=10):
+        end = time.time() + wait
+        while time.time() < end:
             if os.path.exists(path) and os.path.getsize(path): return
             time.sleep(0.05)
         self.fail(path + " never came")
@@ -600,6 +601,10 @@ class Cache(unittest.TestCase):
         try: self.gh("pr", "list"); self.assertEqual(self.launchctl(), [])
         finally: os.chmod(state, 0o700)
 
+    def test_a_launchctl_that_hangs_is_ended_and_said(self):
+        state = self.updater("exec sleep 60"); self.gh("pr", "list", GH_CACHE_LAUNCHCTL_SECONDS="1"); self.appears(state + "/stopped", 30)
+        self.assertEqual(self.launchctl(4), ["print", "bootstrap", "print", "print-disabled"])
+
     def test_without_its_state_folder_the_updater_is_still_loaded_again(self):
         shutil.rmtree(self.updater('[ "$1" = bootstrap ] || exit 113')); self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
 
@@ -608,7 +613,7 @@ class Cache(unittest.TestCase):
         for loaded, asked_, said in ((self.home + "/link/" + mine, ["print"], None), (self.home + "/other.plist", ["print"], "another home folder's"), ("/gone/" + mine, ["print", "bootout", "bootstrap"], None)):
             state = self.updater('[ "$1" != print ] || echo "	path = %s"' % loaded); self.gh("pr", "list")
             self.assertEqual(self.launchctl(len(asked_)), asked_); self.assertEqual(self.launchctl(), asked_)
-            if said: self.assertIn(said, open(state + "/stopped").read())
+            if said: self.appears(state + "/stopped"); self.assertIn(said, open(state + "/stopped").read())
             else: self.assertFalse(os.path.exists(state + "/stopped"))
             os.remove(self.home + "/launchctl.log"); self.env["PATH"] = path
 
@@ -625,11 +630,19 @@ class Cache(unittest.TestCase):
     def test_an_updater_turned_off_on_purpose_is_called_that(self):
         state = self.updater('[ "$1" != print-disabled ] || echo "		\\"bot.ouro.gh-cache.update\\" => disabled"; exit 5'); self.gh("pr", "list"); self.appears(state + "/stopped")
         said = self.on_a_terminal("pr", "list"); self.assertIn("turned off", said); self.assertIn("launchctl enable gui/%d/bot.ouro.gh-cache.update" % os.getuid(), said)
+        os.remove(self.home + "/launchctl.log"); r = self.load('[ "$1" != print-disabled ] || echo "		\\"bot.ouro.gh-cache.update\\" => disabled"')
+        self.assertIn("turned off", r.stderr); self.assertEqual(self.launchctl(), ["print", "print-disabled"]) # not unloaded, since it couldn't be loaded again
 
     def test_uninstalling_unloads_one_loaded_meanwhile_and_one_whose_home_folder_has_gone(self):
         self.updater('[ "$1" != print ] || [ -e "$HOME/.local/share/gh-cache" ] || echo "	path = /gone/bot.ouro.gh-cache.update.plist"')
         self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
         self.assertEqual(self.launchctl(3), ["print", "print", "bootout"])
+
+    def test_uninstalling_wins_from_an_update_that_writes_the_file_again(self):
+        plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        self.updater('[ "$1" != print ] || [ -e "$HOME/unloaded" ] || { touch "%s"; echo "	path = %s"; }; [ "$1" != bootout ] || touch "$HOME/unloaded"' % (plist, plist))
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(3), ["print", "bootout", "print"]); self.assertFalse(os.path.exists(plist))
 
     def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
         plist = "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
@@ -647,7 +660,7 @@ class Cache(unittest.TestCase):
 
     def test_an_updater_left_by_a_home_folder_that_has_gone_gives_way(self):
         r = self.load('[ "$1" != print ] || echo "	path = /gone/bot.ouro.gh-cache.update.plist"')
-        self.assertEqual((r.returncode, r.stderr), (0, "")); self.assertEqual(self.launchctl(4), ["print", "print", "bootout", "bootstrap"])
+        self.assertEqual((r.returncode, r.stderr), (0, "")); self.assertEqual(self.launchctl(5), ["print", "print-disabled", "print", "bootout", "bootstrap"])
         self.assertIn("bootout gui/%d/bot.ouro.gh-cache.update\n" % os.getuid(), open(self.home + "/launchctl.log").read())
 
     def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
@@ -666,11 +679,11 @@ class Cache(unittest.TestCase):
 
     def test_loading_waits_as_long_as_launchd_gives_a_running_updater(self):
         r = self.load('[ "$1" != bootstrap ] || [ "$(grep -c ^bootstrap "$HOME/launchctl.log")" -gt 20 ]')
-        self.assertEqual(r.returncode, 0); self.assertIn("Waiting", r.stderr); self.assertEqual(self.launchctl(24).count("bootstrap"), 21)
+        self.assertEqual(r.returncode, 0); self.assertIn("Waiting", r.stderr); self.assertEqual(self.launchctl(25).count("bootstrap"), 21)
 
     def test_a_load_with_nothing_to_lose_can_be_stopped(self):
         r = self.load('[ "$1" != bootstrap ] || kill -TERM $PPID; exit 5')
-        self.assertEqual((r.returncode, self.launchctl(3)), (-signal.SIGTERM, ["print", "print", "bootstrap"]))
+        self.assertEqual((r.returncode, self.launchctl(4)), (-signal.SIGTERM, ["print", "print-disabled", "print", "bootstrap"]))
 
     def test_an_interrupted_load_still_loads(self):
         for name in ("HUP", "INT", "TERM"):

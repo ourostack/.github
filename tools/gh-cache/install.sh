@@ -26,18 +26,25 @@ without_block() { awk -v start="$start" -v end="$end" '$0 == start { bad = bad |
 # Whether a gh is a copy of ours: the second line of every version names gh_cache.py.
 ours() { [ -f "$1" ] && awk 'NR == 2 { found = /gh_cache\.py/; exit } END { exit !found }' "$1"; }
 
+job=gui/$(id -u)/bot.ouro.gh-cache.update
+# launchctl, for half a minute at most, because it can hang, and Control-C doesn't always reach it here.
+ask() {
+  if [ -x /usr/bin/perl ]; then /usr/bin/perl -e 'alarm 30; exec @ARGV' launchctl "$@"; else launchctl "$@"; fi
+}
+turned_off() { grep -Eq '"bot\.ouro\.gh-cache\.update" => (disabled|true)' <<<"$(ask print-disabled "${job%/*}" 2>/dev/null)"; }
 # The file the loaded updater came from, or nothing. launchd knows a job by its name alone, whichever home folder it came from, so in a
 # throwaway home, such as a test's, it's this user's real updater that is loaded.
-job=gui/$(id -u)/bot.ouro.gh-cache.update
-loaded_from() { { launchctl print "$job" 2>/dev/null || true; } | sed -n 's/^[[:space:]]*path = //p'; }
+loaded_from() { { ask print "$job" 2>/dev/null || true; } | sed -n 's/^[[:space:]]*path = //p'; }
 
-# Unloads the updater if the file it came from has gone: this home folder's, once that is deleted, or one of a home folder that no longer
-# exists.
-unload_gone() {
+# Deletes the updater's file, first so that a gh running just now has nothing to load again, and unloads the updater if it came from that
+# file or from a home folder that no longer exists. An update running just then can write the file again until it's unloaded.
+remove_updater() {
+  rm -f "$plist"
   command -v launchctl >/dev/null 2>&1 || return 0
   local from
   from=$(loaded_from)
-  if [ -n "$from" ] && [ ! -e "$from" ]; then launchctl bootout "$job" >/dev/null 2>&1 || true; fi
+  if [ -n "$from" ] && { [ ! -e "$from" ] || [ "$from" -ef "$plist" ]; }; then ask bootout "$job" >/dev/null 2>&1 || true; fi
+  rm -f "$plist"
 }
 
 damaged() { echo "$1 was left as it is: its gh-cache block has lost its last line, \"$end\". Put that back or take the block out, then run this again." >&2; }
@@ -75,8 +82,7 @@ EOF
 }
 
 if [ "${1:-}" = --uninstall ]; then
-  rm -f "$plist" # first, so that a gh running just now has nothing to load again
-  unload_gone
+  remove_updater
   while IFS= read -r file; do
     [ -f "$file" ] || continue
     tmp=$(mktemp)
@@ -86,7 +92,7 @@ if [ "${1:-}" = --uninstall ]; then
   done < <(path_files)
   if ours "$local_gh"; then rm -f "$local_gh"; fi
   rm -rf "$share"
-  unload_gone # again, for a gh that had read the file just before it went
+  remove_updater # again, for a gh that had read the file just before it went
   echo "Removed gh-cache and its PATH entries."
   exit 0
 fi
@@ -161,28 +167,27 @@ if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
   from=$(loaded_from)
   if [ -f "$from" ] && ! [ "$from" -ef "$plist" ]; then
     echo "The updater loaded for this user is another home folder's ($from), so it was left alone, and this copy won't stay up to date." >&2
+  elif turned_off; then
+    echo "The updater is turned off, so this copy won't stay up to date. To turn it on, run: launchctl enable $job" >&2
   else
     tries=5
-    if launchctl print "$job" >/dev/null 2>&1; then
+    if ask print "$job" >/dev/null 2>&1; then
       # Stopped between unloading and loading, it would stay unloaded, so Control-C and the like wait. bootout can still be finishing
       # when it returns, and bootstrap fails until it has, which takes as long as a running updater needs to end.
       tries=30
       trap '' HUP INT TERM
-      launchctl bootout "$job" >/dev/null 2>&1 || true # by name, since one loaded from a home folder that has gone keeps this one out
+      ask bootout "$job" >/dev/null 2>&1 || true # by name, since one loaded from a home folder that has gone keeps this one out
     fi
-    for ((try = 1; try <= tries; try++)); do
-      if launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; then try=0; break; fi
+    limit=$((SECONDS + 30))
+    for ((try = 1; try <= tries && SECONDS <= limit; try++)); do
+      if ask bootstrap "${job%/*}" "$plist" 2>/dev/null; then try=0; break; fi
       [ "$try" != 5 ] || [ "$tries" = 5 ] || echo "Waiting up to half a minute for the updater that was running to end." >&2
       sleep 1
     done
     trap - HUP INT TERM
     # A bootout that failed leaves it loaded.
-    if [ "$try" != 0 ] && ! launchctl print "$job" >/dev/null 2>&1; then
-      if grep -Eq '"bot\.ouro\.gh-cache\.update" => (disabled|true)' <<<"$(launchctl print-disabled "gui/$(id -u)" 2>/dev/null)"; then
-        echo "The updater is turned off, so this copy won't stay up to date. To turn it on, run: launchctl enable $job" >&2
-      else
-        echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
-      fi
+    if [ "$try" != 0 ] && ! ask print "$job" >/dev/null 2>&1; then
+      echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
     fi
   fi
 fi

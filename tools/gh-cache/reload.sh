@@ -7,7 +7,7 @@ job=gui/$(/usr/bin/id -u)/bot.ouro.gh-cache.update
 
 # launchctl, for a minute at most, so that one that hangs doesn't leave more and more of these behind.
 ask() {
-  if [ -x /usr/bin/perl ]; then /usr/bin/perl -e 'alarm 60; exec @ARGV' launchctl "$@"; else launchctl "$@"; fi
+  if [ -x /usr/bin/perl ]; then /usr/bin/perl -e 'alarm($ENV{GH_CACHE_LAUNCHCTL_SECONDS} || 60); exec @ARGV' launchctl "$@"; else launchctl "$@"; fi
 }
 # A sandbox may not load it, and launchctl gives every failure the same number. But a sandbox may not start another one either, which
 # gives 71.
