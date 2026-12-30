@@ -465,22 +465,26 @@ is "it says what it can't watch" 2 "isn't a pull request or a run"
 run
 is "it needs something to watch" 2 "name a pull request or a run"
 run --help
-is "--help says what it's for" 0 "until each has merged or passed"
-is "--help explains --any" 0 "exits 0 when one has merged or passed"
+is "--help says what it's for" 0 "until the first has merged or passed"
+is "--help explains --all" 0 "--all waits until every one has merged or passed"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
+run o/r#1 o/r#2
+is "with several, the first to merge ends it" 0 "https://github.com/o/r/pull/1 merged"
+is "with the command to watch the rest" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2"
 run --any o/r#1 o/r#2
-is "--any ends when the first PR merges" 0 "https://github.com/o/r/pull/1 merged"
-is "--any prints the command to watch the rest" 0 "gh ouro-pr watch https://github.com/o/r/pull/2"
+is "--any, from when that had to be asked for, still works" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2"
+run o/r#1 o/r#2 --checks --for 9
+is "the command for the rest keeps --checks and --for" 0 "to watch the rest: gh ouro-pr watch https://github.com/o/r/pull/2 --checks --for 9"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; checks bbb 1 "$running"
-run o/r#1 o/r#2 --for 0
-is "without --any it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
-is "the default still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
+run o/r#1 o/r#2 --all --for 0
+is "with --all it keeps waiting for the other PR" 4 "https://github.com/o/r/pull/2 still going after 0 minutes"
+is "and still reports the merged PR" 4 "https://github.com/o/r/pull/1 merged"
 
 fresh; pull 1 1 closed true unknown; pull 2 1 closed false unknown
-run --any o/r#1 o/r#2
-is "a PR needing attention still takes priority over --any" 1 "https://github.com/o/r/pull/2 closed without merging"
+run o/r#1 o/r#2
+is "a PR needing attention takes priority over one that merged" 1 "https://github.com/o/r/pull/2 closed without merging"
 
 # The answer all waits share. shared <n> <what of number>...: the nth answer, with one of these for each pull request asked about.
 shared() { local n=$1 k=0 all=""; shift; for one in "$@"; do all+="${all:+,}\"p$k\":$one"; k=$((k + 1)); done; echo "{\"data\":{$all}}" >"$STUB_DIR/told.$n"; }
@@ -834,9 +838,9 @@ is "and with an approval without words" 1 "ann wrote"
 # Its checks passed, and it's still open: what's said on it is heard while the other goes on.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
 answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$new" "Wait")]"
-run o/r#1 o/r#2 --checks --since "$since"
+run o/r#1 o/r#2 --all --checks --since "$since"
 is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
-is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --checks --since 20"
+is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --all --checks --since 20"
 # Runs have no comments.
 long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that failed ends it" 1 "actions/runs/5 failure"
@@ -869,12 +873,12 @@ is "and then it says so" 0 "looking again."
 # Several.
 long; pull 2 1 closed true unknown; answer issues/1/comments 1 '[]'; answer issues/1/comments 2 "[$(remark robin "$new" "Still here")]"
 answer issues/2/comments 1 '[]'; answer issues/2/comments 2 "[$(remark late "$new" "After the merge")]"
-run o/r#1 o/r#2 --since "$since"
+run o/r#1 o/r#2 --all --since "$since"
 is "the others are still heard after one has merged" 1 "robin wrote"
 not "and one that's done, once read, isn't" "late wrote"
-is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --since"
-long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --any --checks --for 9 --since "$since"
-is "--any gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --any --checks --for 9 --since 20"
+is "nor is it in the next command" 1 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --all --since"
+long; pull 2 1 closed true unknown; run o/r#1 o/r#2 --checks --for 9 --since "$since"
+is "a wait that hears words gives the rest with all its flags" 0 "to go on waiting: gh ouro-pr watch https://github.com/o/r/pull/1 --checks --for 9 --since 20"
 long; : >"$STUB_DIR/no-curl"; answer issues/1/comments 1 "[$(remark robin "$new" "Through gh")]"; run o/r#1 --since "$since"
 is "gh hears them where curl can't" 1 "robin wrote"
 # An app that posts on a timer, and one's own answer.
@@ -901,8 +905,8 @@ is "a wait is over when what it's for is done, whatever it also listens to" 0 "a
 is "and more listening is a choice" 0 "nothing is left to wait for. To only listen for more words: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
 is "with what that leaves out" 0 "--hear only listens, and says nothing of the checks there"
 not "not something it asks for" "to go on waiting"
-run https://github.com/o/r/actions/runs/5 --hear o/r#1 --any --since "$since"
-is "with --any too" 0 "nothing is left to wait for"
+run https://github.com/o/r/actions/runs/5 --hear o/r#1 --all --since "$since"
+is "with --all too" 0 "nothing is left to wait for"
 not "it doesn't ask for more" "to go on waiting"
 for ended in success failure; do
   fresh; pull 1 1 open false blocked; pull 2 1 closed false unknown
@@ -928,14 +932,14 @@ is "after the change" 1 "name it without that, and its checks count again"
 is "and how to answer" 1 "add --skip <the link of your answer>"
 answer issues/1/comments 1 "[$(remark 'queue-status[bot]' "$new" "Still queued")]"; run o/r#1 --checks --since "$since"
 is "and how to leave an app out" 1 "add --skip queue-status"
-answer issues/1/comments 1 '[]'; run o/r#1 --checks --any --since "$since"
-is "the only one passing with --any leaves nothing" 0 "nothing is left to wait for"
-# With --any, a merge of one that's only listened to isn't the success of the one that's waited for.
-long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --any --since "$since"
+answer issues/1/comments 1 '[]'; run o/r#1 --checks --since "$since"
+is "the only one passing leaves nothing" 0 "nothing is left to wait for"
+# A merge of one that's only listened to isn't the success of the one that's waited for.
+long; pull 2 1 closed true unknown; run o/r#1 --hear o/r#2 --since "$since"
 is "the wait goes on until what it's for is done" 0 "pull/1 merged"
 is "though it tells of the other" 0 "pull/2 merged"
-long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --any --since "$since"
-is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --any --since 20"
+long; pull 2 1 closed true unknown; run --hear o/r#1 --hear o/r#2 --since "$since"
+is "with only --hear, the first merge ends it" 0 "to go on waiting: gh ouro-pr watch --hear https://github.com/o/r/pull/1 --since 20"
 # One named twice.
 fresh; pull 1 1 open false blocked; checks aaa 1 "$red"; judged 1 BLOCKED auto false "$bad"; answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"
 for both in "o/r#1 --hear o/r#1" "--hear o/r#1 o/r#1"; do
@@ -1218,11 +1222,11 @@ as_text() { out=$(perl -e 'alarm 90; exec @ARGV' bash -c "$text" watch "$@" 2>&1
 newer=$'#!/usr/bin/env bash\n# gh ouro-pr watch: a newer one\nrenew() {\n:; }\necho "newer $$ got $* after ${OURO_WATCH_SO_FAR:-nothing} for ${OURO_WATCH_AGENT:-nobody}"; exit 7'
 export OURO_WATCH_RENEW_SECONDS=0
 start; pull 2 1 closed true unknown; echo "$newer" >"$STUB_DIR/main"
-as_text o/r#2 o/r#1 --for 9 --merge-checks
-is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --merge-checks after "
+as_text o/r#2 o/r#1 --all --for 9 --merge-checks
+is "a wait goes on as main's newer watch.sh, with what's left of it" 7 "got https://github.com/o/r/pull/1 --for 9 --all --merge-checks after "
 not "and says how long it has waited" "after nothing"
-as_text --any --checks o/r#1 --since 2026-01-01T00:00:00Z
-is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --any --since 20"
+as_text --all --checks o/r#1 --since 2026-01-01T00:00:00Z
+is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --all --since 20"
 is "all of them" 7 "Z --checks after "
 OURO_WATCH_AGENT="12 claude" as_text o/r#1
 is "and it still knows which agent started it" 7 " for 12 claude"
@@ -1275,9 +1279,9 @@ unset OURO_WATCH_RENEW_SECONDS
 mkdir -p "$HOME/.config/ouro-pr"; keeper=$HOME/.config/ouro-pr/keep-watch
 kept() { printf '#!/bin/sh\necho "$* done=$OURO_WATCH_DONE" >>"$STUB_DIR/keeper-got"\n%s\n' "$1" >"$keeper"; chmod +x "$keeper"; }
 export OURO_WATCH_KEEP_SECONDS=0
-long; kept 'echo "it goes on elsewhere"'; run o/r#1 --any --since 2026-01-01T00:00:00Z --skip queue-status
+long; kept 'echo "it goes on elsewhere"'; run o/r#1 --all --since 2026-01-01T00:00:00Z --skip queue-status
 is "a kept wait ends, and passes on what the keeper says" 6 "it goes on elsewhere"
-grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --any --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
+grep -qE '^--take [0-9]+ -- https://github.com/o/r/pull/1 --all --since 20[^ ]+Z --skip queue-status done=$' "$STUB_DIR/keeper-got" && echo "ok   the keeper gets all it needs to go on" || { echo "FAIL the keeper got $(cat "$STUB_DIR/keeper-got")"; fails=1; }
 long; kept 'echo "not this one"; exit 1'; run o/r#1
 is "one the keeper refuses goes on" 0 "merged"
 not "and says nothing of it" "not this one"
@@ -1294,7 +1298,7 @@ is "a keeper that can't run changes nothing" 0 "merged"
 carry() { printf '#!/bin/sh\nfor o in "$@"; do echo "$o"; done >"$STUB_DIR/kept-options"; env | grep ^OURO_WATCH_ | grep -v KEEP_SECONDS >"$STUB_DIR/kept-env"\n' >"$keeper"; chmod +x "$keeper"; }
 ending() { echo "$code"; sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out" | grep -v '^watching '; }
 runs_end() { for at in actions/runs/5 actions/runs/5/attempts/1; do answer "$at" 1 '{"status":"in_progress","conclusion":null,"run_attempt":1}'; answer "$at" 9 '{"status":"completed","conclusion":"failure","run_attempt":1}'; done; }
-for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --any" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
+for state in "o/r#1 https://github.com/o/r/actions/runs/5 --comments" "o/r#1 --all" "https://github.com/o/r/actions/runs/5 --hear o/r#1" "o/r#1 --since 2026-01-01T00:00:00Z --skip queue-status"; do
   read -ra asked <<<"$state"
   again() { fresh; pull 1 1 "$1" "$2" unknown; [ "$1" = closed ] || pull 1 14 closed true unknown; checks aaa 1 "$running"; answer issues/1/comments 1 '[]'; runs_end; }
   case $state in *--comments) set -- closed true ;; *) set -- open false ;; esac

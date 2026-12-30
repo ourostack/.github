@@ -20,8 +20,8 @@ set -uo pipefail
 export NO_COLOR=1 CLICOLOR_FORCE=0 GH_FORCE_TTY=
 help() {
   cat <<'HELP'
-gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pull request>]
-  Waits until each has merged or passed, or one needs you, and says which. Name each by its number or link.
+gh ouro-pr watch <pull request or run>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pull request>]
+  Waits until the first has merged or passed, or one needs you, says which, and prints a command to watch the rest. Name each by its number or link.
     gh ouro-pr watch 12 34
     gh ouro-pr watch https://github.com/<owner>/<repo>/pull/12 https://github.com/<owner>/<repo>/actions/runs/345
     gh ouro-pr watch 12 34 --comments
@@ -30,7 +30,8 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   A failed check that isn't required ends the wait only when a required one in the same workflow run has yet to report.
   It prints nothing while it waits, so run it in the background, or give it a --for shorter than your command's time limit.
   Short waits one after another cost about what one long one does: go on with the command each prints.
-  --any exits 0 when one has merged or passed, names it, and prints a command to watch the rest. One needing you still exits 1.
+  --all waits until every one has merged or passed, for when you have nothing to do before the last. One needing you still ends it. Without
+  it, name only those whose merge gives you something to do, because each one that merges ends a wait. --any, the old name for that, still works.
   --checks waits only for a pull request's checks: it ends when they have all passed, though nothing is set to merge it, and
   as soon as one fails, required or not.
   --comments also ends it, with 1, within about two minutes of new words on one of the pull requests: a comment, a review or a line
@@ -48,7 +49,7 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   The command it prints to go on uses it for those that ended this wait.
   It ends once the agent that started it has gone, since nobody would hear the answer, and the command it was part of ends with
   it. To let one outlive its agent, send its output to a file of yours.
-  Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
+  Exit codes: 0 one merged or passed, or with --all every one; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
   2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 5 the agent that started it has gone; 6 it goes on without you.
   Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works. One from
   GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits, so there a refusal ends it with 2.
@@ -62,13 +63,14 @@ quiet_every=10 # with REST only: looks between two of a pull request by itself, 
 sure_every=20 # looks between two judgements of a pull request that needs one and hasn't changed in the shared answer
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
-items=() minutes="" only_checks="" merge_checks="" any="" heard_until="" from_now="" skips="" skipped='""' to_hear=" "
+items=() minutes="" only_checks="" merge_checks="" any=1 heard_until="" from_now="" skips="" skipped='""' to_hear=" "
 a_time='^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
 while [ $# -gt 0 ]; do
   case $1 in
     --for) minutes=${2:-}; case $minutes in ''|*[!0-9]*) echo "watch: --for needs a number of minutes" >&2; exit 2 ;; esac; minutes=$((10#$minutes)); shift 2 ;;
     --checks) only_checks=1; shift ;;
     --any) any=1; shift ;;
+    --all) any=""; shift ;;
     --comments) [ -n "$heard_until" ] || from_now=1; shift ;;
     --since) heard_until=${2:-} from_now=""
       # GitHub's clock can be a little ahead of this one, and a time further on would hear nothing.
@@ -88,7 +90,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --merge-checks) only_checks=1; merge_checks=1; shift ;;
     -h|--help) help; exit 0 ;;
-    -*) echo "watch: it takes pull requests, runs, --any, --for <minutes>, --checks, --comments, --since <time>, --skip <app or link> and --hear <pull request>, not $1" >&2; exit 2 ;;
+    -*) echo "watch: it takes pull requests, runs, --all, --for <minutes>, --checks, --comments, --since <time>, --skip <app or link> and --hear <pull request>, not $1" >&2; exit 2 ;;
     *) items+=("$1"); shift ;;
   esac
 done
@@ -925,7 +927,7 @@ go_on() {
     [ "${kinds[$i]}" = run ] || since=" --since $next_from$skips$ahead"
   done
   [ -n "$links$listens" ] || return 0
-  [ -z "$any" ] || flags+=" --any"
+  [ -n "$any" ] || flags+=" --all"
   [ -z "$only_checks" ] || flags+=" --checks"
   [ -z "$minutes" ] || flags+=" --for $minutes"
   if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens${only_checks:+ --checks}${minutes:+ --for $minutes}$since"
@@ -949,7 +951,7 @@ resumed() {
     fi
   done
   [ -z "$minutes" ] || again+=(--for "$minutes")
-  [ -z "$any" ] || again+=(--any)
+  [ -n "$any" ] || again+=(--all)
   # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
   [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
@@ -1173,7 +1175,7 @@ while :; do
     elif [ -n "$heard_until" ]; then go_on
     elif [ "${#rest[@]}" -gt 0 ]; then
       printf -v rest_command '%s ' "${rest[@]}"
-      say "to watch the rest: gh ouro-pr watch ${rest_command% }"
+      say "to watch the rest: gh ouro-pr watch ${rest_command% }${only_checks:+ --checks}${minutes:+ --for $minutes}"
     fi
     exit 0
   fi
