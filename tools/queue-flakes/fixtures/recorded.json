@@ -1,0 +1,492 @@
+{
+ "note": "Recorded on 30 December 2026 from ourostack/ouroboros. Logs, file lists and issue text are cut to the lines the tool reads, and change notes are left out of the file lists. status is how the later head stands to the failed one in main's history.",
+ "repo": "ourostack/ouroboros",
+ "mac": {
+  "failed": {
+   "id": 52689683988,
+   "workflow_id": 444849263,
+   "run_attempt": 1,
+   "conclusion": "failure",
+   "head_branch": "gh-readonly-queue/main/pr-4921-4248dac46f09336936169263b17702dafb9b8c64",
+   "head_sha": "b2c07f1f18ac064ad4658f674976e0cbe077df99",
+   "created_at": "2026-12-30T05:49:21Z"
+  },
+  "later": [
+   {
+    "id": 52689685759,
+    "workflow_id": 444849263,
+    "run_attempt": 1,
+    "conclusion": "cancelled",
+    "head_branch": "gh-readonly-queue/main/pr-4956-b2c07f1f18ac064ad4658f674976e0cbe077df99",
+    "head_sha": "5ee1e3ef785494d096d3f2b0b6097f88f4d258af",
+    "created_at": "2026-12-30T05:49:22Z"
+   },
+   {
+    "id": 52689690201,
+    "workflow_id": 444849263,
+    "run_attempt": 1,
+    "conclusion": "success",
+    "head_branch": "gh-readonly-queue/main/pr-4942-00cb6637411477e82eb08bc9fe2a63e2f926cb06",
+    "head_sha": "4733433d70d4a4e6616f2cc88a1598998eb53482",
+    "created_at": "2026-12-30T05:49:24Z"
+   }
+  ],
+  "jobs": {
+   "52689683988": [
+    {
+     "id": 163063214023,
+     "name": "rust-v2 changes",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:02:51Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163063214023"
+    },
+    {
+     "id": 163068869504,
+     "name": "rustsec advisories",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:11:54Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869504"
+    },
+    {
+     "id": 163068869548,
+     "name": "local install",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:22:10Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869548"
+    },
+    {
+     "id": 163068869761,
+     "name": "rust (windows-latest, daemon-copies)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:24:27Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869761"
+    },
+    {
+     "id": 163068869778,
+     "name": "rust (ubuntu-latest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:27:45Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869778"
+    },
+    {
+     "id": 163068869851,
+     "name": "rust (windows-latest, daemon)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:25:23Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869851"
+    },
+    {
+     "id": 163068869873,
+     "name": "rust (macos-latest)",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T07:12:51Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869873"
+    },
+    {
+     "id": 163068869890,
+     "name": "rust (windows-latest, rest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:18:11Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869890"
+    },
+    {
+     "id": 163100166765,
+     "name": "rust-v2",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T07:14:13Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163100166765"
+    }
+   ],
+   "52689690201": [
+    {
+     "id": 163063235845,
+     "name": "rust-v2 changes",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:03:50Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163063235845"
+    },
+    {
+     "id": 163069297743,
+     "name": "rustsec advisories",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:12:22Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297743"
+    },
+    {
+     "id": 163069297776,
+     "name": "local install",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:19:27Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297776"
+    },
+    {
+     "id": 163069297907,
+     "name": "rust (windows-latest, daemon-copies)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:21:30Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297907"
+    },
+    {
+     "id": 163069297925,
+     "name": "rust (windows-latest, rest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:20:25Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297925"
+    },
+    {
+     "id": 163069297927,
+     "name": "rust (macos-latest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T07:19:45Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297927"
+    },
+    {
+     "id": 163069297930,
+     "name": "rust (ubuntu-latest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:26:23Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297930"
+    },
+    {
+     "id": 163069297989,
+     "name": "rust (windows-latest, daemon)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T06:29:38Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163069297989"
+    },
+    {
+     "id": 163103420244,
+     "name": "rust-v2",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-30T07:25:16Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52689690201/job/163103420244"
+    }
+   ]
+  },
+  "status": "ahead",
+  "files": [
+   ".github/workflows/cargo-off-host.yml",
+   ".github/workflows/run-refs-prune.yml",
+   "scripts/prune-run-refs.sh",
+   "src/__tests__/scripts/prune-run-refs.test.ts",
+   "engine/Cargo.lock",
+   "engine/crates/ouro-sense-host/src/host.rs",
+   "engine/crates/ouro-sense-host/src/link.rs",
+   "engine/crates/ouro-sense-host/tests/delivery.rs",
+   "engine/crates/ouro-sense-sdk/src/client.rs",
+   "engine/crates/ouro-sense-sdk/tests/client.rs",
+   "engine/crates/ouro-sandbox/src/procinfo.rs"
+  ],
+  "log": [
+   "2026-12-30T07:09:16.9670460Z test events::a_pattern_covering_multiple_repositories_does_not_ask_for_a_list ... FAILED",
+   "2026-12-30T07:12:45.1276210Z failures:",
+   "2026-12-30T07:12:45.1277770Z ---- events::a_pattern_covering_multiple_repositories_does_not_ask_for_a_list stdout ----",
+   "2026-12-30T07:12:45.1280140Z thread 'events::a_pattern_covering_multiple_repositories_does_not_ask_for_a_list' (857404) panicked at crates/ouro-daemon/tests/events.rs:628:9:",
+   "2026-12-30T07:12:45.1316500Z failures:",
+   "2026-12-30T07:12:45.1319440Z test result: FAILED. 886 passed; 1 failed; 20 ignored; 0 measured; 0 filtered out; finished in 947.72s"
+  ],
+  "issue": {
+   "number": 4821,
+   "state": "OPEN",
+   "closedAt": null,
+   "title": "Flaky: the relay warning test fails when its stand-in relay takes over 2 seconds to answer",
+   "body": "**`events::setup_warns_only_about_the_named_relay_source_and_distinguishes_unknown` failed once on main, and main was red until the next push run passed.**",
+   "comment": "[#4921's queue build](https://github.com/ourostack/ouroboros/actions/runs/52689683988/job/163068869873) failed at `events.rs:628` at 07:09Z on 30 December, in `a_pattern_covering_multiple_repositories_does_not_ask_for_a_list`. The warning said \"the relay check failed\"; the other 886 tests in that program passed."
+  }
+ },
+ "rerun": {
+  "failed": {
+   "id": 52585578684,
+   "workflow_id": 444849263,
+   "run_attempt": 2,
+   "conclusion": "success",
+   "head_branch": "gh-readonly-queue/main/pr-4174-a9583ca33feacc0b2920d862cfcd24c69ad604c6",
+   "head_sha": "59697494e567fa47a4d1c40c67c8d3c30102865d",
+   "created_at": "2026-12-29T18:26:37Z"
+  },
+  "jobs": {
+   "52585578684": [
+    {
+     "id": 162713467531,
+     "name": "rust-v2 changes",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T18:47:47Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162713467531"
+    },
+    {
+     "id": 162726667227,
+     "name": "rust (windows-latest, rest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:05:19Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667227"
+    },
+    {
+     "id": 162726667250,
+     "name": "rust (windows-latest, daemon-copies)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:11:24Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667250"
+    },
+    {
+     "id": 162726667298,
+     "name": "rustsec advisories",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T18:56:10Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667298"
+    },
+    {
+     "id": 162726667331,
+     "name": "local install",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:04:13Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667331"
+    },
+    {
+     "id": 162726667365,
+     "name": "rust (macos-latest)",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:40:08Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667365"
+    },
+    {
+     "id": 162726667397,
+     "name": "rust (windows-latest, daemon)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:15:42Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667397"
+    },
+    {
+     "id": 162726667453,
+     "name": "rust (ubuntu-latest)",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:10:41Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162726667453"
+    },
+    {
+     "id": 162758639630,
+     "name": "rust-v2",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T19:40:24Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162758639630"
+    },
+    {
+     "id": 162838479803,
+     "name": "rust (macos-latest)",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T22:41:14Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838479803"
+    },
+    {
+     "id": 162838479976,
+     "name": "rust-v2 changes",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T18:47:47Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838479976"
+    },
+    {
+     "id": 162838481015,
+     "name": "rust (windows-latest, daemon-copies)",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T19:11:24Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838481015"
+    },
+    {
+     "id": 162838481041,
+     "name": "rustsec advisories",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T18:56:10Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838481041"
+    },
+    {
+     "id": 162838481426,
+     "name": "rust (windows-latest, daemon)",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T19:15:42Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838481426"
+    },
+    {
+     "id": 162838481613,
+     "name": "rust (windows-latest, rest)",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T19:05:19Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838481613"
+    },
+    {
+     "id": 162838530600,
+     "name": "rust (ubuntu-latest)",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T19:10:41Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838530600"
+    },
+    {
+     "id": 162838536806,
+     "name": "local install",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T19:04:13Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162838536806"
+    },
+    {
+     "id": 162864301121,
+     "name": "rust-v2",
+     "conclusion": "success",
+     "run_attempt": 2,
+     "completed_at": "2026-12-29T22:50:58Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52585578684/job/162864301121"
+    }
+   ]
+  },
+  "log": [
+   "2026-12-29T19:36:21.9752780Z test events::setup_warns_only_about_the_named_relay_source_and_distinguishes_unknown ... FAILED",
+   "2026-12-29T19:39:57.1951810Z failures:",
+   "2026-12-29T19:39:57.1972180Z ---- events::setup_warns_only_about_the_named_relay_source_and_distinguishes_unknown stdout ----",
+   "2026-12-29T19:39:57.1974180Z thread 'events::setup_warns_only_about_the_named_relay_source_and_distinguishes_unknown' (857512) panicked at crates/ouro-daemon/tests/events.rs:715:9:",
+   "2026-12-29T19:39:57.1981340Z failures:",
+   "2026-12-29T19:39:57.2012490Z test result: FAILED. 875 passed; 1 failed; 20 ignored; 0 measured; 0 filtered out; finished in 900.82s"
+  ]
+ },
+ "repaired": {
+  "failed": {
+   "id": 52520970685,
+   "workflow_id": 445061729,
+   "run_attempt": 1,
+   "conclusion": "failure",
+   "head_branch": "gh-readonly-queue/main/pr-4652-d8bf67484833819103081645558539bf720e0deb",
+   "head_sha": "f48f027470533a5b0e7f201d3058593bf50b7e19",
+   "created_at": "2026-12-29T12:30:32Z"
+  },
+  "later": [
+   {
+    "id": 52701618898,
+    "workflow_id": 445061729,
+    "run_attempt": 1,
+    "conclusion": "success",
+    "head_branch": "gh-readonly-queue/main/pr-4652-3d77daf232a620a380b601363acdfb9476273e41",
+    "head_sha": "0feeb130d6dacb398cfc0af5bc40226d2fed0ff9",
+    "created_at": "2026-12-30T07:17:00Z"
+   }
+  ],
+  "jobs": {
+   "52520970685": [
+    {
+     "id": 162490032319,
+     "name": "rust-v2-sim changes",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T12:32:58Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52520970685/job/162490032319"
+    },
+    {
+     "id": 162491440038,
+     "name": "lived-in gate",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T12:36:16Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52520970685/job/162491440038"
+    },
+    {
+     "id": 162491440158,
+     "name": "ouro-sim & ouro-eval",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T12:35:53Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52520970685/job/162491440158"
+    },
+    {
+     "id": 162493328825,
+     "name": "rust-v2-sim",
+     "conclusion": "failure",
+     "run_attempt": 1,
+     "completed_at": "2026-12-29T12:36:43Z",
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52520970685/job/162493328825"
+    }
+   ],
+   "52701618898": [
+    {
+     "id": 163103578660,
+     "name": "lived-in gate",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": null,
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52701618898/job/163103578660"
+    },
+    {
+     "id": 163103578672,
+     "name": "ouro-sim & ouro-eval",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": null,
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52701618898/job/163103578672"
+    },
+    {
+     "id": 163109750067,
+     "name": "rust-v2-sim",
+     "conclusion": "success",
+     "run_attempt": 1,
+     "completed_at": null,
+     "html_url": "https://github.com/ourostack/ouroboros/actions/runs/52701618898/job/163109750067"
+    }
+   ]
+  },
+  "status": "diverged",
+  "failedChange": [
+   "docs/architecture/rust-v2-architecture.md",
+   "engine/crates/ouro-daemon/src/hands/approved_call.rs",
+   "engine/crates/ouro-daemon/src/hands/mcp_client.rs",
+   "engine/crates/ouro-daemon/src/hands/mod.rs",
+   "engine/crates/ouro-daemon/src/lib.rs",
+   "engine/crates/ouro-daemon/src/sense_bridge.rs",
+   "engine/crates/ouro-daemon/tests/approved_call_waits.rs",
+   "engine/crates/ouro-daemon/tests/main.rs",
+   "engine/crates/ouro-sense-host/src/host.rs",
+   "engine/crates/ouro-sense-host/tests/durable_decisions.rs"
+  ],
+  "laterChange": [
+   "docs/architecture/rust-v2-architecture.md",
+   "engine/crates/ouro-daemon/src/hands/approved_call.rs",
+   "engine/crates/ouro-daemon/src/hands/mcp_client.rs",
+   "engine/crates/ouro-daemon/src/hands/mod.rs",
+   "engine/crates/ouro-daemon/src/lib.rs",
+   "engine/crates/ouro-daemon/src/sense_bridge.rs",
+   "engine/crates/ouro-daemon/tests/approved_call_waits.rs",
+   "engine/crates/ouro-daemon/tests/main.rs",
+   "engine/crates/ouro-sense-host/src/host.rs",
+   "engine/crates/ouro-sense-host/tests/durable_decisions.rs",
+   "engine/crates/ouro-daemon/src/hands/mcp_client/updates.rs"
+  ]
+ }
+}

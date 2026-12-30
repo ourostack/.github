@@ -11,6 +11,7 @@ on:
       - brand audit
       - No AI trailer on main
       - PR clock
+      - Queue flakes
       - Fixes for the queue or a red main go first
       - Re-arm merges with a clean message
       - Waiting too long

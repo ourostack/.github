@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { failedJobs, issueFor, lookAt, main, queueRuns, recorded, testsIn, verdict } from "./queue-flakes.mjs";
+
+const recordedData = JSON.parse(readFileSync(new URL("fixtures/recorded.json", import.meta.url), "utf8"));
+const { repo, mac, rerun, repaired } = recordedData;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const SINCE = Date.parse("2026-12-30T07:10:00Z");
+const NOW = Date.parse("2026-12-30T11:00:00Z");
+const TEST = "events::a_pattern_covering_multiple_repositories_does_not_ask_for_a_list";
+const BARE = TEST.split("::")[1];
+const baseOf = (run) => run.head_branch.slice(-40);
+const files = (list) => list.map((filename) => ({ filename, status: "modified", patch: `@@ -1 +1 @@\n+${filename}` }));
+const person = { __typename: "User" }, bot = { __typename: "Bot" };
+const issue = ({ comment, ...rest }, comments = comment ? [{ body: comment, author: person }] : []) =>
+  ({ state: "OPEN", closedAt: null, author: person, body: "", ...rest, comments: { nodes: comments } });
+
+// GitHub, answering from the recorded data. `issues` keeps what is posted, as GitHub does.
+function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = ["rust-v2", "rust-v2-sim"] }) {
+  const posts = [], read = [];
+  return {
+    posts, read, issues,
+    get(path) {
+      if (path.includes("/actions/runs?")) return { total_count: runs.length, workflow_runs: path.endsWith("page=1") ? runs : [] };
+      const run = /actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
+      if (run) return { total_count: (jobs[run] ?? []).length, jobs: jobs[run] ?? [] };
+      if (path.includes("/rules/branches/")) return [{ type: "required_status_checks", parameters: { required_status_checks: required.map((context) => ({ context })) } }];
+      const range = /compare\/(\w+\.\.\.\w+)/.exec(path)[1];
+      return compares[range] ?? { status: "diverged", files: [] };
+    },
+    graphql(query, { states }) {
+      if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, mergeQueue: { id: "q" } }] } } };
+      return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: clone(issues.filter((i) => states === i.state)) } } };
+    },
+    post(path, body) {
+      posts.push({ path, ...body });
+      const number = /issues\/(\d+)\/comments$/.exec(path)?.[1];
+      if (number) issues.find((i) => i.number === Number(number)).comments.nodes.push({ body: body.body, author: bot });
+      else issues.push(issue({ number: 9000 + posts.length, ...body, author: bot }));
+      return { number: issues.at(-1).number };
+    },
+    log(url) {
+      read.push(url);
+      return logs[/job\/(\d+)/.exec(url)[1]] ?? "";
+    },
+  };
+}
+
+const macData = () => ({
+  runs: clone([mac.failed, ...mac.later]),
+  jobs: mac.jobs,
+  logs: { 163068869873: mac.log.join("\n") },
+  compares: { [`${mac.failed.head_sha}...${mac.later.at(-1).head_sha}`]: { status: mac.status, files: files(mac.files) } },
+  issues: [issue(mac.issue)],
+});
+const look = (api, options = {}) => lookAt(api, repo, { since: SINCE, now: NOW, log: () => {}, ...options });
+
+test("the recorded logs name their failed test, and compile and lint errors aren't tests", () => {
+  assert.deepEqual(testsIn(mac.log.join("\n")), [TEST]);
+  assert.deepEqual(testsIn("error[E0034]: multiple applicable items in scope\n  --> crates/a.rs:1:1\nerror: unused\n  --> crates/b.rs:1:1\nsrc/a.ts(1,2): error TS2304: x\n/w/src/a.ts\n  1:2  error  nope  no-undef\n"), []);
+});
+
+test("the jobs of an attempt count when a required check failed in it", () => {
+  const jobs = mac.jobs[mac.failed.id];
+  assert.deepEqual(failedJobs(jobs, new Set(["rust-v2"])).map((j) => j.name), ["rust (macos-latest)", "rust-v2"]);
+  assert.deepEqual(failedJobs(jobs, new Set(["something else"])), []);
+});
+
+test("#4921's Mac failure reaches #4821 as not known, with what else was in the build that passed", () => {
+  const api = github(macData());
+  const done = look(api);
+  assert.deepEqual(done.map((d) => [d.test, d.issue, d.verdict]), [[TEST, 4821, "not known"]]);
+  assert.equal(api.posts.length, 1);
+  assert.equal(api.posts[0].path, `repos/${repo}/issues/4821/comments`);
+  const { body } = api.posts[0];
+  for (const part of [TEST, "actions/runs/52689683988/job/163068869873", "actions/runs/52689690201/job/163069297927", "building #4921", "#4942", "**not known**", "cargo-off-host.yml", "and "])
+    assert.ok(body.includes(part), part);
+  assert.doesNotMatch(body, /\*\*chance\*\*/);
+});
+
+test("looking again writes nothing, and reads no recorded job's log", () => {
+  const api = github(macData());
+  look(api);
+  api.read.length = 0;
+  assert.deepEqual([...look(api)], []);
+  assert.equal(api.posts.length, 1);
+  // The gate names no test, so it has no record and is read again.
+  assert.deepEqual(api.read.map((url) => url.split("/").at(-1)), ["163100166765"]);
+});
+
+test("only a bot's record counts", () => {
+  const marker = "<!-- ourostack:queue-flakes job=1 test=abc of=1 -->";
+  assert.equal(recorded([issue({ number: 1, body: marker })]).size, 0);
+  assert.equal(recorded([issue({ number: 1 }, [{ body: marker, author: bot }])]).size, 1);
+});
+
+test("a failure from before the time asked for is left alone", () => {
+  assert.deepEqual([...look(github(macData()), { since: Date.parse("2026-12-30T07:13:00Z") })].map((d) => d.test), []);
+});
+
+test("the same test failing again adds to the issue the first failure opened, and opens no second one", () => {
+  const data = macData();
+  data.issues = [];
+  const again = { ...data.runs[0], id: 2, head_sha: "f".repeat(40), created_at: "2026-12-30T05:49:23Z" };
+  data.runs.push(again);
+  const [failed] = mac.jobs[mac.failed.id].filter((j) => j.name === "rust (macos-latest)");
+  data.jobs = { ...data.jobs, 2: mac.jobs[mac.failed.id].map((j) => ({ ...j, id: j.id + 1 })) };
+  data.logs[failed.id + 1] = data.logs[failed.id];
+  data.compares[`${again.head_sha}...${mac.later.at(-1).head_sha}`] = { status: "ahead", files: [] };
+  const api = github(data);
+  look(api);
+  assert.deepEqual(api.posts.map((p) => p.path), [`repos/${repo}/issues`, `repos/${repo}/issues/9001/comments`]);
+  assert.equal(api.posts[0].title, `Failed in the merge queue and passed later: ${TEST}`);
+  assert.ok(api.posts[0].body.includes("actions/runs/52689683988"));
+
+  // And in a later look, when the issue is the one an earlier look opened.
+  data.issues = api.issues.map((i) => ({ ...i, comments: { nodes: i.comments.nodes.slice(0, 0) } }));
+  const next = github(data);
+  look(next);
+  assert.deepEqual(next.posts.map((p) => p.path), [`repos/${repo}/issues/9001/comments`]);
+});
+
+test("a rerun of the same commit that passes is chance", () => {
+  const data = { runs: [clone(rerun.failed)], jobs: rerun.jobs, logs: { 162726667365: rerun.log.join("\n") }, issues: [issue(mac.issue)] };
+  const api = github(data);
+  const done = look(api, { since: Date.parse("2026-12-29T07:10:00Z") });
+  assert.deepEqual(done.map((d) => [d.issue, d.verdict]), [[4821, "chance"]]);
+  assert.ok(done[0].body.includes("actions/runs/52585578684/job/162838479803"));
+});
+
+test("another build of an identical tree that passes is chance", () => {
+  const data = macData();
+  for (const run of [data.runs[0], data.runs.at(-1)]) run.head_commit = { tree_id: "t" };
+  assert.deepEqual(look(github(data)).map((d) => d.verdict), ["chance"]);
+});
+
+test("#4652 broke its own build and was repaired, so nothing is recorded", () => {
+  const [later] = repaired.later;
+  const data = {
+    runs: clone([repaired.failed, later]),
+    jobs: repaired.jobs,
+    // Even where the failed job's log names a test.
+    logs: { 162491440038: mac.log.join("\n"), 162491440158: mac.log.join("\n") },
+    compares: {
+      [`${repaired.failed.head_sha}...${later.head_sha}`]: { status: repaired.status, files: [] },
+      [`${baseOf(repaired.failed)}...${baseOf(later)}`]: { status: "ahead", files: files(["main.rs"]) },
+      [`${baseOf(repaired.failed)}...${repaired.failed.head_sha}`]: { status: "ahead", files: files(repaired.failedChange) },
+      [`${baseOf(later)}...${later.head_sha}`]: { status: "ahead", files: files(repaired.laterChange) },
+    },
+  };
+  const api = github(data);
+  assert.deepEqual([...look(api, { since: Date.parse("2026-12-29T07:10:00Z") })], []);
+  assert.deepEqual(api.posts, []);
+  assert.deepEqual(api.read, []);
+});
+
+test("the same pull request built again with the same lines is not known, but not after something ahead was taken out", () => {
+  const [later] = repaired.later;
+  const job = repaired.jobs[repaired.failed.id][1];
+  const of = (status, moved) => {
+    const compares = {
+      [`${baseOf(repaired.failed)}...${baseOf(later)}`]: { status, files: files(["main.rs"]) },
+      [`${baseOf(repaired.failed)}...${repaired.failed.head_sha}`]: { files: files(repaired.failedChange) },
+      // Main moving a line leaves the pull request's own lines as they were.
+      [`${baseOf(later)}...${later.head_sha}`]: { files: files(repaired.failedChange).map((f) => ({ ...f, patch: f.patch.replace("-1 +1", moved) })) },
+    };
+    const read = { jobs: (run) => repaired.jobs[run.id], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
+    return verdict(read, [repaired.failed, later], repaired.failed, job);
+  };
+  assert.deepEqual([of("ahead", "-9 +9").kind, of("ahead", "-9 +9").changed], ["not known", ["main.rs"]]);
+  assert.equal(of("diverged", "-9 +9"), null);
+});
+
+test("an open issue is preferred, and one closed after the failure still takes it", () => {
+  const at = "2026-12-30T07:12:51Z";
+  const closed = issue({ number: 1, title: TEST, state: "CLOSED", closedAt: "2026-12-30T09:00:00Z" });
+  assert.equal(issueFor([closed], TEST, at).number, 1);
+  assert.equal(issueFor([closed, issue(mac.issue)], TEST, at).number, 4821);
+  assert.equal(issueFor([{ ...closed, closedAt: "2026-12-30T01:00:00Z" }], TEST, at), null);
+  // A longer name, another module's test of the same name, and a short last part are not this test.
+  assert.equal(issueFor([issue({ number: 2, title: `${TEST}_twice other::${BARE}` })], TEST, at), null);
+  assert.equal(issueFor([issue({ number: 3, title: "it works" })], "events::works", at), null);
+});
+
+test("a dry run writes nothing", () => {
+  const api = github(macData());
+  const said = [];
+  assert.equal(main(["--dry-run", "--since", "2026-12-30T07:10:00Z"], api, { now: NOW, log: (line) => said.push(line) }), 0);
+  assert.deepEqual(api.posts, []);
+  assert.ok(said.some((line) => line.includes("would go on #4821")), said.join("\n"));
+  assert.equal(said.at(-1), "1 to record");
+});
+
+test("a run that can't be read fails the command and leaves the others", () => {
+  const data = macData();
+  data.runs.unshift({ ...data.runs[0], id: 3 });
+  const api = github(data);
+  const get = api.get.bind(api);
+  api.get = (path) => {
+    if (path.includes("runs/3/jobs")) throw new Error("gh: Not Found (HTTP 404)");
+    return get(path);
+  };
+  assert.equal(main(["--since", "2026-12-30T07:10:00Z"], api, { now: NOW, log: () => {} }), 1);
+  assert.equal(api.posts.length, 1);
+});
+
+test("GitHub's own trouble is a warning, not a failure", () => {
+  const api = github(macData());
+  api.get = () => { throw new Error("gh: API rate limit exceeded (HTTP 403)"); };
+  assert.equal(main([], api, { now: NOW, log: () => {} }), 0);
+  api.graphql = api.get;
+  assert.equal(main([], api, { now: NOW, log: () => {} }), 0);
+});
+
+test("a list past GitHub's limit is read in halves", () => {
+  const api = { get: (path) => {
+    const [, from, to] = /created=(.+?)\.\.(.+?)&/.exec(path);
+    const whole = Date.parse(to) - Date.parse(from) > 3600000;
+    return { total_count: whole ? 1001 : 1, workflow_runs: path.endsWith("page=1") ? [{ id: Date.parse(from), created_at: from }] : [] };
+  } };
+  assert.equal(queueRuns(api, repo, 0, 4 * 3600000).length, 4);
+});
