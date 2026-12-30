@@ -30,8 +30,10 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
 // A queued pull request that closes an issue with this text.
 const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
-// A queued pull request with this description.
-const says = (number, body) => ({ id: `pr${number}`, body, repository: { nameWithOwner: "ourostack/app" } });
+// A queued pull request with this description, as GitHub shows it: `#n` becomes a link to an issue, and `!n` one to a pull request.
+const shown = (path, text) => `<a class="issue-link js-issue-link" data-id="1" data-url="https://github.com/ourostack/${path}" href="https://github.com/ourostack/${path}">${text}</a>`;
+const says = (number, html) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
+  bodyHTML: html.replace(/other#(\d+)/g, (_, n) => shown(`other/issues/${n}`, `ourostack/other&#35;${n}`)).replace(/(?<!&)#(\d+)/g, (all, n) => shown(`app/issues/${n}`, all)).replace(/!(\d+)/g, (_, n) => shown(`app/pull/${n}`, `#${n}`)) });
 const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
@@ -230,7 +232,7 @@ test("a fix that only relates to an open issue about a failed queue run goes fir
   const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }), 5: issue(`${RUN}1`, { id: "PR_5" }) };
   const moved = ["out pr7", "front pr7"];
   for (const [what, [body, calls]] of Object.entries({
-    "an issue about a failed queue run": ["Gives it time.\r\n\r\nRelates to #1. It stays open until it's tried.", moved],
+    "an issue about a failed queue run": ["<p>Gives it time.</p>\n<p>Relates to #1. It stays open until it's tried.</p>", moved],
     "one of two issues": ["Relates to #2 and #1", moved],
     "an issue whose run wasn't the queue's": ["Relates to #2", []],
     "a closed issue": ["Relates to #3", []],
@@ -248,32 +250,30 @@ test("a fix that only relates to an open issue about a failed queue run goes fir
 });
 
 test("only a sentence that starts with `Relates to` says what a pull request is for", () => {
-  const numbers = (body) => relatesTo(says(7, body)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
-  for (const [body, expected] of [
-    ["relates to: #1", ["1"]],
-    ["- Relates to ourostack/app#1, #2, and https://github.com/ourostack/app/issues/3.", ["1", "2", "3"]],
-    ["Relates to #1. Replaces #2 and #3.", ["1"]],
-    ["Relates to #1\nRelates to #2\nRelates to #1", ["1", "2"]],
-    ["```\nRelates to #1\n```\nRelates to #2", ["2"]],
-    ["<!-- Write\nRelates to #1\n-->\nRelates to #2", ["2"]],
-    ["```make``` is the command.\n\nRelates to #1", ["1"]],
-    ["It strips `<!--` markers.\n\nRelates to #1", ["1"]],
-    ["<!--\n```\n-->\nRelates to #1", ["1"]],
-    ["- ```\n  Relates to #1\n  ```", []],
-    ["~~~\n```\nRelates to #1\n~~~", []],
-    ["<!-- never closed\nRelates to #1", []],
-    ["> Relates to #1", []],
-    ["> Replaces #2. Relates to #1", []],
-    ["It says `Done. Relates to #1`.", []],
-    ["    Relates to #1", []],
-    ["`Relates to #1` is what it said.", []],
-    ["This no longer relates to #1", []],
-    ["Refs #1", []],
-    ["Relates to how #1 was found", []],
-    ["Relates to ourostack/other#1", []],
-    ["Relates to https://github.com/ourostack/app/pull/1", []],
+  const numbers = (html) => relatesTo(says(7, html)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
+  for (const [html, expected] of [
+    ["<p dir=\"auto\">relates to: #1</p>", ["1"]],
+    ["<ul>\n<li>Relates to #1, #2, and #3.</li>\n</ul>", ["1", "2", "3"]],
+    ["<p>Relates to #1. Replaces #2 and #3.</p>", ["1"]],
+    ["<p>Replaces #2 (see <a href=\"https://example.test\">why</a>). Relates to #1.</p>", ["1"]],
+    ["<p>Relates to #1<br>\nRelates to #2<br>\nRelates to #1</p>", ["1", "2"]],
+    ["<h2>What</h2>\n<p><strong>Relates to</strong> #1</p>", ["1"]],
+    ["<p>Relates to !3 and #1</p>\n<p>Relates to #2 and !3</p>", ["2"]],
+    ["<p><code>make</code> is the command.</p>\n<p>Relates to #1</p>", ["1"]],
+    ["<p>Relates to <a href=\"https://github.com/OuroStack/App/issues/1#issuecomment-2\">the flaky test</a></p>", ["1"]],
+    ["<p>It said \"no\". Relates to #1</p>", ["1"]],
+    ["<pre class=\"notranslate\"><code>Relates to #1\n</code></pre>\n<p>Relates to #2</p>", ["2"]],
+    ["<blockquote>\n<p>a</p>\n<blockquote>\n<p>b</p>\n</blockquote>\n<p>Relates to #1</p>\n</blockquote>", []],
+    ["<p><code>Done. Relates to #1</code></p>", []],
+    ["<p>!5 said \"Replaces #2. Relates to #1\" and was closed.</p>", []],
+    ["<p>This no longer relates to #1</p>", []],
+    ["<p>This no longer<br>\nrelates to #1</p>", []],
+    ["<p>Refs #1</p>", []],
+    ["<p>Relates to how #1 was found</p>", []],
+    ["<p>Relates to other#1</p>", []],
+    ["<p>Relates to !1</p>", []],
     ["", []],
-  ]) assert.deepEqual(numbers(body), expected, body);
+  ]) assert.deepEqual(numbers(html), expected, html);
 });
 
 test("a linked run that has ended is read once, and one still running is read again", async () => {

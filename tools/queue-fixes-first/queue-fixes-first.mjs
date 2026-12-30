@@ -42,7 +42,7 @@ const FIXES = `query{
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
-  pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id body repository{nameWithOwner}}}}}`;
+  pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
 const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
@@ -175,21 +175,24 @@ export async function moveToFront(pr, { gql, sleep, log }) {
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-// The issues in its own repository that a pull request says it relates to, at the start of a line or sentence. Anywhere else,
-// or in a quote, code or a comment, it only mentions them.
-const HIDDEN = new RegExp([
-  "^[ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*(`{3,}(?=[^`\\n]*$)|~{3,})[^]*?(?:^[ \\t]*\\1|$(?![^]))", // a block of code
-  "(?<!`)(`+)(?!`)[^\\n]*?(?<!`)\\2(?!`)", // code within a line
-  "<!--[^]*?-->|^ {0,3}<!--[^]*",
-].join("|"), "gm");
-export function relatesTo({ body, repository: { nameWithOwner: repo } }) {
-  const name = repo.replaceAll(".", "\\.");
-  const issue = `(?:(?:${name})?#|https://github\\.com/${name}/issues/)\\d+\\b`;
-  const said = `[Rr]elates[ \\t]+to(?::[ \\t]*|[ \\t]+)${issue}(?:(?:,| and|, and)[ \\t]+${issue})*`;
-  const starts = new RegExp(`^ *(?:(?:[-*+]|\\d+[.)]) +)?${said}|[.!?]["')\\]*_]* +R${said.slice("[Rr]".length)}`, "g");
-  const text = body.replace(/\r/g, "").replace(HIDDEN, (found) => (found.trimStart().startsWith("<!--") ? "" : "`"));
-  const numbers = text.split("\n").filter((line) => !/^(?: {4}|\t| *>)/.test(line)).flatMap((line) => line.match(starts) ?? [])
-    .flatMap((words) => words.match(new RegExp(issue, "g")).map((ref) => ref.match(/\d+$/)[0]));
+// The issues in its own repository that a pull request says it relates to, at the start of a paragraph or sentence. Anywhere
+// else, or in a quote, code or a comment, it only mentions them. It reads the description as GitHub shows it, so GitHub
+// decides what is code and which numbers are issues. A line can also start within a wrapped sentence, so there it takes a
+// capital.
+const ISSUES = "\u0001\\d+(?:(?:,| and|, and)\\s+\u0001\\d+)*";
+const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo](?::\\s*|\\s+)(${ISSUES})`, "g");
+export function relatesTo({ bodyHTML, repository: { nameWithOwner: repo } }) {
+  let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`");
+  for (let before; before !== html;) {
+    before = html;
+    html = html.replace(/<blockquote\b(?:(?!<blockquote\b)[^])*?<\/blockquote>/g, "<p>");
+  }
+  const link = new RegExp(`<a\\b[^>]*\\shref="https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/(\\d+)(?:#[^"]*)?"[^>]*>[^]*?</a>`, "gi");
+  const text = html.replace(link, "\u0001$1").replace(/\s+/g, " ").replace(/(?:<br\b[^>]*> ?)+/g, "\n")
+    .replace(/<\/?(?:p|li|ul|ol|h[1-6]|hr|div|section|table|thead|tbody|tr|td|th|details|summary)\b[^>]*>/g, "\n\n").replace(/<[^>]*>/g, "").replaceAll("&quot;", '"');
+  const inQuotes = (before) => (before.match(/["“”]/g) ?? []).length % 2 === 1;
+  const numbers = text.split("\n\n").flatMap((part) => [...part.matchAll(SAID)].filter((said) => !inQuotes(part.slice(0, said.index)))
+    .flatMap((said) => said[1].match(/\d+/g)));
   return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
 }
 
