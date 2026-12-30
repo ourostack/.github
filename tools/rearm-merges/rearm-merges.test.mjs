@@ -461,9 +461,9 @@ test("a workflow branch needing another manual update gets a new notice and a pr
     commits: { nodes: [{ commit: { oid: sha, committedDate: new Date(now).toISOString(), statusCheckRollup: { state: "PENDING" } } }] },
     comments: { nodes: comments.filter((c) => c.id === "P1") },
   });
-  const other = (number) => ({
+  const other = (number, state = "BEHIND") => ({
     ...workflow(`other${number}`), id: `P${number}`, number, createdAt: `2026-12-29T0${number}:00:00Z`,
-    files: { nodes: [] }, comments: { nodes: [] },
+    mergeStateStatus: state, files: { nodes: [] }, comments: { nodes: [] },
   });
   setTransport((q, { id, b }) => {
     if (q.includes("updatePullRequestBranch")) {
@@ -478,7 +478,7 @@ test("a workflow branch needing another manual update gets a new notice and a pr
 
   tick(workflow("a"), other(2), other(3));
   assert.deepEqual(updates, ["P2"], "an inactive owner does not stop another PR");
-  tick(workflow("a"), other(2));
+  tick(workflow("a"), other(2, "BLOCKED"));
   assert.equal(comments.length, 1, "the same refusal is not repeated");
   now += 60_000;
   tick(workflow("b"), other(3));
@@ -486,11 +486,24 @@ test("a workflow branch needing another manual update gets a new notice and a pr
   assert.deepEqual(updates, ["P2"], "the owner gets a chance to update without another PR taking the turn");
   tick(workflow("b"), other(3));
   assert.equal(comments.length, 2, "the second notice is also sent only once");
+  tick(workflow("b"), { ...other(4), labels: { nodes: [{ name: "priority" }] } });
+  assert.deepEqual(updates, ["P2", "P4"], "an urgent fix still goes first");
   now += 60_000;
   tick(workflow("c", "BLOCKED"), other(3));
-  assert.deepEqual(updates, ["P2"], "the manually updated PR runs its checks first");
+  assert.deepEqual(updates, ["P2", "P4"], "the manually updated PR runs its checks first");
   tick(other(3));
-  assert.deepEqual(updates, ["P2", "P3"], "the next PR advances after it lands");
+  assert.deepEqual(updates, ["P2", "P4", "P3"], "the next PR advances after it lands");
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P4", "P3"], "another owner update earns a follow-up turn");
+  now += 30 * 60_000;
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P4", "P3", "P5"], "an abandoned follow-up turn expires");
+  assert.equal(comments.length, 3, "expiry does not repeat the notice");
+  const stopped = () => ({ ...workflow("e"), reviewDecision: "CHANGES_REQUESTED" });
+  tick(stopped());
+  assert.doesNotMatch(comments.at(-1).body, /leave its turn open/, "a stopped PR is not promised a turn");
+  tick(stopped(), other(6));
+  assert.deepEqual(updates, ["P2", "P4", "P3", "P5", "P6"], "a PR waiting on review does not hold a turn");
 });
 
 test("a workflow PR with a message needing its owner does not take or hold a turn", (t) => {
@@ -523,8 +536,68 @@ test("a workflow PR with a message needing its owner does not take or hold a tur
   tick(blocked(), pr("P3"));
   assert.deepEqual(updates, ["P2", "P3"]);
   assert.equal(comments.length, 1, "the same message gets one notice");
+  tick({ ...blocked(), mergeStateStatus: "BLOCKED" }, pr("P4"));
+  assert.deepEqual(updates, ["P2", "P3", "P4"], "running checks cannot make a bad message hold the lane");
   tick(pr("P1", { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }));
-  assert.deepEqual(updates, ["P2", "P3", "P1"], "fixing the message lets it take a turn");
+  assert.deepEqual(updates, ["P2", "P3", "P4", "P1"], "fixing the message lets it take a turn");
+  tick({ ...blocked(), lastArmed: { nodes: [{ createdAt: "2026-12-29T18:01:00Z" }] } });
+  assert.equal(comments.length, 2, "the same bad message needs a new notice if auto-merge was enabled again");
+  tick(pr("P1", {
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "Co-authored-by: example[bot] <bot@example.test>" },
+  }));
+  assert.equal(comments.length, 3, "an explicitly rejected message also needs a notice");
+});
+
+test("owner notices look through older comment pages and ignore comments from others", (t) => {
+  const comments = [];
+  const pages = [];
+  const pr = {
+    ...racing, id: "P1", number: 1, url: "https://example.test/1", mergeQueue: null,
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+  };
+  setTransport((q, { b, before }) => {
+    if (q.includes("addComment")) comments.push({ body: b, author: { login: "ouro-merge-keeper" } });
+    if (q.includes("comments(")) {
+      pages.push(before);
+      return { node: { comments: before
+        ? { nodes: comments, pageInfo: { hasPreviousPage: false } }
+        : { nodes: comments.map((c) => ({ ...c, author: { login: "someone-else" } })), pageInfo: { hasPreviousPage: true, startCursor: "older" } } } };
+    }
+    return {};
+  });
+  t.after(() => setTransport(null));
+  processPrs([pr], new Set(), { log: () => {} });
+  processPrs([pr], new Set(), { log: () => {} });
+  assert.equal(comments.length, 1);
+  assert.deepEqual(pages, [undefined, "older", undefined, "older"]);
+});
+
+test("a failed owner-notice read does not stop another PR", (t) => {
+  const updates = [];
+  const logs = [];
+  const base = {
+    ...racing, mergeQueue: null, isInMergeQueue: false, baseRefName: "main", mergeStateStatus: "BEHIND",
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)" },
+    commits: { nodes: [{ commit: { oid: "head", statusCheckRollup: { state: "SUCCESS" } } }] },
+  };
+  const blocked = { ...base, id: "P1", number: 1, createdAt: "2026-12-29T01:00:00Z",
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] }, comments: { totalCount: 101, nodes: [] } };
+  const other = { ...base, id: "P2", number: 2, createdAt: "2026-12-29T02:00:00Z" };
+  setTransport((q, { id }) => {
+    if (q.includes("comments(")) throw new Error("comments unavailable");
+    if (q.includes("updatePullRequestBranch")) {
+      if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      updates.push(id);
+    }
+    return {};
+  });
+  t.after(() => setTransport(null));
+  const result = processPrs([blocked, other], new Set(), { log: (line) => logs.push(line) });
+  assert.equal(result.failed, 1);
+  assert.deepEqual(updates, ["P2"]);
+  assert.ok(logs.some((line) => line.includes("couldn't tell")));
 });
 
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
@@ -1099,7 +1172,7 @@ test("a workflow-scope refusal comments once, is skipped not failed, and a genui
         assert.equal(added.length, failed ? 0 : 1);
         if (!failed) {
           assert.match(added[0], /workflow/);
-          prior = [{ body: added[0] }];
+          prior = [{ body: added[0], author: { login: "ouro-merge-keeper" } }];
           run();
           assert.equal(added.length, 1);
         }
