@@ -78,7 +78,26 @@ export function queueRuns(api, repo, from, to) {
 function reader(api, repo) {
   const once = (cache, key, read) => (cache.has(key) ? cache.get(key) : cache.set(key, read()).get(key));
   const jobs = new Map(), compares = new Map(), rules = new Map();
+  const required = (branch) => once(rules, branch, () => new Set(api.get(`repos/${repo}/rules/branches/${branch}?per_page=100`)
+    .filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => c.context))));
   return {
+    // Most cancelled builds never failed a required check. Screen them together instead of spending a REST call on each.
+    // Reruns, missing suites and incomplete check lists still use the full attempt history below.
+    checkCancelled(runs) {
+      const cancelled = runs.filter((r) => r.conclusion === "cancelled" && r.run_attempt === 1 && r.node_id);
+      const clear = new Set();
+      for (let at = 0; at < cancelled.length; at += 50) {
+        const batch = cancelled.slice(at, at + 50);
+        const { nodes } = api.graphql(`query($ids:[ID!]!){nodes(ids:$ids){... on WorkflowRun{
+          checkSuite{checkRuns(first:100){pageInfo{hasNextPage} nodes{name conclusion}}}}}}`, { ids: batch.map((r) => r.node_id) });
+        for (const [i, run] of batch.entries()) {
+          const checks = nodes[i]?.checkSuite?.checkRuns;
+          if (checks && !checks.pageInfo.hasNextPage && !checks.nodes.some((j) =>
+            FAILED.has(j.conclusion?.toLowerCase()) && required(QUEUE_BRANCH.exec(run.head_branch)[1]).has(j.name))) clear.add(run.id);
+        }
+      }
+      return clear;
+    },
     // Every attempt's jobs.
     jobs: (run) => once(jobs, run.id, () => {
       const all = [];
@@ -89,8 +108,7 @@ function reader(api, repo) {
       }
     }),
     compare: (base, head) => once(compares, `${base}...${head}`, () => api.get(`repos/${repo}/compare/${base}...${head}?per_page=1`)),
-    required: (branch) => once(rules, branch, () => new Set(api.get(`repos/${repo}/rules/branches/${branch}?per_page=100`)
-      .filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => c.context)))),
+    required,
   };
 }
 
@@ -245,7 +263,8 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
   const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
   log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed`);
-  for (const { run, later } of worth) {
+  const clear = read.checkCancelled(worth.map(({ run }) => run));
+  for (const { run, later } of worth.filter(({ run }) => !clear.has(run.id))) {
     try {
       for (const job of failedJobs(read.jobs(run), read.required(QUEUE_BRANCH.exec(run.head_branch)[1]))) {
         if (Date.parse(job.completed_at) < since) continue;

@@ -29,7 +29,12 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
       const range = /compare\/(\w+\.\.\.\w+)/.exec(path)[1];
       return compares[range] ?? { status: "diverged", files: [] };
     },
-    graphql(query, { states }) {
+    graphql(query, { states, ids }) {
+      if (ids) return { nodes: ids.map((id) => {
+        const run = runs.find((r) => r.node_id === id);
+        return { checkSuite: { checkRuns: { pageInfo: { hasNextPage: false },
+          nodes: (jobs[run.id] ?? []).map((j) => ({ name: j.name, conclusion: j.conclusion.toUpperCase() })) } } };
+      }) };
       if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, mergeQueue: { id: "q" } }] } } };
       return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: clone(issues.filter((i) => states === i.state)) } } };
     },
@@ -94,8 +99,46 @@ test("a failed run that no later build could show passing is not read", () => {
 test("a required check failure is recorded even if the workflow was later cancelled", () => {
   const data = macData();
   data.runs[0].conclusion = "cancelled";
+  data.runs[0].node_id = "failed";
   assert.deepEqual(look(github(data)).map((d) => [d.issue, d.verdict]), [[4821, "not known"]]);
 });
+
+test("cancelled builds without failed required checks are screened in batches, not read one at a time", () => {
+  const data = macData();
+  for (let i = 0; i < 120; i++) data.runs.push({ ...data.runs[0], id: 1000 + i, node_id: `cancelled-${i}`, conclusion: "cancelled" });
+  const api = github(data), batches = [], paths = [];
+  const graphql = api.graphql.bind(api), get = api.get.bind(api);
+  api.graphql = (query, variables) => {
+    if (variables.ids) batches.push(variables.ids.length);
+    return graphql(query, variables);
+  };
+  api.get = (path) => (paths.push(path), get(path));
+  assert.deepEqual(look(api).map((d) => [d.issue, d.verdict]), [[4821, "not known"]]);
+  assert.deepEqual(batches, [50, 50, 20]);
+  assert.equal(paths.some((path) => /runs\/10\d\d\/jobs/.test(path)), false);
+});
+
+test("screening a cancelled build does not hide its successful jobs as recovery evidence", () => {
+  const data = macData();
+  for (const run of [data.runs[0], data.runs.at(-1)]) run.head_commit = { tree_id: "t" };
+  const recovered = data.runs.at(-1);
+  recovered.conclusion = "cancelled";
+  recovered.node_id = "recovered";
+  data.runs.push({ ...recovered, id: 99, node_id: "tail" });
+  assert.deepEqual(look(github(data)).map((d) => [d.issue, d.verdict]), [[4821, "chance"]]);
+});
+
+for (const checks of [null, { pageInfo: { hasNextPage: true }, nodes: [] }]) {
+  test(`a cancelled build with ${checks ? "incomplete" : "missing"} checks still reads its jobs`, () => {
+    const data = macData();
+    data.runs[0].conclusion = "cancelled";
+    data.runs[0].node_id = "failed";
+    const api = github(data), graphql = api.graphql.bind(api);
+    api.graphql = (query, variables) => variables.ids
+      ? { nodes: [{ checkSuite: { checkRuns: checks } }] } : graphql(query, variables);
+    assert.deepEqual(look(api).map((d) => [d.issue, d.verdict]), [[4821, "not known"]]);
+  });
+}
 
 for (const conclusion of ["failure", "cancelled"]) {
   test(`a recovered job counts even when the later workflow ends in ${conclusion}`, () => {
