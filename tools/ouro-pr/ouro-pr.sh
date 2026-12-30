@@ -243,16 +243,31 @@ replay_conflict() {
     esac
   done <<<"$list"
 }
-# The same for pull request $2 of $1, whose head is $3 and base branch $4, from a clone of that repository.
+# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
+fetch_briefly() {
+  local ssh pid watcher status=0
+  ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)}
+  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh -o BatchMode=yes" git fetch -q --no-tags "$1" "$2" >/dev/null 2>&1 </dev/null &
+  pid=$!
+  (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null || status=$?
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  return "$status"
+}
+# The same for pull request $2 of $1, whose head is $3 and base branch $4, from a clone of that repository. A shallow one
+# lacks the commits to compare, and fetching them can take the whole history.
 replay_conflict_of() {
   local remote base
-  remote=$(git config --get-regexp '^remote\..*\.url$' 2>/dev/null | tr '[:upper:]' '[:lower:]' | sed -E 's/\.git$//; s,/$,,' |
-    awk -v repo="$(tr '[:upper:]' '[:lower:]' <<<"$1")" '{ at = $2; sub(/^.*github\.com(:[0-9]+)?[:\/]/, "", at) } at == repo && at != $2 { print $1; exit }')
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 1
+  remote=$(git config --get-regexp '^remote\..*\.url$' 2>/dev/null | awk -v repo="$1" '
+    { at = tolower($2); sub(/\/$/, "", at); sub(/\.git$/, "", at); whole = at; sub(/^.*github\.com(:[0-9]+)?[:\/]/, "", at) }
+    at == tolower(repo) && at != whole { print $2; exit }')
   [ -n "$remote" ] || return 1
-  remote=$(git config "$remote") || return 1
-  GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags "$remote" "refs/heads/$4" >/dev/null 2>&1 || return 1
+  fetch_briefly "$remote" "refs/heads/$4" || return 1
   base=$(git rev-parse FETCH_HEAD) || return 1
-  git cat-file -e "$3^{commit}" 2>/dev/null || GIT_TERMINAL_PROMPT=0 git fetch -q --no-tags "$remote" "refs/pull/$2/head" >/dev/null 2>&1 || return 1
+  git cat-file -e "$3^{commit}" 2>/dev/null || fetch_briefly "$remote" "refs/pull/$2/head" || return 1
   replay_conflict "$base" "$3"
 }
 
@@ -308,7 +323,7 @@ warn_queue_replay() {
   elif [ -n "$conflict" ]; then
     say "Warning: the REBASE queue replays each commit on $target by itself, and can't merge this one, though GitHub may call it mergeable."
   else
-    say "Couldn't check that each commit applies to $target by itself, which its merge queue needs. That takes a clone of ${repo:-$name} and Git 2.45 or newer."
+    say "Couldn't check that each commit applies to $target by itself, which its merge queue needs. That takes a clone of ${repo:-$name} with its whole history, a fetch that works, and Git 2.45 or newer."
     return 0
   fi
   if [ -n "$conflict" ]; then say "This commit conflicts there: $conflict"; fi

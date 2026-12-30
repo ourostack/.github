@@ -890,12 +890,23 @@ replay_tests() (
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
   outputs "$first (Choose mine): choice" && outputs "Warning: the REBASE queue replays each commit" && outputs "one commit" || exit 1
   logged "pr merge --auto https://github.com/ourostack/example/pull/9"
-  git remote add upstream https://github.com/ourostack/example.git
+  git remote add Upstream https://github.com/ourostack/example.git
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
   outputs "$first (Choose mine): choice" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
   ouro "$work/c1/clone" "" merge 9 >"$work/out" 2>&1
   outputs "That takes a clone of ourostack/example" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
   if outputs "Warning"; then exit 1; fi
+  # A shallow clone isn't deepened, and a fetch that hangs is given up.
+  git rev-parse release/stable >"$(git rev-parse --git-dir)/shallow"
+  ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "with its whole history" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  rm "$(git rev-parse --git-dir)/shallow"
+  git remote set-url Upstream git@github.com:ourostack/example.git
+  git config core.sshCommand "sleep 20;:"
+  GIT_ALLOW_PROTOCOL=file:ssh OURO_PR_FETCH_WAIT=1 ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "a fetch that works" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  git config --unset core.sshCommand
+  git remote set-url Upstream https://github.com/ourostack/example.git
   jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
   ouro "$PWD" "" status 9 >"$work/out" 2>&1
   outputs "GitHub calls it UNMERGEABLE" && outputs "$first (Choose mine): choice" || exit 1
@@ -914,7 +925,7 @@ replay_tests() (
     ouro "$PWD" "" $from >"$work/out" 2>&1
     if outputs "REBASE" || outputs "applies to release/stable by itself"; then exit 1; fi
   done
-  git remote remove upstream
+  git remote remove Upstream
   rm "$work/stub/queue"
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
   outputs "waiting for this PR's own checks"
