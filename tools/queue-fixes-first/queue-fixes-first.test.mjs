@@ -33,16 +33,18 @@ const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
-// `answer` can fail a call, before or after it takes effect.
-function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
+// `answer` can fail a call, before or after it takes effect. `refused` holds the ones whose workflow edit GitHub won't let
+// this job queue. Asking to queue one that is queued already is an "ask" in `calls`.
+function github({ fixes, builds, refused = [], answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
   let clock = NOW;
   const at = () => new Date(clock).toISOString();
-  const inQueue = () => { throw new Error("Pull request is already in the queue"); };
   const put = (pr, jump) => {
-    if (pr.isInMergeQueue) inQueue();
+    const no = [pr.isInMergeQueue && "Pull request is already in the queue",
+      refused.includes(pr) && "Pull request refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"].filter(Boolean);
+    if (no.length) throw new Error(no.join(" and "));
     Object.assign(pr, { isInMergeQueue: true, mergeQueueEntry: { position: jump ? 2 : 99, jump }, timelineItems: { nodes: [...pr.timelineItems.nodes, added(at(), "ouro-merge-keeper")].slice(-5) } });
   };
   const act = {
@@ -61,7 +63,7 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
       gql: async (query, vars) => {
         const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
-        if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
+        if (act[kind] && kind !== "note") calls.push(`${kind === "back" && fixes.find((pr) => pr.id === vars.id).isInMergeQueue ? "ask" : kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
         if (no && !no.worked) throw new Error(no);
         if (act[kind]) act[kind](fixes.find((pr) => pr?.id === vars.id), vars.body);
@@ -86,26 +88,75 @@ test("just after a restart, each fix goes to the front once, in the order they h
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
 
-test("workflow edits stay queued and don't keep the job waiting, even while checks run", async () => {
-  for (const state of ["SUCCESS", "PENDING"]) {
-    for (const file of [
-      { filename: ".github/workflows/ci.yml" },
-      { filename: ".github/workflows/check.yaml", status: "removed" },
-      { filename: "archived/ci.yml", previous_filename: ".github/workflows/ci.yml", status: "renamed" },
-    ]) {
-      const pr = fix(7, 56, { files: [file], commits: { nodes: [{ commit: { statusCheckRollup: { state } } }] } });
-      const g = github({ fixes: [pr], builds: [build(1, 0)] });
-      assert.equal(await main(nine, g.deps), false);
-      assert.deepEqual(g.calls, []);
-      assert.equal(pr.isInMergeQueue, true);
-      assert.equal(pr.mergeQueueEntry.position, 56);
-      assert.deepEqual(pr.comments.nodes, []);
-      assert.equal(g.seen.looks, 1);
-      await moveToFront(pr, g.deps);
-      assert.deepEqual(g.calls, []);
-      assert.deepEqual(pr.comments.nodes, []);
-    }
+const workflow = { files: [{ filename: ".github/workflows/ci.yml" }] };
+
+test("a fix that edits a workflow goes to the front when GitHub would let this job put it back", async () => {
+  for (const file of [
+    { filename: ".github/workflows/ci.yml" },
+    { filename: ".github/workflows/check.yaml", status: "removed" },
+    { filename: "archived/ci.yml", previous_filename: ".github/workflows/ci.yml", status: "renamed" },
+  ]) {
+    const g = github({ fixes: [fix(7, 56, { files: [file] })], builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, ["ask pr7", "ask pr7", "out pr7", "front pr7"]);
   }
+});
+
+test("one GitHub wouldn't let this job put back keeps its place, is told once why, and holds up neither the job nor other fixes", async () => {
+  const pr = fix(7, 56, { ...workflow, ...forQueue });
+  const fixes = [pr, fix(8, 61)];
+  let g = github({ fixes, refused: [pr], builds: [build(1, 0)] });
+  assert.equal(await main(nine, g.deps), false);
+  assert.deepEqual(g.calls, ["ask pr7", "out pr8", "front pr8"]);
+  assert.equal(pr.mergeQueueEntry.position, 56);
+  assert.equal(pr.comments.nodes.length, 1);
+  assert.match(pr.comments.nodes[0].body, /rebase its branch on `main`/);
+  g = github({ fixes: [pr], refused: [pr], builds: [build(1, 0)] });
+  assert.equal(await main(nine, g.deps), false);
+  assert.deepEqual([g.calls, g.seen.looks, pr.comments.nodes.length], [[], 1, 1], "the next run doesn't ask again");
+  pr.headRefOid = "rebased";
+  g = github({ fixes: [pr], builds: [build(1, 0)] });
+  await main(nine, g.deps);
+  assert.equal(pr.mergeQueueEntry.jump, true, "new commits start again");
+});
+
+test("GitHub is asked again just before the removal, because the base may have changed the file since", async () => {
+  const pr = fix(7, 56, workflow);
+  const refused = [];
+  const g = github({ fixes: [pr], refused, builds: (looks) => { if (looks === 3) refused.push(pr); return [build(1, looks < 3 ? HOUR : 0)]; } });
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["ask pr7", "ask pr7"]);
+  assert.equal(pr.mergeQueueEntry.position, 56);
+  assert.match(pr.comments.nodes[0].body, /can't go to the front/);
+});
+
+test("a workflow edit that is being built stays, because GitHub's answer about it is no use, and the others wait for it", async () => {
+  const pr = fix(7, 2, { ...workflow, ...forQueue, mergeQueueEntry: { position: 2, jump: false, headCommit: { oid: "built" } } });
+  const g = github({ fixes: [pr, fix(8, 61)], builds: [build(1, 0)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, []);
+  assert.match(g.logs.join(), /app#8 waits for ourostack\/app#7/);
+});
+
+test("a workflow edit stays when GitHub gives no clear answer", async () => {
+  const pr = fix(7, 56, workflow);
+  const g = github({ fixes: [pr], builds: [build(1, 0)], answer: (kind) => (kind === "back" ? "HTTP 502" : null) });
+  await main(nine, g.deps);
+  assert.equal(pr.mergeQueueEntry.position, 56);
+  assert.ok(g.calls.every((call) => call === "ask pr7"));
+  assert.deepEqual(pr.comments.nodes, []);
+});
+
+test("when somebody takes a workflow edit out just before GitHub is asked, it doesn't stay queued", async () => {
+  const pr = fix(7, 56, workflow);
+  const g = github({ fixes: [pr], builds: [build(1, HOUR)] });
+  await main([], { ...g.deps, gql: async (query, vars) => {
+    const answer = await g.deps.gql(query, vars);
+    if (query.startsWith("query{nodes")) Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null });
+    return answer;
+  } });
+  assert.deepEqual(g.calls, ["back pr7", "out pr7"]);
+  assert.equal(pr.isInMergeQueue, false);
 });
 
 test("unknown or incomplete changed files never authorize a move", async () => {
@@ -118,15 +169,6 @@ test("unknown or incomplete changed files never authorize a move", async () => {
     assert.deepEqual(g.calls, []);
     assert.deepEqual(pr.comments.nodes, []);
   }
-});
-
-test("a workflow fix doesn't prevent an ordinary fix from moving", async () => {
-  const g = github({ fixes: [
-    fix(7, 56, { files: [{ filename: ".github/workflows/ci.yml" }] }),
-    fix(8, 61, { files: [{ filename: ".github/actions/build/action.yml" }] }),
-  ], builds: [build(1, 0)] });
-  await main(nine, g.deps);
-  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
 });
 
 test("a failed changed-file read never removes a pull request", async () => {
@@ -154,14 +196,6 @@ test("a failed file read doesn't block another fix or recovery", async () => {
   assert.deepEqual(g.calls, ["back pr9", "out pr8", "front pr8"]);
 });
 
-test("an unqueued workflow fix with auto-merge on doesn't keep the job waiting", async () => {
-  const g = github({ fixes: [fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
-    files: [{ filename: ".github/workflows/ci.yml" }] })], builds: [] });
-  assert.equal(await main(nine, g.deps), false);
-  assert.deepEqual(g.calls, []);
-  assert.equal(g.seen.looks, 1);
-});
-
 test("the real file read requests every page and checks workflow edits beyond the first", async () => {
   const dir = mkdtempSync(join(tmpdir(), "queue-fixes-first-"));
   const path = process.env.PATH;
@@ -179,7 +213,7 @@ esac
       const g = github({ fixes: [fix(7, 56, { changedFiles: 101 })], builds: [build(1, 0)] });
       const { readFiles, ...deps } = g.deps;
       await main(nine, deps);
-      assert.deepEqual(g.calls, filename.startsWith(".github/workflows/") ? [] : ["out pr7", "front pr7"]);
+      assert.deepEqual(g.calls, [...(filename.startsWith(".github/workflows/") ? ["ask pr7", "ask pr7"] : []), "out pr7", "front pr7"]);
     }
   } finally {
     process.env.PATH = path;
@@ -484,7 +518,7 @@ test("a fix for the queue that is stuck, can't join or is for another queue does
     "it has no go left": [onItsWay(refused), moves],
     "it is first in the queue, however long that took": [onItsWay({ ...queued(9 * HOUR), ...state("SUCCESS"), mergeQueueEntry: { position: 1, jump: false } }), stays],
     "its build in the queue just failed": [onItsWay(dropped(HOUR)), stays],
-    "its dropped build edits a workflow": [onItsWay({ ...dropped(HOUR), files: [{ filename: ".github/workflows/ci.yml" }] }), moves],
+    "its dropped build edits a workflow": [onItsWay({ ...dropped(HOUR), files: [{ filename: ".github/workflows/ci.yml" }] }), stays],
     "its dropped build has an incomplete file list": [onItsWay({ ...dropped(HOUR), files: [] }), moves],
     "its build in the queue failed long ago": [onItsWay(dropped(LEAD_MS)), moves],
     "its build in the queue failed a second time after a move": [onItsWay({ ...dropped(HOUR), comments: { totalCount: 2, nodes: [note("head9", ago(4 * HOUR)), note("head9", ago(2 * HOUR))] } }), moves],

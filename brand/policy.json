@@ -149,7 +149,7 @@
       "id": "agents/prs-merge-within-30-minutes.md#queue-fixes-first",
       "file": "agents/prs-merge-within-30-minutes.md",
       "find": "### A fix for the queue or a red main goes first",
-      "reviewed": "2026-12-29",
+      "reviewed": "2026-12-30",
       "everyDays": 90,
       "truth": [
         {
