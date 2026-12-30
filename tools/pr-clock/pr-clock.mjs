@@ -317,14 +317,14 @@ export async function gh(path, { method = "GET", body, token = process.env.GH_TO
   return json;
 }
 
-// Every repository the token can see under each owner that might hold an open PR.
+// Every non-archived repository the token can see under each owner, even with nothing open: its default branch can be red.
 export async function listRepos(owners = OWNERS) {
   const repos = [];
   for (const owner of owners) {
     const base = owner === ARI ? `/users/${owner}/repos?type=owner` : `/orgs/${owner}/repos?type=all`;
     for (let page = 1; ; page++) {
       const batch = await gh(`${base}&per_page=100&page=${page}`);
-      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0).map((r) => r.full_name));
+      repos.push(...batch.filter((r) => !r.archived).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
   }
@@ -541,7 +541,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   await Promise.all(mains.map(async (main) => { main.red = await redNow(main.repository.nameWithOwner, main.name, rules); }));
   await explainRemovals(prs, stalls, now, run, rules);
   await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
-  console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
+  console.error(`read ${repos.length} repositories, ${prs.length} open PRs, ${mains.length} default branches`);
   return { prs, mains };
 }
 
