@@ -1,4 +1,4 @@
-import faulthandler, glob, gzip, json, os, plistlib, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
+import faulthandler, glob, gzip, json, os, plistlib, pty, select, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
@@ -63,6 +63,7 @@ class Cache(unittest.TestCase):
         os.symlink("../current/gh", self.home + "/.local/share/gh-cache/bin/gh"); os.symlink("../current/gh-cache", self.home + "/.local/share/gh-cache/bin/gh-cache")
         self.cache_gh = self.home + "/.local/share/gh-cache/bin/gh"
         shutil.copy(HERE + "/fake-gh", self.home + "/real/gh"); os.chmod(self.home + "/real/gh", 0o755)
+        open(self.home + "/real/launchctl", "w").write("#!/bin/sh\nexit 0\n"); os.chmod(self.home + "/real/launchctl", 0o755) # so that no test asks this Mac's, which could unload its real updater
         open(self.home + "/.config/gh/config.yml", "w").write("version: 1\nhttp_unix_socket:\naliases:\n    co: pr checkout\n")
         open(self.home + "/.config/gh/hosts.yml", "w").write("somebody\n")
         self.env = {"HOME": self.home, "PATH": self.home + "/.local/share/gh-cache/bin:" + self.home + "/.local/bin:" + self.home + "/real:" + os.path.dirname(sys.executable) + ":/usr/bin:/bin", "GH_CACHE_API": "http://127.0.0.1:%d" % server.server_port}
@@ -511,6 +512,189 @@ class Cache(unittest.TestCase):
         ps = [threading.Thread(target=lambda: out.append(subprocess.run(["gh", "api", "/thing"], executable=self.cache_gh, env=self.env, capture_output=True, text=True).stdout)) for _ in range(12)]; out = []
         [p.start() for p in ps]; [p.join() for p in ps]; self.assertEqual(sum("5 first" in o for o in out), 12)
 
+    def updater(self, script="", age=10800):
+        """An installed updater whose last attempt is this old, and a stand-in launchctl that writes down what it's asked."""
+        agents, state, stubs = self.home + "/Library/LaunchAgents", self.home + "/.local/share/gh-cache/state", self.home + "/stubs"
+        for d in (agents, state, stubs): os.makedirs(d, exist_ok=True)
+        open(agents + "/bot.ouro.gh-cache.update.plist", "w").close()
+        if os.path.exists(state + "/checked"): os.remove(state + "/checked") # from an updater this test made before
+        open(state + "/attempt", "w").close(); os.utime(state + "/attempt", (time.time() - age,) * 2)
+        open(stubs + "/launchctl", "w").write('#!/bin/bash\necho "$*" >>"$HOME/launchctl.log"\n' + script + "\n"); os.chmod(stubs + "/launchctl", 0o755)
+        self.env["PATH"] = stubs + ":" + self.env["PATH"]
+        return state
+
+    def launchctl(self, times=0, wait=10):
+        """What launchctl was asked, once it has been asked this often. With 0, what it was asked after a while."""
+        end = time.time() + (wait if times else 3)
+        while True:
+            try: asked_ = open(self.home + "/launchctl.log").read().splitlines()
+            except FileNotFoundError: asked_ = []
+            if time.time() > end or (times and len(asked_) >= times): return [a.split()[0] for a in asked_]
+            time.sleep(0.05)
+
+    def appears(self, path, wait=10):
+        end = time.time() + wait
+        while time.time() < end:
+            if os.path.exists(path) and os.path.getsize(path): return
+            time.sleep(0.05)
+        self.fail(path + " never came")
+
+    def on_a_terminal(self, *args):
+        ours, theirs = os.openpty()
+        try:
+            r = subprocess.run([self.cache_gh, *args], env=self.env, stdout=subprocess.PIPE, stderr=theirs, text=True, timeout=60)
+            os.write(theirs, b"end"); said = b""
+            while not said.endswith(b"end"): said += os.read(ours, 4096)
+            return said[:-3].decode()
+        finally:
+            os.close(ours); os.close(theirs)
+
+    def test_a_stopped_updater_is_loaded_again_and_gh_says_nothing_new(self):
+        for args in (["pr", "list"], ["api", "/thing"]):
+            shutil.rmtree(self.home + "/stubs", ignore_errors=True); path = self.env["PATH"]
+            if os.path.exists(self.home + "/launchctl.log"): os.remove(self.home + "/launchctl.log")
+            self.updater('[ "$1" = bootstrap ] || exit 113')
+            out = self.gh(*args); self.assertEqual((self.code, self.err), (0, "")); self.assertIn("args " if args[0] == "pr" else "5 first", out)
+            self.assertEqual(self.launchctl(2), ["print", "bootstrap"]); self.env["PATH"] = path
+        asked_ = open(self.home + "/launchctl.log").read().splitlines()
+        self.assertEqual(asked_[1], "bootstrap gui/%d %s/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" % (os.getuid(), self.home))
+
+    def test_an_updater_thats_loaded_or_ran_lately_is_left_alone(self):
+        state = self.updater(age=3600); self.gh("pr", "list"); self.assertEqual(self.launchctl(), [])
+        os.utime(state + "/attempt", (time.time() - 10800,) * 2); self.gh("pr", "list")
+        self.assertEqual(self.launchctl(1), ["print"]); self.assertEqual(self.launchctl(), ["print"]); self.assertFalse(os.path.exists(state + "/stopped"))
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print"]) # found loaded, so not asked again by every command
+
+    def test_loading_the_updater_never_holds_gh_up(self):
+        self.updater("sleep 5"); start = time.time(); self.gh("pr", "list")
+        self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
+
+    def test_a_terminal_that_closes_with_gh_doesnt_stop_the_loading(self):
+        # The first look ends only once the terminal has closed, however slow the machine is.
+        self.updater('[ "$1" != print ] || { for _ in {1..300}; do [ ! -e "$HOME/closed" ] || exit 113; sleep 0.1; done; }')
+        pid, terminal = pty.fork()
+        if not pid:
+            signal.signal(signal.SIGHUP, signal.SIG_DFL) # whoever runs the tests may ignore it, and that is inherited
+            os.execve(self.cache_gh, ["gh", "pr", "list"], self.env)
+        try:
+            while os.read(terminal, 4096): pass
+        except OSError: pass # how Linux says it closed
+        os.waitpid(pid, 0); os.close(terminal); open(self.home + "/closed", "w").close(); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
+
+    def test_an_updater_that_cant_be_loaded_is_told_to_a_terminal_only(self):
+        state = self.updater("exit 5")
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list")); self.assertEqual(self.launchctl(4), ["print", "bootstrap", "print", "print-disabled"])
+        self.appears(state + "/stopped"); self.assertIn("its updater has stopped", self.on_a_terminal("pr", "list"))
+        self.gh("pr", "list"); self.assertEqual(self.err, "")
+        self.assertEqual(len(self.launchctl()), 4) # not asked again by every command
+        os.utime(state + "/checked", (time.time() - 900,) * 2); self.gh("pr", "list"); self.assertEqual(len(self.launchctl(8)), 8)
+        os.utime(state + "/attempt", (time.time() + 5,) * 2) # it ran again
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def test_a_sandbox_that_may_not_load_it_leaves_that_to_a_gh_outside(self):
+        # 5 and 71 are what macOS 15 answers in one.
+        state = self.updater('[ "$1" = bootstrap ] || exit 113; [ -z "$SANDBOXED" ] || exit 5'); self.env["SANDBOXED"] = "1"
+        open(self.home + "/stubs/sandbox-exec", "w").write('#!/bin/bash\necho sandbox-exec >>"$HOME/launchctl.log"\n[ -z "$SANDBOXED" ] || exit 71\n'); os.chmod(self.home + "/stubs/sandbox-exec", 0o755)
+        self.gh("pr", "list"); tried = ["print", "bootstrap", "print", "sandbox-exec"]
+        self.assertEqual(self.launchctl(4), tried); self.assertEqual(self.launchctl(), tried); self.assertFalse(os.path.exists(state + "/stopped"))
+        del self.env["SANDBOXED"]; self.gh("pr", "list"); self.assertEqual(self.launchctl(7), tried + ["sandbox-exec", "print", "bootstrap"])
+
+    def test_a_look_that_hangs_or_cant_be_noted_isnt_started_by_every_command(self):
+        state = self.updater("sleep 8"); self.gh("pr", "list"); self.launchctl(1); self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print"])
+        os.remove(state + "/checked"); os.remove(self.home + "/launchctl.log"); os.chmod(state, 0o500)
+        try: self.gh("pr", "list"); self.assertEqual(self.launchctl(), [])
+        finally: os.chmod(state, 0o700)
+
+    def test_a_launchctl_that_hangs_is_ended_and_said(self):
+        state = self.updater("exec sleep 60"); self.gh("pr", "list", GH_CACHE_LAUNCHCTL_SECONDS="3"); self.appears(state + "/stopped", 50)
+        self.assertEqual(self.launchctl(4), ["print", "bootstrap", "print", "print-disabled"])
+
+    def test_without_its_state_folder_the_updater_is_still_loaded_again(self):
+        shutil.rmtree(self.updater('[ "$1" = bootstrap ] || exit 113')); self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
+
+    def test_the_loaded_updater_has_to_be_this_home_folders(self):
+        path = self.env["PATH"]; mine = "Library/LaunchAgents/bot.ouro.gh-cache.update.plist"; os.symlink(self.home, self.home + "/link"); open(self.home + "/other.plist", "w").close()
+        for loaded, asked_, said in ((self.home + "/link/" + mine, ["print"], None), (self.home + "/other.plist", ["print"], "another home folder's"), ("/gone/" + mine, ["print", "bootout", "bootstrap"], None)):
+            state = self.updater('[ "$1" != print ] || echo "	path = %s"' % loaded); self.gh("pr", "list")
+            self.assertEqual(self.launchctl(len(asked_)), asked_); self.assertEqual(self.launchctl(), asked_)
+            if said: self.appears(state + "/stopped"); self.assertIn(said, open(state + "/stopped").read())
+            else: self.assertFalse(os.path.exists(state + "/stopped"))
+            os.remove(self.home + "/launchctl.log"); self.env["PATH"] = path
+
+    def test_a_caller_can_end_all_gh_left_and_waits_for_none_of_it(self):
+        self.updater('[ "$1" != print ] || { for _ in {1..300}; do [ ! -e "$HOME/closed" ] || exit 113; sleep 0.1; done; }')
+        ours, theirs = os.pipe() # some callers wait until everything they gave a command is closed, whatever its number
+        r = subprocess.Popen(["gh", "pr", "list"], env=self.env, executable=self.cache_gh, stdout=subprocess.DEVNULL, pass_fds=[theirs], start_new_session=True); os.close(theirs)
+        r.wait(60); self.assertEqual(self.launchctl(1), ["print"])
+        self.assertEqual((select.select([ours], [], [], 5)[0], os.read(ours, 1)), ([ours], b"")); os.close(ours)
+        try: os.killpg(r.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass # nothing was left in it
+        open(self.home + "/closed", "w").close(); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
+
+    def test_an_updater_turned_off_on_purpose_is_called_that(self):
+        state = self.updater('[ "$1" != print-disabled ] || echo "		\\"bot.ouro.gh-cache.update\\" => disabled"; exit 5'); self.gh("pr", "list"); self.appears(state + "/stopped")
+        said = self.on_a_terminal("pr", "list"); self.assertIn("turned off", said); self.assertIn("launchctl enable gui/%d/bot.ouro.gh-cache.update" % os.getuid(), said)
+        os.remove(self.home + "/launchctl.log"); r = self.load('[ "$1" != print-disabled ] || echo "		\\"bot.ouro.gh-cache.update\\" => disabled"')
+        self.assertIn("turned off", r.stderr); self.assertEqual(self.launchctl(), ["print", "print-disabled"]) # not unloaded, since it couldn't be loaded again
+
+    def test_uninstalling_unloads_one_loaded_meanwhile_and_one_whose_home_folder_has_gone(self):
+        self.updater('[ "$1" != print ] || [ -e "$HOME/.local/share/gh-cache" ] || echo "	path = /gone/bot.ouro.gh-cache.update.plist"')
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(3), ["print", "print", "bootout"])
+
+    def test_uninstalling_wins_from_an_update_that_writes_the_file_again(self):
+        plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        self.updater('[ "$1" != print ] || [ -e "$HOME/unloaded" ] || { touch "%s"; echo "	path = %s"; }; [ "$1" != bootout ] || touch "$HOME/unloaded"' % (plist, plist))
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(3), ["print", "bootout", "print"]); self.assertFalse(os.path.exists(plist))
+
+    def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
+        plist = "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        self.updater('[ "$1" != print ] || echo "	path = %s"; ! [ -e "%s" ] || echo "still there" >>"$HOME/launchctl.log"' % (plist, plist))
+        for _ in range(2): # the second as after one stopped halfway, when the file has gone and the updater may not have
+            self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(8), ["print", "bootout"] * 4) # it looks again at the end
+
+    def test_a_throwaway_home_leaves_the_users_real_updater_loaded(self):
+        real = self.home + "/real.plist"; open(real, "w").close()
+        r = self.load('[ "$1" != print ] || echo "	path = %s"' % real)
+        self.assertEqual(r.returncode, 0); self.assertIn("another home folder's", r.stderr)
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(), ["print"] * 3)
+
+    def test_an_updater_left_by_a_home_folder_that_has_gone_gives_way(self):
+        r = self.load('[ "$1" != print ] || echo "	path = /gone/bot.ouro.gh-cache.update.plist"')
+        self.assertEqual((r.returncode, r.stderr), (0, "")); self.assertEqual(self.launchctl(5), ["print", "print-disabled", "print", "bootout", "bootstrap"])
+        self.assertIn("bootout gui/%d/bot.ouro.gh-cache.update\n" % os.getuid(), open(self.home + "/launchctl.log").read())
+
+    def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
+        state = self.updater("exit 5"); plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        open(state + "/stopped", "w").write("gh-cache: its updater has stopped\n")
+        os.rename(plist, plist + ".not") # never installed
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list")); self.assertEqual(self.launchctl(), [])
+        os.rename(plist + ".not", plist) # and not a Mac, where install.sh writes the file too: no launchctl, which macOS has in /bin
+        os.remove(self.home + "/real/launchctl"); self.env["PATH"] = ":".join([os.path.dirname(self.cache_gh), self.home + "/real", os.path.dirname(sys.executable)])
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def load(self, script):
+        """install.sh --set-up --load with this stand-in for launchctl, and no waiting."""
+        self.updater(script); open(self.home + "/stubs/sleep", "w").write("#!/bin/sh\n"); os.chmod(self.home + "/stubs/sleep", 0o755)
+        return subprocess.run(["bash", TOOL + "/install.sh", "--set-up", "--load"], env=self.env, capture_output=True, text=True, timeout=60)
+
+    def test_loading_waits_as_long_as_launchd_gives_a_running_updater(self):
+        r = self.load('[ "$1" != bootstrap ] || [ "$(grep -c ^bootstrap "$HOME/launchctl.log")" -gt 10 ]')
+        self.assertEqual(r.returncode, 0); self.assertIn("Waiting", r.stderr); self.assertEqual(self.launchctl(15).count("bootstrap"), 11)
+
+    def test_a_load_with_nothing_to_lose_can_be_stopped(self):
+        r = self.load('[ "$1" != bootstrap ] || kill -TERM $PPID; exit 5')
+        self.assertEqual((r.returncode, self.launchctl(4)), (-signal.SIGTERM, ["print", "print-disabled", "print", "bootstrap"]))
+
+    def test_an_interrupted_load_still_loads(self):
+        for name in ("HUP", "INT", "TERM"):
+            r = self.load('[ "$1" != bootout ] || kill -%s $PPID' % name)
+            self.assertEqual((r.returncode, self.launchctl(2)[-1]), (0, "bootstrap"), name)
+            os.remove(self.home + "/launchctl.log"); self.env["PATH"] = self.env["PATH"].split(":", 1)[1]
+
     def read(self, addresses, *args, **env):
         r = subprocess.run(["bash", self.home + "/.local/share/gh-cache/bin/gh-cache", "read", *args], input="\n".join(addresses), env={**self.env, **env}, capture_output=True, text=True, timeout=180)
         self.err = r.stderr; self.code = r.returncode; return {a["address"]: a for a in map(json.loads, r.stdout.splitlines())}
@@ -958,7 +1142,7 @@ os._exit(read.main(sys.argv[2:]))"""
             self.assertEqual(r.stderr.split(), ["picked", "real", "picked", "real"], how)
 
     def test_a_block_without_its_end_leaves_the_file_alone(self):
-        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"
+        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"; self.updater()
         for text in ("export A=1\n" + start + "export KEEP=2\n", start + "export KEEP=2\n" + start + "x=1\n" + end):
             for how in ("--set-up", "--uninstall"):
                 open(self.home + "/.zshrc", "w").write(text)

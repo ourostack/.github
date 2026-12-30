@@ -445,10 +445,9 @@ claim_lapse_seconds=7200
 # "Blocked" or "Waiting for" and a line "Look again by: <time>", as Desk's drains write on one they keep, also makes a "waits|session|edited|until|until_at|url"
 # line, with the comment's last edit and the latest such time. It needs both: a time alone may be only its writer's own next look. Desk reads the
 # same two lines (issueWaits and paused in its plugins/desk/mcp/src/runtime), so neither may be laxer. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
-# epoch seconds, so the script needs nothing else installed.
-comment_events() {
-  # shellcheck disable=SC2016 # jq variables, not shell ones
-  gh api --paginate "repos/$1/issues/$2/comments" --jq '
+# epoch seconds.
+# shellcheck disable=SC2016 # jq variables, not shell ones
+comment_jq='
     def unfenced: reduce (split("\n")[] | rtrimstr("\r")) as $l ({open: null, out: []};
       ([$l | capture("^\\s{0,3}(?<m>`{3,}|~{3,})").m] | first) as $m
       | if .open == null then (if $m then .open = $m else .out += [$l] end)
@@ -480,6 +479,40 @@ comment_events() {
           | (.m + ":00Z") as $m | (try ($m | fromdateiso8601) catch empty) | select(todateiso8601 == $m)] | max // empty
           | ["waits", $ms[0].s, (($c.updated_at // $iso) | fromdateiso8601), ., todateiso8601, $c.html_url] | join("|")
       else empty end)'
+
+# The claims on issue $2 of $1 that are kept as commits in refs/ouro-claims/<issue>, as a JSON list in the form GitHub gives comments,
+# oldest first; nothing when there are none. Such a claim needs no comment, which GitHub refuses our whole account once it has posted too
+# many (#963). Each claim, takeover or release is a commit on the one before, with the comment's text as its message. "ouro-claim says <commit>"
+# has new text for the claim in that commit, and "ouro-claim withdraws <commit>" takes that one back. Only somebody who can write
+# to the repository can push there, so who they are isn't asked. No such ref is a 404, or a 409 in an empty repository. Any other failure fails.
+commit_claims() {
+  local got commits
+  got=$(gh api --paginate "repos/$1/commits?sha=refs/ouro-claims/$2&per_page=100" \
+    --jq '.[] | "commit " + ({sha, at: .commit.committer.date, who: (.author.login // .commit.author.name), text: .commit.message} | tojson)' 2>&1) || {
+    # Only GitHub's own words count here. A claim's text can say "(HTTP 404)" too, and a later page can fail after some were read.
+    case $'\n'$got in
+      *$'\n'"commit {"*) ;;
+      *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
+    esac
+    printf '%s\n' "$got" | grep -v '^commit {' >&2
+    return 1
+  }
+  commits=$(sed -n 's/^commit //p' <<<"$got")
+  [ -n "$commits" ] || return 0
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -cs --arg repo "$1" 'reverse | reduce .[] as $c ([];
+    ([$c.text | capture("^ouro-claim (?<does>says|withdraws) (?<sha>[0-9a-f]{40})(\n(?<text>[\\s\\S]*))?$")] | first) as $on
+    | if $on == null then . + [{sha: $c.sha, body: $c.text, created_at: $c.at, updated_at: $c.at, author_association: "MEMBER",
+        user: {login: $c.who}, html_url: "https://github.com/\($repo)/commit/\($c.sha)"}]
+      elif $on.does == "withdraws" then map(select(.sha != $on.sha))
+      else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)' <<<"$commits"
+}
+
+# Both kinds' lines. A failed read of either fails, because what it missed may be a claim.
+comment_events() {
+  local kept
+  gh api --paginate "repos/$1/issues/$2/comments" --jq "$comment_jq" && kept=$(commit_claims "$1" "$2") || return 1
+  [ -z "$kept" ] || jq -r "$comment_jq" <<<"$kept"
 }
 
 # Those lines in the order they count, so a hand-on comes after everything posted up to then.
@@ -610,7 +643,7 @@ drop_second_claims() {
   lost=$(printf '%s\n' "$4" | claim_status 0 "$claim_lapse_seconds" "$session")
   [ -n "$lost" ] || return 0
   while IFS= read -r url; do
-    [ -n "$url" ] || continue
+    [ -n "$url" ] && [[ $url != */commit/* ]] || continue
     id=${url##*#issuecomment-}
     plain=$(gh api "repos/$name/issues/comments/$id" --jq '.created_at == .updated_at and (.body | startswith("Claimed by '"$session"': ") or startswith("Claim renewed by '"$session"': ") or startswith("Taken over by '"$session"' from "))' 2>&1) || case "$plain" in
       *"HTTP 404"*) continue ;; # Already gone: the list was behind.
@@ -2023,7 +2056,7 @@ no_workflows_for_pr() (
     ARGV.each_with_index do |name, i|
       event = "unknown"
       begin
-      doc = Psych.safe_load_file(name, aliases: false)
+      doc = Psych.safe_load(File.read(name, mode: "r:bom|utf-8"), aliases: false) # macOS ships Ruby 2.6, without safe_load_file
       raise "invalid workflow" unless doc.is_a?(Hash)
       events = doc.fetch("on") { doc.fetch(true) }
       events = {events => nil} if events.is_a?(String)
