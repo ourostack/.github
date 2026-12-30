@@ -8139,12 +8139,25 @@ ${others}`;
     ["the failing Swift test", spot, swift("ok()"), swift("fixed()"), true],
     ["a helper in the Swift file", spot, swift("ok()"), swift("ok()", added, "wait()"), true],
     ["a failure at a helper's line", { ...spot, spots: ["t:2"] }, swift("ok()"), swift("ok()", added), true],
-    ["another test added", { ...named, test: "suite > z" }, js("ok()", more), js("ok()", `${more}test("w", () => 2);\n`), false],
+    ["a one-line test's neighbour", { ...named, test: "z" }, js("ok()", more), js("ok()", `${more}test("w", () => 2);\n`), false],
+    ["another test added", named, js("ok()"), js("ok()", more), false],
+    ["another test with its attributes on lines of their own", spot, swift("ok()"), swift("ok()", `    @MainActor
+    @Test("another")
+    func another() {
+        launch()
+    }
+`), false],
+    ["a helper named like a test", spot, swift("ok()", "    func testApp() -> App { one }", "testApp()"), swift("ok()", "    func testApp() -> App { two }", "testApp()"), true],
+    ["a JS helper named like a test", named, js("ok()", "function testServer() {\n  return 1;\n}"), js("ok()", "function testServer() {\n  return 2;\n}"), true],
+    ["a test whose name a placeholder fills", { ...named, test: "x works twice" }, js("ok()", "test(`x works ${n}`, () => 1);"), js("ok()", "test(`x works ${n}`, () => 2);"), true],
+    ["a file that failed whole", { ...named, test: "/w/test/x works" }, js("ok()"), js("ok()", more), true],
+    ["what looks like a comment in the failing test", named, js("ok(`\n# one\n`)"), js("ok(`\n# two\n`)"), true],
+    ["what looks like a test in the failing test", named, js('ok(`\n    test("in", () => 1)`)'), js('ok(`\n    test("in", () => 2)`)'), true],
     ["the failing test", named, js("ok()"), js("fixed()", more), true],
     ["a helper", named, js("ok()"), js("ok()", more, "wait()"), true],
     ["a test the file doesn't declare", { ...named, test: "made by a loop" }, js("ok()"), js("ok()", more), true],
-    ["another Python test", { ...named, test: "test_x (t.T.test_x)" }, py("ok()"), py("ok()", "wait()"), false],
-    ["the failing Python test", { ...named, test: "test_x (t.T.test_x)" }, py("ok()"), py("fixed()"), true],
+    ["another Python test", { ...named, test: "test_x" }, py("ok()"), py("ok()", "wait()"), false],
+    ["the failing Python test", { ...named, test: "test_x" }, py("ok()"), py("fixed()"), true],
   ]) {
     const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: ["t"] }];
     const spared = await otherTestsOnly({ read: async (at) => (at === sha("w") ? after : before) }, f, changedLater, sha("n"));
@@ -8168,4 +8181,20 @@ test("a red is reported when a later commit only added tests beside the one that
   const fixed = await tick(text.replace("ok()", "fixed()"));
   assert.deepEqual(fixed.opened, [], fixed.lines);
   assert.match(fixed.lines, /#14 \(.*changed test\/x\.test\.ts on main since/);
+});
+
+test("a failure that says where it failed isn't settled by a change to what its step runs (#1086)", async () => {
+  const YML = "name: App\non: [push]\njobs:\n  app:\n    runs-on: macos-latest\n    steps:\n      - name: Test the app\n        run: python3 scripts/page.py & xcodebuild test\n";
+  const files = new Set([HS_TEST, "scripts/page.py", ".github/workflows/app.yml"]);
+  const failed = async (log) => {
+    const r = run({ path: ".github/workflows/app.yml" });
+    const j = { id: 9, name: "app", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test the app", conclusion: "failure" }] };
+    return (await runFailures("o/r", { ...r, jobs: [j] }, { a: fakeGitHub([r], { [r.id]: log, "job:9": log }), files, read: async (p) => (p === ".github/workflows/app.yml" ? YML : null) })).failures[0];
+  };
+  const settles = (f, file) => Boolean(settledBy(f, { changedLater: [{ sha: sha("w"), pr: 14, files: [file] }] }));
+  const said = await failed(HS_LOG);
+  assert.deepEqual(said.spots, [`${HS_TEST}:175`], JSON.stringify(said));
+  assert.ok(said.roots.includes("scripts/page.py"), JSON.stringify(said));
+  assert.deepEqual([settles(said, "scripts/page.py"), settles(said, HS_TEST)], [false, true]);
+  assert.equal(settles(await failed(HS_LOG.slice(1)), "scripts/page.py"), true, "nothing says where it failed");
 });
