@@ -169,15 +169,22 @@ test("a restart that stops halfway turns the run red, whatever stopped it (#1118
   const pr = { ...takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#8)" }, lastMove: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: "a" }] } }), url: "u",
     commits: { nodes: [{ commit: { oid: "h", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: null } }] } };
   t.after(() => setTransport(null));
-  const failedAt = (step) => {
+  const quota = "API rate limit exceeded for installation ID 1. (HTTP 403)";
+  const failedAt = (step, said = quota) => {
+    let refused = false;
     setTransport((query) => {
-      if (query.includes(step)) throw new Error("API rate limit exceeded for installation ID 1. (HTTP 403)");
+      if (query.includes(step) || (refused && query.includes("addComment"))) {
+        refused = true;
+        throw new Error(query.includes("addComment") ? quota : said);
+      }
       return { node: { comments: { nodes: [] } } };
     });
     return processPrs([{ ...pr }], new Set(), { log: () => {} }).failed;
   };
   assert.equal(failedAt("closePullRequest"), 0, "nothing changed yet");
   for (const step of ["reopenPullRequest", "addComment", "enablePullRequestAutoMerge"]) assert.equal(failedAt(step), 1, step);
+  assert.equal(failedAt("enablePullRequestAutoMerge", "error connecting to api.github.com"), 1, "an error it doesn't know");
+  assert.equal(failedAt("enablePullRequestAutoMerge", "refusing to allow a GitHub App to create or update workflow without `workflows` permission"), 1, "the owner couldn't be told");
 });
 
 test("a green PR somebody is still waiting on isn't merged until the wait ends (#731)", () => {

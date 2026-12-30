@@ -538,8 +538,8 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
       gql(ENABLE, { id: pr.id, m: method, h: headline, b: body });
     } catch (err) {
       log(`reopened ${label(pr)}, could not restore auto-merge: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
-      if (NO_WORKFLOW_SCOPE.test(errorText(err))) sayOff(pr, "Auto-merge is off here");
-      else if (passes(err)) halfway(pr, armed, () => { throw err; });
+      if (NO_WORKFLOW_SCOPE.test(errorText(err))) halfway(pr, armed, () => sayOff(pr, "Auto-merge is off here"));
+      else if (!/clean status|unstable status/i.test(errorText(err))) halfway(pr, armed, () => { throw err; });
     }
   }
   log(`reopened ${label(pr)} to start PR checks on ${sha.slice(0, 7)}`);
