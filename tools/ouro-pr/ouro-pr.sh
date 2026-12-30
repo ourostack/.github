@@ -1976,12 +1976,31 @@ same_workflows() {
   done
   [ "$seen" = "$listing" ] || { say "base workflows changed since checks were watched; not merging."; return 1; }
 }
+# workflow_ruby: prints the Ruby to read workflows with, wherever it is on the path. The one macOS ships refuses some that
+# GitHub runs, such as "{ image: node:20 }" (#1191), so it's the last choice: then this prints it and returns 2.
+# One that can't read any is passed over.
+workflow_ruby() {
+  local ruby old="" found="" places=${OURO_PR_RUBY_PLACES:-/opt/homebrew/opt:/usr/local/opt}
+  while IFS= read -r ruby; do
+    [ -x "$ruby" ] || continue
+    found=${found:-$ruby}
+    if "$ruby" -rjson -rpsych -e 'Psych.safe_load("%YAML 1.2\n---\na: { b: c:1, d: https://e.f/g }\nh: [i:j, k?l]\n", aliases: false)' >/dev/null 2>&1; then
+      printf '%s\n' "$ruby"; return 0
+    fi
+    [ -n "$old" ] || ! "$ruby" -rjson -rpsych -e 'Psych.safe_load("a: [b]\n", aliases: false)' >/dev/null 2>&1 || old=$ruby
+  done < <(type -ap ruby; IFS=:; for ruby in $places; do printf '%s\n' "$ruby/ruby/bin/ruby" "$ruby"/ruby@*/bin/ruby; done)
+  if [ -z "$old" ]; then
+    say "${found:+$found does not work, and }no Ruby that can read workflow files was found here, so what they run is unknown. Install one (on a Mac: brew install ruby)."
+    return 1
+  fi
+  printf '%s\n' "$old"; return 2
+}
 # Succeeds only when every workflow at the base is provably excluded, and every push workflow at the head: a push runs the
 # branch's own copy, which can be older than the base's.
 no_workflows_for_pr() (
-  local pr=$1 watched_base=$2 base_ref=$3 ref repo number info base head head_ref count commits files listing head_listing path encoded dir n=0
+  local pr=$1 watched_base=$2 base_ref=$3 ref repo number info base head head_ref count commits files listing head_listing path encoded dir n=0 ruby old=""
   repo=${pr#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
-  command -v ruby >/dev/null || return 1
+  ruby=$(workflow_ruby) || { [ $? = 2 ] || return 1; old=1; }
   info=$(gh pr view "$pr" --json baseRefName,baseRefOid,headRefName,headRefOid,changedFiles,statusCheckRollup) || return 1
   jq -e --arg ref "$base_ref" '.baseRefName == $ref' <<<"$info" >/dev/null || return 1
   base=$(jq -er '.baseRefOid | select(type == "string" and length > 0)' <<<"$info") || return 1
@@ -2022,7 +2041,7 @@ no_workflows_for_pr() (
       return 1
     }
   done < <(jq -r '.[] | "\(.ref) \(.path)"' <<<"$listing")
-  if [ "$n" -gt 0 ]; then ruby -rjson -rpsych -e '
+  if [ "$n" -gt 0 ]; then OURO_PR_OLD_RUBY=$old "$ruby" -rjson -rpsych -e '
     files = JSON.parse(File.read(ARGV.shift))
     branch = ARGV.shift
     workflows = JSON.parse(File.read(ARGV.shift))
@@ -2093,7 +2112,11 @@ no_workflows_for_pr() (
         raise "workflow may run" if paths ? matches.any? : !matches.all?
       end
       rescue StandardError => e
-        warn "ouro-pr: workflow #{workflows[i]["path"]}#{" on the pull request branch" if workflows[i]["push_only"]}, trigger #{event}: #{e.message}"
+        why = e.message
+        if e.is_a?(Psych::SyntaxError) && !ENV["OURO_PR_OLD_RUBY"].to_s.empty?
+          why = "the only Ruby found here (#{RUBY_VERSION}) is too old to read every valid workflow, so this file may be fine. Install a newer one (on a Mac: brew install ruby) and run this again. It said: #{why}"
+        end
+        warn "ouro-pr: workflow #{workflows[i]["path"]}#{" on the pull request branch" if workflows[i]["push_only"]}, trigger #{event}: #{why}"
         exit 1
       end
     end
