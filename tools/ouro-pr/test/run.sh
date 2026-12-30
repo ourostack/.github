@@ -2725,11 +2725,11 @@ END
   FAKE_NO_READ=1 publish
   silent "a failed read named one"
   grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  publish --probe
+  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
   FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
   silent "a read that hangs named one"
   tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
-  publish --probe
-  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
 
   ahead 15 1 near; ahead 16 1 near
   jq -s . "$tmp/entries" | page >"$tmp/five"
