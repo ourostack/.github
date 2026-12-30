@@ -225,43 +225,50 @@ say_same_files() {
   printf '%s\n' "$found" >&2
   say "If $which fixes the same fault, comment there with what yours adds and close yours$close. If yours does something else, leave $leave open."
 }
-# The pull requests in the merge queue that commit $2 conflicts with, the front one first, into $1/found as
-# "number<tab>title<tab>files", with every number in the queue in $1/order and how it merges in $1/method. It leaves out those
-# GitHub says it can't merge as the queue stands. It moves no branch and changes no file. GitHub lists 100 files at most and no
-# renamed file's old name, so one with more files or with a rename is compared whatever its list shows.
+# The pull requests in the merge queue that commit $2 conflicts with, the front one first and three at most, into $1/found as
+# "number<tab>title<tab>files", with how the queue merges in $1/method. It leaves out those GitHub says it can't merge as the
+# queue stands, and those behind this one. It moves no branch and changes no file. GitHub lists 100 files at most and no renamed
+# file's old name, so one with more files or with a rename is compared whatever its list shows.
 find_queue_clashes() {
-  local number old refs=()
+  local number old at=0 size=8 refs=()
   old=$(git merge-base "$base_oid" "$2") && git -c core.quotePath=false diff --name-only --no-renames "$old" "$2" >"$1/mine" && [ -s "$1/mine" ] || return 0
   # shellcheck disable=SC2016
   gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
         mergeQueue(branch:$base){configuration{mergeMethod} entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
           nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
-  jq -rs '[.[].data.repository.mergeQueue.entries.nodes[]?] | sort_by(.position)[].pullRequest.number' "$1/queue" >"$1/order"
-  jq -rs --rawfile mine "$1/mine" '
+  jq -rs --rawfile mine "$1/mine" --arg this "${url##*/}" '
       ($mine | split("\n") | map(select(. != ""))) as $mine
-      | [.[].data.repository.mergeQueue.entries.nodes[]? | select(.state != "UNMERGEABLE") | {position} + .pullRequest
-          | select(.changedFiles > 100 or any(.files.nodes[]; .changeType == "RENAMED" or (.path as $f | $mine | index($f))))]
-      | sort_by(.position)[] | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
+      | [.[].data.repository.mergeQueue.entries.nodes[]?] | sort_by(.position)
+      | .[:([.[].pullRequest.number | tostring] | index($this)) // length][]
+      | select(.state != "UNMERGEABLE") | .pullRequest
+      | select(.changedFiles > 100 or any(.files.nodes[]; .changeType == "RENAMED" or (.path as $f | $mine | index($f))))
+      | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
   jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
   while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <"$1/rows"
   (git_silently fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
   # One that was pushed to since then wasn't fetched. Comparing it would make a partial clone fetch the whole history.
   cut -f2 "$1/rows" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype)' | paste - "$1/rows" | sed -n $'s/^commit\t//p' >"$1/ahead"
-  conflicts_with "$2" "$1/ahead" >"$1/all"
-  # What already conflicted with the main this branch started from isn't this one's doing.
-  awk -F'\t' 'NR == FNR { hit[$1]; next } $1 in hit' "$1/all" "$1/ahead" >"$1/again"
-  conflicts_with "$old" "$1/again" >"$1/before"
-  awk -F'\t' '
-    FILENAME == ARGV[1] { before[$1, $3]; next }
-    ($1, $3) in before { next }
-    !($1 in n) { order[++count] = $1; title[$1] = $2 }
-    ++n[$1] <= 3 { files[$1] = files[$1] (n[$1] > 1 ? ", " : "") $3 }
-    END { for (i = 1; i <= count; i++) { k = order[i]; print k "\t" title[k] "\t" files[k] (n[k] > 3 ? " and " n[k] - 3 " more" : "") } }' "$1/before" "$1/all" >"$1/found"
+  # A few at a time, so that the front ones, the likeliest to merge first, are known when time runs out.
+  : >"$1/found"
+  while [ "$at" -lt "$(wc -l <"$1/ahead")" ] && [ "$(wc -l <"$1/found")" -lt 3 ]; do
+    sed -n "$((at + 1)),$((at + size))p" "$1/ahead" >"$1/some"
+    conflicts_with "$2" "$1/some" >"$1/all"
+    # What already conflicted with the main this branch started from isn't this one's doing.
+    awk -F'\t' 'FILENAME == ARGV[1] { hit[$1]; next } $1 in hit' "$1/all" "$1/some" >"$1/again"
+    conflicts_with "$old" "$1/again" >"$1/before"
+    awk -F'\t' '
+      FILENAME == ARGV[1] { before[$1, $3]; next }
+      ($1, $3) in before { next }
+      !($1 in n) { order[++count] = $1; title[$1] = $2 }
+      ++n[$1] <= 3 { files[$1] = files[$1] (n[$1] > 1 ? ", " : "") $3 }
+      END { for (i = 1; i <= count; i++) { k = order[i]; print k "\t" title[k] "\t" files[k] (n[k] > 3 ? " and " n[k] - 3 " more" : "") } }' "$1/before" "$1/all" >>"$1/found"
+    at=$((at + size))
+  done
   : >"$1/finished"
 }
 # Each file commit $1 conflicts in with each pull request in $2 ("number<tab>head<tab>title"), as "number<tab>title<tab>file".
-# One Git for them all, because starting one each took minutes on a busy Mac.
+# One Git for them all, because starting one each takes minutes on a busy Mac.
 conflicts_with() {
   cut -f2 "$2" | sed "s/^/$1 /" | GIT_TERMINAL_PROMPT=0 git merge-tree --stdin --name-only --no-messages | tr '\0' '\n' |
     awk -F'\t' -v ahead="$2" '
@@ -297,21 +304,18 @@ say_queue_clash() {
   wait "$queue_pid" 2>/dev/null || true
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
-  if [ -e "$queue_at/finished" ]; then
-    # One that is queued already is told only of those before it.
-    found=$(awk -F'\t' -v mine="${url##*/}" '
-      FILENAME == ARGV[1] { if ($1 == mine) behind = 1; if (behind) after[$1]; next }
-      !($1 in after) && ++n <= 3' "$queue_at/order" "$queue_at/found" 2>/dev/null) || found=""
-  elif [ -e "$queue_at/late" ] && [ -s "$queue_at/method" ]; then late=1; fi
+  found=$(head -n 3 "$queue_at/found" 2>/dev/null) || found=""
+  if [ ! -e "$queue_at/finished" ] && [ -s "$queue_at/method" ] && [ -e "$queue_at/late" ]; then late=1; fi
   method=$(cat "$queue_at/method" 2>/dev/null) || method=""
   end_queue_clashes
-  [ -z "$late" ] || say "ran out of time comparing this with what is already in the merge queue, so it may conflict with one ahead of it."
+  [ -z "$late" ] || [ -n "$found" ] || say "ran out of time comparing this with what is already in the merge queue, so it may conflict with one ahead of it."
   [ -n "$found" ] || return 0
   say "this conflicts with what is already in the merge queue, ahead of it:"
   while IFS=$'\t' read -r number title files; do
     printf '  #%s %s (%s) https://github.com/%s/pull/%s\n' "$number" "$title" "$files" "$name" "$number" >&2
     links="$links https://github.com/$name/pull/$number"
   done <<<"$found"
+  [ -z "$late" ] || say "ran out of time comparing it with the rest, so there may be more."
   [[ $found != *$'\n'* ]] || { it="one of them"; them="Any of them"; }
   # A REBASE queue leaves merge commits out, and the resolved conflict with them.
   if [ "$method" = REBASE ]; then again="rebase this branch onto $base, resolve the conflict, push with --force-with-lease"

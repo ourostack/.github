@@ -2663,6 +2663,7 @@ case "$*" in
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
   "pr view "*) exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/50" ;;
   "pr list "*) echo "[]" ;;
@@ -2738,10 +2739,15 @@ END
   if FAKE_SLOW=1 bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1; then fail "a refused push published"; fi
   rm "$tmp/origin.git/hooks/pre-receive"
   gone "a refused push left the read running"
-  # Reading was quick and comparing isn't.
-  printf '#!/bin/sh\ncase "$*" in *--stdin*) sleep 60 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
-  OURO_PR_QUEUE_WAIT=5 publish
+  # The first eight are compared in time and the rest aren't. 13 is seventh, and 14 comes after the eighth.
+  for n in 1 2 3 4 5 6; do git push -q origin "main:refs/pull/$n/head"; entry "$n" "$(git rev-parse main)" near; done
+  jq -s '[.[] | select(.position < 7)] + [.[] | select(.position == 13)] + [.[] | select(.position == 11)] + [.[] | select(.position == 14)]
+    | to_entries | map(.value + {position: .key})' "$tmp/entries" | page >"$tmp/many"
+  jq -c 'select(.position > 10)' "$tmp/entries" >"$tmp/kept"; cp "$tmp/kept" "$tmp/entries"
+  printf '#!/bin/sh\ncase "$*" in *--stdin*) echo x >>"%s"; [ "$(wc -l <"%s")" -lt 3 ] || sleep 60 ;; esac\nexec "%s" "$@"\n' "$tmp/merges" "$tmp/merges" "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
+  FAKE_QUEUE="$tmp/many" OURO_PR_QUEUE_WAIT=15 publish
   rm "$tmp/bin/git"
+  same "what was found before time ran out is named" "#13 " "$(named)"
   grep -q "ran out of time comparing" "$tmp/out" || fail "one it couldn't finish comparing isn't told so"
 
   jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
@@ -2750,7 +2756,7 @@ END
   # Queued itself already, in front of 14 and behind 13.
   jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
     | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"
-  FAKE_QUEUE="$tmp/within" publish
+  FAKE_OPEN=1 FAKE_QUEUE="$tmp/within" publish
   same "one behind this in the queue isn't named" "#13 " "$(named)"
 
   ahead 15 1 near; ahead 16 1 near
