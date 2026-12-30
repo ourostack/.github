@@ -785,13 +785,15 @@ os._exit(read.main(sys.argv[2:]))"""
     def test_every_command_checks_certificates_against_the_file_the_updater_chose(self):
         file = self.home + "/certificates of macOS.pem"; open(file, "w").close()
         def given(*args, **env): return {k: v for k, v in json.loads(self.gh(*args, FAKE_ECHO="1", **env))[2].items() if k.startswith("SSL_CERT")}
-        commands = (["issue", "view", "5"], ["pr", "list"], ["api", "graphql", "-f", "query={x}"], ["api", "/thing"], ["api", "/thing", "--jq", ".x"], ["run", "view", "5"], ["run", "rerun", "5"], ["auth", "status"], ["ouro-pr", "status"], [])
+        commands = (["issue", "view", "5"], ["pr", "list"], ["api", "graphql", "-f", "query={x}"], ["api", "/thing"], ["api", "/thing", "--jq", ".x"], ["run", "view", "5"], ["run", "rerun", "5"], ["auth", "status"], ["issue", "create"], ["ouro-pr", "status"], [])
         for args in commands: self.assertEqual(given(*args), {}, args) # nothing chosen, so macOS checks them as before
         self.chosen(file)
         for args in commands: self.assertEqual(given(*args), {"SSL_CERT_FILE": file}, args)
         for own in ({"SSL_CERT_FILE": "/their/own"}, {"SSL_CERT_FILE": ""}, {"SSL_CERT_DIR": "/their/own"}): self.assertEqual(given("pr", "list", **own), own)
         self.assertEqual(given("pr", "list", GH_CACHE_OFF="1"), {})
-        os.unlink(file); self.assertEqual((given("pr", "list"), self.err), ({}, ""))
+        self.assertEqual(json.loads(self.gh("pr", "list", FAKE_ECHO="1", certificates="the caller's"))[2]["certificates"], "the caller's")
+        os.utime(self.home + "/.local/share/gh-cache/state/certificates", (time.time() - 10800,) * 2); self.assertEqual(given("pr", "list"), {}, "the updater has stopped, so nobody knows whether this Mac is still the same")
+        self.chosen(file); os.unlink(file); self.assertEqual((given("pr", "list"), self.err), ({}, ""))
 
     REAL_GH = next((d + "/gh" for d in os.environ["PATH"].split(":") if os.access(d + "/gh", os.X_OK) and open(d + "/gh", "rb").read(2) != b"#!"), None) # past gh-cache, where this machine has it
 
@@ -807,13 +809,20 @@ os._exit(read.main(sys.argv[2:]))"""
         works = '[ "$SSL_CERT_FILE" = "%s" ] && [ "$GH_TOKEN" = none ]' % file # it needs no sign-in, so a locked keychain asks nobody anything
         refuses = "echo 'tls: failed to verify certificate: x509: certificate signed by unknown authority' >&2; exit 1"; offline = "echo 'error connecting to api.github.com' >&2; exit 1"
         none = "echo 'SecTrustSettingsCopyCertificates: No Trust Settings were found.' >&2; exit 1"; company = "echo 'Number of trusted certs = 1'"
-        self.assertIsNone(self.certificates(file, gh=offline)); self.assertEqual(self.certificates(file, gh=works), file)
+        self.assertIsNone(self.certificates(file, gh=offline)); self.chosen("/another.pem"); self.assertEqual(self.certificates(file, gh=works), file)
+        answer = self.home + "/.local/share/gh-cache/state/certificates"; age = lambda: time.time() - os.stat(answer).st_mtime
+        os.utime(answer, (time.time() - 10800,) * 2); self.certificates(file, gh=offline); self.assertGreater(age(), 9000); self.certificates(file, gh=works); self.assertLess(age(), 9000)
         self.assertEqual(self.certificates(file, gh=offline), file); self.assertEqual(self.certificates(file, security="exit 1", gh=works), file) # neither says anything new
         self.assertIsNone(self.certificates(file, gh=refuses)); self.assertIsNone(self.certificates(file, security="exit 1", gh=works))
         for security in (company, '[ -z "$2" ] || { %s; exit; }; %s' % (company, none), '[ -n "$2" ] || { %s; exit; }; %s' % (company, none)): # both, only the Mac's, only this user's
             self.chosen(file); self.assertIsNone(self.certificates(file, security=security, gh=works), security)
         self.chosen(file); os.unlink(file); self.assertIsNone(self.certificates(file, gh=works))
         open(file, "w").close(); self.assertEqual(self.certificates(file, gh="echo 'gh: API rate limit exceeded (HTTP 403)' >&2; exit 1"), file) # an answer, so the certificate was fine
+
+    def test_a_question_that_hangs_ends(self):
+        """launchd starts no second updater while one runs."""
+        look = "import runpy, sys; c = runpy.run_path(sys.argv[1]); c['ask'].__globals__['SECONDS'] = 1; print(c['ask']('/bin/bash', '-c', 'echo said; sleep 50 & sleep 50'))"
+        self.assertEqual(subprocess.run([sys.executable, "-c", look, TOOL + "/certificates.py"], capture_output=True, text=True, timeout=40).stdout, "(False, '')\n")
 
     def test_a_real_gh_that_needs_a_certificate_from_the_keychain_keeps_macos(self):
         """A company that inspects traffic signs GitHub's certificate itself. Only the keychain has the company's, never the file."""
@@ -935,6 +944,7 @@ os._exit(read.main(sys.argv[2:]))"""
         open(stubs + "/curl", "w").write("#!/bin/bash\n" + curl); os.chmod(stubs + "/curl", 0o755)
         r = subprocess.run(["bash"], input=open(TOOL + "/install.sh").read(), cwd=elsewhere, env={**self.env, "GH_CACHE_REMOTE": remote, "PATH": stubs + ":" + self.env["PATH"]}, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr); self.assertFalse(os.path.exists(elsewhere + "/ran-here"), "ran another program's update.sh")
+        shutil.rmtree(self.home + "/.cache/gh-cache", ignore_errors=True) # the updater has asked about certificates
         daemon = {**self.env, "PATH": self.home + "/.local/bin:" + self.home + "/real:/usr/bin:/bin"}
         look = lambda: subprocess.run(["gh", "api", "/thing"], executable=old, env=daemon, capture_output=True, text=True, timeout=20).stdout
         self.assertIn("answer 200 1 yes 5 first", look()); look(); self.assertEqual(self.notes(), ["charged", "free"])
@@ -974,8 +984,8 @@ os._exit(read.main(sys.argv[2:]))"""
         self.assertTrue(os.path.exists(home + "/set-up-again"), "a change to the installer has to arrive too")
         self.assertEqual(sorted(os.listdir(root + "/releases")), sorted([before.rsplit("/", 1)[-1], new_commit]))
         self.assertEqual((update().returncode, update().stdout), (0, ""))
-        open(root + "/current/certificates.py", "w").write("import sys; print(*sys.argv[1:])\n")
-        for more in ({}, {**stub, "GH_CACHE_GIT_MODE": "fail-fetch"}): self.assertEqual(update(more).stdout, root + "/state/certificates /etc/ssl/cert.pem\n", "it asks each time, also when nothing is new")
+        open(root + "/current/certificates.py", "w").write("import os, sys; print(*sys.argv[1:], *os.environ['PATH'].split(':')[-2:])\n")
+        for more in ({}, {**stub, "GH_CACHE_GIT_MODE": "fail-fetch"}): self.assertEqual(update(more).stdout, root + "/state/certificates /etc/ssl/cert.pem /opt/homebrew/bin /usr/local/bin\n", "it asks each time, also when nothing is new")
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 

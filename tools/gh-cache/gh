@@ -91,9 +91,11 @@ case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; 
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
 # macOS can take longer to check GitHub's certificate than gh waits, so gh checks it itself where the updater found that it can.
-# What gh starts gets the setting too. A setting the caller made stays, and an empty one leaves the check to macOS.
-if [ -z "${GH_CACHE_OFF:-}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}" ] && { read -r certificates; } 2>/dev/null <"$helper/../state/certificates" && [ -f "$certificates" ]; then
-  export SSL_CERT_FILE=$certificates
+# What gh starts gets the setting too. A setting the caller made stays, and an empty one leaves the check to macOS. After two hours
+# without the updater nobody knows whether gh still can, so then macOS does it.
+if [ -z "${GH_CACHE_OFF:-}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}" ] && { read -r _certificates; } 2>/dev/null <"$helper/../state/certificates" && [ -f "$_certificates" ] &&
+  [ -n "$(/usr/bin/find "$helper/../state/certificates" -mmin -120 2>/dev/null)" ]; then
+  export SSL_CERT_FILE=$_certificates
 fi
 helper=$helper/../current/gh_cache.py
 filtered=${GH_CACHE_FILTERING:-}; unset GH_CACHE_FILTERING

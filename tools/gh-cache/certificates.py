@@ -2,8 +2,8 @@
 
 On a Mac, gh leaves that check to macOS, which on a full Mac can take longer than the 10 seconds gh waits. With SSL_CERT_FILE it checks
 against a file instead, but then it trusts nobody else. A company that inspects traffic puts a certificate of its own in the keychain,
-and there gh would refuse every connection. So the answer is the file's name while the file is all gh needs, and is taken away as soon
-as it isn't. When something couldn't be found out, as without a network, the answer stays what it was.
+and there gh would refuse every connection. So the answer is the file's name while the file is all gh needs, and is taken away when it
+isn't. When something couldn't be found out, as without a network, the answer stays as old as it was, and gh believes it for two hours.
 """
 import os, subprocess, sys, tempfile
 
@@ -42,14 +42,20 @@ def enough(file, gh):
 
 
 def main(answer, file):
-    known = os.path.exists(answer)
+    try:
+        with open(answer) as f:
+            known = f.read().strip()
+    except OSError:
+        known = None
     now = enough(file, os.path.join(os.path.dirname(answer), "..", "bin", "gh"))
-    if now and not known:
-        with open(answer + ".new", "w") as f:
+    if now:  # written each time, because its age counts
+        new = "%s.new.%d" % (answer, os.getpid())
+        with open(new, "w") as f:
             f.write(file + "\n")
-        os.replace(answer + ".new", answer)
-        print("gh now checks certificates against %s itself" % file)
-    elif now is False and known:
+        os.replace(new, answer)
+        if known != file:
+            print("gh is told to check certificates against %s itself" % file)
+    elif now is False and known is not None:
         os.unlink(answer)
         print("gh leaves checking certificates to macOS again, because this Mac needs more than %s" % file)
 

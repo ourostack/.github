@@ -98,10 +98,11 @@ someone, the one gh uses now
 
 On a Mac, `gh` asks macOS to check GitHub's certificate and gives up after 10 seconds. On a full Mac that isn't enough: on 30 December 2026, with a load of about 620, 9 of 20 reads failed with `net/http: TLS handshake timeout`. So `gh-cache` sets `SSL_CERT_FILE=/etc/ssl/cert.pem` for the real `gh`, which then checks the certificate itself, against the list macOS ships. In the same minutes, 0 of 20 failed that way.
 
-- **Only where that list is all `gh` needs.** Every 15 minutes the updater checks whether this Mac trusts or distrusts any certificate besides Apple's own, as one does whose company inspects traffic, and whether the real `gh` reaches GitHub with the list alone. If either says no, `gh` leaves the check to macOS as before. Without a network, the last answer stays.
+- **Only where that list is all `gh` needs.** Every 15 minutes the updater checks whether this Mac trusts or distrusts any certificate besides Apple's own, as one does whose company inspects traffic, and whether the real `gh` reaches GitHub with the list alone. If either says no, `gh` leaves the check to macOS as before. Without a network, or when the updater has stopped, the last answer counts for two hours.
 - **A setting of yours stays.** If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, `gh-cache` changes nothing, so `SSL_CERT_FILE= gh ...` leaves the check to macOS for one command. `GH_CACHE_OFF=1` does too.
-- **What `gh` starts gets it as well,** such as `git`, an extension or a hook. A program that doesn't know the setting ignores it.
-- **To see what this Mac does:** `cat ~/.local/share/gh-cache/state/certificates` prints the list's name when `gh` checks for itself. If there's no such file, macOS does it.
+- **What `gh` starts gets it as well,** such as `git`, an extension or a hook. A program that doesn't know the setting ignores it, and so does an older `gh`, which then waits for macOS as before.
+- **It can't help with a server that sends an incomplete certificate chain.** macOS looks up the missing part, and `gh` on its own refuses the connection. GitHub sends all of it. For a GitHub Enterprise server that doesn't, use `SSL_CERT_FILE= gh ...`.
+- **To see what this Mac does:** `cat ~/.local/share/gh-cache/state/certificates` prints the list's name when `gh` is told to use it. If there's no such file, or it's over two hours old, macOS does the check.
 
 ## What it saved
 
