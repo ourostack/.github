@@ -47,13 +47,15 @@ case "$*" in
       esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
+  "api repos/ourostack/example --jq .default_branch") echo main ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
   "api user "*) echo alice ;;
-  "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
+  # An "activity" file has the pushes as GitHub returns them, and the script's own jq reads it.
+  "api --method GET repos/ourostack/example/activity "*) if [ -f "$STUB_DIR/activity" ]; then jq -r "${@: -1}" "$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"
