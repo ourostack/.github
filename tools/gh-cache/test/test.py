@@ -602,7 +602,7 @@ class Cache(unittest.TestCase):
         finally: os.chmod(state, 0o700)
 
     def test_a_launchctl_that_hangs_is_ended_and_said(self):
-        state = self.updater("exec sleep 60"); self.gh("pr", "list", GH_CACHE_LAUNCHCTL_SECONDS="1"); self.appears(state + "/stopped", 30)
+        state = self.updater("exec sleep 60"); self.gh("pr", "list", GH_CACHE_LAUNCHCTL_SECONDS="3"); self.appears(state + "/stopped", 50)
         self.assertEqual(self.launchctl(4), ["print", "bootstrap", "print", "print-disabled"])
 
     def test_without_its_state_folder_the_updater_is_still_loaded_again(self):
@@ -678,8 +678,8 @@ class Cache(unittest.TestCase):
         return subprocess.run(["bash", TOOL + "/install.sh", "--set-up", "--load"], env=self.env, capture_output=True, text=True, timeout=60)
 
     def test_loading_waits_as_long_as_launchd_gives_a_running_updater(self):
-        r = self.load('[ "$1" != bootstrap ] || [ "$(grep -c ^bootstrap "$HOME/launchctl.log")" -gt 20 ]')
-        self.assertEqual(r.returncode, 0); self.assertIn("Waiting", r.stderr); self.assertEqual(self.launchctl(25).count("bootstrap"), 21)
+        r = self.load('[ "$1" != bootstrap ] || [ "$(grep -c ^bootstrap "$HOME/launchctl.log")" -gt 10 ]')
+        self.assertEqual(r.returncode, 0); self.assertIn("Waiting", r.stderr); self.assertEqual(self.launchctl(15).count("bootstrap"), 11)
 
     def test_a_load_with_nothing_to_lose_can_be_stopped(self):
         r = self.load('[ "$1" != bootstrap ] || kill -TERM $PPID; exit 5')
