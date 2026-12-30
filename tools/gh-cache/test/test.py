@@ -357,6 +357,28 @@ class Cache(unittest.TestCase):
         self.assertEqual(p.stdout.read(), "got 15\n"); self.assertEqual(p.wait(20), -signal.SIGTERM); self.assertEqual(p.stderr.read(), ""); p.stdout.close(); p.stderr.close()
         self.gh("run", "rerun", "5", "-R", "o/r", FAKE_RERUN="1", FAKE_KILL="1"); self.assertEqual((self.code, self.err), (-signal.SIGKILL, ""))
 
+    def test_a_signal_just_after_gh_starts_reaches_it(self):
+        # Sends the signal from inside the helper, as soon as gh has started and before the helper's next line runs.
+        early = "import os, signal, subprocess\nclass Early(subprocess.Popen):\n    def __init__(self, *a, **k):\n        super().__init__(*a, **k)\n        if a[0][1:3] == %r and '--json' not in a[0]: open(os.environ['HOME'] + '/started', 'w').write(str(self.pid)); os.kill(os.getpid(), signal.SIGTERM)\nsubprocess.Popen = Early\n"
+        for name, args, env in (("rerun.py", ["run", "rerun", "5", "-R", "o/r"], {"FAKE_RERUN": "1", "FAKE_SLEEP": "60"}),
+                                ("signin.py", ["auth", "status"], {"FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "60"}),
+                                ("api_filter.py", ["api", "/thing", "--jq", "."], {"FAKE_API_RESULT": "partial", "FAKE_API_SLEEP": "60"}),
+                                ("closest.py", ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"], {"FAKE_FOUND": '{"items": []}', "FAKE_FILING": "1"})):
+            with self.subTest(name=name):
+                helper = self.home + "/.local/share/gh-cache/current/" + name; whole = open(helper).read(); open(helper, "w").write(early % (args[:2],) + whole)
+                p = subprocess.Popen(["gh", *args], executable=self.cache_gh, env={**self.env, **env}, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                code = p.wait(40); gh = int(open(self.home + "/started").read()); os.unlink(self.home + "/started")
+                try: os.kill(gh, signal.SIGKILL); went_on = True
+                except ProcessLookupError: went_on = False
+                self.assertEqual((went_on, code), (False, 128 + signal.SIGTERM if name == "closest.py" else -signal.SIGTERM))
+
+    def test_gh_starts_ignoring_what_its_caller_ignored(self): # as under nohup, or in a script's background job
+        for args in (["run", "rerun", "5", "-R", "o/r"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
+            for ignored in ([], [signal.SIGHUP, signal.SIGINT]):
+                with self.subTest(args=args, ignored=ignored):
+                    subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (1, 2, 3, 15)])
+                    self.assertEqual(json.load(open(self.home + "/inherited")), [ignored, []]); os.unlink(self.home + "/inherited")
+
     def test_a_rerun_keeps_its_open_files_and_its_output(self):
         self.run5(self.FAILED); go = lambda line: subprocess.run(["bash", "-c", line], env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         r = go("gh api repos/o/r/actions/runs/5/rerun --input <(echo debug)"); self.assertIn("debug\n", r.stdout); self.assertIn("mirror unavailable", r.stderr)
