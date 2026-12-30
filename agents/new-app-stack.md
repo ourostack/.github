@@ -12,9 +12,16 @@ Shared guidance for every agent and person starting an app, site or service in o
 | Rules shared by phone and server | One language, written once. Rust is the lean | **Still open** | One copy of a rule can't disagree with another. We haven't run Rust on a phone yet (see below). |
 | Server | TypeScript | A suggestion | Our shared sign-up code, [app-services](https://github.com/ourostack/app-services), is TypeScript, and so is the template a new app with accounts [starts from](sign-up-protections.md). Rules the phone also needs follow the row above, so a server may end up running a second language for those. |
 
+- **An app on more than one platform:** the aim is to describe each screen once, and have every platform draw it with its own controls. [Poopalz's first screen](https://github.com/ourostack/poopalz/issues/488) is trying that now, and nothing has shown yet that it works, so read where it stands before you write the same screen twice. Whatever a screen needs that Ouro UI lacks goes into Ouro UI, for every app.
 - **These are defaults.** An app with a reason to differ says so in its own README.
 - **Existing apps don't move** because of this page.
 - How we use the kits is in [Interfaces follow Ouro UI](interfaces-follow-ouro-ui.md). Each kit's README says how to add it.
+- **A repository's own AGENTS.md has to point here,** because agents don't open every page it links. Search yours for `new-app-stack.md`. If it isn't there:
+  - **[Ouro Current](https://ui.ouroboros.bot/current/) updates the repository:** do nothing. The next Ouro UI update adds the paragraph and keeps it in step.
+    - **Unless it's holding your repository back.** To find out, run `GH_TOKEN=$(gh auth token) node scripts/current/current.mjs --dry-run --only <owner/repo>` in a clone of [ouro-ui](https://github.com/ourostack/ouro-ui). It changes nothing. If its `state` is `skipped` and its `reason` names something to fix, fix that, because the paragraph waits for it.
+  - **Ouro Current leaves your AGENTS.md alone** (`.github/ouro-current.json` lists it under `ignore`) **or doesn't update the repository:** copy the paragraph `NEW_APP` from [`agents.mjs`](https://github.com/ourostack/ouro-ui/blob/main/scripts/current/agents.mjs), beside your link to Interfaces follow Ouro UI if you have one.
+  - **There is no AGENTS.md:** nothing to do until you write one. Then follow whichever line above fits.
+  - To change its words, change them in `agents.mjs`, then in the copies made by hand.
 
 ## The open one
 

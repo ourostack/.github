@@ -84,6 +84,10 @@ A closing word before an open pull request, as in `fixes: owner/repo#n`, closes 
 
 Two reports of one fault share no issue number, so two sessions can fix it without seeing each other. When a new pull request changes mostly the same files as one already open (at least 60% of all the files either changes), `gh ouro-pr` publishes it and ends its output with that one's number, title and link, three at most. If it fixes the same fault, comment there with what yours adds and close yours. If yours does something else, leave both. It leaves out any that yours names, so name the one you replace or build on.
 
+## A conflict with one already in the merge queue
+
+A pull request can join a merge queue behind one it conflicts with. If that one merges, GitHub drops the second, often hours after its writer has gone. So when `gh ouro-pr` publishes, it ends its output with those ahead that yours conflicts with and the files, the front one first, three at most. Leave yours in the queue: in ouroboros, over 28 to 30 December 2026, a third of the pull requests that joined behind a conflict saw every one of those ahead leave without merging. Run the `gh ouro-pr watch` it prints, and if the other one merges, resolve the conflict while you still know the change. It looks once, as you publish, so it misses one that joins ahead of yours later. It needs a clone with its whole history. It says nothing when it can't read the queue, and says so when it runs out of time comparing.
+
 ## One writer per advisory
 
 A new security advisory fails every open branch at once and has no issue to claim. When another open PR names the same GHSA or RUSTSEC advisory in its title or body, `gh ouro-pr` publishes nothing and prints that PR's link. If it is the same fix, wait for it to merge. If yours is different work, pass `--take-over "<reason>"`. So name the advisory's ID in the pull request that fixes it.

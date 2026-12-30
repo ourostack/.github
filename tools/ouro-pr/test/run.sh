@@ -81,7 +81,7 @@ check "the refusal says how to run the checks without a pull request" grep -qF '
 # claim_events' own filter, on comments as GitHub returns them.
 comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"MEMBER","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
-  jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
+  jq -r "$(lib eval 'printf "%s" "$comment_jq"')" | cut -d'|' -f1-3 | tr '\n' ' ')
 same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
@@ -94,7 +94,7 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
-events_of() { jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
+events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')"; }
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
@@ -1759,7 +1759,7 @@ same "the writer's own file is left alone" "What it does." "$(cat "$work/read-bo
 merges_by() { echo "{\"data\":{\"repository\":{\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"mergeQueue\":$1}}}" >"$work/stub/queue"; }
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
-check "the post-open watch advice explains --any" outputs "If your next work waits for one of these, add --any, or watch that one by itself."
+check "the post-open watch advice explains --all" outputs "With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
 check "with the message at the end" told_last
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
 check "with the message at the end" told_last
@@ -2292,6 +2292,13 @@ refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
+for yaml in 'on: [' 'on: &events [workflow_dispatch]
+copy: *events' 'on: !ruby/object:Object {}'; do
+  printf '%s\n' "$yaml" >"$work/stub/workflow"; : >"$work/stub/log"
+  expect 1 "malformed or unsafe YAML cannot permit a checkless merge: $yaml" ouro "$clone" s merge 5
+  check "the parse refusal names the workflow" outputs "workflow .github/workflows/ci.yml, trigger unknown:"
+  check "a parse refusal never merges" lacks "pr merge --squash"
+done
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
@@ -2427,6 +2434,10 @@ expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
 echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
 expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
 rm -f "$work/stub/files"
+refuse "contents/.github/workflows/ci.yml"; : >"$work/stub/log"
+expect 1 "an unreadable workflow file cannot permit a checkless merge" ouro "$clone" s merge 5
+check "it explains the unreadable workflow" outputs "trigger unknown: could not read workflow."
+check "an unreadable workflow never merges" lacks "pr merge --squash"
 refuse "contents/.github/workflows"
 expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
 rm -f "$work/stub/refuse"
@@ -2637,6 +2648,149 @@ END
   echo "ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not"
 )
 same_files_tests || fails=1
+
+# .github#1156, 29 December: 50 of 60 pull requests ouroboros's queue dropped conflicted with one already ahead of them as they
+# joined, and their writers had gone by the time it merged.
+queue_clash_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/queue-clash"
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || { sleep 60 & echo $! >"$FAKE_ASKED.pid"; wait; }; cat "$FAKE_QUEUE" ;;
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json comments"*) [ -n "${FAKE_OPEN:-}" ] || exit 1 ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/50" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  printf '%s\n' 1 2 3 4 5 6 7 8 9 >far; cp far near; cp far wide
+  git add -A; git commit -q -m base; git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_QUEUE="$tmp/queue" FAKE_ASKED="$tmp/asked"
+  printf 'A line.\n\nRead by: a fresh agent.\nCaught by: this test.\n' >"$tmp/body"
+  ahead() { # ahead <number> <line> <file...>: a pull request that changes that line, as the queue lists it
+    local n=$1 line=$2; shift 2
+    git checkout -q -b "b$n" main
+    for f in "$@"; do sed "${line}s/.*/from $n/" "$f" >"$tmp/new"; cat "$tmp/new" >"$f"; done
+    git commit -qam "Change $n"; git push -q origin "HEAD:refs/pull/$n/head"
+    entry "$n" "$(git rev-parse HEAD)" "$@"
+    git checkout -q main; git branch -qD "b$n"
+  }
+  entry() { # entry <number> <head> <file...>
+    local n=$1 oid=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: ., changeType: "MODIFIED"}] as $files
+      | {position: $n, state: "QUEUED", pullRequest: {number: $n, title: "Number \($n)", url: "https://github.com/o/r/pull/\($n)", headRefOid: $oid, changedFiles: ($files | length), files: {nodes: $files}}}' >>"$tmp/entries"
+  }
+  page() { jq --arg method "${1:-MERGE}" '{data: {repository: {mergeQueue: {configuration: {mergeMethod: $method}, entries: {nodes: .}}}}}'; }
+  publish() { : >"$tmp/asked"; bash "$script" --title "Add a line" --body-file "$tmp/body" "$@" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "already in the merge queue" "$tmp/out"; then fail "$1"; fi; }
+  gone() { for _ in 1 2 3 4 5; do kill -0 "$(cat "$tmp/asked.pid")" 2>/dev/null || return 0; sleep 1; done; fail "$1"; }
+  named() { grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' '; }
+
+  ahead 11 9 near          # the same file, too far away to conflict
+  ahead 12 1 wide          # a conflict only in a file this one doesn't change, so not one with this
+  ahead 14 1 far near
+  ahead 13 1 near
+  jq -s '.[:2]' "$tmp/entries" | page >"$tmp/none"
+  { jq -s '.[:3]' "$tmp/entries" | page; jq -s '.[3:]' "$tmp/entries" | page; } >"$tmp/queue"
+
+  git checkout -q -b mine main; printf '%s\n' mine 2 3 4 5 6 7 8 9 | tee far >near; git commit -qam "Change both"
+  publish
+  tail -n 5 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the end is different"
+ouro-pr: this conflicts with what is already in the merge queue, ahead of it:
+  #13 Number 13 (near) https://github.com/o/r/pull/13
+  #14 Number 14 (far, near) https://github.com/o/r/pull/14
+ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear what becomes of them: gh ouro-pr watch https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
+https://github.com/o/r/pull/50
+END
+  FAKE_QUEUE="$tmp/none" publish
+  silent "one that changes the same file elsewhere was named"
+  jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
+  FAKE_QUEUE="$tmp/no-queue" publish
+  silent "a branch without a queue named one"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  FAKE_QUEUE="$tmp/leaving" publish
+  silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
+  FAKE_QUEUE="$tmp/long" publish
+  same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
+  FAKE_NO_READ=1 publish
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  publish --probe
+  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
+  FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
+  gone "a read that hangs was still running afterwards"
+  # A push that is refused ends the publication early.
+  printf '#!/bin/sh\nfor _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "%s" ] && exit 1; sleep 1; done; exit 1\n' "$tmp/asked.pid" >"$tmp/origin.git/hooks/pre-receive"; chmod +x "$tmp/origin.git/hooks/pre-receive"
+  : >"$tmp/asked.pid"; git commit -q --allow-empty -m "Once more"
+  if FAKE_SLOW=1 bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1; then fail "a refused push published"; fi
+  rm "$tmp/origin.git/hooks/pre-receive"
+  gone "a refused push left the read running"
+  # The first eight are compared in time and the rest aren't. 13 is seventh, and 14 comes after the eighth.
+  for n in 1 2 3 4 5 6; do git push -q origin "main:refs/pull/$n/head"; entry "$n" "$(git rev-parse main)" near; done
+  jq -s '[.[] | select(.position < 7)] + [.[] | select(.position == 13)] + [.[] | select(.position == 11)] + [.[] | select(.position == 14)]
+    | to_entries | map(.value + {position: .key})' "$tmp/entries" | page >"$tmp/many"
+  jq -c 'select(.position > 10)' "$tmp/entries" >"$tmp/kept"; cp "$tmp/kept" "$tmp/entries"
+  printf '#!/bin/sh\ncase "$*" in *--stdin*) echo x >>"%s"; [ "$(wc -l <"%s")" -lt 3 ] || sleep 60 ;; esac\nexec "%s" "$@"\n' "$tmp/merges" "$tmp/merges" "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
+  FAKE_QUEUE="$tmp/many" OURO_PR_QUEUE_WAIT=15 publish
+  rm "$tmp/bin/git"
+  same "what was found before time ran out is named" "#13 " "$(named)"
+  grep -q "ran out of time comparing" "$tmp/out" || fail "one it couldn't finish comparing isn't told so"
+
+  jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
+  FAKE_QUEUE="$tmp/rebase" publish
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  # Queued itself already, in front of 14 and behind 13.
+  jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
+    | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"
+  FAKE_OPEN=1 FAKE_QUEUE="$tmp/within" publish
+  same "one behind this in the queue isn't named" "#13 " "$(named)"
+
+  ahead 15 1 near; ahead 16 1 near
+  jq -s . "$tmp/entries" | page >"$tmp/five"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/five" publish
+  same "at most three are named, the front ones" "#13 #14 #15 " "$(named)"
+
+  # Built on 13 and changing the same line again: 13 merging leaves nothing to resolve.
+  git fetch -q origin refs/pull/13/head; git checkout -q -b onit FETCH_HEAD
+  printf '%s\n' again 2 3 4 5 6 7 8 9 >near; git commit -qam "Build on it"
+  publish
+  same "one this builds on isn't named" "#14 " "$(named)"
+
+  # 17 renames far and changes its first line, which this one changes under the old name.
+  git checkout -q -b b17 main; git mv far moved; printf '%s\n' 'from 17' 2 3 4 5 6 7 8 9 >moved; git add -A; git commit -qm "Change 17"; git push -q origin HEAD:refs/pull/17/head
+  : >"$tmp/entries"; entry 17 "$(git rev-parse HEAD)" moved
+  jq -s 'map(.pullRequest.files.nodes[].changeType = "RENAMED")' "$tmp/entries" | page >"$tmp/renamed"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/renamed" publish
+  same "one that renames a file this changes is named" "#17 " "$(named)"
+
+  # 18 conflicts with main in wide, and changes near where this doesn't.
+  : >"$tmp/entries"; git checkout -q main; ahead 18 9 near wide
+  printf '%s\n' 1 2 3 4 5 6 7 8 newer >wide; git commit -qam "Main moves on"; git push -q origin main
+  git checkout -q -b later main; printf '%s\n' mine 2 3 4 5 6 7 8 9 >near; git commit -qam "Change near"
+  jq -s . "$tmp/entries" | page >"$tmp/stale"
+  FAKE_QUEUE="$tmp/stale" publish
+  silent "a conflict that is main's own was called this one's"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not"
+)
+queue_clash_tests || fails=1
 
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (
