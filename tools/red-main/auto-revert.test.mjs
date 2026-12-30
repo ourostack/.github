@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, OutOfDate, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -204,12 +204,12 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
   const live = [{ path: ".github/workflows/ci.yml", type: "file" }];
   // Newest first: eight reds, then the green that ends the list, three runs a page.
   const old = [...Array(8)].map(() => run()).concat(run({ conclusion: "success" }));
-  const list = (runs) => { const pages = []; return [pages, async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs.slice((Number(/&page=(\d+)/.exec(p)[1]) - 1) * 3, Number(/&page=(\d+)/.exec(p)[1]) * 3) })]; };
+  const list = (runs) => { const pages = []; return [pages, async (p) => (pages.push(p), p.includes("/contents/") ? live : { workflow_runs: runs.slice((Number(/&page=(\d+)/.exec(p)?.[1] ?? 1) - 1) * 3, Number(/&page=(\d+)/.exec(p)?.[1]) * 3) })]; };
   const ids = (rs) => rs.map((r) => r.id);
   const cache = {}, opts = { workflows: ["ci"], perPage: 3, cache, now: 0 };
   let [pages, get] = list(old);
   const first = await readHistory("o/r", get, opts);
-  assert.equal(pages.filter((p) => p.includes("/runs?")).length, 3);
+  assert.equal(pages.filter((p) => p.includes("&page=")).length, 3);
   assert.deepEqual(ids(first), ids(old));
   assert.equal(cache.lists["/repos/o/r/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=3"].runs.length, 9);
 
@@ -217,7 +217,7 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
   const now = [run(), ...old];
   [pages, get] = list(now);
   const next = await readHistory("o/r", get, { ...opts, now: LIST_FRESH_MS - 1 });
-  assert.deepEqual(pages.filter((p) => p.includes("/runs?")).map((p) => /&page=\d+/.exec(p)[0]), ["&page=1", "&page=4"], "page 4 had only one kept run left, so it is read");
+  assert.deepEqual(pages.filter((p) => p.includes("&page=")).map((p) => /&page=\d+/.exec(p)[0]), ["&page=1", "&page=4"], "page 4 had only one kept run left, so it is read");
   assert.deepEqual(ids(next), ids(now), "the same runs a full read gives");
 
   // Past LIST_FRESH_MS from the last full read, or with a kept run still going, every page is read again.
@@ -227,7 +227,7 @@ test("readHistory: with --cache, a red main's older pages come from the last tic
     c.lists[key] = { at: 0, runs: c.lists[key].runs.map((r, i) => (i === 5 ? { ...r, ...over } : r)) };
     [pages, get] = list(now);
     await readHistory("o/r", get, { ...opts, cache: c, now: at });
-    assert.equal(pages.filter((p) => p.includes("/runs?")).length, 4, JSON.stringify(over));
+    assert.equal(pages.filter((p) => p.includes("&page=")).length, 4, JSON.stringify(over));
   }
 });
 
@@ -247,7 +247,7 @@ test("readHistory: a workflow whose file is gone from the default branch is not 
   // A green main reads no file list.
   pages.length = 0;
   await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: [run({ conclusion: "success" })] }));
-  assert.equal(pages.length, 1);
+  assert.equal(pages.length, 2, "its runs, and its newest failed one (#1197)");
 
   // A file list that can't be read hides nothing; a quota refusal ends the tick.
   const kept = await readHistory("o/r", async (p) => { if (p.includes("/contents/")) throw new Error("HTTP 502"); return { workflow_runs: runs }; }, { perPage: 50 });
@@ -300,6 +300,62 @@ test("check: a red workflow whose failing run is older than the newest push runs
   }
 });
 
+// GitHub as a tick saw it in #1197: the plain run lists answered `old`, an old copy, while the filtered ones held `held`.
+function oldCopy(old, held) {
+  const [plain, filtered] = [lists(old), lists(held)];
+  return (p) => (/[?&]status=/.test(p) ? filtered : plain).get(p);
+}
+const RUNS_PATH = /\/actions\/(workflows[/?]|runs\?)(?!.*(head_sha=|event=workflow_dispatch))|\/contents\/\.github\/workflows$/;
+const overRuns = (gh, listed) => ({ ...gh, get: (p) => (RUNS_PATH.test(p) ? listed(p) : gh.get(p)) });
+
+test("check: a day-old run list beside a newer failed run is not judged and closes no report (#1197)", async () => {
+  const report = { number: 5, title: "Main red: #11 broke main's ci", body: REPORT_MARKER };
+  const green = run({ run_number: 1, conclusion: "success", head_sha: sha("g"), created_at: at(1500), updated_at: at(1490) });
+  const red = run({ run_number: 2, head_sha: sha("b"), created_at: at(1600), updated_at: at(1590) });
+  const failed = run({ run_number: 3, head_sha: sha("n"), created_at: at(90), updated_at: at(80) });
+  // A list that ends inside the tick's pages, one that doesn't, and a workflow's own.
+  for (const [cfg, older] of [[{}, []], [{}, busy(320, 2000)], [{ workflows: ["ci"] }, []]]) {
+    for (const old of [[green, ...older], [red, ...older]]) {
+      const gh = fakeGitHub([], { [red.id]: TAP("x is y", "test/x.test.ts") }, { issues: [report] });
+      const a = overRuns(gh, oldCopy(old, [failed, ...old]));
+      await assert.rejects(check("o/r", cfg, { a, now: NOW, apply: true, log: () => {}, source: async () => src() }), OutOfDate);
+      assert.deepEqual(gh.calls.filter((c) => !["get", "lines", "query"].includes(c[0])), [], JSON.stringify(cfg));
+    }
+  }
+});
+
+test("readHistory: a red from a run list without a newer pass is not judged (#1197)", async () => {
+  const red = run({ run_number: 1, head_sha: sha("b"), created_at: at(1600) });
+  const green = run({ run_number: 2, conclusion: "success", head_sha: sha("g"), created_at: at(90) });
+  for (const opts of [{}, { workflows: ["ci"] }]) {
+    await assert.rejects(readHistory("o/r", oldCopy([red], [green, red]), { ...opts, now: NOW }), OutOfDate);
+  }
+});
+
+test("readHistory: a hidden workflow's own list without its newest failure is not judged, and the failures read are kept (#1197)", async () => {
+  const before = deploy({ run_number: 1, created_at: at(1600), updated_at: at(1590) });
+  const failed = deploy({ run_number: 2, created_at: at(90), updated_at: at(80) });
+  const push = [...busy(320), failed, before];
+  const listed = lists(push), own = lists([...busy(320), before]);
+  const cache = {};
+  const get = (p) => (/\/actions\/workflows\/2\/runs/.test(p) && !p.includes("status=") ? own : listed).get(p);
+  await assert.rejects(readHistory("o/r", get, { cache, now: NOW }), OutOfDate);
+  // The next tick, answered in full, judges it.
+  assert.equal(verdictOf(await readHistory("o/r", listed.get, { cache, now: NOW }), "deploy").state, "red");
+});
+
+test("main: an out-of-date run list is a warning that judges nothing, not a failed run (#1197)", async (t) => {
+  const green = run({ conclusion: "success", created_at: at(1500) });
+  const failed = run({ created_at: at(90) });
+  const gh = overRuns(fakeGitHub([], {}), oldCopy([green], [failed, green]));
+  const logs = [];
+  t.mock.method(console, "log", (l) => logs.push(l));
+  const before = process.exitCode;
+  await main(["--self", "o/r", "--apply"], NOW, gh, { source: async () => src() });
+  assert.match(logs.join("\n"), /::warning::o\/r: judged nothing: .*out of date/);
+  assert.equal(process.exitCode, before);
+});
+
 test("readHistory: a red workflow's last pass older than the newest push runs is still found (#1129)", async () => {
   const red = deploy({ run_number: 100_001, created_at: at(0.5) });
   const green = deploy({ run_number: 1, conclusion: "success", created_at: at(500) });
@@ -316,9 +372,9 @@ test("readHistory: the calls a tick makes don't grow with the number of workflow
     return gh.calls.length;
   };
   assert.equal(await reads(0), 3, "a green busy main: its runs, and its failed and timed out runs");
-  assert.equal(await reads(HIDDEN_READS), 2 * HIDDEN_READS + 4, "plus the workflow files, and each one's state and runs");
+  assert.equal(await reads(HIDDEN_READS), 3 * HIDDEN_READS + 4, "plus the workflow files, and each one's state, runs and newest pass (#1197)");
   assert.equal(await reads(90), await reads(HIDDEN_READS), "never more than HIDDEN_READS workflows");
-  assert.equal(await reads(2000), 2 * HIDDEN_READS + 4 + MAX_PAGES - 1, "nor more than MAX_PAGES of failures");
+  assert.equal(await reads(2000), 3 * HIDDEN_READS + 4 + MAX_PAGES - 1, "nor more than MAX_PAGES of failures");
 });
 
 test("readHistory: a workflow that passed since its old failure is read once with --cache, and again after a new failure (#1129)", async () => {
@@ -332,7 +388,7 @@ test("readHistory: a workflow that passed since its old failure is read once wit
   };
   assert.equal(await own([...busy(320), green, red]), 1);
   assert.equal(await own([...busy(320), green, red]), 0);
-  assert.equal(await own([...busy(320), deploy({ run_number: 4, created_at: at(100) }), green, red]), 1);
+  assert.equal(await own([...busy(320), deploy({ run_number: 4, created_at: at(100) }), green, red]), 2, "its runs, and its newest pass (#1197)");
 });
 
 test("readHistory: an old failure out of sight stays there for a disabled or removed workflow, or past HIDDEN_FRESH_MS (#1129)", async () => {
@@ -372,7 +428,7 @@ test("readHistory: every hidden red is judged within a few ticks, however many s
     const got = await readHistory("o/r", gh.get, { cache, now: NOW + tick * 10 * 60000 });
     judged.push(verdicts(got).filter((v) => v.state === "red").length);
     unread.push(got.unread);
-    assert.ok(gh.calls.length <= 2 * HIDDEN_READS + 6 + 3, `${gh.calls.length} calls`);
+    assert.ok(gh.calls.length <= 3 * HIDDEN_READS + 6 + 3, `${gh.calls.length} calls`);
     cache = JSON.parse(JSON.stringify(cache));
   }
   assert.deepEqual(judged, [HIDDEN_READS, 2 * HIDDEN_READS, n], "those read on an earlier tick stay judged");
@@ -570,7 +626,7 @@ test("readHistory: a tagRuns workflow's main runs are its runs dispatched on a r
   const pages = [];
   const tagged = (tag, extra = {}) => run({ event: "workflow_dispatch", head_branch: tag, ...extra });
   const runs = [tagged("v0.2.40", { run_number: 9 }), tagged("auto-revert/verify-abc"), tagged("main"), tagged("v0.3.0-alpha.1"), tagged("v0.2.39", { conclusion: "success", run_number: 8 })];
-  const got = await readHistory("o/r", async (p) => (pages.push(p), { workflow_runs: p.includes("/mac-guards.yml/") ? runs : [run({ conclusion: "success" })] }), { workflows: ["ci", "mac-guards"], tagRuns: ["mac-guards"] });
+  const got = await readHistory("o/r", async (p) => (p.includes("status=") || pages.push(p), { workflow_runs: p.includes("/mac-guards.yml/") ? runs : [run({ conclusion: "success" })] }), { workflows: ["ci", "mac-guards"], tagRuns: ["mac-guards"] });
   assert.match(pages[0], /\/actions\/workflows\/ci\.yml\/runs\?branch=main&event=push&/, "ci stays push runs on main");
   assert.match(pages[1], /\/actions\/workflows\/mac-guards\.yml\/runs\?event=workflow_dispatch&per_page=50&page=1$/);
   assert.deepEqual(got.filter((r) => r.event === "workflow_dispatch").map((r) => r.head_branch), ["v0.2.40", "v0.2.39"]);
@@ -583,7 +639,7 @@ test("readHistory: each workflow's list ends at its own green, however long anot
   const soak = (over = {}) => run({ workflow_id: 3, name: "soaks", path: ".github/workflows/soaks.yml", ...over });
   const live = ["ci", "mac-guards", "soaks"].map((w) => ({ path: `.github/workflows/${w}.yml`, type: "file" }));
   const get = async (p) => {
-    pages.push(p.split("?")[0]);
+    if (!p.includes("status=")) pages.push(p.split("?")[0]);
     if (p.includes("/contents/")) return live;
     if (p.includes("/mac-guards.yml/")) return { workflow_runs: [guard(), guard()] };
     if (p.includes("/soaks.yml/")) return { workflow_runs: [soak({ conclusion: "success" }), soak()] };
@@ -2558,7 +2614,7 @@ test("check: a newer completed green run means main is not red, in one call and 
   const lines = [];
   await check("o/r", { workflows: ["ci"] }, { a: gh, now: NOW, apply: false, log: (l) => lines.push(l), source: async () => src() });
   assert.deepEqual(lines, ["o/r: main is not red"]);
-  assert.equal(gh.calls.length, 2);
+  assert.equal(gh.calls.length, 3, "the list, its newest failed run (#1197) and the open issues");
 });
 
 test("passedIn: a file under Not run is skipped, and where a log says which file a passing case is in, it must be the failure's", async () => {
@@ -2644,7 +2700,7 @@ test("git log parsing: each first-parent commit's files, and its PR when it is a
   assert.deepEqual([moved.files, moved.added, moved.deleted], [["test/b.test.ts", "test/c.test.ts"], ["test/b.test.ts"], ["test/a.test.ts", "test/c.test.ts"]], "a rename adds its new path and removes its old one");
 });
 
-test("main --self checks only that repo; a green ci and green Mac guards are one call each, and the open issues one; --as-of never acts", async () => {
+test("main --self checks only that repo; a green ci and green Mac guards are two calls each (the runs and the newest failed one), and the open issues one; --as-of never acts", async () => {
   const lines = [];
   const orig = console.log;
   console.log = (l) => lines.push(l);
@@ -2653,7 +2709,7 @@ test("main --self checks only that repo; a green ci and green Mac guards are one
   } finally {
     console.log = orig;
   }
-  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 3 API calls (3 read, 0 write); most read: 1 actions/workflows/ci.yml/runs, 1 actions/workflows/mac-guards.yml/runs, 1 issues"]);
+  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 5 API calls (5 read, 0 write); most read: 2 actions/workflows/ci.yml/runs, 2 actions/workflows/mac-guards.yml/runs, 1 issues"]);
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
 });
 
@@ -6585,6 +6641,9 @@ const zSrc = (over = {}) => src({ files: async () => new Set([...FILES, "test/z.
 // Tandem's red main (its row: two workflows, revertOnlyNamed) with two culprits, and the same red in a repository on the
 // default row (every push workflow, re-runs on). Each world is ticked twice, five minutes apart, unchanged.
 const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
+// The reads a tick adds to check its run lists aren't out of date (#1197): the newest failed run of each list, and the newest
+// pass of one that may read red.
+const CHECKS = { green: 2, tandem: 3, plain: 2 };
 const TICK_WORLDS = {
   green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
   tandem: ["teams-microsoft/tandem", twoCulprits],
@@ -6607,7 +6666,8 @@ const ticked = async (name, { between = () => {}, second = {} } = {}) => {
 };
 
 test("tick spend (#583): an unchanged tick and its repeat read each list once, and a green main reads only its runs", async (t) => {
-  const lists = { "GET actions/workflows/ci.yml/runs": 1, "GET actions/workflows/mac-guards.yml/runs": 1 };
+  // Each workflow's list, and its newest failed run, which says whether the list is out of date (#1197).
+  const lists = { "GET actions/workflows/ci.yml/runs": 2, "GET actions/workflows/mac-guards.yml/runs": 2 };
   const logs = { graphql: 2, "GET actions/jobs/N/logs": 8 };
   // Each new report reads its culprit's comments once, for a report closed before (#465).
   const reported = { "GET pulls/N": 2, "GET issues/N/comments": 2, "POST issues": 2, "POST issues/N/comments": 2 };
@@ -6617,13 +6677,13 @@ test("tick spend (#583): an unchanged tick and its repeat read each list once, a
     // Red: each list once, the open pull requests once, and the open fixes-main issues once for both culprits when nothing
     // was opened since (the first tick opens two, so the second report reads it again and finds the first).
     tandem: [
-      { ...lists, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { ...lists, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, "GET actions/workflows/ci.yml/runs": 3, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, "GET actions/workflows/ci.yml/runs": 3, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
     // The default row's push runs list also gives earlierReds its workflow's runs: no `created=` list of its own.
     plain: [
-      { "GET actions/runs": 2, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { "GET actions/runs": 2, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { "GET actions/runs": 4, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { "GET actions/runs": 4, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
   };
   const rows = ["| World | First tick, before | First tick, after | Repeat, before | Repeat, after |", "| --- | --- | --- | --- | --- |"];
@@ -6632,7 +6692,7 @@ test("tick spend (#583): an unchanged tick and its repeat read each list once, a
     assert.deepEqual([one.calls, two.calls], want[name], name);
     assert.equal(one.free + two.free, 0, "a new token each tick: no 304 from an earlier tick's ETag");
     // The first tick may spend one read more per new report than before #583: its culprit's comments (#465).
-    assert.ok(one.rest <= BEFORE[name][0] + (one.calls["GET issues/N/comments"] ?? 0) && two.rest < BEFORE[name][1], `${name}: ${one.rest}, ${two.rest}`);
+    assert.ok(one.rest - CHECKS[name] <= BEFORE[name][0] + (one.calls["GET issues/N/comments"] ?? 0) && two.rest - CHECKS[name] < BEFORE[name][1], `${name}: ${one.rest}, ${two.rest}`);
     const reports = ["POST /issues", "POST /issues/12/comments", "POST /issues", "POST /issues/11/comments"];
     assert.deepEqual(w.writes.map(([m, p]) => `${m} ${p}`), name === "green" ? [] : reports, "each culprit reported once, on the first tick");
     rows.push(`| ${name} | ${BEFORE[name][0]} | ${one.rest} | ${BEFORE[name][1]} | ${two.rest} |`);
