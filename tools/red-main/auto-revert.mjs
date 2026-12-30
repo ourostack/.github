@@ -2978,7 +2978,7 @@ function newGroups(lines, tests, before) {
 // which any name fits, or one whose name is the end of this one, which may begin with its group's.
 function declares(b, name) {
   if (!b.table) return b.name === name ? "it" : name.endsWith(b.name) && !/\w/.test(name.at(-b.name.length - 1) ?? "x") ? "maybe" : null;
-  const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const parts = b.name.split(/%[\w#%$]|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   const fits = (from) => new RegExp(`${from}${parts.join("[^]*")}$`).test(name);
   if (parts.some((x) => /\w/.test(x)) && fits("^")) return "it";
   return fits("(?:^|\\W)") ? "maybe" : null;
