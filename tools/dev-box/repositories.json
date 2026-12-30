@@ -2,6 +2,7 @@
   "repositories": [
     "ouroboros",
     "desk",
-    "shepherd"
+    "shepherd",
+    "housesitter"
   ]
 }
