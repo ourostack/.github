@@ -1,4 +1,4 @@
-import glob, gzip, json, os, plistlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import glob, gzip, json, os, plistlib, pty, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
 asked = []; heads = []; lines = []; answers = {}; scripted = {}; thing = {"value": "first", "size": 0}
@@ -499,6 +499,17 @@ class Cache(unittest.TestCase):
     def test_loading_the_updater_never_holds_gh_up(self):
         self.updater("sleep 5"); start = time.time(); self.gh("pr", "list")
         self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
+
+    def test_a_terminal_that_closes_with_gh_doesnt_stop_the_loading(self):
+        self.updater('[ "$1" = bootstrap ] || { sleep 2; exit 113; }')
+        pid, terminal = pty.fork()
+        if not pid:
+            signal.signal(signal.SIGHUP, signal.SIG_DFL) # whoever runs the tests may ignore it, and that is inherited
+            os.execve(self.cache_gh, ["gh", "pr", "list"], self.env)
+        try:
+            while os.read(terminal, 4096): pass
+        except OSError: pass # how Linux says it closed
+        os.waitpid(pid, 0); os.close(terminal); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
 
     def test_an_updater_that_cant_be_loaded_is_told_to_a_terminal_only(self):
         state = self.updater("exit 5")
