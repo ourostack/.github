@@ -81,22 +81,22 @@ function reader(api, repo) {
   const required = (branch) => once(rules, branch, () => new Set(api.get(`repos/${repo}/rules/branches/${branch}?per_page=100`)
     .filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters.required_status_checks.map((c) => c.context))));
   return {
-    // Most cancelled builds never failed a required check. Screen them together instead of spending a REST call on each.
+    // Read first attempts together instead of spending a REST call on every failed, cancelled or recovery build.
     // Reruns, missing suites and incomplete check lists still use the full attempt history below.
-    checkCancelled(runs) {
-      const cancelled = runs.filter((r) => r.conclusion === "cancelled" && r.run_attempt === 1 && r.node_id);
-      const clear = new Set();
-      for (let at = 0; at < cancelled.length; at += 50) {
-        const batch = cancelled.slice(at, at + 50);
+    prefetchJobs(runs) {
+      const first = runs.filter((r) => r.run_attempt === 1 && r.node_id);
+      for (let at = 0; at < first.length; at += 50) {
+        const batch = first.slice(at, at + 50);
         const { nodes } = api.graphql(`query($ids:[ID!]!){nodes(ids:$ids){... on WorkflowRun{
-          checkSuite{checkRuns(first:100){pageInfo{hasNextPage} nodes{name conclusion}}}}}}`, { ids: batch.map((r) => r.node_id) });
+          checkSuite{checkRuns(first:100){pageInfo{hasNextPage} nodes{databaseId name conclusion completedAt detailsUrl}}}}}}`, { ids: batch.map((r) => r.node_id) });
         for (const [i, run] of batch.entries()) {
           const checks = nodes[i]?.checkSuite?.checkRuns;
-          if (checks && !checks.pageInfo.hasNextPage && !checks.nodes.some((j) =>
-            FAILED.has(j.conclusion?.toLowerCase()) && required(QUEUE_BRANCH.exec(run.head_branch)[1]).has(j.name))) clear.add(run.id);
+          if (checks && !checks.pageInfo.hasNextPage) jobs.set(run.id, checks.nodes.map((j) => ({
+            id: j.databaseId, name: j.name, conclusion: j.conclusion?.toLowerCase(), run_attempt: 1,
+            completed_at: j.completedAt, html_url: j.detailsUrl,
+          })));
         }
       }
-      return clear;
     },
     // Every attempt's jobs.
     jobs: (run) => once(jobs, run.id, () => {
@@ -263,8 +263,9 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
   const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
   log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed`);
-  const clear = read.checkCancelled(worth.map(({ run }) => run));
-  for (const { run, later } of worth.filter(({ run }) => !clear.has(run.id))) {
+  const needed = new Set(worth.flatMap(({ run, later }) => [run.id, ...later.map(({ build }) => build.id)]));
+  read.prefetchJobs(runs.filter((run) => needed.has(run.id)));
+  for (const { run, later } of worth) {
     try {
       for (const job of failedJobs(read.jobs(run), read.required(QUEUE_BRANCH.exec(run.head_branch)[1]))) {
         if (Date.parse(job.completed_at) < since) continue;

@@ -33,7 +33,8 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
       if (ids) return { nodes: ids.map((id) => {
         const run = runs.find((r) => r.node_id === id);
         return { checkSuite: { checkRuns: { pageInfo: { hasNextPage: false },
-          nodes: (jobs[run.id] ?? []).map((j) => ({ name: j.name, conclusion: j.conclusion.toUpperCase() })) } } };
+          nodes: (jobs[run.id] ?? []).map((j) => ({ databaseId: j.id, name: j.name, conclusion: j.conclusion.toUpperCase(),
+            completedAt: j.completed_at, detailsUrl: j.html_url })) } } };
       }) };
       if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, mergeQueue: { id: "q" } }] } } };
       return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: clone(issues.filter((i) => states === i.state)) } } };
@@ -128,6 +129,15 @@ test("screening a cancelled build does not hide its successful jobs as recovery 
   assert.deepEqual(look(github(data)).map((d) => [d.issue, d.verdict]), [[4821, "chance"]]);
 });
 
+test("first-attempt failures and recovery jobs are read together without individual REST job requests", () => {
+  const data = macData();
+  for (const run of data.runs) run.node_id = `run-${run.id}`;
+  const api = github(data), get = api.get.bind(api), paths = [];
+  api.get = (path) => (paths.push(path), get(path));
+  assert.deepEqual(look(api).map((d) => [d.issue, d.verdict]), [[4821, "not known"]]);
+  assert.equal(paths.some((path) => /runs\/\d+\/jobs/.test(path)), false);
+});
+
 for (const checks of [null, { pageInfo: { hasNextPage: true }, nodes: [] }]) {
   test(`a cancelled build with ${checks ? "incomplete" : "missing"} checks still reads its jobs`, () => {
     const data = macData();
@@ -194,7 +204,13 @@ test("the same test failing again adds to the issue the first failure opened, an
 
 test("a rerun of the same commit that passes is chance", () => {
   const data = { runs: [clone(rerun.failed)], jobs: rerun.jobs, logs: { 162726667365: rerun.log.join("\n") }, issues: [issue(mac.issue)] };
+  data.runs[0].node_id = "rerun";
   const api = github(data);
+  const graphql = api.graphql.bind(api);
+  api.graphql = (query, variables) => {
+    assert.equal(variables.ids?.includes("rerun") ?? false, false);
+    return graphql(query, variables);
+  };
   const done = look(api, { since: Date.parse("2026-12-29T07:10:00Z") });
   assert.deepEqual(done.map((d) => [d.issue, d.verdict]), [[4821, "chance"]]);
   assert.ok(done[0].body.includes("actions/runs/52585578684/job/162838479803"));
