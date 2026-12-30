@@ -12,6 +12,7 @@ Shared guidance for every agent and person starting an app, site or service in o
 | Rules shared by phone and server | One language, written once. Rust is the lean | **Still open** | One copy of a rule can't disagree with another. We haven't run Rust on a phone yet (see below). |
 | Server | TypeScript | A suggestion | Our shared sign-up code, [app-services](https://github.com/ourostack/app-services), is TypeScript, and so is the template a new app with accounts [starts from](sign-up-protections.md). Rules the phone also needs follow the row above, so a server may end up running a second language for those. |
 
+- **An app on more than one platform:** the aim is to describe each screen once, and have every platform draw it with its own controls. [Poopalz's first screen](https://github.com/ourostack/poopalz/issues/488) is trying that now, and nothing has shown yet that it works, so read where it stands before you write the same screen twice. Whatever a screen needs that Ouro UI lacks goes into Ouro UI, for every app.
 - **These are defaults.** An app with a reason to differ says so in its own README.
 - **Existing apps don't move** because of this page.
 - How we use the kits is in [Interfaces follow Ouro UI](interfaces-follow-ouro-ui.md). Each kit's README says how to add it.

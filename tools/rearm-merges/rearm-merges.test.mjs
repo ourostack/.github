@@ -790,9 +790,19 @@ const offeredBy = (at, login = "ouro-merge-keeper") => ({
 });
 const boxClaim = (at) => writer("Claimed by devbox-r-8-r1: building this now.\n\n<!-- ouro-claim: devbox-r-8-r1 -->", at);
 const offerNote = keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T03:05:01Z");
-// What offerDropped wrote, as [operation, variables]. issue: what #5 has. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], mentions = [], labelId = "L", ...opts } = {}) {
+// Commits in a claims ref, newest first as GitHub gives them, from texts and times oldest first. One can be named in the next as "it".
+const inGit = (...list) => list.map(([text, date], i) => ({ sha: String(i).padStart(40, "0"), commit: { message: text.replace(/^(ouro-claim \w+) it/, `$1 ${"0".repeat(40)}`), committer: { date }, author: { name: "somebody" } } })).reverse();
+// Answers a read of such a ref: refs[n] are its commits, or the error every read of it gives.
+function readRef(query, refs) {
+  const [, n, page] = /^GET \/repos\/o\/r\/commits\?sha=refs\/ouro-claims\/(\d+)&per_page=100&page=(\d+)$/.exec(query) ?? assert.fail(query);
+  if (refs[n] instanceof Error) throw refs[n];
+  if (!refs[n]) throw Object.assign(new Error("x"), { stderr: "gh: Not Found (HTTP 404)" });
+  return refs[n].slice((page - 1) * 100, page * 100);
+}
+// What offerDropped wrote, as [operation, variables]. issue: what #5 has. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
+    if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
@@ -824,6 +834,7 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
 
 test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (#1155)", (t) => {
   const claim = (name) => `Claimed by ${name}: building this now.\n\n<!-- ouro-claim: ${name} -->`;
+  const released = (name) => `Released by ${name}.\n\n<!-- ouro-claim-release: ${name} -->`;
   const labels = (name) => ({ labels: { nodes: [{ name }] } });
   for (const [why, over, opts] of [
     ["no conflict", { mergeable: "MERGEABLE" }],
@@ -846,6 +857,13 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its writer said something", and(writer("Settling this now on another branch.", "2026-12-29T02:10:00Z"))],
     ["a repository boxes don't take", {}, { repos: ["o/other"] }],
     ["a repository without the label", {}, { labelId: null }],
+    ["its issue has a live claim that is kept as a commit", {}, { refs: { 5: inGit([claim("a"), "2026-12-29T01:30:00Z"]) } }],
+    ["it has such a claim itself, and never released: no box would take it", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"]) } }],
+    ["such a claim, with 250 commits after it", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], ...Array(250).fill([`ouro-claim says it\n${claim("a")}`, "2026-12-28T12:30:00Z"])) } }],
+    ["claimed since, in a commit", {}, { refs: { 8: inGit([claim("a"), "2026-12-29T02:10:00Z"]) } }],
+    ["released in a commit, and claimed again in a comment", and(writer(claim("b"), "2026-12-28T13:00:00Z")), { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
+    ["its own claims can't be read", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
+    ["its issue's claims can't be read", {}, { refs: { 5: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue has a live claim", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z")] }],
     ["its issue's claim was just handed on", {}, { issue: [{ ...writer(`Claimed by b: building this now.\n\nHanded on by a at 2026-12-29T02:40:00Z: one worker has both\n\n<!-- ouro-claim: b -->`, "2026-12-28T12:00:00Z"), updatedAt: "2026-12-29T02:40:00Z" }] }],
     ["an open PR replaces it", {}, { mentions: [{ body: "Replaces #8, on current main." }] }],
@@ -858,6 +876,10 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["a drain's note is nobody", and(writer("Please reconcile.\n<!-- ouro-drain-status -->", "2026-12-29T02:10:00Z"))],
     ["what its writer said is old", and(writer("Settling this now.", "2026-12-29T02:10:00Z")), { now: "2026-12-29T04:30:00Z" }],
     ["a claim that was released", and(writer(claim("a"), "2026-12-28T12:00:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-28T12:30:00Z"))],
+    ["a claim in a commit that was released", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
+    ["a claim in a comment that was released in a commit", and(writer(claim("a"), "2026-12-28T12:00:00Z")), { refs: { 8: inGit([released("a"), "2026-12-28T12:30:00Z"]) } }],
+    ["a claim that was withdrawn, 100 commits later", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], ...Array(100).fill([`ouro-claim says it\n${claim("a")}`, "2026-12-28T12:10:00Z"]), ["ouro-claim withdraws it", "2026-12-28T12:30:00Z"]) } }],
+    ["a repository without commits", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Git Repository is empty. (HTTP 409)" }) } }],
     ["its issue doesn't exist", {}, { issue: Object.assign(new Error("x"), { stderr: "gh: Could not resolve to an Issue with the number of 5." }) }],
     ["an old claim on its issue", {}, { issue: [writer(claim("a"), "2026-12-28T12:00:00Z")] }],
     ["its issue was released", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-29T01:40:00Z")] }],
@@ -873,11 +895,14 @@ test("no more are offered than boxes are taking, urgent ones first, then the new
   const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
   prs.push(dropped({ id: "urgent", ...at(0), labels: { nodes: [{ name: "priority" }] } }));
   const now = "2026-12-29T09:00:00Z";
-  const given = (list) => offers(t, list, { now }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const given = (list, refs) => offers(t, list, { now, refs }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
   assert.deepEqual(given(prs), ["urgent", "h6", "h5", "h4", "h3"]);
   const out = (id, ...more) => dropped({ id, ...and(...more), ...offeredBy("2026-12-29T08:00:00Z") });
   const taken = boxClaim("2026-12-29T08:20:00Z");
   assert.deepEqual(given([...prs, out("w1"), out("w2"), out("w3", taken)]), ["urgent", "h6", "h5"], "two still wait for a box");
+  const inRef = { ...out("w3"), number: 80 };
+  assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: inGit([taken.body, taken.createdAt]) }), ["urgent", "h6", "h5"], "the third box's claim is a commit");
+  assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: Object.assign(new Error("x"), { stderr: "HTTP 403" }) }), ["urgent", "h6"], "an offer whose claims can't be read counts as waiting");
 });
 
 test("offers nobody claims don't keep the next ones out for ever (#1155)", (t) => {
@@ -887,7 +912,8 @@ test("offers nobody claims don't keep the next ones out for ever (#1155)", (t) =
 });
 
 test("the offer ends once the conflict is settled, but not while a box may have more to do (#1155)", (t) => {
-  const over = (more, by, ...said) => offers(t, dropped({ ...and(offerNote, ...said), ...offeredBy("2026-12-29T03:05:00Z", by), ...more }), { now: "2026-12-29T04:00:00Z" });
+  const over = (more, by, ...said) => offers(t, dropped({ ...and(offerNote, ...said), ...offeredBy("2026-12-29T03:05:00Z", by), ...more }), { now: "2026-12-29T04:00:00Z", refs });
+  let refs = {};
   const end = [["removeLabelsFromLabelable", { id: "out", l: "L" }]];
   const pushed = { commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T03:20:00Z" } }] } };
   const claimed = boxClaim("2026-12-29T03:10:00Z");
@@ -897,6 +923,17 @@ test("the offer ends once the conflict is settled, but not while a box may have 
   }
   assert.deepEqual(over({ isInMergeQueue: true }, undefined, claimed), end);
   assert.deepEqual(over({ mergeable: "MERGEABLE" }, undefined, claimed), [], "its checks may still need somebody");
+  for (const [why, ref, wanted] of [
+    ["a claim that is a commit", inGit([claimed.body, claimed.createdAt]), []],
+    ["one from before the offer", inGit([claimed.body, "2026-12-29T01:00:00Z"]), end],
+    ["one that was withdrawn", inGit([claimed.body, claimed.createdAt], ["ouro-claim withdraws it", "2026-12-29T03:11:00Z"]), end],
+    ["claims that can't be read", Object.assign(new Error("x"), { stderr: "HTTP 403" }), []],
+  ]) {
+    refs = { 8: ref };
+    assert.deepEqual(over({ mergeable: "MERGEABLE" }), wanted, why);
+    assert.deepEqual(over({ isInMergeQueue: true }), end, `${why}, and it's queued again`);
+  }
+  refs = {};
   assert.deepEqual(over({}), []);
   assert.deepEqual(over(pushed), [], "a push that didn't settle it");
   assert.deepEqual(over({ mergeable: "UNKNOWN" }), [], "GitHub doesn't know yet");
@@ -909,6 +946,7 @@ test("a failed write is tried again, and stops neither the others nor the run (#
     let said = "";
     setTransport((query, vars) => {
       if (query.includes("label(name")) return { repository: { label: { id: "L" } } };
+      if (query.startsWith("GET ")) return readRef(query, {});
       const bad = vars.id === "bad" || vars.n === 6;
       if (bad && query.includes(fails)) throw Object.assign(new Error("x"), { stderr });
       if (query.includes("issue(number")) return { repository: { issue: null } };
