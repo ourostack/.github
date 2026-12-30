@@ -512,7 +512,7 @@ open_pr_pushes() {
 # request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
 # When they aren't read, a "linked" line says so, because the claim's last sign of life may then be later than the one given.
 issue_events() {
-  local name=$1 n=$2 pushes events status now links names raw ref dated held main found seen=$'\n'
+  local name=$1 n=$2 pushes events status now links names raw ref dated held main known seen
   events=$(claim_events "$name" "$n") || return 1
   printf '%s\n' "$events"
   pushes=$(open_pr_pushes "$name" "$n" checked 2>/dev/null) || pushes="unread|||0||"
@@ -520,40 +520,41 @@ issue_events() {
   [ -z "$pushes" ] || printf '%s\n' "$pushes"
   now=$(now_epoch)
   held=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" held)
-  links=$(awk -F'|' -v repo="$name" -v held="$held" '$1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2]++ { print $2 }' <<<"$events")
+  # An open pull request's branch exists, so no folder of its name is a branch, and its own pushes were just read.
+  known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { do print $2; while (sub(/\/[^\/]*$/, "", $2)) }' <<<"$pushes")
+  links=$(awk -F'|' -v repo="$name" -v held="$held" 'NR == FNR { known[$0]; next }
+    $1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2]++ {
+      count = split($2, names, " "); for (i = 1; i <= count; i++) if (!(names[i] in known)) { print $2; next } }' <(printf '%s\n' "$known") <(printf '%s\n' "$events"))
   [ -n "$held" ] && [ -n "$links" ] || return 0
   status=$(printf '%s\n%s\n' "$events" "$pushes" | claim_status "$now" "$claim_lapse_seconds")
   case "$status" in "live|"*) printf 'linked|||0||\n'; return 0 ;; esac
   main=$(gh api "repos/$name" --jq .default_branch 2>/dev/null) && [ -n "$main" ] || { printf 'unread|||0||\n'; return 0; }
-  # What is known of each name already read. An open pull request's branch is one whose pushes don't keep the claim live.
-  seen+=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { print "old " $2 }' <<<"$pushes")$'\n'
+  # The names already looked up: "live" for one with a push recent enough, and "old" for any other.
+  seen=$'\n'$(sed 's/^/old /' <<<"$known")$'\n'
   while IFS= read -r names; do
-    # The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant, except that
-    # a branch can't be a folder of another's name. A name Git refuses, or with no activity, is no branch.
-    found=""
+    # The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant: that branch
+    # may be gone, and a shorter name may be the branch now. A name Git refuses, or with no activity, is no branch.
     for raw in $names; do
       [[ ! "$raw" =~ %([^[:xdigit:]]|$|[[:xdigit:]]([^[:xdigit:]]|$)) && ! "$raw" =~ %([01][[:xdigit:]]|7[fF]) ]] || continue
       ref=$(printf '%b' "${raw//%/\\x}")
       [ "$ref" != "$main" ] && git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 && printf '%s' "$ref" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || continue
-      case "$found" in "$ref"/*) continue ;; esac
       case "$seen" in
         *$'\n'"live $ref"$'\n'*) break ;;
-        *$'\n'"old $ref"$'\n'*) found=$ref; continue ;;
-        *$'\n'"none $ref"$'\n'*) continue ;;
+        *$'\n'"old $ref"$'\n'*) continue ;;
       esac
       dated=$(gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
-        printf 'unread|||0||\n'; seen+="none $ref"$'\n'; continue
+        printf 'unread|||0||\n'; seen+="old $ref"$'\n'; continue
       }
-      [ -n "$dated" ] || { seen+="none $ref"$'\n'; continue; }
+      [ -n "$dated" ] || { seen+="old $ref"$'\n'; continue; }
       printf 'push|branch||%s|https://github.com/%s/tree/%s\n' "$dated" "$name" "$ref"
       if [ $((now - ${dated%%|*})) -le "$claim_lapse_seconds" ]; then seen+="live $ref"$'\n'; break; fi
-      seen+="old $ref"$'\n'; found=$ref
+      seen+="old $ref"$'\n'
     done
   done <<<"$links"
 }
 
 # Whether the last sign of life claim_status gives for these issue_events lines may be too early: the claim was live without
-# reading every push that could count.
+# looking up every branch linked on the issue, or a read failed.
 may_be_later() { grep -E '^(linked|unread)\|' <<<"$1" >/dev/null; }
 
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
@@ -614,7 +615,7 @@ issue_status() {
     live|lapsed)
       [ "$kind" != live ] || kind=claimed
       printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last"
-      if may_be_later "$events"; then say "$who may have been active on #$n after $last: the claim is live anyway, so not every push that counts was read."; fi ;;
+      if may_be_later "$events"; then say "$who may have been active on #$n after $last: the claim is live anyway, so a branch linked there wasn't looked up, or a read failed."; fi ;;
     free)
       if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"
       else printf 'free no-release\n'; fi ;;
@@ -1201,7 +1202,7 @@ check_claims() {
       continue
     fi
     later=""
-    if may_be_later "$events"; then later=" or later (not every push was read)"; fi
+    if may_be_later "$events"; then later=" or later (a linked branch wasn't looked up, or a read failed)"; fi
     if [ "$claim_state" = unknown ]; then
       say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else

@@ -430,7 +430,22 @@
    "is": "lapsed"
   },
   {
-   "says": "a branch nobody has pushed to lately, whose folder's name was once a branch",
+   "says": "a branch that is gone, whose folder's name is a branch being pushed to",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs"
+   ],
+   "pushed": {
+    "lane/a/docs": "deleted",
+    "lane/a": "recent"
+   },
+   "asks": [
+    "lane/a/docs",
+    "lane/a"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "the same, when GitHub shows only its old push",
    "comments": [
     "https://github.com/ourostack/example/tree/lane/a/docs"
    ],
@@ -440,9 +455,46 @@
    },
    "asks": [
     "lane/a/docs",
+    "lane/a",
+    "lane"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch that is gone, whose folder's name is an old branch",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs"
+   ],
+   "pushed": {
+    "lane/a/docs": "deleted",
+    "lane/a": "old"
+   },
+   "is": "lapsed"
+  },
+  {
+   "says": "an old branch, whose folder's name was once a branch",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs"
+   ],
+   "pushed": {
+    "lane/a/docs": "old",
+    "lane/a": "old"
+   },
+   "is": "lapsed"
+  },
+  {
+   "says": "an old branch, whose folder's name can't be read",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs"
+   ],
+   "pushed": {
+    "lane/a/docs": "old",
+    "lane/a": "recent"
+   },
+   "fails": [
     "lane/a"
    ],
-   "is": "lapsed"
+   "is": "unknown"
   },
   {
    "says": "no branch of that name",

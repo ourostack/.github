@@ -160,15 +160,11 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         if (!claim || Date.parse(now) - Math.max(claim.at, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
         const seen = new Map();
         for (const names of linkedBranches(issue.comments?.nodes ?? [], claim.since, full)) {
-          // The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant,
-          // except that a branch can't be a folder of another's name.
-          let found = "";
+          // The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant:
+          // that branch may be gone, and a shorter name may be the branch now.
           for (const ref of names.filter((name) => name !== main.name)) {
-            if (found.startsWith(`${ref}/`)) continue;
             if (!seen.has(ref)) seen.set(ref, await active(number, full, ref, 10, (a) => a.activity_type !== "branch_deletion"));
-            if (!seen.get(ref)) continue;
-            if (recent(seen.get(ref))) break;
-            found = ref;
+            if (seen.get(ref) && recent(seen.get(ref))) break;
           }
         }
       }
