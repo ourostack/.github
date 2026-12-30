@@ -1082,13 +1082,14 @@ check_claims() {
     else
       say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway; they hear of it on the issue."
     fi
-    [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, pass --as $who from now on, and ignore the comment on #$n."
+    [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, run export OURO_SESSION=$who before your next gh ouro-pr command, and ignore the comment on #$n."
     claimed_by_others+="$n|$who"$'\n'
   done
 }
 
 # Tells each session in claimed_by_others, on its issue, that pull request $3 has opened. $1 is owner/name and $2 this
-# session, empty when whoever runs this gave no name: they may be the claimant (#1109). GitHub can take a comment and lose the answer, so it tries again only once it has seen that it isn't there.
+# session, empty when whoever runs this gave no name: they may be the claimant (#1109). GitHub can take a comment and lose
+# the answer, so it tries again only once it has seen that it isn't there.
 tell_claimants() {
   local name=$1 session=$2 pr_url=$3 n who note try notes
   while IFS='|' read -r n who; do
