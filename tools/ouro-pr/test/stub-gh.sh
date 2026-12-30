@@ -56,7 +56,7 @@ case "$*" in
   "api user "*) echo alice ;;
   # An "activity" file has the pushes as GitHub returns them, and the script's own jq reads it.
   # An "activity-by-ref" file has them for each branch, and none for any other.
-  "api --method GET repos/ourostack/example/activity "*) if [ -f "$STUB_DIR/activity-by-ref" ]; then ref=${*#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | jq -r "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then jq -r "${@: -1}" "$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
+  "api --method GET repos/ourostack/example/activity "*) if [ -f "$STUB_DIR/activity-by-ref" ]; then all=$*; ref=${all#*ref=refs/heads/}; jq --arg ref "${ref%% -F *}" '.[$ref] // []' "$STUB_DIR/activity-by-ref" | jq -r "${@: -1}"; elif [ -f "$STUB_DIR/activity" ]; then jq -r "${@: -1}" "$STUB_DIR/activity"; else cat "$STUB_DIR/pushed-at"; fi ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
     if [ -f "$STUB_DIR/after-comment" ]; then cat "$STUB_DIR/after-comment" >"$STUB_DIR/events"

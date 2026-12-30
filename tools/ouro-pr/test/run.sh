@@ -242,22 +242,45 @@ stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
 check "their link keeps nobody's claim live" outputs "lapsed session-a"
 check "and costs no request" lacks "/activity"
-for link in "\`$tree/lane/a\`" "$tree/lane/a, and tests next." "**$tree/lane/a**" "It's '$tree/lane/a'." "$tree/lane/a/" "<$tree/lane/a>" \
-  "|$tree/lane/a|building|" "_${tree}/lane/a_" "$tree/lane/a's tests" "$tree/lane/a’s tests" "$tree/lane/a—tests next" "$tree/lane/a…" "(see $tree/lane/a)"; do
-  stub ""; link_note "$link"; pushed_at "$RECENT|$RECENT_ISO"
-  expect 0 "status with the link written $link" ouro "$work/c1/clone" "" status 7
-  check "the claim is live" outputs "claimed session-a"
-  check "exactly that branch is read" logged "ref=refs/heads/lane/a -F"
+# How a link is written, what else its name may mean and which reads fail: the same cases as the red-main board's.
+cases="$here/linked-branches.json"
+for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
+  stub ""
+  jq --argjson i "$i" --arg claim "$OLD_ISO" --arg note "$RECENT_ISO" '[
+    {body:"Claimed by session-a.\n<!-- ouro-claim: session-a -->", created_at:$claim, html_url:"https://example.test/c1", author_association:"MEMBER", user:{login:"alice"}},
+    (.cases[$i].comments[] | {body:., created_at:$note, html_url:"https://example.test/note", author_association:"MEMBER", user:{login:"alice"}})]' "$cases" >"$work/stub/comments"
+  jq --argjson i "$i" --arg old "$OLD_ISO" --arg recent "$RECENT_ISO" '.cases[$i].pushed | map_values(
+    if . == "deleted" then [{activity_type:"branch_deletion", timestamp:$recent}, {activity_type:"push", timestamp:$old}]
+    else [{activity_type:"push", timestamp:(if . == "old" then $old else $recent end)}] end)' "$cases" >"$work/stub/activity-by-ref"
+  fails_on=$(jq -r --argjson i "$i" '.cases[$i].fails // [] | join("|")' "$cases")
+  [ -z "$fails_on" ] || refuse "refs/heads/($fails_on) -F"
+  says=$(jq -r --argjson i "$i" '.cases[$i].says' "$cases")
+  case "$(jq -r --argjson i "$i" '.cases[$i].is' "$cases")" in
+    live) want=0; answer="claimed session-a" ;;
+    lapsed) want=0; answer="lapsed session-a" ;;
+    *) want=1; answer="could not read #7's claim activity" ;;
+  esac
+  expect "$want" "status with a linked branch, $says" ouro "$work/c1/clone" "" status 7
+  check "it says $answer" outputs "$answer"
+  asks=$(jq -r --argjson i "$i" '.cases[$i].asks // empty | sort | join(" ")' "$cases")
+  if jq -e --argjson i "$i" '.cases[$i] | has("asks")' "$cases" >/dev/null; then
+    same "it reads only those names" "$asks" "$(sed -n 's|.*/activity -f ref=refs/heads/\(.*\) -F per_page.*|\1|p' "$work/stub/log" | LC_ALL=C sort | paste -sd ' ' -)"
+  fi
 done
-stub ""; link_note "[work]($tree/feat(x))"; pushed_at "$RECENT|$RECENT_ISO"
-expect 0 "status with brackets in the branch's name" ouro "$work/c1/clone" "" status 7
-check "the whole name is read" logged "ref=refs/heads/feat(x) -F"
-# GitHub answers a branch that doesn't exist with an empty list, so a folder's link would look like a branch nobody pushed to.
-stub ""; link_note "$tree/lane/a/docs/notes"; jq -n --arg at "$RECENT_ISO" '{"lane/a": [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
-expect 0 "status with a link to a folder on the branch" ouro "$work/c1/clone" "" status 7
-check "the branch is found" outputs "claimed session-a"
-same "with one request for each part of the name" 3 "$(grep -c '/activity' "$work/stub/log")"
-rm "$work/stub/activity-by-ref"
+rm -f "$work/stub/activity-by-ref" "$work/stub/refuse"
+# A claim that is live anyway leaves its linked branches unread, so the time it gives may be too early, and it says so.
+link_fresh() { link_note "$1" MEMBER; jq --arg at "$RECENT_ISO" '.[0].created_at = $at' "$work/stub/comments" >"$work/stub/fresh" && mv "$work/stub/fresh" "$work/stub/comments"; }
+stub ""; link_fresh "$tree/lane/a"
+expect 0 "status of a fresh claim with a linked branch" ouro "$work/c1/clone" "" status 7
+check "the line is the same as ever" grep -qx "claimed session-a since $RECENT_ISO comment https://example.test/c1 last-activity $RECENT_ISO" "$work/out"
+check "and it says the time may be too early" outputs "may have been active on #7 after $RECENT_ISO"
+check "with no more requests" lacks "/activity"
+stub ""; link_fresh "Tests next."
+expect 0 "status of a fresh claim with no linked branch" ouro "$work/c1/clone" "" status 7
+check "its time is exact" lacks_out "may have been active"
+stub ""; link_note "$tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "status of an old claim whose linked branch was read" ouro "$work/c1/clone" "" status 7
+check "its time is exact too" lacks_out "may have been active"
 stub ""; link_note "See $tree/main and $tree/main/docs."; pushed_at "$RECENT|$RECENT_ISO"
 echo '[]' >"$work/stub/activity"
 expect 0 "status with a link to the default branch" ouro "$work/c1/clone" "" status 7
@@ -781,6 +804,10 @@ for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/
   check "the claim is left alone" lacks "<!-- ouro-claim: session-b -->"
   check "a run with a name isn't told it has none" bash -c "! grep -qF 'no session name' '$work/out'"
 done
+rm -rf "$work/r1"; new_repo "$work/r1"
+stub "$({ claim7 session-a; ev branch lane/a ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
+expect 0 "a pull request opens while the claim's linked branch is unread" ouro "$work/r1/clone" session-b --body-file "$work/claimed.md"
+check "the time it gives may be too early, and it says so" outputs "last active 2027-01-15T07:50:00Z or later (not every push was read). Publishing anyway"
 new_repo "$work/r2"
 stub "$(claim7 session-a)"
 expect 0 "it opens without a session name too" ouro "$work/r2/clone" "" --body-file "$body"

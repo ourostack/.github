@@ -1,0 +1,643 @@
+{
+ "about": "Whether a comment that links a branch keeps an old claim live. tools/ouro-pr/test/run.sh and tools/pr-clock/red-owner.test.mjs both run every case, because gh ouro-pr and the red-main board must agree. pushed: each branch's activity, none for the rest. fails: branches GitHub doesn't answer for. asks: every branch that is read.",
+ "cases": [
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written `https://github.com/ourostack/example/tree/lane/a`",
+   "comments": [
+    "`https://github.com/ourostack/example/tree/lane/a`"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a, and tests next.",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a, and tests next."
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written **https://github.com/ourostack/example/tree/lane/a**",
+   "comments": [
+    "**https://github.com/ourostack/example/tree/lane/a**"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written __https://github.com/ourostack/example/tree/lane/a__",
+   "comments": [
+    "__https://github.com/ourostack/example/tree/lane/a__"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written _https://github.com/ourostack/example/tree/lane/a_",
+   "comments": [
+    "_https://github.com/ourostack/example/tree/lane/a_"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written It's 'https://github.com/ourostack/example/tree/lane/a'.",
+   "comments": [
+    "It's 'https://github.com/ourostack/example/tree/lane/a'."
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a/",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written <https://github.com/ourostack/example/tree/lane/a>",
+   "comments": [
+    "<https://github.com/ourostack/example/tree/lane/a>"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written |https://github.com/ourostack/example/tree/lane/a|building|",
+   "comments": [
+    "|https://github.com/ourostack/example/tree/lane/a|building|"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a's tests",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a's tests"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a’s tests",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a’s tests"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a—tests next",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a—tests next"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a…",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a…"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/a...",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a..."
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written (see https://github.com/ourostack/example/tree/lane/a)",
+   "comments": [
+    "(see https://github.com/ourostack/example/tree/lane/a)"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written [work](https://github.com/ourostack/example/tree/lane/a)",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/lane/a)"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane%2Fa",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane%2Fa"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "written https://github.com/ourostack/example/tree/lane/b,https://github.com/ourostack/example/tree/lane/a",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/b,https://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a space that doesn't break the line after the link",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a is pushed"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a space nobody sees after the link",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a​ is pushed"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /docs/notes",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs/notes"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /.github/workflows",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/.github/workflows"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /.agents/skills/x",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/.agents/skills/x"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /x.lock/y",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/x.lock/y"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: //docs",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a//docs"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: %2F.github%2Fworkflows",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a%2F.github%2Fworkflows"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /100%/x",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/100%/x"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a folder on the branch: /docs's tests",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs's tests"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "a branch really called lane/a_",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/lane/a_)"
+   ],
+   "pushed": {
+    "lane/a_": "recent"
+   },
+   "asks": [
+    "lane/a_"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called fix/don't-lapse",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/fix/don't-lapse)"
+   ],
+   "pushed": {
+    "fix/don't-lapse": "recent"
+   },
+   "asks": [
+    "fix/don't-lapse"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called feat(x)",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/feat(x))"
+   ],
+   "pushed": {
+    "feat(x)": "recent"
+   },
+   "asks": [
+    "feat(x)"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called fix/don’t",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/fix/don’t)"
+   ],
+   "pushed": {
+    "fix/don’t": "recent"
+   },
+   "asks": [
+    "fix/don’t"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called a—b",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/a—b)"
+   ],
+   "pushed": {
+    "a—b": "recent"
+   },
+   "asks": [
+    "a—b"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called release/v1.2",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/release/v1.2)"
+   ],
+   "pushed": {
+    "release/v1.2": "recent"
+   },
+   "asks": [
+    "release/v1.2"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch really called lane/a!",
+   "comments": [
+    "[work](https://github.com/ourostack/example/tree/lane/a!)"
+   ],
+   "pushed": {
+    "lane/a!": "recent"
+   },
+   "asks": [
+    "lane/a!"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "its name written with escapes",
+   "comments": [
+    "https://github.com/ourostack/example/tree/fix/don%27t-lapse"
+   ],
+   "pushed": {
+    "fix/don't-lapse": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "the longer name is an old branch and the shorter one is being pushed to",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a_"
+   ],
+   "pushed": {
+    "lane/a_": "old",
+    "lane/a": "recent"
+   },
+   "asks": [
+    "lane/a_",
+    "lane/a"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "the shorter name is an old branch and the longer one is being pushed to",
+   "comments": [
+    "https://github.com/ourostack/example/tree/fix/don't"
+   ],
+   "pushed": {
+    "fix/don": "old",
+    "fix/don't": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "both names are old",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a_"
+   ],
+   "pushed": {
+    "lane/a_": "old",
+    "lane/a": "old"
+   },
+   "is": "lapsed"
+  },
+  {
+   "says": "a branch nobody has pushed to lately, whose folder's name was once a branch",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a/docs"
+   ],
+   "pushed": {
+    "lane/a": "old",
+    "lane": "recent"
+   },
+   "asks": [
+    "lane/a/docs",
+    "lane/a"
+   ],
+   "is": "lapsed"
+  },
+  {
+   "says": "no branch of that name",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/zz"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "lapsed"
+  },
+  {
+   "says": "a name Git refuses, with no branch in front",
+   "comments": [
+    "https://github.com/ourostack/example/tree/.github/workflows"
+   ],
+   "pushed": {},
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "a folder on the default branch",
+   "comments": [
+    "https://github.com/ourostack/example/tree/main/.github/workflows"
+   ],
+   "pushed": {
+    "main": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "the default branch, with words after it",
+   "comments": [
+    "https://github.com/ourostack/example/tree/main's tests"
+   ],
+   "pushed": {
+    "main": "recent"
+   },
+   "asks": [
+    "main's"
+   ],
+   "is": "lapsed"
+  },
+  {
+   "says": "a branch of another repository",
+   "comments": [
+    "https://github.com/ourostack/other/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "a branch deleted since",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "deleted"
+   },
+   "is": "lapsed"
+  },
+  {
+   "says": "in a code fence",
+   "comments": [
+    "```\nhttps://github.com/ourostack/example/tree/lane/a\n```"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "in a code fence indented with a tab",
+   "comments": [
+    "\t```\n\thttps://github.com/ourostack/example/tree/lane/a\n\t```"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "in a code fence nobody closed",
+   "comments": [
+    "~~~\nhttps://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "in a longer code fence",
+   "comments": [
+    "````\n```\nhttps://github.com/ourostack/example/tree/lane/a\n```\n````"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "after an empty code fence",
+   "comments": [
+    "```\n```\nhttps://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "after a code fence, with Windows line ends",
+   "comments": [
+    "```\r\nx\r\n```\r\nhttps://github.com/ourostack/example/tree/lane/a\r\n"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "is": "live"
+  },
+  {
+   "says": "one branch being pushed to, and another that can't be read",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/b",
+    "https://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "fails": [
+    "lane/b"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "the same in the other order",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a and https://github.com/ourostack/example/tree/lane/b"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "fails": [
+    "lane/b"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "the longer name can't be read, and the shorter one is being pushed to",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a_"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "fails": [
+    "lane/a_"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "the only branch can't be read",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a"
+   ],
+   "pushed": {
+    "lane/a": "recent"
+   },
+   "fails": [
+    "lane/a"
+   ],
+   "is": "unknown"
+  },
+  {
+   "says": "one old branch, and another that can't be read",
+   "comments": [
+    "https://github.com/ourostack/example/tree/lane/a",
+    "https://github.com/ourostack/example/tree/lane/b"
+   ],
+   "pushed": {
+    "lane/a": "old"
+   },
+   "fails": [
+    "lane/b"
+   ],
+   "is": "unknown"
+  }
+ ]
+}

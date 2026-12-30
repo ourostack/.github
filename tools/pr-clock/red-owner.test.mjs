@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { aboutRedMain, claimOn, findOwners, waitOn, whoHas } from "./red-owner.mjs";
@@ -95,24 +96,36 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
   const old = claim("drain-1", "2026-12-27T01:00:00Z");
   const note = (body, over = {}) => ({ ...said(body, "2026-12-27T01:30:00Z"), ...over });
   const has = `\`drain-1\` has it: ${LINK}`;
-  const who = async (comments, activity = [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }], branch = "lane/a") => {
+  const who = async (comments) => {
     const m = main(), asked = [];
     const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
-    await findOwners([m], [], NOW, read, async (path) => { asked.push(path); return path.includes(`refs%2Fheads%2F${encodeURIComponent(branch)}&`) ? activity : []; });
+    await findOwners([m], [], NOW, read, async (path) => { asked.push(path); return [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }]; });
     return { who: m.who, asked: asked.length };
   };
-  for (const link of [`${tree}/lane/a`, `\`${tree}/lane/a\`.`, `|${tree}/lane%2Fa|building|`, `_${tree}/lane/a_`, `${tree}/lane/a's tests`, `${tree}/lane/a/docs/notes`, `\`\`\`\nexample\n\`\`\`\n${tree}/lane/a`]) assert.equal((await who([old, note(link)])).who, has, link);
-  assert.equal((await who([old, note(`[work](${tree}/feat(x))`)], undefined, "feat(x)")).who, has);
-  const stopped = async (comments, activity, branch) => assert.match((await who(comments, activity, branch)).who, /stopped/);
-  await stopped([old, note(`${tree}/main`)], undefined, "main");
+  const stopped = async (comments) => assert.match((await who(comments)).who, /stopped/);
   await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE" })]);
-  await stopped([old, note("https://github.com/ourostack/y/tree/lane/a")]);
-  await stopped([old, note(`\`\`\`\n${tree}/lane/a\n\`\`\``)]);
   await stopped([note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), old]);
-  await stopped([old, note(`${tree}/lane/a`)], [{ activity_type: "branch_deletion", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T01:00:00Z" }]);
   const renewed = [claim("drain-1", "2026-12-27T00:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), claim("drain-1", "2026-12-27T01:45:00Z")];
   assert.equal((await who(renewed)).who, has, "a renewal keeps the link");
   assert.deepEqual(await who([claim("drain-1", "2026-12-27T03:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T03:10:00Z" })]), { who: has, asked: 0 }, "a fresh claim costs no request");
+});
+
+// gh ouro-pr's tests run the same cases (tools/ouro-pr/test/run.sh).
+const { cases } = JSON.parse(readFileSync(new URL("../ouro-pr/test/linked-branches.json", import.meta.url), "utf8"));
+for (const { says, comments, pushed, fails = [], asks, is } of cases) test(`a linked branch, ${says}`, async () => {
+  const old = "2026-12-27T01:00:00Z", recent = "2026-12-27T03:30:00Z";
+  const pushes = { recent: [{ activity_type: "push", timestamp: recent }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
+  const m = { repository: { nameWithOwner: "ourostack/example" }, name: "main" }, asked = [];
+  const thread = [claim("drain-1", old), ...comments.map((body) => said(body, "2026-12-27T01:30:00Z"))];
+  const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(thread) } } : answers(query));
+  await findOwners([m], [], NOW, read, async (path) => {
+    const ref = new URL(path, "https://api.github.com").searchParams.get("ref").replace("refs/heads/", "");
+    asked.push(ref);
+    if (fails.includes(ref)) throw new Error("502");
+    return pushes[pushed[ref]] ?? [];
+  }, () => {});
+  assert.match(m.who, { live: /has it/, lapsed: /stopped/, unknown: /^could not read its issues$/ }[is]);
+  if (asks) assert.deepEqual(asked.sort(), [...asks].sort());
 });
 
 test("issues it can't read are said, never called nobody's", async () => {
