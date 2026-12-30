@@ -103,3 +103,29 @@ test("a wait still counts when GitHub hides that its author is a member", () => 
   assert.match(whoHas([issue([hidden("arimendelow")])], NOW), /^Waiting until 2026-12-30 19:00 UTC/);
   assert.equal(whoHas([issue([hidden("stranger")])], NOW), `**Nobody has it**: ${LINK}`);
 });
+
+test("a claim that waits is its holder's until two hours after its time, however often that moved, and says why", () => {
+  const waits = (until) => `Claimed by drain-1: building this now.\n\nWaiting for its coordinator to hand it on. It isn't free to take.\nLook again by: ${until}\n\n<!-- ouro-claim: drain-1 -->`;
+  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z" };
+  const at = (now) => whoHas([issue([claimed])], now);
+  assert.match(at("2026-12-29T03:00:00Z"), /^`drain-1` has it, waiting until 2026-12-30 19:00 UTC: .*Waiting for its coordinator to hand it on\. It isn't free to take\.$/u);
+  assert.match(at("2026-12-30T20:00:00Z"), /^`drain-1` has it, and was to look again by 2026-12-30 19:00 UTC: /u);
+  assert.match(at("2026-12-30T22:00:00Z"), /Nobody has it/u);
+  assert.equal(claimOn([said(waits("2027-02-30T10:00Z"), "2026-12-25T03:00:00Z")]).wait, null);
+  assert.match(whoHas([issue([claim("drain-1", "2026-12-25T03:00:00Z")])], "2026-12-29T03:00:00Z"), /Nobody has it/u);
+});
+
+test("a claim that came second stays second when the wait is moved or taken out, and one that replaced a lapsed claim stands", () => {
+  const waits = (until) => `Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: ${until}\n\n<!-- ouro-claim: a -->`;
+  const plain = "Claimed by a: building this now.\n\n<!-- ouro-claim: a -->";
+  const edited = (body, updatedAt) => ({ ...said(body, "2026-12-24T00:00:00Z"), updatedAt });
+  const second = said("Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", "2026-12-25T01:00:00Z");
+  const replaces = said("Claimed by b: building this now. It replaces the claim by a, which lapsed.\n\n<!-- ouro-claim: b -->", "2026-12-25T01:00:00Z");
+  const renews = said("Claim renewed by a: still working on this.\n\n<!-- ouro-claim: a -->", "2026-12-25T02:00:00Z");
+  const holder = (...comments) => claimOn(comments).session;
+  assert.equal(holder(edited(waits("2026-12-26T00:00Z"), "2026-12-24T00:00:00Z"), second), "a");
+  assert.equal(holder(edited(waits("2026-12-27T00:00Z"), "2026-12-25T23:00:00Z"), second), "a");
+  assert.equal(holder(edited(plain, "2026-12-25T02:01:00Z"), second, renews), "a");
+  assert.equal(holder(edited(waits("2026-12-27T00:00Z"), "2026-12-25T23:00:00Z"), replaces), "b");
+  assert.equal(holder(edited(plain, "2026-12-25T02:01:00Z"), replaces, renews), "b");
+});
