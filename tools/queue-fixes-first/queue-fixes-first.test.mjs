@@ -408,6 +408,31 @@ test("a fix already being built keeps its place without a restart, because a jum
   assert.deepEqual(both.calls, ["out pr7", "front pr7", "out pr8", "front pr8"], "its build restarts anyway");
 });
 
+test("a fix that conflicts, or that GitHub twice wouldn't let out, doesn't restart the queue", async () => {
+  const tried = (...agos) => ({ comments: { totalCount: agos.length, nodes: agos.map((ms) => note("head7", ago(ms))) } });
+  const moves = ["out pr7", "front pr7"];
+  for (const [extra, calls] of [[{ mergeable: "CONFLICTING" }, []], [{ mergeable: "UNKNOWN" }, moves], [tried(HOUR), moves], [tried(HOUR, HOUR / 2), []], [tried(3 * HOUR, HOUR), moves]]) {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), ...extra })], builds: [build(1, HOUR)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, JSON.stringify(extra));
+  }
+});
+
+test("the build of a fix that jumped earlier doesn't count, because the next jump goes behind it", async () => {
+  for (const [builds, calls] of [
+    [[{ ...build(1, HOUR), jump: true }, build(2, 0)], ["out pr7", "front pr7"]],
+    [[{ ...build(1, HOUR), jump: true }], ["out pr7", "front pr7"]],
+    [[{ ...build(1, 0), jump: true }, build(2, HOUR)], []],
+    [[], []],
+  ]) {
+    const g = github({ fixes: [fix(7, 56)], builds });
+    const asked = [];
+    await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
+    assert.deepEqual(g.calls, calls);
+    assert.match(asked.find((query) => query.startsWith("query($owner")), /entries\(first:50\)\{nodes\{position jump pullRequest\{number\}/);
+  }
+});
+
 test("a run says a fix still waits when it is queued or about to be, and not once it has moved or can't join", async () => {
   const coming = (state, extra = {}) => fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
     commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] }, ...extra });
@@ -645,6 +670,22 @@ test("no fix waits more than three hours for the fixes for the queue on their wa
       await main([], g.deps);
       assert.deepEqual(g.calls, calls);
     }
+  }
+});
+
+test("once one fix has waited three hours, all that are ready go in one restart", async () => {
+  const g = github({ fixes: [fix(7, 56, queuedFor(LEAD_MS)), fix(8, 61, queuedFor(LEAD_MS - 60_000)), onItsWay()], builds: [build(1, HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+});
+
+test("a fix queued for two hours takes a newer fix for the queue in front of it, but not while another is on its way or first", async () => {
+  const newer = fix(8, 140, { ...forQueue, ...queuedFor(60_000) });
+  const first = fix(9, 1, { ...forQueue, ...queuedFor(9 * HOUR) });
+  for (const [others, queued, calls] of [[[newer], RESTART_MS, ["out pr8", "front pr8"]], [[newer, onItsWay()], RESTART_MS, []], [[first], RESTART_MS, []], [[first], 9 * HOUR, []]]) {
+    const g = github({ fixes: [fix(7, 56, queuedFor(queued)), ...others], builds: [build(1, HOUR)] });
+    assert.equal(await main([], { ...g.deps, sleep: async (ms) => { if (ms === 20_000) throw new Error("one look"); } }).catch((err) => err.message), calls.length ? "one look" : true);
+    assert.deepEqual(g.calls, calls);
   }
 });
 

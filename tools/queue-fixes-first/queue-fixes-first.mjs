@@ -62,7 +62,7 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
   timelineItems(last:5,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
-  entries(first:50){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+  entries(first:50){nodes{position jump pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
@@ -110,7 +110,7 @@ const hasAllFiles = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr
 // Whether GitHub would let this job put it back. A partial file list can't show that. `newWorkflow` is from `makesNewWorkflow`.
 const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 
-// How long it has been queued without a break. A build that fails there and a move that ends at the back both start it afresh.
+// How long it has been queued without a break.
 const queuedFor = (pr, now) => now - Date.parse(pr.timelineItems.nodes.findLast((e) => e.__typename === "AddedToMergeQueueEvent")?.createdAt);
 
 export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
@@ -149,18 +149,21 @@ export function leftOut(pr) {
     && !events.some((e) => e.__typename === "AddedToMergeQueueEvent" && e.createdAt > note.createdAt));
 }
 
-// Every build in progress is new, so restarting them loses a few minutes at most. A build whose checks haven't
-// started counts as new.
+// Every build a jump would restart is new, so that loses a few minutes at most. A build whose checks haven't started counts
+// as new. One that jumped earlier stays ahead of the next jump and keeps its build, so its age doesn't matter.
 export function justRestarted(entries, now) {
   const built = entries.filter((e) => e.headCommit);
-  return built.length > 0 && built.every((e) => {
+  return built.length > 0 && built.filter((e) => !e.jump).every((e) => {
     const started = e.headCommit.checkSuites?.nodes?.[0]?.createdAt;
     return !started || now - Date.parse(started) < FRESH_MS;
   });
 }
 
-// It has waited long enough for a restart, and no build of it is running that a jump would throw away.
-const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
+// It has waited long enough for a restart, no build of it is running that a jump would throw away, and nothing says the jump
+// would be for nothing: it conflicts, or two tries since then changed nothing.
+const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.mergeable !== "CONFLICTING"
+  && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
+  && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
@@ -355,8 +358,10 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
   const queueOf = (pr) => `${slug(pr)} ${pr.baseRefName}`;
   for (const [queue, ready] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
     const leading = found.filter((pr) => queueOf(pr) === queue && isLeading(pr, now()));
-    // One that has been queued for LEAD_MS stops waiting for them, or a new one each time could keep it there for good.
-    const prs = leading.length ? ready.filter((pr) => fixesQueue(pr) || queuedFor(pr, now()) >= LEAD_MS) : ready;
+    // Once one has been queued for LEAD_MS, all that are ready stop waiting for them, or a new one each time could keep them
+    // there for good. Not while one is first: GitHub is about to merge or drop it, and a jump would throw its build away.
+    const waited = ready.some((pr) => queuedFor(pr, now()) >= LEAD_MS) && !leading.some((pr) => pr.mergeQueueEntry?.position === 1);
+    const prs = leading.length && !waited ? ready.filter(fixesQueue) : ready;
     if (prs.length < ready.length) {
       again ||= "waiting";
       log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
@@ -367,7 +372,9 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
     again ||= "waiting";
     const entries = repository.mergeQueue?.entries.nodes ?? [];
     const restarted = justRestarted(entries, now());
-    if (!restarted && !prs.some((pr) => isOverdue(pr, entries, now()))) {
+    // When every fix for the queue is ready too, the others only wait to go behind it, so theirs counts as well.
+    const due = leading.every((pr) => ready.includes(pr)) ? ready : prs;
+    if (!restarted && !due.some((pr) => isOverdue(pr, entries, now()))) {
       log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
       continue;
     }
