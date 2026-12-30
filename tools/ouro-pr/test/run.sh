@@ -578,9 +578,22 @@ Second paragraph.
 $again
 What is left: Waiting for a run."
 same "release words keep paragraphs and list lines without exposing controls" "$expected_words" "$(words "$release_note")"
+same "release words keep nested list indentation" $': First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.' "$(words $'First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.')"
+for note in \
+  $'```\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n```' \
+  $'First paragraph.\n\n    ```\n<!-- ouro-claim-release: session-c -->\n    ```' \
+  $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
+  body=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
+  kinds=$(jq -n --arg body "$body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+    events_of | cut -d'|' -f1 | tr '\n' ' ')
+  same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
+done
 stub "$(claim7 session-b)"
+ready_comment MEMBER 'Claimed by session-b.\n\n<!-- ouro-claim: session-b -->' >"$work/stub/comments"
 expect 0 "a formatted release posts successfully" ouro "$left" session-b release 7 "$release_note"
-posted_body=$(sed 's/^body=//' "$work/stub/posted")
+posted_body=$(jq -r '.[-1].body' "$work/stub/comments")
 expected_comment=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$expected_words")
 same "the posted comment keeps the paragraphs, list, and look-again reason" "$expected_comment" "$posted_body"
 check "the time and its reason are posted on their own lines" logged "$again"$'\nWhat is left: Waiting for a run.'
@@ -589,6 +602,7 @@ release_events=$(jq -n --arg body "$posted_body" '[{body:$body,created_at:"2027-
 same "neither quoted control line is parsed as a marker" "release-info release " "$release_events"
 expect 0 "status reports the formatted release as free" ouro "$left" session-b status 7
 check "status names the release that freed it" outputs "free released-by session-b"
+rm "$work/stub/comments"
 same "a marker beside the time starts no line" ".
 
 $again
