@@ -18,7 +18,7 @@
     "gim-home/CIT": { "session": "watchdog", "name": "tooling coordinator" },
     "gim-home/CIT-tooling": { "session": "watchdog", "name": "tooling coordinator" },
     "gim-home/CIT-pages": { "session": "drain", "name": "CIT Pages issue drain" },
-    "teams-microsoft/tandem": { "session": "drain", "name": "Tandem issue drain" },
+    "teams-microsoft/tandem": { "session": "047583a5", "name": "Tandem factory lead", "fixers": [{ "session": "drain", "name": "Tandem issue drain" }] },
     "shared-internal-tools/ms-desk": { "session": "watchdog", "name": "tooling coordinator" }
   }
 }
