@@ -720,7 +720,7 @@ test("a workflow PR whose message only its owner can fix is told once, and takes
   assert.equal(comments.length, 1, "the same message gets one notice");
   tick(bad({ lastArmed: { nodes: [{ createdAt: "2026-12-29T18:01:00Z" }] } }));
   assert.equal(comments.length, 2, "the same bad message needs a new notice if auto-merge was enabled again");
-  tick(bad({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "Co-authored-by: example[bot] <bot@example.test>" } }));
+  tick(bad({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "Co-authored-by: example[bot] <bot@example.test>" }, lastArmed: { nodes: [{ createdAt: "2026-12-29T18:02:00Z" }] } }));
   assert.equal(comments.length, 3, "an explicitly rejected message also needs a notice");
   assert.deepEqual(processPrs([bad({ mergeable: "CONFLICTING" })], new Set(), { now, log: () => {} }).unmergeable, ["o/r#1"], "one that also conflicts is still listed");
 
@@ -744,6 +744,149 @@ test("a workflow PR whose message only its owner can fix is told once, and takes
   unread = "HTTP 404: Not Found";
   tick(bad());
   assert.equal(comments.length, 2, "one GitHub won't say anything about needs its owner");
+});
+
+// A repository without a queue, where GitHub refuses the keeper an update of the PRs named in `refused`.
+function ownerLane(t, { versions = aboutWorkflow({ baseChanged: true }), refused = ["P1"] } = {}) {
+  const seen = { comments: [], updates: [], armings: [], reopened: [], reads: 0, versions, behindBy: 1, down: null, now: Date.parse("2026-12-29T18:00:00Z") };
+  setTransport((q, vars) => {
+    const { id, b } = vars;
+    if (seen.down?.(q)) {
+      seen.reads++;
+      throw Object.assign(new Error("down"), { stderr: "HTTP 502: Bad Gateway" });
+    }
+    const answer = seen.versions(q);
+    if (answer) return answer;
+    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: seen.behindBy === null ? null : { behindBy: seen.behindBy } } } };
+    if (q.includes("deleteIssueComment")) seen.comments = seen.comments.filter((c) => c.id !== id);
+    if (q.includes("enablePullRequestAutoMerge")) seen.armings.push(vars);
+    if (q.includes("reopenPullRequest")) seen.reopened.push(id);
+    if (q.includes("updatePullRequestBranch")) {
+      if (refused.includes(id)) throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      seen.updates.push(id);
+    }
+    if (q.includes("addComment")) seen.comments.push({ id: `C${seen.comments.length}-${seen.now}`, pr: id, body: b, createdAt: new Date(seen.now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: seen.comments.filter((c) => c.pr === id) } } };
+  });
+  t.after(() => setTransport(null));
+  seen.pr = (number, over = {}) => ({
+    ...racing, id: `P${number}`, number, url: `https://example.test/${number}`, baseRefName: "main", createdAt: `2026-12-29T0${number}:00:00Z`,
+    mergeQueue: null, isInMergeQueue: false, mergeable: "MERGEABLE", mergeStateStatus: "BEHIND",
+    files: { nodes: refused.includes(`P${number}`) ? [{ path: CI }] : [] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: `head${number}`, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: seen.comments.filter((c) => c.pr === `P${number}`) }, ...over,
+  });
+  seen.tick = (...prs) => processPrs(prs, new Set(), { now: seen.now, log: () => {} });
+  return seen;
+}
+const CREDIT = "Co-authored-by: example[bot] <bot@example.test>";
+
+test("updating the branch is all an owner has to do when the keeper can then write the message (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const armed = (body, headline = "Words") => ({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: headline, commitBody: body } });
+  lane.tick(lane.pr(1, armed(`Why\n\n${CREDIT}`)));
+  assert.match(lane.comments[0].body, /Merge the base branch/);
+  lane.versions = aboutWorkflow();
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", ...armed(`Why\n\n${CREDIT}`) }), lane.pr(2));
+  assert.deepEqual(lane.armings.map(({ h, b }) => [h, b]), [["Words", "Why"]], "a message somebody wrote keeps its words and loses the credit");
+  assert.deepEqual(lane.updates, [], "and the PR has its turn");
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", ...armed("Why") }));
+  assert.equal(lane.armings.length, 1, "a clean one is left alone");
+  assert.equal(lane.comments.length, 1);
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", title: CREDIT, ...armed("Why", CREDIT) }), lane.pr(2));
+  assert.equal(lane.armings.length, 1);
+  assert.match(lane.comments[1].body, /Take the credit out of its title, then run/, "the keeper won't rewrite a title");
+  assert.deepEqual(lane.updates, ["P2"]);
+});
+
+test("only what would land counts as a bad message, and checks that never started are still started (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const body = `Why\n\n${CREDIT}`;
+  const messages = (message) => ({ nodes: [{ commit: { message } }] });
+  const rebase = (message) => lane.pr(1, { mergeStateStatus: "BLOCKED", body, messages: messages(message), autoMergeRequest: { mergeMethod: "REBASE", commitHeadline: "T" } });
+  lane.tick(rebase("fix"), lane.pr(2));
+  assert.deepEqual([lane.comments.length, lane.updates], [0, []], "a rebase doesn't land the description");
+  lane.tick(rebase(CREDIT));
+  assert.equal(lane.comments.length, 1);
+
+  lane.comments = [];
+  lane.versions = (q) => { if (q.startsWith("GET ")) throw Object.assign(new Error("x"), { stderr: "HTTP 404: Not Found" }); };
+  const renamed = (state) => lane.pr(1, { mergeStateStatus: "BLOCKED", body, files: { nodes: [{ path: "a.md", changeType: "RENAMED" }] }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+    commits: { nodes: [{ commit: { oid: "head1", committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: state } }] } });
+  lane.tick(renamed({ state: "PENDING", contexts: { totalCount: 1 } }));
+  assert.match(lane.comments[0].body, /because GitHub didn't say whether it changes a workflow file/, "it doesn't claim more than it knows");
+  lane.comments = [];
+  lane.tick(renamed(null));
+  assert.deepEqual(lane.reopened, ["P1"]);
+  assert.equal(lane.comments.length, 1, "only the restart is told");
+  assert.deepEqual(lane.armings.map((v) => v.b), ["Why"], "because turning auto-merge on again gives it a clean message");
+});
+
+test("a message problem that comes back is told again, and an unrelated edit isn't a new one (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const tick = (body) => lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", body, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } }));
+  tick(`Why\n\n${CREDIT}`);
+  const [first] = lane.comments;
+  tick(`Why, in more words\n\n${CREDIT}`);
+  assert.deepEqual(lane.comments, [first]);
+  tick("Why");
+  assert.deepEqual(lane.comments, [], "the notice goes once the message is fixed");
+  lane.now += 60_000;
+  tick(`Why\n\n${CREDIT}`);
+  assert.equal(lane.comments.length, 1);
+  tick("Why\n\nCo-authored-by: other[bot] <other@example.test>");
+  assert.equal(lane.comments.length, 2, "another credit is another thing to fix");
+});
+
+test("not knowing where a branch is never counts as its owner updating it (#1130)", (t) => {
+  const lane = ownerLane(t);
+  for (const [behindBy, other] of [[1, 2], [null, 3], [1, 4]]) {
+    lane.behindBy = behindBy;
+    lane.tick(lane.pr(1), lane.pr(other));
+  }
+  assert.equal(lane.comments.length, 1);
+  assert.deepEqual(lane.updates, ["P2", "P3", "P4"]);
+  lane.behindBy = 0;
+  lane.tick(lane.pr(1), lane.pr(5));
+  assert.equal(lane.comments.length, 2, "a real update that fell behind again is told");
+  assert.deepEqual(lane.updates.splice(0), ["P2", "P3", "P4"], "and keeps the turn");
+
+  lane.comments = [];
+  lane.behindBy = null;
+  lane.tick(lane.pr(1));
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.equal(lane.comments.length, 1, "a first notice sent without knowing isn't repeated either");
+  assert.deepEqual(lane.updates, ["P2"]);
+});
+
+test("an urgent fix never waits for the owner of another PR, urgent or not (#1130)", (t) => {
+  const lane = ownerLane(t, { refused: ["P1", "P5"] });
+  const priority = { labels: { nodes: [{ name: "priority" }] } };
+  for (const number of [1, 5]) {
+    lane.comments = [];
+    lane.behindBy = 2;
+    lane.tick(lane.pr(number, priority));
+    lane.behindBy = 1;
+    lane.tick(lane.pr(number, priority), lane.pr(2));
+    assert.deepEqual(lane.updates.splice(0), [], "the turn is kept");
+    lane.tick(lane.pr(number, priority), lane.pr(2), lane.pr(3, priority), lane.pr(4, priority));
+    assert.deepEqual(lane.updates.splice(0), ["P3"], `the oldest urgent fix it can update goes ahead of #${number}`);
+  }
+});
+
+test("when GitHub can't answer about owners, other PRs still get their turn and the notice follows later (#1130)", (t) => {
+  const lane = ownerLane(t, { refused: ["P1", "P2", "P3"] });
+  const all = () => [lane.pr(1), lane.pr(2), lane.pr(3), lane.pr(4)];
+  lane.down = (q) => q.includes("behindBy") || q.includes("comments(");
+  assert.equal(lane.tick(...all()).failed, 0, "an outage isn't the PRs' failure");
+  assert.equal(lane.reads, 1, "and is waited out once, not for each PR");
+  assert.deepEqual(lane.updates, ["P4"]);
+  lane.down = null;
+  lane.tick(...all());
+  lane.tick(...all());
+  assert.equal(lane.comments.length, 3);
 });
 
 test("owner notices look through older comment pages and ignore comments from others", (t) => {
