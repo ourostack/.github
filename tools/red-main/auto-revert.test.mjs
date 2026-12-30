@@ -351,6 +351,24 @@ test("readHistory: a failure found out of sight and older than RELEASE_FRESH_MS 
   assert.equal(await rerun(7 * 60), false);
 });
 
+test("readHistory: a newer run in an old hidden failure's workflow keeps its re-run (#1129)", async () => {
+  const red = deploy({ run_number: 2, created_at: at(7 * 60), updated_at: at(7 * 60) });
+  const cancelled = deploy({ run_number: 3, conclusion: "cancelled", created_at: at(70), updated_at: at(60) });
+  const got = await readHistory("o/r", lists([...busy(320), cancelled, red]).get, { now: NOW });
+  assert.deepEqual(got.filter((r) => r.workflow_id === 2).map((r) => mayRerun({}, r)), [true, false]);
+});
+
+test("readHistory: with --cache, a hidden failure's re-run is followed to its pass (#1129)", async () => {
+  const red = deploy({ created_at: at(100), updated_at: at(90) });
+  const cache = {};
+  const read = async (r) => verdictOf(await readHistory("o/r", lists([...busy(320), r]).get, { cache, now: NOW }), "deploy");
+  assert.equal((await read(red)).state, "red");
+  const again = { ...red, run_attempt: 2, status: "in_progress", conclusion: null, updated_at: at(1) };
+  assert.equal((await read(again))?.state, "none", "still listed while it runs again");
+  assert.equal((await read({ ...again, status: "completed", conclusion: "success" }))?.state, "green");
+  assert.equal(await read({ ...again, status: "completed", conclusion: "success" }), undefined, "then it is read no more");
+});
+
 test("readHistory: a tagRuns workflow's main runs are its runs dispatched on a release tag, never a verify branch or a hand-run on a branch", async () => {
   const pages = [];
   const tagged = (tag, extra = {}) => run({ event: "workflow_dispatch", head_branch: tag, ...extra });

@@ -428,28 +428,34 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (rs.some(failing)) want.set(id, { rank: 0 });
       else if (rs.some((r) => r.status !== "completed" || r.conclusion === "cancelled")) want.set(id, { rank: 2 });
     }
-    for (const [id, [failure]] of groupBy(failed, (r) => r.workflow_id)) {
-      if ((seen.get(id) ?? []).some((r) => isGreen(r) || failing(r)) || now - ms(failure.updated_at) > HIDDEN_FRESH_MS) continue;
+    // Those read before, until a pass is read, kept by --cache: a re-run takes one off GitHub's failed list while it runs,
+    // and a re-run that passes never puts it back.
+    const open = cache && !asOf ? ((cache.hidden ??= {})[repo] ??= {}) : {};
+    for (const [id, [failure]] of groupBy([...failed, ...Object.values(open)], (r) => r.workflow_id)) {
       // It passed after this failure, as an earlier tick read.
-      if (!asOf && cache?.settled?.[`${repo}|${id}`] === `${failure.id}:${failure.run_attempt}`) continue;
-      want.set(id, { rank: 1, failure });
+      const passed = !asOf && cache?.settled?.[`${repo}|${id}`] === `${failure.id}:${failure.run_attempt}`;
+      if (passed || (seen.get(id) ?? []).some((r) => isGreen(r) || failing(r)) || now - ms(failure.updated_at) > HIDDEN_FRESH_MS) delete open[id];
+      else want.set(id, { rank: 1, failure });
     }
     // A workflow that is disabled or gone can't run again, so a failure out of sight says nothing of main.
     if (!asOf && [...want.values()].some((w) => w.failure)) {
       if (live === undefined) await readLive();
       const states = await get(`/repos/${repo}/actions/workflows?per_page=100`).catch(unlessLimited(null));
       const off = new Set((states?.workflows ?? []).filter((w) => String(w.state).startsWith("disabled")).map((w) => w.id));
-      for (const [id, { failure }] of want) if (failure && (off.has(id) || gone(failure))) want.delete(id);
+      for (const [id, { failure }] of want) if (failure && (off.has(id) || gone(failure))) { want.delete(id); delete open[id]; }
     }
     const ranked = [...want].sort(([, x], [, y]) => x.rank - y.rank);
     for (const [id, { failure }] of ranked.slice(0, HIDDEN_READS)) {
       const { own } = await readList({ base: `/repos/${repo}/actions/workflows/${id}/runs` });
       const have = new Set(all.map((r) => r.id));
-      // One found out of sight this late is not re-run (mayRerun), as an old release isn't (rerunReleases).
-      const stale = failure && now - ms(failure.updated_at) > RELEASE_FRESH_MS;
-      all.push(...own.filter((r) => !have.has(r.id)).map((r) => (stale ? { ...r, stale: true } : r)));
+      // A run found out of sight this late is not re-run (mayRerun), as an old release isn't (rerunReleases).
+      all.push(...own.filter((r) => !have.has(r.id)).map((r) => (now - ms(r.updated_at) > RELEASE_FRESH_MS ? { ...r, stale: true } : r)));
       const last = [...own].sort(newestFirst(null)).find((r) => isGreen(r) || failing(r));
-      if (cache && !asOf && failure && last && isGreen(last)) (cache.settled ??= {})[`${repo}|${id}`] = `${failure.id}:${failure.run_attempt}`;
+      if (!cache || asOf || !failure) continue;
+      if (last && isGreen(last)) {
+        (cache.settled ??= {})[`${repo}|${id}`] = `${failure.id}:${failure.run_attempt}`;
+        delete open[id];
+      } else open[id] = Object.fromEntries(["id", "workflow_id", "run_attempt", "conclusion", "name", "path", "created_at", "updated_at"].map((k) => [k, failure[k]]));
     }
     return ranked.length - HIDDEN_READS;
   };
