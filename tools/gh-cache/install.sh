@@ -62,7 +62,8 @@ EOF
 
 if [ "${1:-}" = --uninstall ]; then
   if command -v launchctl >/dev/null 2>&1 && [ -f "$plist" ]; then
-    launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+    rm -f "$plist" # first, so that a gh running just now has nothing to load again
+    launchctl bootout "gui/$(id -u)/bot.ouro.gh-cache.update" >/dev/null 2>&1 || true
   fi
   while IFS= read -r file; do
     [ -f "$file" ] || continue

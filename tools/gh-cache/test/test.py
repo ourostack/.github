@@ -493,6 +493,7 @@ class Cache(unittest.TestCase):
         state = self.updater(age=3600); self.gh("pr", "list"); self.assertEqual(self.launchctl(), [])
         os.utime(state + "/attempt", (time.time() - 10800,) * 2); self.gh("pr", "list")
         self.assertEqual(self.launchctl(1), ["print"]); self.assertEqual(self.launchctl(), ["print"]); self.assertFalse(os.path.exists(state + "/stopped"))
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print"]) # found loaded, so not asked again by every command
 
     def test_loading_the_updater_never_holds_gh_up(self):
         self.updater("sleep 5"); start = time.time(); self.gh("pr", "list")
@@ -507,9 +508,19 @@ class Cache(unittest.TestCase):
         self.assertIn("its updater has stopped", self.on_a_terminal("pr", "list"))
         self.gh("pr", "list"); self.assertEqual(self.err, "")
         self.assertEqual(len(self.launchctl()), 3) # not asked again by every command
-        os.utime(state + "/stopped", (time.time() - 900,) * 2); self.gh("pr", "list"); self.assertEqual(len(self.launchctl(6)), 6)
+        os.utime(state + "/checked", (time.time() - 900,) * 2); self.gh("pr", "list"); self.assertEqual(len(self.launchctl(6)), 6)
         os.utime(state + "/attempt", (time.time() + 5,) * 2) # it ran again
         self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def test_a_sandbox_that_may_not_load_it_leaves_that_to_a_gh_outside(self):
+        state = self.updater('[ "$1" = bootstrap ] || exit 113; [ -z "$SANDBOXED" ] || exit 1'); self.env["SANDBOXED"] = "1"
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print", "bootstrap"]); self.assertFalse(os.path.exists(state + "/stopped"))
+        del self.env["SANDBOXED"]; self.gh("pr", "list"); self.assertEqual(self.launchctl(4), ["print", "bootstrap"] * 2)
+
+    def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
+        self.updater('[ "$1" != bootout ] || ! [ -e "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" ] || echo "still there" >>"$HOME/launchctl.log"')
+        self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(1), ["bootout"])
 
     def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
         state = self.updater("exit 5"); plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"

@@ -102,11 +102,15 @@ if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command
   fi
   (
     [ -n "$(/usr/bin/find "$state/attempt" -mmin +120)" ] || exit 0
-    [ -z "$(/usr/bin/find "$state/stopped" -mmin -10)" ] || exit 0 # it couldn't be loaded just now, so not every command tries
+    [ -z "$(/usr/bin/find "$state/checked" -mmin -10)" ] || exit 0 # looked just now, so not every command does
     domain=gui/$(/usr/bin/id -u)
     job=$domain/bot.ouro.gh-cache.update
+    launchctl print "$job" || launchctl bootstrap "$domain" "$plist"
+    result=$?
+    [ "$result" != 1 ] || exit 0 # not permitted, as in a sandbox: that's left to a gh outside it
+    echo >"$state/checked"
     # The second look is for when another gh loaded it in between.
-    launchctl print "$job" || launchctl bootstrap "$domain" "$plist" || launchctl print "$job" || echo >"$state/stopped"
+    if [ "$result" = 0 ] || launchctl print "$job"; then rm -f "$state/stopped"; else echo >"$state/stopped"; fi
   ) </dev/null >/dev/null 2>&1 &
 fi
 after="" # what says something once gh has ended
