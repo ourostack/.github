@@ -41,8 +41,8 @@ export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
-// For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
-// somebody has tried it (#1105).
+// For those last two, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// somebody has tried it (#1105), and most fixes for what a person is hitting do.
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
@@ -54,7 +54,7 @@ const FIXES = `query{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
-const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body labels(first:20){nodes{id name}} repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 const merges = (urls) => `query{${urls.map((url, i) => `p${i}:resource(url:"${url}"){... on PullRequest{mergedAt}}`).join(" ")}}`;
@@ -72,6 +72,7 @@ const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(o
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
+const LABEL = "mutation($id:ID!,$label:ID!){addLabelsToLabelable(input:{labelableId:$id,labelIds:[$label]}){clientMutationId}}";
 const NOTE = "mutation($id:ID!,$body:String!){addComment(input:{subjectId:$id,body:$body}){clientMutationId}}";
 
 const slug = (pr) => `${pr.repository.owner.login}/${pr.repository.name}`;
@@ -321,6 +322,11 @@ async function findRelating(gql) {
   return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter(isOpenIssue) }));
 }
 
+// The `priority` label of an open issue in its own repository that somebody is hitting now, when it says it relates to one.
+const URGENT_LABEL = "priority";
+const urgentLabel = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
+  .flatMap((issue) => issue.labels?.nodes ?? []).find((l) => l.name === URGENT_LABEL)?.id;
+
 const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
   .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
@@ -350,10 +356,12 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
+  const relating = await findRelating(gql);
+  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...relating];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...relating.filter(urgentLabel), ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
+    pr.owedLabel = pr.labels.nodes.some((l) => l.name === URGENT_LABEL) ? undefined : relating.filter((p) => p.id === pr.id).map(urgentLabel)[0];
     try {
       pr.files = await readFiles(pr);
       if (hasAllFiles(pr)) pr.newWorkflow = await makesNewWorkflow(pr, { gql, readCompare });
@@ -377,6 +385,15 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
 export async function look({ gql, readFiles = realFiles, readCompare = realCompare, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), dryRun = false }) {
   const found = await findFixes(gql, readFiles, readCompare, log, ended);
   let again = false;
+  // The search for "Relates to" finds only what is queued. With the label it's still found once it's out of the queue, by this
+  // job, by tools/rearm-merges, and by an agent that looks for an urgent release.
+  for (const pr of found.filter((p) => p.owedLabel && !isHeld(p))) {
+    const what = `${label(pr)} gets the label \`${URGENT_LABEL}\` of the issue it relates to`;
+    if (tried.has(what)) continue;
+    tried.add(what);
+    log(dryRun ? `would do: ${what}` : what);
+    if (!dryRun) await gql(LABEL, { id: pr.id, label: pr.owedLabel }).catch((err) => log(`${label(pr)} couldn't get it: ${err.message}`));
+  }
   const act = async (what, change) => {
     if (tried.has(what)) return;
     tried.add(what);
