@@ -7,6 +7,9 @@ current queue entry, with that repository's own `GITHUB_TOKEN` (`actions: write`
 It force-cancels them. After an ordinary cancel, a job with `if: always()` still waits for a machine: in one ouroboros run it
 waited 26 minutes and then ran for 3 seconds. Nobody reads what a dropped group's last job reports.
 
+A restarted queue starts one cleanup for each group. The last group's does the work and the others stop at once, so they don't
+spend the repository's API allowance on the same runs. The scheduled one always does the work.
+
 Cleanup jobs run side by side. A concurrency group would let a newer one replace a waiting one, which leaves a red cross
 on that group's commit once it lands on `main`. Two that cancel the same run do no harm.
 
