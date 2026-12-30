@@ -89,7 +89,7 @@ for (const file of runsTests) {
 // its code and scripts name, by a relative path or from the root, and what those name in turn.
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
-const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*|\*/g, (m) => (m === "**" ? ".*" : "[^/]*"))}$`);
+const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*\*|\*/g, (m) => ({ "**/": "(?:.*/)?", "**": ".*" })[m] ?? "[^/]*")}$`);
 const tools = readdirSync(join(root, "tools"), { recursive: true }).map((f) => `tools/${f}`).filter(isFile);
 function reached(text) {
   const seen = new Set();
@@ -112,13 +112,15 @@ function reached(text) {
 }
 
 // Every way YAML writes the list. Undefined where the trigger has no filter.
-const filter = (text) => /^ {4}paths:(.*(?:\n {5,}.*)*)/m.exec(/^  pull_request:.*\n((?: {4}.*\n)*)/m.exec(text)?.[1] ?? "")?.[1].replace(/ #.*$/gm, "").split(/[\s,[\]]+/).map((g) => g.replace(/^(["'])(.*)\1$/, "$2")).filter((g) => g && g !== "-");
+const filter = (text) => /^ {4}paths:(.*(?:\n {5,}.*)*)/m.exec(/^  pull_request:.*\n((?: {4}.*\n)*)/m.exec(text.replace(/^\s*(#.*)?\n/gm, ""))?.[1] ?? "")?.[1].replace(/ #.*$/gm, "").replace(/^\s*\[|\]\s*$/g, "").split(/[\s,]+/).map((g) => g.replace(/^(["'])(.*)\1$/, "$2")).filter((g) => g && g !== "-");
 // The last pattern that matches a file decides, as on GitHub.
 const starts = (globs, path) => globs.reduce((on, g) => (matcher(g.replace(/^!/, "")).test(path) ? !g.startsWith("!") : on), false);
 function unwatched(text) {
   const files = reached(text);
   assert.ok(files.length, "found nothing this suite reads, so its filter can't be checked");
-  return files.filter((f) => !starts(filter(text), f));
+  const globs = filter(text);
+  for (const g of globs) assert.match(g, /^!?[\w./*-]+$/, "a pattern this can't read");
+  return files.filter((f) => !starts(globs, f));
 }
 
 for (const file of runsTests) {
@@ -142,6 +144,14 @@ test("a file missing from a filter is found however the filter and the command a
     assert.deepEqual(unwatched(made(write([own, other]))), []);
   }
   assert.deepEqual(unwatched(made(` ["${own}", "${other}", "!tools/branch-prune/**"]`)), [other], "left out again");
+  assert.deepEqual(unwatched(made(` ["${own}", "${other}", "!**/tools/branch-prune/**"]`)), [other], "** matches at the root too");
+  for (const gap of ["", "    # why"]) {
+    const list = `\n      - "${own}"\n${gap}\n      - "${other}"`;
+    assert.deepEqual(unwatched(made(list)), []);
+    assert.deepEqual(unwatched(made(`${list}\n${gap}\n      - "!tools/branch-prune/**"`)), [other]);
+  }
+  for (const odd of ["!tools/branch-prune/quota-[a-z]etry.mjs", "!tools/branch-prune/quota-retry.mjsx?"])
+    assert.throws(() => unwatched(made(` ["${own}", "${other}", "${odd}"]`)), /can't read/);
   assert.deepEqual(unwatched(made(` ["${own}", "!tools/branch-prune/**", "${other}"]`)), [], "and put back");
   for (const path of ["tools/cache-prune/x", "./tools/cache-prune/x", '"$GITHUB_WORKSPACE/tools/cache-prune/x"', '"$GITHUB_WORKSPACE"/tools/cache-prune/x', "${{ github.workspace }}/tools/cache-prune/x"])
     assert.ok(unwatched(made(' ["tools/canary/**"]', `node --test tools/canary/canary.test.mjs ${path}`)).includes(other), path);
