@@ -57,19 +57,24 @@ function namesOf(list, max = 2) {
 // Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
 // waiting ..." one ends the hold its marker names, or the only one standing when it names none and no end before it did. A quoted line is neither. `gh ouro-pr` writes both, and its
 // holds reads them the same way.
-export function standingWaits(pr) {
-  let on = [], named = false;
-  for (const { body, url } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
+export const standingWaits = (pr) => everyWait(pr).filter((hold) => !hold.ended).map((hold) => hold.said);
+
+// The same holds with those that have ended, each with its comment's `body` and `createdAt`.
+export function everyWait(pr) {
+  const all = [];
+  let named = false;
+  for (const { body, url, createdAt } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
     const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
-    if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
+    if (/^waiting on/i.test(said)) all.push({ id: url?.split("-").at(-1), said, body, createdAt, ended: false });
     else if (/^no longer waiting( on|:|$)/i.test(said)) {
       const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
-      if (ended) on = on.filter((h) => h.id !== ended);
-      else if (on.length === 1 && !named) on = [];
+      const on = all.filter((hold) => !hold.ended);
+      if (ended) on.filter((hold) => hold.id === ended).forEach((hold) => { hold.ended = true; });
+      else if (on.length === 1 && !named) on[0].ended = true;
       named ||= Boolean(ended);
     }
   }
-  return on.map((h) => h.said);
+  return all;
 }
 
 // What is holding the PR, as { kind, text }. kind drives the icon and the sort.
