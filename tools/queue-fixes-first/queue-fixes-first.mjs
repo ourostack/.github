@@ -155,7 +155,10 @@ export function leftOut(pr) {
   const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
-  return Boolean(note && !failedOwnTests(pr, out) && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
+  // A comment from before the move is left over from a removal that never happened, so it doesn't explain this one.
+  const tookOut = failedOwnTests(pr, out) && pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(OWN_TESTS_MARKER)
+    && c.createdAt >= note?.createdAt && c.createdAt <= out.createdAt);
+  return Boolean(note && !tookOut && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
     && !events.some((e) => e.__typename === "AddedToMergeQueueEvent" && e.createdAt > note.createdAt));
 }
 

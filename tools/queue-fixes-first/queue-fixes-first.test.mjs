@@ -648,6 +648,14 @@ test("a fix the merge keeper took out because its build failed stays out until s
   assert.deepEqual(g.calls, []);
 });
 
+test("a move that failed halfway is finished, even with a comment left from a removal that never happened", async () => {
+  const g = github({ fixes: [fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null,
+    comments: { totalCount: 2, nodes: [{ body: "<!-- ourostack:rearm-merges:own-tests -->", createdAt: ago(HOUR + 150000), author: { login: KEEPER } }, note("head7", ago(HOUR + 1000))] },
+    timelineItems: { nodes: [added(ago(3 * HOUR)), removedBy(KEEPER, ago(HOUR))] } })], builds: [build(1, HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["back pr7"]);
+});
+
 const forQueue = { labels: { nodes: [{ name: "fixes-the-queue" }] } };
 // A fix for the queue that isn't queued yet, with auto-merge on.
 const onItsWay = (extra = {}) => fix(9, 0, { ...forQueue, isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
