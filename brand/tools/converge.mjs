@@ -19,11 +19,13 @@ const MARK = /<!-- brand-converge: ([0-9a-f]{12}) -->/g;
 
 export const keyOf = (staleIds) => createHash("sha256").update([...new Set(staleIds)].sort().join("\n")).digest("hex").slice(0, 12);
 
-// report: the live audit's answer; a repository missing from brand/surfaces.json counts like a stale surface. issue: the open issue,
+// report: the live audit's answer; a repository missing from brand/surfaces.json counts like a stale surface once its first
+// day is over (NEW_REPO_WINDOW_HOURS in pending.mjs). Before that nobody has to act: register.mjs adds it by itself, and a
+// throwaway is often archived first, which needs no entry (#1097). issue: the open issue,
 // or null; lastKey: the key in its newest comment (or its body). One comment per distinct set of stale surfaces, so a lingering set
 // stays quiet. A surface the audit couldn't check may be stale too: the rest are still reported, and the issue isn't closed.
 export function decide({ report, issue, lastKey }) {
-  const items = report.items.filter((i) => i.status === "stale" || i.status === "unregistered" || (i.status === "unregistered-pending" && i.createdAt) || i.status === "needs-upload");
+  const items = report.items.filter((i) => i.status === "stale" || i.status === "unregistered" || i.status === "needs-upload");
   if (!items.length) return { action: issue && !report.summary.unchecked ? "close" : "none", items };
   const key = keyOf(items.map((i) => i.id));
   if (!issue) return { action: "open", key, items };
@@ -31,7 +33,7 @@ export function decide({ report, issue, lastKey }) {
 }
 
 export function render(items, key) {
-  const lines = items.map((i) => `- \`${i.id}\`: ${i.problems?.[0] ?? "stale"}${i.problems?.length > 1 ? ` (+${i.problems.length - 1} more)` : ""}${i.status === "unregistered-pending" ? ` (new repository, created ${i.createdAt} by ${i.creator ?? "unknown"}. To add: ${i.fix})` : ""}`);
+  const lines = items.map((i) => `- \`${i.id}\`: ${i.problems?.[0] ?? "stale"}${i.problems?.length > 1 ? ` (+${i.problems.length - 1} more)` : ""}${i.status === "unregistered" ? ` (To add: ${i.fix})` : ""}`);
   return `These surfaces are still stale on main, past the time their automatic sync is allowed (the audit run: ${process.env.GITHUB_SERVER_URL ?? "https://github.com"}/${process.env.GITHUB_REPOSITORY ?? "ourostack/.github"}/actions/runs/${process.env.GITHUB_RUN_ID ?? ""}).\n\n${lines.join("\n")}\n\nRun \`node brand/tools/audit.mjs --format text\` for each fix; a \`social:\` one is \`node brand/tools/upload-social-previews.mjs\` from a machine with a signed-in browser (tools/github-browser). This issue closes itself when the audit is green.\n\n<!-- brand-converge: ${key} -->`;
 }
 

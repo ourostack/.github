@@ -40,10 +40,14 @@ test("an unregistered repository on main opens the one issue, like a stale surfa
   assert.match(render(report.items, keyOf(ids)), /unregistered:my-agent/);
 });
 
-test("a new repository inside its grace window is listed with its creator and what to add", () => {
-  const text = render([{ id: "unregistered:chime-in", status: "unregistered-pending", createdAt: "2026-11-24T16:10:00Z", creator: "arimendelow", problems: ["ourostack/chime-in has no README or social preview entry in brand/surfaces.json"], fix: "Add it to brand/surfaces.json" }], "k");
-  assert.match(text, /created 2026-11-24T16:10:00Z by arimendelow/);
-  assert.match(text, /To add: Add it/);
+test("a repository in its first day opens no issue and keeps none open; after that the issue says what to add", () => {
+  const item = (status, more) => ({ summary: { unchecked: 0 }, items: [{ id: "unregistered:chime-in", status, problems: ["ourostack/chime-in has no README entry in brand/surfaces.json"], fix: "Add it to brand/surfaces.json", ...more }] });
+  const young = item("unregistered-pending", { createdAt: "2026-11-24T16:10:00Z" });
+  assert.equal(act(young, null), "none");
+  assert.equal(act(young, issue, keyOf(["unregistered:chime-in"])), "close");
+  const old = decide({ report: item("unregistered"), issue: null });
+  assert.equal(old.action, "open");
+  assert.match(render(old.items, old.key), /To add: Add it to brand\/surfaces\.json/);
 });
 
 test("a good answer that quotes a failure is sent once", async () => {

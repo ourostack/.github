@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { afterMergeFor, needsUploadFor, pendingFor, registrationOf, unregisteredFor, WINDOWS } from "./pending.mjs";
+import { afterMergeFor, needsUploadFor, pendingFor, pendingReason, registrationOf, unregisteredFor, WINDOWS } from "./pending.mjs";
 
 const now = new Date("2026-11-16T23:00:00Z");
 const ago = (min) => new Date(now - min * 60000);
@@ -109,4 +109,11 @@ test("on main, a repository created under 24 hours ago with no registration is p
   assert.equal(unregisteredFor({ pr: false, registry: reg(), main: null, name: "new", createdAt: hoursAgo(2), now }), "unregistered-pending");
   assert.equal(unregisteredFor({ pr: false, registry: reg(), main: null, name: "new", createdAt: hoursAgo(25), now }), "unregistered");
   assert.equal(unregisteredFor({ pr: false, registry: reg(), main: null, name: "new", now }), "unregistered");
+});
+
+test("a missing repository's reason promises an issue now only when it is past its first day", () => {
+  const now = new Date("2026-12-29T12:00:00Z");
+  const reason = (pr, createdAt) => pendingReason({ pr, createdAt, now });
+  for (const pr of [true, false]) assert.match(reason(pr, "2026-12-29T11:00:00Z"), /only if it is still missing after that/);
+  assert.match(reason(true, "2026-12-28T11:00:00Z"), /post-merge audit files an issue for it/);
 });
