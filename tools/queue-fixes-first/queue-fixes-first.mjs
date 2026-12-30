@@ -358,23 +358,26 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
   const queueOf = (pr) => `${slug(pr)} ${pr.baseRefName}`;
   for (const [queue, ready] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
     const leading = found.filter((pr) => queueOf(pr) === queue && isLeading(pr, now()));
-    // Once one has been queued for LEAD_MS, all that are ready stop waiting for them, or a new one each time could keep them
-    // there for good. Not while one is first: GitHub is about to merge or drop it, and a jump would throw its build away.
-    const waited = ready.some((pr) => queuedFor(pr, now()) >= LEAD_MS) && !leading.some((pr) => pr.mergeQueueEntry?.position === 1);
+    const { repository: { owner, name }, baseRefName: branch } = ready[0];
+    const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
+    const entries = repository.mergeQueue?.entries.nodes ?? [];
+    // While a fix is first, GitHub is about to merge or drop it, so a jump that throws its build away can wait for that.
+    const isFirst = found.some((pr) => queueOf(pr) === queue && pr.mergeQueueEntry?.position === 1 && !pr.mergeQueueEntry.jump);
+    const goesNow = (pr) => !isFirst && isOverdue(pr, entries, now());
+    // Once one has been queued for LEAD_MS, all that are ready stop waiting for the fixes for the queue, or a new one of those
+    // each time could keep them there for good.
+    const waited = ready.some((pr) => goesNow(pr) && queuedFor(pr, now()) >= LEAD_MS);
     const prs = leading.length && !waited ? ready.filter(fixesQueue) : ready;
     if (prs.length < ready.length) {
       again ||= "waiting";
       log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
     }
     if (!prs.length) continue;
-    const { repository: { owner, name }, baseRefName: branch } = prs[0];
-    const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
     again ||= "waiting";
-    const entries = repository.mergeQueue?.entries.nodes ?? [];
     const restarted = justRestarted(entries, now());
     // When every fix for the queue is ready too, the others only wait to go behind it, so theirs counts as well.
     const due = leading.every((pr) => ready.includes(pr)) ? ready : prs;
-    if (!restarted && !due.some((pr) => isOverdue(pr, entries, now()))) {
+    if (!restarted && !due.some(goesNow)) {
       log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
       continue;
     }

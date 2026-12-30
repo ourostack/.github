@@ -679,6 +679,24 @@ test("once one fix has waited three hours, all that are ready go in one restart"
   assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
 });
 
+test("nothing jumps over a fix that is first in the queue, unless the queue has just restarted or that one jumped", async () => {
+  const at = (jump, extra) => fix(8, 0, { ...queuedFor(3 * HOUR), mergeQueueEntry: { position: 1, jump }, ...extra });
+  const go = ["out pr7", "front pr7"];
+  for (const [mine, first, started, calls] of [[forQueue, at(false, forQueue), HOUR, []], [{}, at(false), HOUR, []], [{}, at(false), 0, go], [{}, at(true), HOUR, go]]) {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(LEAD_MS), ...mine }), first], builds: [build(1, started, 8), build(2, started)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls);
+  }
+});
+
+test("an old fix that can't go by itself doesn't end the others' wait for a fix for the queue", async () => {
+  for (const started of [0, HOUR]) {
+    const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), mergeable: "CONFLICTING" }), fix(8, 61, queuedFor(RESTART_MS)), onItsWay()], builds: [build(1, started)] });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, []);
+  }
+});
+
 test("a fix queued for two hours takes a newer fix for the queue in front of it, but not while another is on its way or first", async () => {
   const newer = fix(8, 140, { ...forQueue, ...queuedFor(60_000) });
   const first = fix(9, 1, { ...forQueue, ...queuedFor(9 * HOUR) });
