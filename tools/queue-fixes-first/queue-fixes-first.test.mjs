@@ -365,6 +365,22 @@ test("comments and logs are read once while a fix waits, and comments again when
   assert.deepEqual(g.seen.logs, [`${RUN}1/job/1`]);
 });
 
+test("a long comment is searched for a test's name in no time", () => {
+  const vitest = "src/card.test.ts > card > renders nothing";
+  for (const [text, name, named] of [
+    [`${" ".repeat(65000)}x renders nothing`, vitest, true],
+    [`${"\t".repeat(65000)}x renders nothing`, vitest, true],
+    [`z::a_b ${"filler ".repeat(8)}`.repeat(1000), "stops::a_b", false],
+    [`z > renders nothing ${"filler ".repeat(6)}`.repeat(1000), vitest, false],
+    [`${"a".repeat(64900)} > card > renders nothing`, vitest, false],
+  ]) {
+    const began = process.cpuUsage().user;
+    assert.equal(namesTest(text, name), named, text.trim().slice(0, 30));
+    const ms = (process.cpuUsage().user - began) / 1000;
+    assert.ok(ms < 500, `${text.trim().slice(0, 30)}: ${ms} ms`);
+  }
+});
+
 test("a log GitHub couldn't give just now is read again, and one that's gone isn't", async () => {
   const pr = closes(7, "", "ourostack/app", { title: "Flaky: a_panic_ends_it" });
   for (const [error, reads, calls, waits] of [

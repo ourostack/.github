@@ -304,28 +304,30 @@ function hasFailed(suite) {
 // which any text may hold: that needs the part before it too. What does stand in front has to agree, because `stops::it_works`
 // isn't `socket::it_works`. A file may be written without its folders.
 export function namesTest(said, test) {
-  const vitest = test.includes(" > ");
-  const parts = test.split(vitest ? " > " : "::").map((part) => part.trim());
-  const file = vitest ? `/${parts[0].split(/\s/).at(-1)}` : "";
+  const oneSpace = (text) => text.replace(/[ \t]+/g, " ");
+  const between = test.includes(" > ") ? " > " : "::";
+  const parts = oneSpace(test).split(between).map((part) => part.trim());
+  const file = between === "::" ? "" : `/${parts[0].split(" ").at(-1)}`;
   const last = parts.pop();
-  if (!last) return said.includes(test.trim());
-  const text = said.replace(/^(?:[ \t]*(?:[-*+>]|\d+\.)(?=\s))+/gm, ""); // The marks of a quote or a list aren't part of a name.
+  const text = oneSpace(said).replace(/^(?: ?(?:[-*+>]|\d+\.)(?=\s))+/gm, ""); // The marks of a quote or a list aren't part of a name.
+  if (!last) return text.includes(oneSpace(test).trim());
+  // Each place the name stands looks back only as far as the name is long, so a long comment can't hold up the job.
   for (let at = text.indexOf(last); at >= 0; at = text.indexOf(last, at + 1)) {
-    if (/\w$/.test(last) && /^\w/.test(text.slice(at + last.length))) continue;
-    let before = text.slice(0, at);
+    if (/\w$/.test(last) && /\w/.test(text[at + last.length] ?? "")) continue;
+    let start = at;
     let agreed = 0;
-    for (let sep; (sep = (vitest ? /[ \t]+>[ \t]+$/ : /::$/).exec(before)); agreed++) {
-      before = before.slice(0, sep.index);
+    for (; text.endsWith(between, start); agreed++) {
+      const end = start - between.length;
       const part = parts.at(-1 - agreed);
-      const path = agreed === parts.length - 1 && /[^\s`'"(\[]+$/.exec(before)?.[0];
-      const written = part && before.endsWith(part) ? part : path && file.endsWith(`/${path}`) ? path : "";
+      const path = agreed === parts.length - 1 && /[^\s`'"(\[]+$/.exec(text.slice(Math.max(0, end - file.length - 1), end))?.[0];
+      const written = part && text.endsWith(part, end) ? part : path && file.endsWith(`/${path}`) ? path : "";
       if (!written) {
         agreed = -1;
         break;
       }
-      before = before.slice(0, before.length - written.length);
+      start = end - written.length;
     }
-    if (agreed >= 0 && !/\w$/.test(before) && (agreed || /[\s_]/.test(last))) return true;
+    if (agreed >= 0 && !/\w/.test(text[start - 1] ?? "") && (agreed || /[\s_]/.test(last))) return true;
   }
   return false;
 }
