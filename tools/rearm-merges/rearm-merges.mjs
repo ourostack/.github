@@ -22,6 +22,7 @@ import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
+import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 export const KEEPER = "ouro-merge-keeper";
@@ -173,19 +174,36 @@ export function owedAutoMerge(pr, now = Date.now()) {
   return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
 }
 
-// Why the keeper can't put a PR back itself, or null.
+// Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
 export function whyNotKeeper(pr, method) {
-  if (changesWorkflows(pr)) return "it changes a workflow file";
   if (pr.files?.totalCount > 100) return "it changes more than 100 files";
   // GitHub turns auto-merge off when an outsider pushes, but here it's off already, so somebody has to read what's new.
   if (pr.isCrossRepository) return "it comes from a fork, so somebody who can merge here has to read any new commits first";
   if (pr.comments?.totalCount > 100) return "it has more than 100 comments, and one of them may put it on hold";
   if (!["MERGE", "REBASE"].includes(method)) return "this queue squashes, which would credit the bot";
-  return null;
+  try {
+    return newWorkflow(pr);
+  } catch (err) {
+    // The next look may read it, and what the owner is told here is told once.
+    if (passes(err)) throw err;
+    return UNREAD_WORKFLOW;
+  }
 }
 
 const QUEUE_IT_MARKER = "<!-- ourostack:rearm-merges:queue-it -->";
 const queueIt = (pr, why) => `the merge keeper can't queue it again, because ${why}. Once it's ready and its checks pass, run \`gh ouro-pr merge ${pr.url}\``;
+
+// GitHub turns off auto-merge that this app turned on when the base then changes a workflow file the PR changes too, and says so
+// only in the timeline (#1118). The owner's own token may merge it, so they are told, once each time.
+const TURNED_OFF_MARKER = "<!-- ourostack:rearm-merges:turned-off -->";
+const sayOff = (pr, what) => gql(COMMENT, { id: pr.id, b: `${what}, because \`${pr.baseRefName}\` has changed a workflow file that this changes too, and the merge keeper may not write workflow files. Your own sign-in may: run \`gh ouro-pr merge ${pr.url}\`.\n\n${TURNED_OFF_MARKER}` });
+function sayTurnedOff(pr, { dryRun, log = console.log }) {
+  const last = pr.lastMove?.nodes?.[0];
+  if (last?.reasonCode !== "workflow_policy_update_error" || pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return;
+  if (keeperSaid(pr, TURNED_OFF_MARKER).some((c) => Date.parse(c.createdAt) >= Date.parse(last.createdAt))) return;
+  if (!dryRun) sayOff(pr, "GitHub turned auto-merge off here");
+  log(`${dryRun ? "would tell" : "told"} ${label(pr)} that GitHub turned its auto-merge off over a workflow file`);
+}
 
 // Says so once, also on a PR whose earlier comment promised that auto-merge would do it.
 function sayQueueIt(pr, { dryRun, now = Date.now(), log = console.log }) {
@@ -239,12 +257,12 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     repository{nameWithOwner}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
     reviewThreads(last:50){nodes{isResolved}}
-    files(first:100){totalCount nodes{path}}
+    files(first:100){totalCount nodes{path changeType}}
     comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
-    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt}}}
+    lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
@@ -316,6 +334,11 @@ function gql(query, vars) {
   });
 }
 
+function rest(path) {
+  if (transport) return transport(`GET ${path}`, {});
+  return withRetry(() => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })));
+}
+
 const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message}}}}}}`;
 
 // Any commit may bring the cloud's line, so read every one GitHub lists: a PR's newest 250.
@@ -371,8 +394,43 @@ export function settledAfterFailure(pr) {
 
 const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 
-// GitHub refuses a workflow file's pull request from an app without the workflows permission, which this one doesn't have.
-export const changesWorkflows = (pr) => Boolean(pr.files?.nodes?.some((f) => f.path.startsWith(".github/workflows/")));
+// This app may not write workflow files, so GitHub refuses it a merge that makes a new version of one (new-workflow.mjs).
+// GitHub can't be asked: while auto-merge is on it always says yes, and turning it off first may lose it. A queue replays or
+// batches commits, so there a branch with the base merged into it counts as new too. Returns why, or null, and
+// throws when it can't tell.
+const passes = (err) => TRANSIENT.test(errorText(err)) || QUOTA_OUT.test(errorText(err));
+const UNREAD_WORKFLOW = "it changes a workflow file, and GitHub didn't say whether this app may merge it";
+const NEW_WORKFLOW = "its base has changed a workflow file that it changes too, and this app may not write those";
+const checkedWorkflows = new WeakMap();
+function newWorkflow(pr) {
+  // A rename may have moved a workflow file away, and only the comparison below names where a file came from.
+  const mayChange = pr.files?.totalCount > 100 || pr.files?.nodes?.some((f) => isWorkflow(f.path) || f.changeType === "RENAMED");
+  if (!mayChange) return null;
+  if (!checkedWorkflows.has(pr)) checkedWorkflows.set(pr, readNewWorkflow(pr));
+  return checkedWorkflows.get(pr);
+}
+function readNewWorkflow(pr) {
+  const repo = pr.repository.nameWithOwner;
+  const head = pr.headRefOid ?? headCommit(pr)?.oid;
+  const { base_commit: base, merge_base_commit: start, total_commits: total, commits, files } = rest(comparePath(repo, pr.baseRefName, head));
+  if (files.length >= 300) throw new Error("GitHub lists at most 300 of its files");
+  const paths = [...new Set(files.flatMap((f) => [f.filename, f.previous_filename]).filter(isWorkflow))];
+  if (!paths.length) return null;
+  if (pr.mergeQueue !== null) {
+    if (commits.length !== total) throw new Error(`GitHub listed ${commits.length} of its ${total} commits`);
+    if (commits.some((commit) => commit.parents.length > 1)) return "it changes a workflow file and its branch has a merge commit, which this app may not queue";
+  }
+  return hasNewVersion(gql(versionsQuery(repo, { base: base.sha, start: start.sha, head }, paths), {}).repository, paths) ? NEW_WORKFLOW : null;
+}
+
+// Why this app may not turn a PR's auto-merge back on, or null. One it can't tell about is left alone too.
+function whyNotArm(pr) {
+  try {
+    return newWorkflow(pr);
+  } catch (err) {
+    return `${UNREAD_WORKFLOW} (${errorText(err).trim().split("\n")[0]})`;
+  }
+}
 
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
   const armed = pr.autoMergeRequest;
@@ -380,8 +438,9 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
   const { headline, body } = armed?.commitHeadline ? { headline: armed.commitHeadline, body: withCloudLine(cleanBody(armed.commitBody)) } : messageFor(pr);
   const method = armed?.mergeMethod ?? "SQUASH";
   // Turning auto-merge off and then being refused left it off for good (ourostack/ouro-ui#4830), so it isn't touched.
-  if (changesWorkflows(pr)) {
-    return log(`left ${label(pr)} as it is: it changes a workflow file, which this app may not arm. ${armed?.commitHeadline ? "Its squash message lacks the credit line Copilot's cloud requires, so before it merges" : "If it's stuck,"} its owner runs: gh ouro-pr merge ${pr.url}`);
+  const refused = whyNotArm(pr);
+  if (refused) {
+    return log(`left ${label(pr)} as it is: ${refused}. ${armed?.commitHeadline ? "Its squash message lacks the credit line Copilot's cloud requires, so before it merges" : "If it's stuck,"} its owner runs: gh ouro-pr merge ${pr.url}`);
   }
   if (dryRun) return log(`would re-arm ${label(pr)} (${method}) as "${headline}"`);
   gql(DISABLE, { id: pr.id });
@@ -392,6 +451,7 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
     // A PR that is already mergeable cannot wait on auto-merge, so merge it with the same message.
     if (!/clean status|unstable status/i.test(String(err.stderr ?? err.message))) {
       log(`could not re-arm ${label(pr)}: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
+      if (NO_WORKFLOW_SCOPE.test(errorText(err))) sayOff(pr, "Auto-merge is off here"); // The base changed after the check above.
       return;
     }
     gql(MERGE, { id: pr.id, o: pr.commits?.nodes?.[0]?.commit?.oid, m: method, h: headline, b: body });
@@ -439,6 +499,15 @@ function updateBranch(pr, log = console.log, name = label(pr)) {
   }
 }
 
+// Runs a step of a restart, and says how the PR is left when it fails.
+function halfway(pr, left, step) {
+  try {
+    return step();
+  } catch (err) {
+    throw Object.assign(new Error(`left ${left} by a restart of its checks: ${errorText(err).trim().split("\n")[0]}`), { halfway: true });
+  }
+}
+
 export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
   const sha = pr.commits?.nodes?.[0]?.commit?.oid;
   if (!sha) return false;
@@ -449,16 +518,28 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
     log(`would close and reopen ${label(pr)} to start PR checks on ${sha.slice(0, 7)} (0 check runs)`);
     return true;
   }
+  // Closing it turns auto-merge off. Without checks it can't merge at all, so it's still restarted when GitHub would refuse to
+  // turn that back on, and the owner is told. If GitHub is briefly unable to say, the next look does it.
+  let refused = null;
+  try {
+    refused = pr.autoMergeRequest && newWorkflow(pr);
+  } catch (err) {
+    if (passes(err)) throw err;
+  }
   gql(CLOSE, { id: pr.id });
-  gql(REOPEN, { id: pr.id });
-  gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).\n\n${marker}` });
-  if (pr.autoMergeRequest) {
+  // From here on the PR isn't as it was found, and the next look may not see it, so an error isn't one to try again later.
+  halfway(pr, "closed", () => gql(REOPEN, { id: pr.id }));
+  const armed = pr.autoMergeRequest ? "without auto-merge" : "without a comment";
+  halfway(pr, armed, () => gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).${refused ? ` That turned auto-merge off, and the merge keeper left it off, because ${refused}. To turn it on again, run \`gh ouro-pr merge ${pr.url}\`.` : ""}\n\n${marker}` }));
+  if (pr.autoMergeRequest && !refused) {
     const { headline, body } = messageFor(pr);
     const method = pr.autoMergeRequest.mergeMethod ?? "SQUASH";
     try {
       gql(ENABLE, { id: pr.id, m: method, h: headline, b: body });
     } catch (err) {
       log(`reopened ${label(pr)}, could not restore auto-merge: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
+      if (NO_WORKFLOW_SCOPE.test(errorText(err))) halfway(pr, armed, () => sayOff(pr, "Auto-merge is off here"));
+      else if (!/clean status|unstable status/i.test(errorText(err))) halfway(pr, armed, () => { throw err; });
     }
   }
   log(`reopened ${label(pr)} to start PR checks on ${sha.slice(0, 7)}`);
@@ -480,6 +561,7 @@ export function processPrs(open, args, opts = {}) {
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
     try {
+      sayTurnedOff(pr, { ...opts, log });
       sayQueueIt(pr, { ...opts, log });
       unsayLeft(pr, { ...opts, log });
       if (isUnmergeable(pr)) {
@@ -522,13 +604,16 @@ export function processPrs(open, args, opts = {}) {
     } catch (err) {
       const msg = String(err.stderr ?? err.message).trim().split("\n")[0];
       // Only fail on actual errors, not on unmergeable PRs
-      if (/not mergeable|CONFLICTING/i.test(msg)) {
+      if (err.halfway) {
+        console.log(`::error title=restart::${label(pr)}: ${msg}`);
+        failed++;
+      } else if (/not mergeable|CONFLICTING/i.test(msg)) {
         unmergeable.push(`${label(pr)} (${msg})`);
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         const action = blocker ? "Rebase onto the base branch" : "Merge the base branch into it";
         if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
-      } else if (TRANSIENT.test(msg) || HEAD_MOVED.test(msg)) {
+      } else if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, queued, already armed or disarmed by someone else, so nothing to do`);
@@ -549,13 +634,13 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
   nodes{nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path}}
+    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
   mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path}}
+    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
@@ -650,8 +735,13 @@ export function stuckReason(entry, now = Date.now()) {
 }
 
 // How a PR the keeper took out gets back in.
-const comesBack = ({ pullRequest: pr, queueMethod }) => {
-  const why = whyNotKeeper(pr, queueMethod);
+const comesBack = ({ pullRequest: pr, queueMethod, repo, base }) => {
+  let why;
+  try {
+    why = whyNotKeeper({ ...pr, repository: { nameWithOwner: repo }, baseRefName: base }, queueMethod);
+  } catch {
+    why = UNREAD_WORKFLOW;
+  }
   return why ? `${queueIt(pr, why)}. ${QUEUE_IT_MARKER}` : "the merge keeper then turns auto-merge back on, which queues it once green.";
 };
 

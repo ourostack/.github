@@ -73,19 +73,118 @@ test("readyWithoutAutoMerge needs green checks, no auto-merge, no review hold", 
   assert.equal(readyWithoutAutoMerge({ commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE" } } }] }, mergeStateStatus: "BLOCKED" }), false);
 });
 
-test("a PR that changes a workflow keeps the auto-merge it has, because turning it back on is refused (#536)", () => {
-  const asked = [];
-  setTransport((...args) => (asked.push(args), {}));
-  try {
+// GitHub's two answers about a branch that edits ci.yml: how it compares with its base, and the versions of the file.
+const CI = ".github/workflows/ci.yml";
+const aboutWorkflow = ({ baseChanged = false, commits = [{ parents: [{}] }], files = [{ filename: CI }], missing } = {}) => (query) => {
+  if (query.startsWith("GET ")) return { base_commit: { sha: "b" }, merge_base_commit: { sha: "s" }, total_commits: commits.length, commits, files };
+  if (!/start0:object/.test(query)) return undefined;
+  const at = (oid) => ({ oid });
+  return { repository: { base: at("b"), start: missing ? null : at("s"), head: at("h"), base0: at(baseChanged ? "2" : "1"), start0: at("1"), head0: at("3") } };
+};
+
+test("a PR whose workflow edit GitHub would refuse, or that can't be read, keeps the auto-merge it has (#536, #1118)", (t) => {
+  const pr = (over) => ({ id: "P", number: 4830, title: "T", body: "", url: "https://github.com/ourostack/ouro-ui/pull/4830", baseRefName: "main", mergeQueue: null, repository: { nameWithOwner: "ourostack/ouro-ui" },
+    autoMergeRequest: { mergeMethod: "SQUASH" }, commits: { nodes: [{ commit: { oid: "h" } }] }, files: { totalCount: 1, nodes: [{ path: CI }] }, ...over });
+  const run = (answer, over) => {
+    const writes = recordMutations(t, answer);
     const said = [];
-    const files = { nodes: [{ path: "src/a.ts" }, { path: ".github/workflows/ci.yml" }] };
-    const url = "https://github.com/ourostack/ouro-ui/pull/4830";
-    rearm({ id: "P", number: 4830, title: "T", body: "", url, repository: { nameWithOwner: "ourostack/ouro-ui" }, autoMergeRequest: { mergeMethod: "SQUASH" }, files }, { log: (line) => said.push(line) });
-    assert.deepEqual(asked, []);
-    assert.match(said[0], /left ourostack\/ouro-ui#4830 as it is.*gh ouro-pr merge https/);
-  } finally {
-    setTransport(null);
+    rearm(pr(over), { log: (line) => said.push(line) });
+    return [writes.map(([op]) => op), said[0]];
+  };
+  const armed = ["disablePullRequestAutoMerge", "enablePullRequestAutoMerge"];
+  const merged = [{ parents: [{}, {}] }];
+  const queue = { mergeQueue: { configuration: { mergeMethod: "REBASE" } } };
+  const renamed = { files: { totalCount: 1, nodes: [{ path: "docs/ci.yml", changeType: "RENAMED" }] } };
+  const from = [{ filename: "docs/ci.yml", previous_filename: CI }];
+  assert.deepEqual(run(aboutWorkflow())[0], armed, "the base still has the file as it was");
+  assert.deepEqual(run(aboutWorkflow({ commits: merged }))[0], armed, "without a queue, a merged-in base is fine");
+  assert.deepEqual(run(aboutWorkflow({ files: [{ filename: "a.ts", previous_filename: "b.ts" }] }), renamed)[0], armed, "an ordinary rename");
+  for (const [why, answer, over] of [
+    ["the base changed it too", aboutWorkflow({ baseChanged: true })],
+    ["a file moved away that the base changed", aboutWorkflow({ baseChanged: true, files: from }), renamed],
+    ["one beyond the files that were read", aboutWorkflow({ baseChanged: true }), { files: { totalCount: 101, nodes: [{ path: "a.ts" }] } }],
+    ["a queue replays the merge commit", aboutWorkflow({ commits: merged }), queue],
+    ["a commit is missing", aboutWorkflow({ missing: true })],
+    ["GitHub doesn't answer", () => { throw new Error("HTTP 502"); }],
+  ]) {
+    const [ops, said] = run(answer, over);
+    assert.deepEqual(ops, [], why);
+    assert.match(said, /left ourostack\/ouro-ui#4830 as it is.*gh ouro-pr merge https/, why);
   }
+});
+
+test("the owner hears when the base changes the workflow between the check and the re-arm (#1118)", (t) => {
+  const about = aboutWorkflow();
+  const said = [];
+  setTransport((query, vars) => {
+    if (/enablePullRequestAutoMerge/.test(query)) throw new Error("refusing to allow a GitHub App to create or update workflow without `workflows` permission");
+    if (/addComment/.test(query)) said.push(vars.b);
+    return about(query) ?? {};
+  });
+  t.after(() => setTransport(null));
+  rearm(takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH" }, files: { totalCount: 1, nodes: [{ path: CI }] } }), { log: () => {} });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /Auto-merge is off here.*gh ouro-pr merge /);
+});
+
+test("the owner hears once each time GitHub turns auto-merge off over a workflow file (#1118)", (t) => {
+  const writes = recordMutations(t, () => assert.fail("unexpected read"));
+  const off = (over = {}, at = "2026-12-29T02:00:00Z", reasonCode = "workflow_policy_update_error") => takenOut({ mergeQueue: null, mergeStateStatus: "CLEAN", lastMove: { nodes: [{ __typename: "AutoMergeDisabledEvent", createdAt: at, reasonCode }] }, ...over });
+  const run = (pr, opts = {}) => {
+    writes.length = 0;
+    processPrs([pr], new Set(), { log: () => {}, ...opts });
+    return writes.map(([op, v]) => (op === "addComment" ? v.b : op));
+  };
+  const [text, ...rest] = run(off());
+  assert.match(text, /GitHub turned auto-merge off.*gh ouro-pr merge /);
+  assert.deepEqual(rest, []);
+  const comments = { totalCount: 1, nodes: [keeperSaid(text, "2026-12-29T02:05:00Z")] };
+  assert.deepEqual(run(off({ comments })), []);
+  assert.equal(run(off({ comments }, "2026-12-29T04:00:00Z")).length, 1, "it happened again");
+  assert.deepEqual(run(off({}, undefined, null)), [], "somebody turned it off");
+  assert.deepEqual(run(off({ isDraft: true })), []);
+  assert.deepEqual(run(off(), { dryRun: true }), []);
+});
+
+test("restarting a PR's checks tells the owner when that loses auto-merge for good (#1118)", (t) => {
+  const pr = { ...takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#8)" }, lastMove: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: CI }] } }), url: "u",
+    commits: { nodes: [{ commit: { oid: "h", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: null } }] } };
+  const run = (about) => {
+    const writes = recordMutations(t, (query) => about(query) ?? { node: { comments: { nodes: [] } } });
+    assert.equal(processPrs([{ ...pr }], new Set(), { log: () => {} }).failed, 0);
+    return writes;
+  };
+  const back = "enablePullRequestAutoMerge";
+  assert.equal(run(aboutWorkflow()).at(-1)[0], back);
+  assert.equal(run(aboutWorkflow({ missing: true })).at(-1)[0], back, "it still tries when it can't tell");
+  for (const said of ["HTTP 502", "API rate limit exceeded for installation ID 1. (HTTP 403)"]) {
+    assert.deepEqual(run((query) => { if (query.startsWith("GET ")) throw new Error(said); }), [], "left for the next look");
+  }
+  const [op, { b }] = run(aboutWorkflow({ baseChanged: true })).at(-1);
+  assert.equal(op, "addComment");
+  assert.match(b, /turned auto-merge off.*gh ouro-pr merge u/);
+});
+
+test("a restart that stops halfway turns the run red, whatever stopped it (#1118)", (t) => {
+  const pr = { ...takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#8)" }, lastMove: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: "a" }] } }), url: "u",
+    commits: { nodes: [{ commit: { oid: "h", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: null } }] } };
+  t.after(() => setTransport(null));
+  const quota = "API rate limit exceeded for installation ID 1. (HTTP 403)";
+  const failedAt = (step, said = quota) => {
+    let refused = false;
+    setTransport((query) => {
+      if (query.includes(step) || (refused && query.includes("addComment"))) {
+        refused = true;
+        throw new Error(query.includes("addComment") ? quota : said);
+      }
+      return { node: { comments: { nodes: [] } } };
+    });
+    return processPrs([{ ...pr }], new Set(), { log: () => {} }).failed;
+  };
+  assert.equal(failedAt("closePullRequest"), 0, "nothing changed yet");
+  for (const step of ["reopenPullRequest", "addComment", "enablePullRequestAutoMerge"]) assert.equal(failedAt(step), 1, step);
+  assert.equal(failedAt("enablePullRequestAutoMerge", "error connecting to api.github.com"), 1, "an error it doesn't know");
+  assert.equal(failedAt("enablePullRequestAutoMerge", "refusing to allow a GitHub App to create or update workflow without `workflows` permission"), 1, "the owner couldn't be told");
 });
 
 test("a green PR somebody is still waiting on isn't merged until the wait ends (#731)", () => {
@@ -139,7 +238,7 @@ test("re-arming a PR with the cloud's line sends GitHub the line, and a failure 
   });
   try {
     const said = [];
-    rearm({ ...pr, url: "u", files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }, { log: (line) => said.push(line) });
+    rearm({ ...pr, url: "u", baseRefName: "main", files: { nodes: [{ path: CI }] } }, { log: (line) => said.push(line) }); // Its versions can't be read here.
     assert.match(said[0], /lacks the credit line.*gh ouro-pr merge u/);
     rearm(pr, { log: () => {} });
     assert.deepEqual(sent, [["My own title", `My own words.\n\n${CLOUD_LINE}`]]);
@@ -543,7 +642,7 @@ test("a PR the keeper took out gets its auto-merge back once its conflict is set
   assert.deepEqual([acted, failed], [1, 0]);
 });
 
-test("auto-merge stays off when the conflict stands, somebody else decided, or the keeper may not arm it (ouro-ui#7606)", () => {
+test("auto-merge stays off when the conflict stands, somebody else decided, or the keeper may not arm it (ouro-ui#7606)", (t) => {
   const move = (__typename, login = "ouro-merge-keeper") => ({ lastMove: { nodes: [{ __typename, createdAt: "2026-12-29T02:00:00Z", actor: { login } }] } });
   const said = (...more) => ({ comments: { totalCount: 1 + more.length, nodes: [...takenOut().comments.nodes, ...more] } });
   const files = (...paths) => ({ files: { totalCount: paths.length, nodes: paths.map((path) => ({ path })) } });
@@ -565,21 +664,29 @@ test("auto-merge stays off when the conflict stands, somebody else decided, or t
     "on hold": said({ body: "Waiting on a look, because it's new", authorAssociation: "MEMBER" }),
     "told to queue itself again": said(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z")),
     "the same head left twice": { commits: { nodes: [{ commit: { oid: "old", committedDate: "2026-12-28T01:00:00Z" } }] } },
-    "changes a workflow": files("src/a.ts", ".github/workflows/ci.yml"),
     "more files than were read": { files: { totalCount: 101, nodes: [{ path: "src/a.ts" }] } },
     "a queue that squashes": { mergeQueue: { configuration: { mergeMethod: "SQUASH" } } },
     "an unreadable queue": { mergeQueue: null },
   })) assert.equal(owedAutoMerge(takenOut(over)), false, why);
+
+  const workflow = (about) => {
+    recordMutations(t, aboutWorkflow(about));
+    return owedAutoMerge(takenOut(files("src/a.ts", CI)));
+  };
+  assert.equal(workflow(), true, "a workflow edit GitHub accepts");
+  assert.equal(workflow({ baseChanged: true }), false, "the base changed that file too");
 });
 
 test("the comment promises auto-merge only where the keeper can turn it back on (ouro-ui#7606)", (t) => {
-  const told = (path, queueMethod = "MERGE") => {
-    const writes = recordMutations(t, () => ({ node: { comments: { nodes: [] } } }));
+  const told = (path, queueMethod = "MERGE", baseChanged = false) => {
+    const about = aboutWorkflow({ baseChanged });
+    const writes = recordMutations(t, (query) => about(query) ?? { node: { comments: { nodes: [] } } });
     processQueue([entry({ queueMethod, enqueuedAt: "2026-11-19T14:00:00Z" }, { ...failing, url: "https://github.com/o/r/pull/7", files: { totalCount: 1, nodes: [{ path }] } })], { now: T0, log: () => {} });
     return writes.at(-1)[1].b;
   };
   assert.match(told("src/a.ts"), /the merge keeper then turns auto-merge back on/);
-  for (const text of [told(".github/workflows/ci.yml"), told("src/a.ts", "SQUASH")]) {
+  assert.match(told(CI), /the merge keeper then turns auto-merge back on/);
+  for (const text of [told(CI, "MERGE", true), told("src/a.ts", "SQUASH")]) {
     assert.match(text, /run `gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/7`/);
     assert.doesNotMatch(text, /auto-merge/);
     assert.match(text, /rearm-merges:queue-it/);
@@ -587,13 +694,14 @@ test("the comment promises auto-merge only where the keeper can turn it back on 
 });
 
 test("a PR the keeper can't put back is told how, once, even after an older promise (ouro-ui#7606)", (t) => {
-  const writes = recordMutations(t, () => assert.fail("unexpected read"));
+  let about = aboutWorkflow({ baseChanged: true });
+  const writes = recordMutations(t, (query) => about(query) ?? assert.fail("unexpected read"));
   const run = (over, opts = {}) => {
     writes.length = 0;
-    processPrs([takenOut(over)], new Set(), { log: () => {}, ...opts });
+    assert.equal(processPrs([takenOut(over)], new Set(), { log: () => {}, ...opts }).failed, 0);
     return writes.map(([op, v]) => (op === "addComment" ? v.b : op));
   };
-  const workflow = { files: { totalCount: 1, nodes: [{ path: ".github/workflows/ci.yml" }] } };
+  const workflow = { files: { totalCount: 1, nodes: [{ path: CI }] } };
   const kinds = [workflow, { files: { totalCount: 101, nodes: [] } }, { isCrossRepository: true }, { mergeQueue: { configuration: { mergeMethod: "SQUASH" } } }, { comments: { ...takenOut().comments, totalCount: 101 } }];
   for (const over of [...kinds, { ...workflow, mergeable: "CONFLICTING" }]) {
     const [text, ...rest] = run(over);
@@ -606,6 +714,10 @@ test("a PR the keeper can't put back is told how, once, even after an older prom
   assert.deepEqual(run({ ...workflow, isDraft: true }), []);
   assert.deepEqual(run({ ...workflow, lastMove: { nodes: [] } }), []);
   assert.deepEqual(run({}), ["enablePullRequestAutoMerge"], "one it can put back gets no comment");
+  for (const said of ["HTTP 502", "API rate limit exceeded for installation ID 1. (HTTP 403)"]) {
+    about = () => { throw new Error(said); };
+    assert.deepEqual(run(workflow), [], "nor does one GitHub can't answer for just now");
+  }
 });
 
 test("a fix that queue-fixes-first is moving is left to it, and comes back if it was removed later (ouro-ui#7606)", (t) => {
@@ -656,7 +768,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
   const [prs, ...queues] = asked;
   for (const field of ["lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
-  for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path}}"]) assert.ok(query.includes(field), field);
+  for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
 
 test("failedChecks reports a failing rollup", () => {

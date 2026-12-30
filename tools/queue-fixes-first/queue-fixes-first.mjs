@@ -19,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
+import { comparePath, hasNewVersion, versionsQuery } from "../rearm-merges/new-workflow.mjs";
 
 const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
 const KEEPER = "ouro-merge-keeper";
@@ -172,10 +173,8 @@ const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and
 const staysMarker = (pr) => `<!-- queue-fixes-first-stays: ${pr.headRefOid} -->`;
 const wasToldItStays = (pr) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(staysMarker(pr)));
 
-// This job may not write workflow files, so GitHub refuses to queue a pull request for it when merging it makes a version of
-// one that no branch has yet (#1093, tried on a merge, a rebase and a squash queue). It makes none while the base still has the
-// file as it was where the branch started, because the merged file is then the branch's own. A rebase queue replays each
-// commit, so with the base merged into the branch, the versions in between may be new: that counts as new too.
+// This job may not write workflow files, so GitHub refuses to queue a pull request for it when merging it makes a new version of
+// one (../rearm-merges/new-workflow.mjs). A rebase queue replays each commit, so with the base merged into the branch, the versions in between may be new: that counts as new too.
 // Asking GitHub instead means trying to queue it, which could undo somebody's removal, and is wrong while it's being built.
 async function makesNewWorkflow(pr, { gql, readCompare }) {
   const paths = workflowsOf(pr);
@@ -184,13 +183,8 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
   if (commits.length !== total) throw new Error(`GitHub listed ${commits.length} of its ${total} commits`);
   if (commits.some((commit) => commit.parents.length > 1)) return true;
   const at = { base: base.sha, start: start.sha, head: pr.headRefOid };
-  const object = (name, expression) => `${name}:object(expression:${JSON.stringify(expression)}){oid}`;
-  const { repository: found } = await gql(`query{repository(owner:"${pr.repository.owner.login}",name:"${pr.repository.name}"){${Object.entries(at)
-    .flatMap(([name, sha]) => [object(name, sha), ...paths.map((path, i) => object(`${name}${i}`, `${sha}:${path}`))]).join(" ")}}}`, {});
-  // A commit GitHub can't find would look like one without the file.
-  if (Object.keys(at).some((name) => !found[name])) throw new Error("GitHub doesn't have one of its commits");
-  const oid = (name) => found[name]?.oid;
-  return paths.some((_, i) => oid(`base${i}`) !== oid(`start${i}`) && oid(`base${i}`) !== oid(`head${i}`));
+  const { repository: found } = await gql(versionsQuery(`${pr.repository.owner.login}/${pr.repository.name}`, at, paths), {});
+  return hasNewVersion(found, paths);
 }
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
@@ -407,7 +401,7 @@ function rest(args) {
 }
 
 const realFiles = (pr) => rest([`repos/${slug(pr)}/pulls/${pr.number}/files?per_page=100`, "--paginate", "--slurp"]).flat();
-const realCompare = (pr) => rest([`repos/${slug(pr)}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}?per_page=100`]);
+const realCompare = (pr) => rest([comparePath(slug(pr), pr.baseRefName, pr.headRefOid)]);
 
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
