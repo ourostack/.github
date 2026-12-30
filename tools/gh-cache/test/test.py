@@ -1041,6 +1041,7 @@ def alone(name):
 
 LIMIT = 240 # seconds for one test: above every limit inside one, which says more when it fires, and within the job's own
 if len(sys.argv) == 1: # many of these wait, so eight run at a time
+    for ending in (signal.SIGTERM, signal.SIGHUP): signal.signal(ending, signal.default_int_handler) # as Ctrl-C does, because the tests aren't in this one's group
     pool = ThreadPoolExecutor(8)
     try: ends = list(pool.map(alone, unittest.TestLoader().getTestCaseNames(Cache)))
     except KeyboardInterrupt:
