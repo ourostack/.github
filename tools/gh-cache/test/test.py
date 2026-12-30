@@ -455,6 +455,7 @@ class Cache(unittest.TestCase):
         agents, state, stubs = self.home + "/Library/LaunchAgents", self.home + "/.local/share/gh-cache/state", self.home + "/stubs"
         for d in (agents, state, stubs): os.makedirs(d, exist_ok=True)
         open(agents + "/bot.ouro.gh-cache.update.plist", "w").close()
+        if os.path.exists(state + "/checked"): os.remove(state + "/checked") # from an updater this test made before
         open(state + "/attempt", "w").close(); os.utime(state + "/attempt", (time.time() - age,) * 2)
         open(stubs + "/launchctl", "w").write('#!/bin/bash\necho "$*" >>"$HOME/launchctl.log"\n' + script + "\n"); os.chmod(stubs + "/launchctl", 0o755)
         self.env["PATH"] = stubs + ":" + self.env["PATH"]
