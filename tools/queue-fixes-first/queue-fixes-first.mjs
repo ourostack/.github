@@ -19,12 +19,14 @@ import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
+import { MARKER as OWN_TESTS_MARKER } from "../rearm-merges/own-tests.mjs";
 import { comparePath, hasNewVersion, versionsQuery } from "../rearm-merges/new-workflow.mjs";
 
 const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
 const KEEPER = "ouro-merge-keeper";
 export const FRESH_MS = 3 * 60 * 1000;
 const LOOK_EVERY_MS = 20 * 1000;
+const OWN_TESTS_MS = 5 * 60 * 1000;
 const QUEUE_LABEL = "fixes-the-queue";
 // How long the other fixes wait for one labelled for the queue at each step on its way in. From auto-merge to joining, such
 // fixes took 29 to 87 minutes in ouroboros on 28 and 29 December 2026, and ouro-ui#7483 took 161.
@@ -83,12 +85,19 @@ const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >=
 const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
 const moveNotes = (pr) => pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
 
-const buildFailed = (event) => ["failed_checks", "checks_timed_out"].includes(event?.reason);
+// In ouroboros the merge keeper takes an entry out once its build and two on top fail on the same thing, before GitHub would, so
+// GitHub calls that removal "manual". The keeper's comment just before, with no other queue event between, tells it apart from
+// every other removal (../rearm-merges/own-tests.mjs).
+const failedOwnTests = (pr, event) => event?.__typename === "RemovedFromMergeQueueEvent" && event.actor?.login === KEEPER
+  && pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(OWN_TESTS_MARKER)
+    && c.createdAt <= event.createdAt && Date.parse(event.createdAt) - Date.parse(c.createdAt) < OWN_TESTS_MS
+    && !pr.timelineItems.nodes.some((e) => e !== event && e.createdAt > c.createdAt && e.createdAt < event.createdAt));
+const buildFailed = (pr, event) => ["failed_checks", "checks_timed_out"].includes(event?.reason) || failedOwnTests(pr, event);
 
 // The queue's events since the move: this job took it out and put it back, its build in the queue failed, and it was queued
 // again. The failure can be somebody else's flaky test, so that earns a second go. If this job isn't the one that put it
 // back, GitHub may refuse to let it, as it does for a workflow file (#994), so it isn't taken out again.
-const failedOnce = ([out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER && buildFailed(failed);
+const failedOnce = (pr, [out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER && buildFailed(pr, failed);
 
 // This commit may still be moved: this job never tried to, or it hasn't left the queue since the last try, or it earned a
 // second go. A try GitHub refused outright counts as one, so then there is no second go. Without a limit, a broken pull
@@ -96,7 +105,7 @@ const failedOnce = ([out, back, failed]) => out?.actor?.login === KEEPER && back
 function hasGo(pr) {
   const notes = moveNotes(pr);
   const since = pr.timelineItems.nodes.filter((e) => e.createdAt >= notes.at(-1)?.createdAt);
-  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(since));
+  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(pr, since));
 }
 
 const isBehind = (pr) => Boolean(pr.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1) && hasGo(pr);
@@ -135,7 +144,7 @@ function isLeading(pr, now) {
   if (!fixesQueue(pr)) return false;
   if (pr.mergeQueueEntry?.position === 1) return !pr.mergeQueueEntry.jump;
   const last = pr.timelineItems.nodes.at(-1);
-  const dropped = !pr.isInMergeQueue && buildFailed(last) && canRequeue(pr) && canGoOn(pr) && hasGo(pr);
+  const dropped = !pr.isInMergeQueue && buildFailed(pr, last) && canRequeue(pr) && canGoOn(pr) && hasGo(pr);
   return (dropped || canSoonGoFirst(pr) || canGoFirst(pr)) && now - Date.parse(pr.autoMergeRequest?.enabledAt ?? last?.createdAt) < LEAD_MS;
 }
 
@@ -146,7 +155,7 @@ export function leftOut(pr) {
   const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
-  return Boolean(note && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
+  return Boolean(note && !failedOwnTests(pr, out) && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
     && !events.some((e) => e.__typename === "AddedToMergeQueueEvent" && e.createdAt > note.createdAt));
 }
 
