@@ -804,9 +804,11 @@ export const PARSE_VERSION = 4;
 export async function parseLog(lines) {
   const tests = [];
   const tail = [];
+  const python = pythonSpots();
   let cur = null;
   for await (const raw of lines) {
     const line = String(raw).replace(STAMP, "").replace(ANSI, "").replace(/\r$/, "");
+    python.read(line);
     if (cur) {
       if (cur.indent === null && /^\s*---\s*$/.test(line)) {
         cur.indent = /^\s*/.exec(line)[0];
@@ -843,14 +845,40 @@ export async function parseLog(lines) {
       tests.push({ name: (listed[3] ?? listed[2]).trim(), location: listed[2], text: `${listed[1]}: ${listed[4]}`.slice(0, 1000) });
       continue;
     }
-    if (/##\[error\]|\berror\b|\bfail(ed|ure)?\b|✖|AssertionError/i.test(line)) {
+    if (/##\[error\]|\berror\b|\bfail(ed|ure)?\b|✖|✘|AssertionError/i.test(line)) {
       tail.push(line.slice(0, 1000));
       if (tail.length > 200) tail.shift();
     }
   }
   if (cur && !cur.skip) tests.push(cur);
   // A subtest's failure fails its parent too: keep the innermost (the parent has the same location or none).
-  return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail };
+  const spots = python.spots();
+  return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail, ...(spots.length ? { spots } : {}) };
+}
+
+// Where Python's unittest says each failed test failed, as "<path>:<line>": the frames of the traceback under its heading. Any
+// other traceback in the log may be one the code handled. In the file with the test's own frame only that frame counts, since a
+// helper it called there says less. None when a test it lists has no frame: that one could be anywhere.
+function pythonSpots() {
+  const found = [];
+  let cur = null, ruled = false;
+  return {
+    read(line) {
+      const head = ruled ? /^(?:FAIL|ERROR|UNEXPECTED SUCCESS): (\S+)/.exec(line) : null;
+      ruled = /^={10,}$/.test(line);
+      if (head) found.push((cur = { test: head[1], frames: [] }));
+      else if (ruled || /^Ran \d+ tests? in /.test(line)) cur = null;
+      const at = cur && /^\s+File "(.+?)", line (\d+), in (.+)$/.exec(line);
+      if (at) cur.frames.push({ path: at[1], line: at[2], own: at[3] === cur.test });
+    },
+    spots() {
+      if (found.some((f) => !f.frames.length)) return [];
+      return [...new Set(found.flatMap(({ frames }) => {
+        const its = new Set(frames.filter((x) => x.own).map((x) => x.path));
+        return frames.filter((x) => x.own || !its.has(x.path)).map((x) => `${x.path}:${x.line}`);
+      }))];
+    },
+  };
 }
 
 // --- Failures, from a job's annotations, before its log -----------------------------------------------------------------
@@ -1345,8 +1373,10 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
     const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
     // Where in those files it says it failed ("<path>:<line>"), and then the files it names itself, without what its step runs.
-    const spots = [...new Set([...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].flatMap((m) => mentions(m[1], files).map((p) => `${p}:${m[2]}`)))];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots, names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    // Swift Testing gives a file's name without its folder: every file of that name is meant.
+    const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? [...files].filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
+    const spots = [...new Set([...[...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]), ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots, names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -2865,35 +2895,79 @@ export function settledBy(f, { changedLater = [], spared = new Set() } = {}) {
 
 // A title with an escape or a placeholder in it isn't the name a log gives.
 const TEST_DECLARED = [/^\s*(?:test|it)(?:\.\w+)*\(\s*(["'`])((?:(?!\1)[^\\$])*)\1/, /^\s*(?:[\w@]+\s+)*(?:func|def)\s+(?<name>test\w*)/, /@Test\b.*\bfunc\s+(?<name>\w+)/];
+// A test that runs once for each row of a table: its title fills in from the row, and can stand lines below its start.
+const TEST_TABLE = /^\s*(?:test|it)(?:\.\w+)*\.each\b/;
+const TABLE_TITLE = /[)`]\s*\(\s*(["'`])((?:(?!\1)[^\\])*)\1/;
+// A group of tests: a describe block, or a class.
+const GROUP_DECLARED = [/^\s*(?:describe|suite)(?:\.\w+)*(?:\(\s*["'`]|\.each\b)/, /^\s*(?:[\w@]+\s+)*(?:class|struct|actor)\s+(?<name>\w+)/];
 // What can stand above a test and belong to it: a comment, an attribute or a decorator.
 const ABOVE_TEST = /^\s*(?:\/\/|\/\*|\*[\s/]|\*$|#\s|@\w)/;
-// The tests a source file declares: each one's name and first and last line, ended by the indentation, and `top`, where what
-// stands above it begins.
+const indent = (l) => l.match(/^\s*/)[0].length;
+// Where what stands above the declaration at `from` begins, an attribute or a decorator over several lines included.
+function topOf(lines, from) {
+  let top = from;
+  while (top > 0) {
+    if (ABOVE_TEST.test(lines[top - 1])) {
+      top--;
+      continue;
+    }
+    if (!/^\s*[)\]}]/.test(lines[top - 1]) || indent(lines[top - 1]) !== indent(lines[from])) break;
+    let i = top - 2;
+    while (i >= 0 && (!lines[i].trim() || indent(lines[i]) > indent(lines[from]))) i--;
+    if (i < 0 || indent(lines[i]) !== indent(lines[from]) || !/^\s*@\w/.test(lines[i])) break;
+    top = i;
+  }
+  return top;
+}
+// The last line of what is declared at `from`, by the indentation.
+function endOf(lines, from) {
+  let to = from;
+  for (let i = from + 1; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    if (indent(lines[i]) > indent(lines[from])) {
+      to = i;
+      continue;
+    }
+    const closes = indent(lines[i]) === indent(lines[from]) && /^\s*[)\]}`]/.test(lines[i]);
+    if (closes) to = i;
+    // A signature over several lines closes before its body opens.
+    if (!closes || !/[:{]\s*$/.test(lines[i])) break;
+  }
+  return to;
+}
+// The tests a source file declares: each one's name and first and last line, and `top`, where what stands above it begins.
 export function testBlocks(lines) {
-  const indent = (l) => l.match(/^\s*/)[0].length;
   return lines.flatMap((l, from) => {
-    let top = from;
-    while (top > 0 && ABOVE_TEST.test(lines[top - 1])) top--;
+    const top = topOf(lines, from);
+    const block = (name, more = {}) => [{ name, called: false, top, from, to: endOf(lines, from), ...more }];
+    if (TEST_TABLE.test(l)) {
+      const title = TABLE_TITLE.exec(lines.slice(from, endOf(lines, from) + 1).join("\n"))?.[2];
+      return title ? block(title, { table: true }) : [];
+    }
     const marked = lines.slice(top, from).some((x) => /^\s*@Test\b/.test(x)) ? /^\s*(?:\w+\s+)*func\s+(?<name>\w+)/.exec(l) : null;
     const m = marked ?? TEST_DECLARED.map((re) => re.exec(l)).find(Boolean);
-    if (!m) return [];
-    let to = from;
-    for (let i = from + 1; i < lines.length; i++) {
-      if (!lines[i].trim()) continue;
-      if (indent(lines[i]) > indent(l)) {
-        to = i;
-        continue;
-      }
-      const closes = indent(lines[i]) === indent(l) && /^\s*[)\]}]/.test(lines[i]);
-      if (closes) to = i;
-      // A signature over several lines closes before its body opens.
-      if (!closes || !/[:{]\s*$/.test(lines[i])) break;
-    }
-    return [{ name: m.groups?.name ?? m[2], called: Boolean(m.groups?.name), top, from, to }];
+    return m ? block(m.groups?.name ?? m[2], { called: Boolean(m.groups?.name) }) : [];
   });
 }
-// A test file without its other tests, or null when it doesn't declare the failing one (`own`), whose lines all stay. Blank
-// lines don't count. A function named like a test that the file also uses is a helper, and stays.
+// Its groups of tests, as testBlocks gives tests. A class with no test in it is a helper.
+function groupBlocks(lines, tests) {
+  return lines.flatMap((l, from) => {
+    const m = GROUP_DECLARED.map((re) => re.exec(l)).find(Boolean);
+    if (!m) return [];
+    const to = endOf(lines, from);
+    if (!tests.some((t) => t.from > from && t.from <= to)) return [];
+    return [{ name: m.groups?.name ?? null, called: Boolean(m.groups?.name), top: topOf(lines, from), from, to }];
+  });
+}
+// Whether block `b` declares the test a log calls `name`: a table's title stands for each of its rows' names.
+function declares(b, name) {
+  if (!b.table) return b.name === name;
+  const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return new RegExp(`^${parts.join("[^]*")}$`).test(name);
+}
+// A test file without its other tests and the groups that hold only those, or null when it doesn't declare the failing one
+// (`own`), whose lines all stay. Blank lines don't count. A function named like a test that the file also uses is a helper, and
+// stays, and so does a class of tests that anything else there names, as one that another extends.
 function withoutOthers(text, own) {
   const lines = text.split("\n");
   const blocks = testBlocks(lines);
@@ -2901,7 +2975,7 @@ function withoutOthers(text, own) {
   if (!its.length) return null;
   const inside = (b, i) => i >= b.from && i <= b.to;
   const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && new RegExp(`\\b${b.name}\\b`).test(l));
-  const others = blocks.filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
+  const others = [...blocks, ...groupBlocks(lines, blocks)].filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
   return lines.filter((l, i) => its.some((o) => inside(o, i)) || (l.trim() && !others.some((b) => i >= b.top && i <= b.to))).join("\n");
 }
 // Which of `changedLater` changed the file failure `f` is in only in its other tests, as "<sha> <file>": they fixed nothing here
@@ -2927,7 +3001,7 @@ export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
   for (const file of new Set(f.names ?? f.roots ?? (f.file ? [f.file] : []))) {
     const changes = changedLater.filter((c) => c.files?.includes(file));
     if (!changes.length) continue;
-    let own = f.test && file === f.file ? (b) => f.test === b.name : null;
+    let own = f.test && file === f.file ? (b) => declares(b, f.test) : null;
     if (!own) {
       const names = await at(file);
       if (names.length && names.every(Boolean)) own = (b) => names.includes(b.name);
