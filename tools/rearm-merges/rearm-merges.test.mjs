@@ -837,6 +837,23 @@ test("a message problem that comes back is told again, and an unrelated edit isn
   assert.equal(lane.comments.length, 1);
   tick("Why\n\nCo-authored-by: other[bot] <other@example.test>");
   assert.equal(lane.comments.length, 2, "another credit is another thing to fix");
+  const old = { comments: { totalCount: 101, nodes: [] }, mergeStateStatus: "BLOCKED", autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } };
+  lane.tick(lane.pr(1, { ...old, body: "Why" }));
+  assert.deepEqual(lane.comments, [], "however many comments came after it");
+});
+
+test("a message notice says where the credit is when the command wouldn't remove it (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.versions = aboutWorkflow();
+  const told = (over, mergeMethod = "SQUASH") => {
+    lane.comments = [];
+    lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", autoMergeRequest: { mergeMethod, commitHeadline: null }, ...over }), lane.pr(2));
+    return lane.comments[0]?.body;
+  };
+  assert.match(told({ body: `- ${CREDIT}` }), /Take the credit out of its description, then run/);
+  assert.match(told({ title: CREDIT, body: `- ${CREDIT}` }), /Take the credit out of its title and description, then run/);
+  assert.equal(told({ body: CREDIT }), undefined, "the keeper removes a line of its own itself");
+  assert.match(told({ messages: { nodes: [{ commit: { message: CREDIT } }] } }, "REBASE"), /because a rebase lands its commits' own messages\. Run `gh ouro-pr merge/);
 });
 
 test("not knowing where a branch is never counts as its owner updating it (#1130)", (t) => {

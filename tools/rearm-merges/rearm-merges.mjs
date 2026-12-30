@@ -69,7 +69,8 @@ function armedMessage(pr) {
   const body = cleanBody(armed.commitBody);
   return { headline: armed.commitHeadline, body: needsCloudLine(pr) ? withCloudLine(body) : body };
 }
-const canClean = (pr) => Object.values(armedMessage(pr)).every((part) => !RULESET.test(part));
+const rejected = (message) => Object.keys(message).filter((part) => RULESET.test(message[part]));
+const canClean = (pr) => !rejected(armedMessage(pr)).length;
 
 // Auto-merge is on and will use GitHub's default message, one written before a commit brought the cloud's line, or one the
 // rule rejects.
@@ -475,14 +476,15 @@ const messageIsFine = (pr) => !rejectedLines(pr).length && !(pr.autoMergeRequest
 function readMessageNeeded(pr) {
   if (pr.mergeQueue !== null || !pr.autoMergeRequest || !mayChangeWorkflow(pr) || needsUpdate(pr) || messageIsFine(pr)) return null;
   try {
-    return newWorkflow(pr) ?? (canClean(pr) ? null : "the credit is in the title of the message");
+    return newWorkflow(pr)
+      ?? (pr.autoMergeRequest.mergeMethod === "REBASE" ? "a rebase lands its commits' own messages" : canClean(pr) ? null : "it only removes a credit that's a line of its own");
   } catch (err) {
     // Briefly unable to say: the next look may read it.
     return passes(err) ? null : "GitHub didn't say whether it changes a workflow file that this app may not write";
   }
 }
 
-const OWNER_COMMENTS = `query($id:ID!,$before:String){node(id:$id){... on PullRequest{comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{body createdAt author{login}}}}}}`;
+const OWNER_COMMENTS = `query($id:ID!,$before:String){node(id:$id){... on PullRequest{comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{id body createdAt author{login}}}}}}`;
 const OWNER_UPDATE = "<!-- ourostack:rearm-merges:workflow-update:";
 const ownerMarker = (kind, key) => `<!-- ourostack:rearm-merges:${kind}:${key} -->`;
 
@@ -502,16 +504,20 @@ function sayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   const key = createHash("sha256").update(JSON.stringify([rejectedLines(pr), needsCloudLine(pr), pr.lastArmed?.nodes?.[0]?.createdAt])).digest("hex");
   const marker = ownerMarker("workflow-message", key);
   if (ownerComments(pr).some((c) => c.body?.includes(marker))) return;
-  const title = RULESET.test(pr.title ?? "") ? "Take the credit out of its title, then run" : "Run";
-  if (!dryRun) gql(COMMENT, { id: pr.id, b: `This PR can't merge: its auto-merge message would break the organization's rule about AI credit, or lacks the credit line Copilot's cloud requires. The merge keeper can't fix it, because ${workflowNeedsMessage(pr)}. ${title} \`gh ouro-pr merge ${pr.url}\` with a token that can update workflows. That sets a clean message and turns auto-merge on again.\n\n${marker}` });
+  // The command builds the message from these two, and removes only a credit that's a line of its own.
+  const places = rejected(messageFor(pr)).map((part) => (part === "headline" ? "title" : "description"));
+  const run = places.length ? `Take the credit out of its ${places.join(" and ")}, then run` : "Run";
+  if (!dryRun) gql(COMMENT, { id: pr.id, b: `This PR can't merge: its auto-merge message would break the organization's rule about AI credit, or lacks the credit line Copilot's cloud requires. The merge keeper can't fix it, because ${workflowNeedsMessage(pr)}. ${run} \`gh ouro-pr merge ${pr.url}\` with a token that can update workflows. That sets a clean message and turns auto-merge on again.\n\n${marker}` });
   log(`${dryRun ? "would tell" : "told"} ${label(pr)} to fix its auto-merge message`);
 }
 
 // Once the message is fixed the notice is wrong, and while it's there the same problem coming back would not be told.
 function unsayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   if (pr.mergeQueue !== null || !pr.autoMergeRequest) return;
-  const said = keeperSaid(pr, MESSAGE_NOTICE);
-  if (!said.length || !messageIsFine(pr)) return;
+  if (!messageIsFine(pr)) return;
+  const all = pr.comments?.totalCount > 100 && mayChangeWorkflow(pr) ? ownerComments(pr) : keeperSaid(pr, MESSAGE_NOTICE);
+  const said = all.filter((c) => c.body?.includes(MESSAGE_NOTICE));
+  if (!said.length) return;
   for (const c of said) if (!dryRun) gql(UNSAY, { id: c.id });
   log(`${dryRun ? "would delete" : "deleted"} the comment that says the auto-merge message of ${label(pr)} needs fixing: it's fixed`);
 }
