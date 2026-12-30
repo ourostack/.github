@@ -51,7 +51,7 @@ Waiting for its coordinator to hand it on. It isn't free to take.
 Look again by: 2026-12-26T22:00Z
 ```
 
-The first line starts with `Blocked` or `Waiting for`, with no space before it, and the second gives your own UTC time. The claim then stands until that time and two hours past it, so others see it's taken. Without both lines it lapses after two hours, like any other. If the reason is private, say only what a public reader needs, as here. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
+The first line starts with `Blocked` or `Waiting for`, with no space before it, and the second gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Without both lines it lapses after two hours, like any other. If the reason is private, say only what a public reader needs, as here. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
 
 When the time comes, look again within those two hours:
 
@@ -59,7 +59,7 @@ When the time comes, look again within those two hours:
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.
 - **You won't go on with it:** push the work, then release it or hand it on.
 
-Until then `gh ouro-pr claim` refuses anybody else. Once somebody has replaced a lapsed claim, a wait written on the old one brings nothing back.
+Until then `gh ouro-pr claim` refuses anybody else. It can't refuse a claim comment somebody writes by hand: over two hours after the holder's last claim, that takes the issue even while the claim waits, which is one more reason never to write one. Once somebody has replaced a lapsed claim, a wait written on the old one brings nothing back.
 
 ## Taking an issue over
 

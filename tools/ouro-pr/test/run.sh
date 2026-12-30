@@ -514,6 +514,8 @@ stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_releases"; posted 2 2 "
 same "a wait from before a release keeps nothing" "lapsed|session-a" "$(holds7 "$(hour 30)")"
 stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
 same "a wait written after a lapsed claim was replaced takes nothing back" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 0 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
+same "a claim written by hand still takes an old claim that waits" "live|session-b" "$(holds7 "$(hour 26)")"
 stub ""; { posted 0 26 "$(until_hour 72)"; posted 1 1 "$b_claims" bob; } | said
 same "a claim that came second to a live one stays second" "live|session-a" "$(holds7 "$(hour 26)")"
 stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$(marked "Taken over by session-b from session-a: it stopped." "claim: session-b")" bob; } | said

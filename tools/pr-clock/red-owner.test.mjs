@@ -121,5 +121,6 @@ test("a wait counts on any claim its holder made since it took the issue, and br
   const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
   assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
   assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
   assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
 });
