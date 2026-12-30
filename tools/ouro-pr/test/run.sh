@@ -236,7 +236,7 @@ link_note() { # link_note <comment> [author's association] [posted at]
     {body:"Claimed by session-a.\n<!-- ouro-claim: session-a -->", created_at:$claim, html_url:"https://example.test/c1", author_association:"MEMBER", user:{login:"alice"}},
     {body:$says, created_at:$note, html_url:"https://example.test/note", author_association:$by, user:{login:"mallory"}}]' >"$work/stub/comments"
 }
-activity() { jq -n '[$ARGS.positional | _nwise(2) | {activity_type: .[0], timestamp: .[1]}]' --args "$@" >"$work/stub/activity"; }
+activity() { printf '%s %s\n' "$@" | jq -Rn '[inputs | split(" ") | {activity_type: .[0], timestamp: .[1]}]' >"$work/stub/activity"; }
 tree=https://github.com/ourostack/example/tree
 stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
