@@ -176,23 +176,28 @@ export async function moveToFront(pr, { gql, sleep, log }) {
 }
 
 // The issues in its own repository that a pull request says it relates to, at the start of a paragraph or sentence. Anywhere
-// else, or in a quote, code or a comment, it only mentions them. It reads the description as GitHub shows it, so GitHub
-// decides what is code and which numbers are issues. A line can also start within a wrapped sentence, so there it takes a
-// capital.
-const ISSUES = "\u0001\\d+(?:(?:,| and|, and)\\s+\u0001\\d+)*";
+// else, or in a quote, crossed out, in code or in a comment, it only mentions them. It reads the description as GitHub shows
+// it, so GitHub decides what is code and which numbers are issues. A line can also start within a wrapped sentence, so there
+// it takes a capital.
+const NAMED = "(?:\u0001\\d+|\u0002)"; // An issue in the same repository, or anything else on GitHub with a number.
+const ISSUES = `${NAMED}(?:(?:,| and|, and)\\s+${NAMED})*`;
+// A quotation opens before a word and closes after one, so an inch mark or an apostrophe is neither.
+const QUOTED = [/(^|[\s(\[])["“]([^]*?)["”](?=[\s.,;:!?)\]]|$)/g, /(^|[\s(\[])['‘]([^]*?)['’](?=[\s.,;:!?)\]]|$)/g];
+const unquoted = (text) => QUOTED.reduce((rest, quoted) => rest.replace(quoted, (_, before, said) => `${before}\`${/[.!?]\s*$/.test(said) ? "." : ""}`), text);
 const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo](?::\\s*|\\s+)(${ISSUES})`, "g");
 export function relatesTo({ bodyHTML, repository: { nameWithOwner: repo } }) {
-  let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`");
+  let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`")
+    .replace(/<(del|s|strike)\b[^>]*>[^]*?<\/\1>/g, "");
   for (let before; before !== html;) {
     before = html;
     html = html.replace(/<blockquote\b(?:(?!<blockquote\b)[^])*?<\/blockquote>/g, "<p>");
   }
   const link = new RegExp(`<a\\b[^>]*\\shref="https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/(\\d+)(?:#[^"]*)?"[^>]*>[^]*?</a>`, "gi");
-  const text = html.replace(link, "\u0001$1").replace(/\s+/g, " ").replace(/(?:<br\b[^>]*> ?)+/g, "\n")
+  const other = /<a\b[^>]*\shref="https:\/\/github\.com\/[^"\/]+\/[^"\/]+\/(?:issues|pull)\/\d+[^"]*"[^>]*>[^]*?<\/a>/g;
+  const text = html.replace(link, "\u0001$1").replace(other, "\u0002").replace(/\s+/g, " ").replace(/(?:<br\b[^>]*> ?)+/g, "\n")
     .replace(/<\/?(?:p|li|ul|ol|h[1-6]|hr|div|section|table|thead|tbody|tr|td|th|details|summary)\b[^>]*>/g, "\n\n").replace(/<[^>]*>/g, "").replaceAll("&quot;", '"');
-  const inQuotes = (before) => (before.match(/["“”]/g) ?? []).length % 2 === 1;
-  const numbers = text.split("\n\n").flatMap((part) => [...part.matchAll(SAID)].filter((said) => !inQuotes(part.slice(0, said.index)))
-    .flatMap((said) => said[1].match(/\d+/g)));
+  const numbers = text.split("\n\n").flatMap((part) => [...unquoted(part).matchAll(SAID)])
+    .flatMap((said) => [...said[1].matchAll(/\u0001(\d+)/g)].map((issue) => issue[1]));
   return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
 }
 
