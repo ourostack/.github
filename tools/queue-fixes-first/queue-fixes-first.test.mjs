@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, main, moveToFront } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -30,11 +30,14 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
 // A queued pull request that closes an issue with this text.
 const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
+// A queued pull request with this description.
+const says = (number, body) => ({ id: `pr${number}`, body, repository: { nameWithOwner: "ourostack/app" } });
+const issue = (body, extra = {}) => ({ state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect.
-function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
+function github({ fixes, builds, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -59,7 +62,7 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
       log: (line) => logs.push(line),
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -70,6 +73,11 @@ function github({ fixes, builds, answer = () => null, labelled = fixes, issues =
           seen.looks++;
           return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
+        if (kind === "relating") {
+          const page = Number(vars.after ?? 0);
+          return { relating: { pageInfo: { hasNextPage: page + 1 < relating.length, endCursor: `${page + 1}` }, nodes: relating[page] } };
+        }
+        if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
         if (kind === "builds") return { repository: { mergeQueue: { entries: { nodes: typeof builds === "function" ? builds(seen.looks) : builds } } } };
@@ -215,6 +223,46 @@ test("a fix whose issue links a run that failed in the queue goes first without 
     await main([], g.deps);
     assert.deepEqual(g.calls, moved, name);
   }
+});
+
+test("a fix that only relates to an open issue about a failed queue run goes first without a label", async () => {
+  const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "pull_request", checkSuite: { conclusion: "FAILURE" } } };
+  const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }) };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [body, calls]] of Object.entries({
+    "an issue about a failed queue run": ["Gives it time.\r\n\r\nRelates to #1. It stays open until it's tried.", moved],
+    "one of two issues": ["Relates to #2 and #1", moved],
+    "an issue whose run wasn't the queue's": ["Relates to #2", []],
+    "a closed issue": ["Relates to #3", []],
+    "an issue that moved to another repository": ["Relates to #4", []],
+    "a number that isn't an issue": ["Relates to #9", []],
+    "a mention": ["The same machine as in #1.", []],
+  })) {
+    const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[], [says(7, body)]], open, ran, builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+});
+
+test("only a line that starts with `Relates to` says what a pull request is for", () => {
+  const numbers = (body) => relatesTo(says(7, body)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
+  for (const [body, expected] of [
+    ["relates to: #1", ["1"]],
+    ["- Relates to ourostack/app#1, #2, and https://github.com/ourostack/app/issues/3.", ["1", "2", "3"]],
+    ["Relates to #1. Replaces #2 and #3.", ["1"]],
+    ["Relates to #1\nRelates to #2\nRelates to #1", ["1", "2"]],
+    ["```\nRelates to #1\n```\nRelates to #2", ["2"]],
+    ["<!-- Write\nRelates to #1\n-->\nRelates to #2", ["2"]],
+    ["> Relates to #1", []],
+    ["    Relates to #1", []],
+    ["`Relates to #1` is what it said.", []],
+    ["This no longer relates to #1", []],
+    ["Refs #1", []],
+    ["Relates to how #1 was found", []],
+    ["Relates to ourostack/other#1", []],
+    ["Relates to https://github.com/ourostack/app/pull/1", []],
+    ["", []],
+  ]) assert.deepEqual(numbers(body), expected, body);
 });
 
 test("a linked run that has ended is read once, and one still running is read again", async () => {
@@ -579,7 +627,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
   graphql) cat "${dir}/answer.json" ;;

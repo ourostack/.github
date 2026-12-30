@@ -30,6 +30,8 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
+// For that last one, a line that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
@@ -39,6 +41,9 @@ const FIXES = `query{
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
+const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
+  pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id body repository{nameWithOwner}}}}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{state body repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
@@ -170,7 +175,35 @@ export async function moveToFront(pr, { gql, sleep, log }) {
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-const runLinks = (pr) => pr.closingIssuesReferences.nodes.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
+// The issues in its own repository that a pull request says it relates to, at the start of a line. Anywhere else in the text,
+// or in a quote, code or a comment, it only mentions them.
+export function relatesTo({ body, repository: { nameWithOwner: repo } }) {
+  const text = body.replace(/\r/g, "").replace(/^ {0,3}(```+|~~~+)[^]*?(?:^ {0,3}\1|$(?![^]))/gm, "").replace(/<!--[^]*?(?:-->|$)/g, "");
+  const issue = `(?:(?:${repo.replaceAll(".", "\\.")})?#|https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/)\\d+\\b`;
+  const lines = text.match(new RegExp(`^ {0,3}(?:[-*+] +)?relates[ \\t]+to(?::[ \\t]*|[ \\t]+)${issue}(?:(?:,| and|, and)[ \\t]+${issue})*`, "gim")) ?? [];
+  const numbers = lines.flatMap((line) => line.match(new RegExp(issue, "gi")).map((ref) => ref.match(/\d+$/)[0]));
+  return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
+}
+
+async function findRelating(gql) {
+  const prs = [];
+  for (let after = null; ;) {
+    const { nodes, pageInfo } = (await gql(RELATING, after ? { after } : {})).relating;
+    prs.push(...nodes.map((pr) => ({ ...pr, urls: relatesTo(pr) })).filter((pr) => pr.urls.length));
+    if (!pageInfo.hasNextPage) break;
+    after = pageInfo.endCursor;
+  }
+  const urls = [...new Set(prs.flatMap((pr) => pr.urls))];
+  const issues = {};
+  for (let i = 0; i < urls.length; i += 100) {
+    const some = urls.slice(i, i + 100);
+    const found = await gql(related(some), {});
+    some.forEach((url, j) => { issues[url] = found[`i${j}`]; });
+  }
+  return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter((issue) => issue?.state === "OPEN") }));
+}
+
+const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
   .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
 
@@ -199,7 +232,8 @@ async function findFixes(gql, readFiles, log, ended) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql, ended)].map((pr) => pr.id))];
+  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
     try {
