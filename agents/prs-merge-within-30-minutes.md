@@ -46,7 +46,9 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 `gh ouro-pr` and `gh ouro-pr merge` warn when a branch merged its target and the queue uses REBASE. The tip can be `MERGEABLE` while [replaying the commits](https://git-scm.com/docs/git-rebase#_rebasing_merges) skips the merge that resolved a conflict. The PR clock flags a recent `merge_conflict` on that head, even if the removal emptied the queue.
 
-If the resolution lives in the merge, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
+They also warn when a commit doesn't apply to the target by itself, and name it and the files. GitHub can call such a pull request mergeable when a later commit undoes the change that conflicts (#1115). The check needs a clone of the repository with its whole history. Once queued, `gh ouro-pr status` and `gh ouro-pr watch` say when GitHub calls the entry `UNMERGEABLE`. None of this stops anything from merging.
+
+If the resolution lives in the merge, or a commit doesn't apply by itself, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
 
 ### If a doubt turns up once it's open
 
