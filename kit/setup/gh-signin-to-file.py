@@ -211,11 +211,31 @@ def in_keychain(user):
     return found
 
 
+def kept_for(users, active):
+    """The keychain's entries for these accounts, as arguments for `security`. An item's name reads without unlocking. An answer other than
+    "not there" counts as there. HOST is read here, because every_host() changes it."""
+    pairs = [(f"{kind}{HOST}", user) for user in users for kind in ("gh:", "gh:_refreshable:")] + ([(f"gh:{HOST}", "")] if active in users else [])
+    items = [("-s", service, "-a", user) for service, user in pairs]
+    return [x for x in items if security("find-generic-password", *x).returncode != 44]
+
+
+def would_ask(users, active):
+    """Whether gh would ask for the keychain's password if it now looked for these accounts' sign-ins."""
+    return locked() is not False and bool(kept_for(users, active))
+
+
 def says(user):
     """What GitHub says to one saved sign-in: works, refused, none, or unclear when it couldn't be asked. That a token is saved proves
     nothing: on 29 December 2026 GitHub refused one (arimendelow/desk#646)."""
     held = in_keychain(user)
     if held is None:
+        return "unclear"
+    try:
+        lines = read()
+    except FileNotFoundError:
+        lines = []
+    part = lines[slice(*(block(lines, HOST, 0) or (0, 0)))]
+    if would_ask(accounts(part), in_use(part)):  # gh looks for every account on the host, not only this one
         return "unclear"
     try:
         found = json.loads(gh("auth", "status", "--hostname", HOST, "--json", "hosts").stdout)["hosts"].get(HOST) or []
@@ -301,37 +321,51 @@ def one_line():
     wrote = lines[:here[0]] + part + lines[here[1]:]
     if wrote == lines:
         return print(f"{HOST}: already on one line")
-    write(wrote)
     user = in_use(part)
+    if would_ask([user], user):
+        stop(f"{HOST}: the keychain is locked and still has a sign-in for {user}, so gh can't be tried and the file is as it was. Run this without --one-line first")
+    write(wrote)
     if not works(user):
         undo(lines, wrote)
         stop(f"{HOST}: gh didn't work as {user} afterwards, so the file is as it was")
     print(f"{HOST}: each account is on one line, and gh works")
 
 
+def accepted(user, token, renews):
+    """Whether GitHub takes this token as this account's, and it lasts. A token copied from another Mac works too, but ends within hours, so
+    one that can't renew counts only if GitHub names no end for it."""
+    said = gh("api", "-i", "--hostname", HOST, "user", "--jq", ".login", token=token)
+    answer = said.stdout.splitlines() if said.returncode == 0 else []
+    ends = any("github-authentication-token-expiration" in x.lower() for x in answer)
+    return bool(answer) and answer[-1].strip() == user and (renews or not ends)
+
+
+def file_lasts(part, user):
+    mine = "\n".join(part[slice(*entry(part, user))])
+    token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
+    return bool(token) and accepted(user, token[1], "refresh_token: " in mine)
+
+
+def take_out(user, items):
+    for item in items:
+        gone = security("delete-generic-password", *item)
+        if gone.returncode:
+            stop(f"couldn't take {user}'s old sign-in out of the keychain (security said {gone.returncode})")
+    print(f"{user}: the sign-in in the file works, so the old one is out of the keychain")
+
+
 def clear_locked(part, names, active):
     """On a locked keychain an entry can be found and deleted, but not read. So an old one goes once GitHub accepts the account's
-    sign-in in the file, and stays otherwise: it may be the only one. A token copied
-    from another Mac works too, but ends within hours, so one that can't renew counts only if GitHub names no end for it."""
+    sign-in in the file, and stays otherwise: it may be the only one."""
     kept = []
     for user in names:
-        pairs = [(PLAIN, user), (RENEWS, user)] + ([(PLAIN, "")] if user == active else [])
-        old = [("-s", s, "-a", a) for s, a in pairs if security("find-generic-password", "-s", s, "-a", a).returncode == 0]
+        old = kept_for([user], active)
         if not old:
             continue
-        mine = "\n".join(part[slice(*entry(part, user))])
-        token = re.search(r"\b(?:oauth|access)_token: \"?([A-Za-z0-9_.:+-]+)", mine)
-        said = token and gh("api", "-i", "--hostname", HOST, "user", "--jq", ".login", token=token[1])
-        answer = said.stdout.splitlines() if said and said.returncode == 0 else []
-        ends = any("github-authentication-token-expiration" in x.lower() for x in answer)
-        if not answer or answer[-1].strip() != user or (ends and "refresh_token: " not in mine):
+        if file_lasts(part, user):
+            take_out(user, old)
+        else:
             kept.append(user)
-            continue
-        for item in old:
-            gone = security("delete-generic-password", *item)
-            if gone.returncode:
-                stop(f"couldn't take {user}'s old sign-in out of the keychain (security said {gone.returncode})")
-        print(f"{user}: the sign-in in the file works, so the old one is out of the keychain")
     if kept:
         stop(f"the keychain is locked, and GitHub didn't confirm a sign-in in the file that works and lasts for {', '.join(kept)}, so what the keychain has for them was left. If GitHub couldn't be reached, run this again. Otherwise unlock the keychain first")
 
@@ -368,6 +402,13 @@ def main():
             stop(f"{user}'s sign-in in the keychain isn't in a form this knows")
         if record and soon(record):
             stop(f"gh is about to renew {user}'s sign-in, which mustn't happen during the move. Run this again in half an hour")
+        # An ended one mustn't replace a good one. With none in the file there is nothing to lose, but the one in use is always tried.
+        if user == active or any("oauth_token:" in x for x in part[slice(*entry(part, user))]):
+            if not accepted(user, plain or record["access_token"], True):
+                if not file_lasts(part, user):
+                    stop(f"GitHub didn't confirm {user}'s sign-in in the keychain, nor one in the file that works and lasts, so both were left. If GitHub couldn't be reached, run this again")
+                take_out(user, kept_for([user], active))
+                continue
         before = read()
         wrote = with_signin(before, user, user == active, plain, record)
         write(wrote)

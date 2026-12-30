@@ -87,6 +87,30 @@ sudo sh -c 'pkill -STOP -x securityd; sleep 170; pkill -CONT -x securityd' & fro
 sleep 2; b=$SECONDS; perl -e 'alarm 160; exec @ARGV' python3 "$KIT/../setup/gh-signin-to-file.py"; r=$?; took=$((SECONDS-b)); wait $frozen
 ok "when securityd is frozen, it gives up and lets go of gh's lock (${took}s)" '[ $r = 1 ] && cmp -s "$Y" "$T/y"'
 
+echo "== gh, one account in the file and another's old entry in the keychain (arimendelow/desk#686)"
+two(){ printf 'github.com:\n    git_protocol: https\n    users:\n        alice575:\n            oauth_token: %s\n        bob575:\n            oauth_token: tok-bob\n    user: bob575\n    oauth_token: tok-bob\n' "$1" > "$Y"; }
+put(){ security add-generic-password -U -a "$1" -s gh:github.com -w "$2" "$KC"; }
+box(){ pgrep -x SecurityAgent >/dev/null; }
+S=$KIT/../setup/gh-signin-to-file.py; open_it; two tok-alice; put alice575 tok-alice; lock
+quick python3 "$S" github.com --says bob575
+ok "locked: another account's entry makes the answer unclear, with no password box ($out, ${took}s)" '[ "$out" = unclear ] && [ $took -lt 30 ] && ! box && [ "$(left)" = 0 ]'
+mkdir -p "$T/one"; printf 'github.com:\n    git_protocol: https\n    users:\n        bob575:\n            oauth_token: tok-bob\n    user: bob575\n    oauth_token: tok-bob\n' > "$T/one/hosts.yml"
+quick python3 "$S" github.com --from "$T/one"
+ok "locked: --from keeps the new sign-in and says GitHub wasn't asked, with no password box (${took}s)" '[ $rc = 3 ] && grep -q "bob575: {oauth_token: tok-bob}" "$Y" && [ $took -lt 30 ] && ! box && [ "$(left)" = 0 ]'
+two tok-alice; quick python3 "$S" --one-line
+ok "locked: --one-line needs only the account in use, so another's entry doesn't stop it (${took}s)" '[ $rc = 0 ] && grep -q "alice575: {" "$Y" && ! box && [ "$(left)" = 0 ]'
+open_it; security delete-generic-password -a alice575 -s gh:github.com "$KC" >/dev/null; put "" tok-bob; lock; two tok-alice; cp "$Y" "$T/y"
+quick python3 "$S" --one-line
+ok "locked: --one-line stops before it writes when the account in use has an entry, with no password box (${took}s)" '[ $rc = 1 ] && cmp -s "$Y" "$T/y" && [ $took -lt 30 ] && ! box && [ "$(left)" = 0 ]'
+open_it; security delete-generic-password -a "" -s gh:github.com "$KC" >/dev/null
+put alice575 tok-ended; put bob575 tok-bob; python3 "$S"; r=$?
+ok "open: an ended one in the keychain goes, and the file's good one stays" '[ $r = 0 ] && ! item gh:github.com && [ "$(gh auth token -u alice575)" = tok-alice ] && [ "$(gh api user --jq .login)" = bob575 ]'
+two tok-dead; put alice575 tok-alice; python3 "$S"; r=$?
+ok "open: a good one in the keychain takes over from an ended one in the file" '[ $r = 0 ] && ! item gh:github.com && [ "$(gh auth token -u alice575)" = tok-alice ]'
+two tok-dead; put alice575 tok-ended; cp "$Y" "$T/y"; python3 "$S"; r=$?
+ok "open: when neither is good, both stay" '[ $r = 1 ] && cmp -s "$Y" "$T/y" && item gh:github.com alice575'
+security delete-generic-password -a alice575 -s gh:github.com "$KC" >/dev/null
+
 echo "== gh, a sign-in that renews"
 open_it; printf 'github.com:\n    git_protocol: https\n    users:\n        alice575:\n    user: alice575\n' > "$Y"
 signin(){ security add-generic-password -U -a alice575 -s gh:_refreshable:github.com -w "go-keyring-base64:$(printf %s "$1" | base64)" "$KC"; }

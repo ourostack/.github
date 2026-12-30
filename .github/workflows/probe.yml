@@ -1,8 +1,9 @@
-name: keychain probe 575
-on: {push: {branches: ['probe/keychain-575']}}
+name: keychain probe 686
+on: {push: {branches: ['probe/keychain-686']}}
 permissions: {contents: read}
 jobs:
   probe:
+    strategy: {fail-fast: false, matrix: {script: [before, after]}}
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -12,18 +13,6 @@ jobs:
           curl -fsSL https://github.com/cli/cli/releases/download/v2.108.0/gh_2.108.0_macOS_arm64.zip -o g.zip && unzip -q g.zip && echo "$PWD/gh_2.108.0_macOS_arm64/bin" >> $GITHUB_PATH
           npm i -g @anthropic-ai/claude-code@2.1.358
           curl -LsSf https://astral.sh/uv/install.sh | sh && "$HOME/.local/bin/uv" tool install claude-swap==1.7.0 && echo "$HOME/.local/bin" >> $GITHUB_PATH
-      - name: the check without a time limit, while securityd is frozen
-        run: |
-          printf 'import ctypes\nst=ctypes.c_uint32()\nctypes.CDLL("/System/Library/Frameworks/Security.framework/Security").SecKeychainGetStatus(None, ctypes.byref(st))\nprint("answered")\n' > c.py
-          python3 c.py
-          sudo sh -c 'pkill -STOP -x securityd; sleep 75; pkill -CONT -x securityd' & sleep 2
-          perl -e 'alarm 60; exec @ARGV' python3 c.py && echo "FROZEN: answered" || echo "FROZEN: no answer in 60s (rc $?)"; wait
+      - if: matrix.script == 'before'
+        run: cp before.py kit/setup/gh-signin-to-file.py
       - run: bash kit/tests/signins-outside-keychain.test.sh
-      - name: the real GitHub, moved from a keychain that then locks
-        env: {JOB: '${{ github.token }}'}
-        run: |
-          T=$JOB; unset JOB; export HOME=$RUNNER_TEMP/real; mkdir -p $HOME/Library/Preferences $HOME/Library/Keychains $HOME/.config/gh
-          K=$HOME/Library/Keychains/login.keychain-db; security create-keychain -p right $K; security list-keychains -d user -s $K; security default-keychain -d user -s $K; security set-keychain-settings $K
-          printf 'github.com:\n    git_protocol: https\n    users:\n        probe:\n            oauth_token: %s\n    user: probe\n    oauth_token: %s\n' "$T" "$T" > $HOME/.config/gh/hosts.yml; chmod 600 $HOME/.config/gh/hosts.yml
-          security lock-keychain $K; time gh api repos/ourostack/.github --jq .full_name
-          ! pgrep -fl 'security find-generic'
