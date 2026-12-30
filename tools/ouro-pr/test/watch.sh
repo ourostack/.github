@@ -102,7 +102,7 @@ checks() { local at=$1 n=$2; shift 2; local IFS=,; answer "commits/$at/check-run
 # judged <n> <merge state> <"" or auto or queue> <draft> <contexts>...: GitHub's own word, from the nth time it's asked.
 judged() {
   local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE"}' ;; esac
   shift 4; local IFS=,
   echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"baseRef\":{\"rules\":{\"nodes\":[{\"parameters\":{}},{\"parameters\":{\"requiredStatusChecks\":[${MUST:-}]}}]},\"refUpdateRule\":${OLD_MUST:-null}},\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
 }
@@ -266,6 +266,15 @@ is "so does one whose deployment waits for approval" 1 "until somebody approves 
 fresh; pull 1 1 open false blocked; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 BLOCKED queue false "$good"
 run o/r#1
 is "one in the merge queue is waited for" 0 "merged"
+
+# GitHub can leave one it can't merge in the queue for hours (#1115).
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+run o/r#1
+is "one the queue calls UNMERGEABLE needs you" 1 "in the merge queue, where GitHub calls it UNMERGEABLE"
+
+fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
+run o/r#1
+is "one that's UNMERGEABLE only until the one ahead leaves is waited for" 0 "merged"
 
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; OUT='{"createdAt":"2026-01-01T05:00:00Z","reason":"failed_checks"}' judged 1 CLEAN auto false "$good"
 run o/r#1
@@ -478,7 +487,7 @@ shared() { local n=$1 k=0 all=""; shift; for one in "$@"; do all+="${all:+,}\"p$
 # is_told <state> <merge state> <"" or auto or queue> <head> <count of each check state, as NAME:n>...
 is_told() {
   local state=$1 merge=$2 auto=null queue=null head=$4 out=${OUT:-} c counts=""
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE"}' ;; esac
   shift 4; for c in "$@"; do counts+="${counts:+,}{\"state\":\"${c%:*}\",\"count\":${c#*:}}"; done
   echo "{\"pullRequest\":{\"state\":\"$state\",\"mergeStateStatus\":\"$merge\",\"headRefOid\":\"$head\",\"isDraft\":false,\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"statusCheckRollup\":{\"contexts\":{\"checkRunCountsByState\":[$counts,{\"state\":\"QUEUED\",\"count\":0}],\"statusContextCountsByState\":null}}}}]}}}"
 }
@@ -512,6 +521,9 @@ asks "at the next look" 4
 start; shared 3 "$(OUT=$left is_told OPEN BLOCKED "" aaa IN_PROGRESS:1)"; OUT=$left judged 1 BLOCKED "" false "$going"; run o/r#1
 is "and when the queue drops it" 1 "taken out of the merge queue"
 asks "at once too" 3
+
+start; shared 3 "$(is_told OPEN CLEAN stuck aaa IN_PROGRESS:1)"; judged 1 CLEAN stuck false "$going"; run o/r#1
+is "and when the queue calls it UNMERGEABLE while a check still runs" 1 "GitHub calls it UNMERGEABLE"
 
 start; shared 3 "$(is_told OPEN BLOCKED auto aaa FAILURE:1 IN_PROGRESS:1)"; judged 1 BLOCKED auto false "$bad" "$going"; run o/r#1
 is "and when a check fails while others run" 1 "failed: lint"

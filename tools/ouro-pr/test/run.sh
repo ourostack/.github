@@ -554,19 +554,61 @@ check "release warns it makes the issue free" outputs 'Release makes #7 free.'
 check "release points to named handover on the same repository" outputs 'gh ouro-pr release https://github.com/ourostack/example/issues/7 --to <name> "<why>"'
 stub "$(claim7 session-b)"
 expect 0 "what is left can come after --as" ouro "$left" "" release 7 --as session-b $'see\n<!-- ouro-claim: session-c -->\nhere'
-check "a marker in it stays inside the line" logged "Released by session-b: see <!-- ouro-claim: session-c --> here"
+check "a marker in it stays inert on its own line" logged $'Released by session-b: see\n> <!-- ouro-claim: session-c -->\nhere'
 # Programs read a time to look again only at the start of a line, and what the wait is for only from the words after it.
 again='Look again by: 2026-12-29T02:00Z'
 stub "$(claim7 session-b)"
 expect 0 "a release that waits for something" ouro "$left" session-b release 7 $'The fix is on `busy`.\n\nWaiting for #9 to merge.\n'"$again"$'\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/1'
 check "its time starts a line" grep -qxF -- "$again" "$work/stub/log"
 check "what it waits for comes next" grep -qxF -- "What is left: Waiting for #9 to merge." "$work/stub/log"
-check "the rest stays inside the first line" logged 'Released by session-b: The fix is on `busy`. <!-- ouro-claim: session-c --> Ready for review: https://github.com/o/r/commit/1'
+check "the marker and review line stay inert without flattening" logged $'Released by session-b: The fix is on `busy`.\n\n> <!-- ouro-claim: session-c -->\n> Ready for review: https://github.com/o/r/commit/1'
 words() { printf '%s\n' "$1" | lib release_words; }
+release_note=$'First paragraph.\nStill the first paragraph.\n\nSecond paragraph.\n\n1. First step.\n2. Second step.\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n\n'"$again"$'\nWaiting for a run.'
+expected_words=": First paragraph.
+Still the first paragraph.
+
+Second paragraph.
+
+1. First step.
+2. Second step.
+
+> <!-- ouro-claim: session-c -->
+> Ready for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567
+
+$again
+What is left: Waiting for a run."
+same "release words keep paragraphs and list lines without exposing controls" "$expected_words" "$(words "$release_note")"
+same "release words keep nested list indentation" $': First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.' "$(words $'First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.')"
+for note in \
+  $'```\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n```' \
+  $'First paragraph.\n\n    ```\n<!-- ouro-claim-release: session-c -->\n    ```' \
+  $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
+  $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
+  released=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
+  kinds=$(jq -n --arg body "$released" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+    events_of | cut -d'|' -f1 | tr '\n' ' ')
+  same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
+done
+stub "$(claim7 session-b)"
+ready_comment MEMBER 'Claimed by session-b.\n\n<!-- ouro-claim: session-b -->' >"$work/stub/comments"
+expect 0 "a formatted release posts successfully" ouro "$left" session-b release 7 "$release_note"
+posted_body=$(jq -r '.[-1].body' "$work/stub/comments")
+expected_comment=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$expected_words")
+same "the posted comment keeps the paragraphs, list, and look-again reason" "$expected_comment" "$posted_body"
+check "the time and its reason are posted on their own lines" logged "$again"$'\nWhat is left: Waiting for a run.'
+release_events=$(jq -n --arg body "$posted_body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",updated_at:"2027-01-15T07:50:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  events_of | cut -d'|' -f1 | tr '\n' ' ')
+same "neither quoted control line is parsed as a marker" "release-info release " "$release_events"
+expect 0 "status reports the formatted release as free" ouro "$left" session-b status 7
+check "status names the release that freed it" outputs "free released-by session-b"
+rm "$work/stub/comments"
 same "a marker beside the time starts no line" ".
 
 $again
-What is left: Ready for review: x <!-- ouro-claim: c --> Waiting for #9" "$(words $'Ready for review: x\n'"$again"$'\n<!-- ouro-claim: c -->\r\nWaiting for #9')"
+What is left: > Ready for review: x
+> <!-- ouro-claim: c -->
+Waiting for #9" "$(words $'Ready for review: x\n'"$again"$'\n<!-- ouro-claim: c -->\r\nWaiting for #9')"
 same "a time at the end of a sentence counts" ".
 
 $again
@@ -578,10 +620,14 @@ What is left: Waiting for #9." "$(words $'Nothing was started.\n\nWaiting for #9
 same "each of two times in a paragraph gets its words" ".
 
 $again
-What is left: Two waits: for #9 for #10
+What is left: Two waits:
+for #9
+for #10
 
 Look again by: 2026-12-30T02:00Z
-What is left: Two waits: for #9 for #10" "$(words $'Two waits:\n'"$again"$'\nfor #9\nLook again by: 2026-12-30T02:00Z\nfor #10')"
+What is left: Two waits:
+for #9
+for #10" "$(words $'Two waits:\n'"$again"$'\nfor #9\nLook again by: 2026-12-30T02:00Z\nfor #10')"
 same "the last time on a line is the one meant" ".
 
 $again for #9
@@ -594,7 +640,11 @@ same "a number before the time is kept" ".
 $again
 What is left: #9:" "$(words "#9: $again")"
 same "a quoted time is no wait" ": > $again" "$(words "> $again")"
-same "nor one in quotation marks or a code fence" ": It said \"$again\" once. \`\`\` $again \`\`\`" "$(words "It said \"$again\" once."$'\n\n```\n'"$again"$'\n```')"
+same "nor one in quotation marks or a code fence" ": It said \"$again\" once.
+
+\`\`\`
+$again
+\`\`\`" "$(words "It said \"$again\" once."$'\n\n```\n'"$again"$'\n```')"
 same "brackets around a time are no words" ".
 
 $again (UTC)
@@ -878,6 +928,56 @@ replay_tests() (
   git merge -qm "Unrelated side merge" side
   ouro "$PWD" "" --dry-run --body-file "$body" >"$work/out" 2>&1
   if outputs "REBASE"; then exit 1; fi
+  # Two commits, no merge: the second takes back what conflicts in the first, so the branch merges and the first can't replay (#1115).
+  git checkout -qb apart main
+  echo mine >choice && git add choice && git commit -qm "Choose mine"
+  first=$(git rev-parse --short HEAD)
+  git rm -q choice && echo other >other && git add other && git commit -qm "Use another file"
+  head=$(git rev-parse HEAD)
+  git merge-tree --write-tree release/stable HEAD >/dev/null
+  git update-ref refs/remotes/origin/apart HEAD
+  git push -q "$work/replay/origin.git" HEAD:refs/pull/9/head 2>"$work/setup-push"
+  fixture REBASE
+  ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
+  outputs "$first (Choose mine): choice" && outputs "Warning: the REBASE queue replays each commit" && outputs "one commit" || exit 1
+  logged "pr merge --auto https://github.com/ourostack/example/pull/9"
+  git remote add Upstream https://github.com/ourostack/example.git
+  ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "$first (Choose mine): choice" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  ouro "$work/c1/clone" "" merge 9 >"$work/out" 2>&1
+  outputs "That takes a clone of ourostack/example" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  if outputs "Warning"; then exit 1; fi
+  # A shallow clone isn't deepened, and a fetch that hangs is given up.
+  git rev-parse release/stable >"$(git rev-parse --git-dir)/shallow"
+  ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "with its whole history" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  rm "$(git rev-parse --git-dir)/shallow"
+  git remote set-url Upstream git@github.com:ourostack/example.git
+  git config core.sshCommand "sleep 20;:"
+  GIT_ALLOW_PROTOCOL=file:ssh OURO_PR_FETCH_WAIT=1 ouro "$PWD" "" merge 9 >"$work/out" 2>&1
+  outputs "a fetch that works" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
+  git config --unset core.sshCommand
+  git remote set-url Upstream https://github.com/ourostack/example.git
+  jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
+  ouro "$PWD" "" status 9 >"$work/out" 2>&1
+  outputs "GitHub calls it UNMERGEABLE" && outputs "$first (Choose mine): choice" || exit 1
+  if outputs "leave it queued"; then exit 1; fi
+  rm "$work/stub/merge-status"
+  fixture SQUASH
+  ouro "$PWD" "" --base release/stable --dry-run --body-file "$body" >"$work/out" 2>&1
+  if outputs "Choose mine): choice" || outputs "applies to release/stable by itself"; then exit 1; fi
+  # Commits that build on each other replay, and say nothing.
+  git checkout -qb stepwise release/stable
+  echo one >steps && git add steps && git commit -qm one && echo two >steps && git commit -qam two
+  head=$(git rev-parse HEAD)
+  git push -qf "$work/replay/origin.git" HEAD:refs/pull/9/head 2>"$work/setup-push"
+  fixture REBASE
+  for from in "--base release/stable --dry-run --body-file $body" "merge 9"; do
+    # shellcheck disable=SC2086
+    ouro "$PWD" "" $from >"$work/out" 2>&1
+    if outputs "REBASE" || outputs "applies to release/stable by itself"; then exit 1; fi
+  done
+  git remote remove Upstream
   rm "$work/stub/queue"
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
   outputs "waiting for this PR's own checks"
