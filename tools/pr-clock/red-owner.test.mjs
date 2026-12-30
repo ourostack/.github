@@ -103,3 +103,24 @@ test("a wait still counts when GitHub hides that its author is a member", () => 
   assert.match(whoHas([issue([hidden("arimendelow")])], NOW), /^Waiting until 2026-12-30 19:00 UTC/);
   assert.equal(whoHas([issue([hidden("stranger")])], NOW), `**Nobody has it**: ${LINK}`);
 });
+
+test("a claim that waits is its holder's until two hours after its time, however often that moved, and says why", () => {
+  const waits = (until) => `Claimed by drain-1: building this now.\n\nWaiting for its coordinator to hand it on. It isn't free to take.\nLook again by: ${until}\n\n<!-- ouro-claim: drain-1 -->`;
+  const claimed = { ...said(waits("2026-12-30T19:00Z"), "2026-12-25T03:00:00Z"), updatedAt: "2026-12-28T00:00:00Z" };
+  const at = (now) => whoHas([issue([claimed])], now);
+  assert.match(at("2026-12-29T03:00:00Z"), /^`drain-1` has it, waiting until 2026-12-30 19:00 UTC: .*Waiting for its coordinator to hand it on\. It isn't free to take\.$/u);
+  assert.match(at("2026-12-30T20:00:00Z"), /^`drain-1` has it, and was to look again by 2026-12-30 19:00 UTC: /u);
+  assert.match(at("2026-12-30T22:00:00Z"), /Nobody has it/u);
+  assert.equal(claimOn([said(waits("2027-02-30T10:00Z"), "2026-12-25T03:00:00Z")]).wait, null);
+  assert.match(whoHas([issue([claim("drain-1", "2026-12-25T03:00:00Z")])], "2026-12-29T03:00:00Z"), /Nobody has it/u);
+});
+
+test("a wait counts on any claim its holder made since it took the issue, and brings nothing back once another claim replaced a lapsed one", () => {
+  const waits = { ...said("Claimed by a: building this now.\n\nBlocked: Sam has to renew it.\nLook again by: 2026-12-30T19:00Z\n\n<!-- ouro-claim: a -->", "2026-12-25T03:00:00Z"), updatedAt: "2026-12-29T00:00:00Z" };
+  const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
+  const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
+  assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
+  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
+  assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
+});

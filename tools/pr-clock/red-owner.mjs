@@ -12,34 +12,64 @@ const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 export const mayDecide = (comment) => WRITERS.includes(comment.authorAssociation) || comment.author?.login === ARI;
 
 const AGAIN = /^[\s>*_-]*Look again by:[\s*_]*(\d{4}-\d\d-\d\dT[\d:.]+Z)/im;
+const REASON = /^(?:blocked(?: by)?|blocker|waiting (?:on|for))(?:[:. ]|$)/i;
 const NO_USE = /taking the change out (wouldn't|won't|would not|will not) turn main green/i;
 
 export const aboutRedMain = (issue) => /\bmain is red\b/i.test(issue.title) || (issue.labels?.nodes ?? []).some((l) => l.name === "fixes-main");
+
+// The lines outside code blocks.
+function unfenced(body) {
+  let open = null;
+  return body.split(/\r?\n/).filter((line) => {
+    const fence = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (!open) { open = fence ?? null; return !fence; }
+    if (fence && fence[0] === open[0] && fence.length >= open.length && line.trim() === fence) open = null;
+    return false;
+  });
+}
+
+// Until when a claim says it waits, and why, when it says both on lines of their own, as comment_events in tools/ouro-pr/ouro-pr.sh reads them.
+function claimWait(lines) {
+  const why = lines.find((line) => REASON.test(line));
+  const times = lines.map((line) => /^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d)Z\s*$/.exec(line)?.[1]).filter(Boolean)
+    .map((time) => ({ time, at: Date.parse(`${time}:00Z`) })).filter(({ time, at }) => at && new Date(at).toISOString().startsWith(time)).map(({ at }) => at);
+  return why && times.length ? { why, until: Math.max(...times) } : null;
+}
 
 // What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
 // claim, and then a hand-on at each time it names, but never after its last edit.
 function claimsIn({ body, createdAt, updatedAt }) {
   const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
-  const marks = [...body.matchAll(/^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/gm)].map(([, release, session]) => ({ release, session, from, at }));
-  const handed = [...body.matchAll(/^Handed on by ([\w.-]+) at ([\dT:-]+Z): /gm)].filter(([, , when]) => Date.parse(when));
+  const lines = unfenced(body);
+  const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
+    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
+  const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ session: handed[0][1], from, at }, ...handed.map(([, by, when], i) => ({ session: handed[i + 1]?.[1] ?? marks[0].session, by, at: Math.max(at, Math.min(Date.parse(when), edited)) }))];
+  return [{ ...marks[0], session: handed[0][1], wait: null }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
+    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
 }
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it or hands it on, a takeover names it, or another claim comes after the lapse.
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
 export function claimOn(comments) {
   let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
-  for (const { release, session, from, by, at } of all) {
+  for (const event of all) {
+    const { release, session, from, by, at } = event;
     if (release) { if (held?.session === session) held = null; }
-    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at };
+    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
+      held = { session, at, claims: [...(!by && held?.session === session ? held.claims : []), event] };
+    }
   }
-  return held;
+  if (!held) return null;
+  const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
+  return { session: held.session, at: held.at, wait };
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
+
+const short = (text) => (text.length > 240 ? `${text.slice(0, 239)}…` : text);
 
 // The newest wait on the issue: until when, what for and who looks, and how many times it was moved. A wait is moved by
 // editing its line or by a later comment, so every version of every comment counts.
@@ -54,7 +84,7 @@ export function waitOn(comments) {
   const end = said.findIndex((line) => !line.trim());
   // The first sentence of each line: what it waits for, then who looks.
   const why = plain((end < 0 ? said : said.slice(0, end)).map((line) => /^.*?[.!?](?=\s|$)/.exec(line.trim())?.[0] ?? line.trim()).join(" "));
-  return { until: until[1], why: why.length > 240 ? `${why.slice(0, 239)}…` : why, moves: times.size - 1 };
+  return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
 // One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
@@ -66,6 +96,10 @@ export function whoHas(issues, now, pushedAt = () => null) {
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments);
+    if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
+      const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
+      return `\`${claim.session}\` has it, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`;
+    }
     if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) return `\`${claim.session}\` has it: ${link}`;
     if (claim) left ||= `. \`${claim.session}\` stopped: ${link}`;
     const wait = waitOn(comments);
