@@ -50,6 +50,42 @@ function claimsIn({ body, createdAt, updatedAt }) {
     at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
 }
 
+// The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
+// than the newest 100, and a claim can be older, because each new text for it is a commit too. Read every page: a full one may have another after it.
+export const COMMITS_PAGE = 100;
+export const claimsPath = (repo, issue, page) => `/repos/${repo}/commits?sha=refs/ouro-claims/${issue}&per_page=${COMMITS_PAGE}&page=${page}`;
+
+async function claimCommits(repo, issue, rest) {
+  const commits = [];
+  for (let page = 1; ; page++) {
+    let got;
+    try {
+      got = await rest(claimsPath(repo, issue, page));
+    } catch (err) {
+      // No such ref, or a repository without commits. Any other failure isn't "no claims".
+      if (page === 1 && /^GET \S+: (404|409) /.test(err.message)) return [];
+      throw err;
+    }
+    commits.push(...got);
+    if (got.length < COMMITS_PAGE) return commits;
+  }
+}
+
+// Comments of those commits, which come newest first, with every earlier text as an edit.
+export function keptClaims(commits) {
+  let kept = [];
+  for (const { sha, commit, author } of commits.toReversed()) {
+    const { message, committer: { date } } = commit;
+    const [, does, on, text = ""] = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/.exec(message) ?? [];
+    if (does === "withdraws") kept = kept.filter((c) => c.sha !== on);
+    else if (does) kept = kept.map((c) => (c.sha === on ? { ...c, body: text, updatedAt: date, userContentEdits: { nodes: [...c.userContentEdits.nodes, { diff: c.body }] } } : c));
+    else kept.push({ sha, body: message, createdAt: date, updatedAt: date, authorAssociation: "MEMBER", author: { login: author?.login ?? commit.author?.name }, userContentEdits: { nodes: [] } });
+  }
+  return kept;
+}
+
+export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
 // session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
 export function claimOn(comments) {
@@ -128,7 +164,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       for (const number of numbers) {
         const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
-        issues.push(issue);
+        issues.push({ ...issue, comments: { nodes: inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(await claimCommits(full, number, rest))]) } });
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
