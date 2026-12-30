@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, RESTART_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -21,7 +21,7 @@ const fix = (number, position, extra = {}) => ({
   changedFiles: 1, files: [{ filename: "src/app.js" }],
   ...extra,
 });
-const build = (position, startedAgo) => ({ position, headCommit: { checkSuites: { nodes: startedAgo === null ? [] : [{ createdAt: ago(startedAgo) }] } } });
+const build = (position, startedAgo, number = 1000 + position) => ({ position, pullRequest: { number }, headCommit: { checkSuites: { nodes: startedAgo === null ? [] : [{ createdAt: ago(startedAgo) }] } } });
 
 // An open issue about a red main and the pull requests that close it.
 const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { nodes: [] }, repository: { nameWithOwner: "ourostack/app" },
@@ -374,6 +374,40 @@ test("it keeps looking while a fix waits, and moves it when the queue restarts",
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
+const queuedFor = (ms) => ({ timelineItems: { nodes: [added(ago(ms))] } });
+
+test("a fix queued for two hours goes to the front without a restart, and the other ready fixes go with it", async () => {
+  const old = [build(1, 50 * 60_000), build(2, 20 * 60_000)];
+  const early = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS - 1000)), fix(8, 61)], builds: old });
+  await main([], early.deps);
+  assert.deepEqual(early.calls, []);
+  assert.match(early.logs.join(), /#7, #8 waits until the queue restarts, or until it has been queued for 2 hours/);
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(60_000)), fix(9, 70)];
+  const g = github({ fixes, labelled: fixes.slice(0, 2), builds: old });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+  assert.match(fixes[0].comments.nodes[0].body, /^A fix has been queued for 2 hours and the queue hasn't restarted by itself, so/);
+});
+
+test("a fix that is ready just after such a move has its own two hours, so the queue isn't restarted again soon", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS))];
+  const builds = [build(1, HOUR)];
+  await main([], github({ fixes, builds }).deps);
+  fixes.push(fix(8, 170, queuedFor(0)));
+  const next = github({ fixes, builds });
+  assert.equal(await main(nine, next.deps), true);
+  assert.deepEqual(next.calls, []);
+});
+
+test("a fix already being built keeps its place without a restart, because a jump would throw its build away", async () => {
+  const g = github({ fixes: [fix(7, 9, queuedFor(9 * HOUR))], builds: [build(1, HOUR), build(9, HOUR, 7), { position: 10, headCommit: null, pullRequest: { number: 8 } }] });
+  assert.equal(await main([], g.deps), true);
+  assert.deepEqual(g.calls, []);
+  const both = github({ fixes: [fix(7, 9, queuedFor(HOUR)), fix(8, 10, queuedFor(RESTART_MS))], builds: [build(1, HOUR), build(9, HOUR, 7), { position: 10, headCommit: null, pullRequest: { number: 8 } }] });
+  await main([], both.deps);
+  assert.deepEqual(both.calls, ["out pr7", "front pr7", "out pr8", "front pr8"], "its build restarts anyway");
+});
+
 test("a run says a fix still waits when it is queued or about to be, and not once it has moved or can't join", async () => {
   const coming = (state, extra = {}) => fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, autoMergeRequest: { enabledAt: ago(HOUR) },
     commits: { nodes: [{ commit: { statusCheckRollup: state && { state } } }] }, ...extra });
@@ -494,7 +528,7 @@ test("a call that failed but worked anyway, or an entry someone else put back, i
 // Moved four hours ago, then what `then` lists: who took it out and put it back since, an hour apart.
 const KEEPER = "ouro-merge-keeper";
 const movedBefore = (...then) => {
-  const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((3 - i) * HOUR), reason), added(ago((3 - i) * HOUR), back)])];
+  const events = [removedBy(KEEPER, ago(4 * HOUR)), added(ago(4 * HOUR), KEEPER), ...then.flatMap(([login, reason, back = "someone"], i) => [removedBy(login, ago((then.length - i) * HOUR), reason), added(ago((then.length - i) * HOUR), back)])];
   return { mergeQueueEntry: { position: 140, jump: false }, comments: { totalCount: 1, nodes: [note("head7", ago(4 * HOUR))] }, timelineItems: { nodes: [added(ago(5 * HOUR)), ...events].slice(-5) } };
 };
 const buildFailed = ["github-merge-queue", "failed_checks"];
@@ -595,6 +629,23 @@ test("the other fixes wait for a fix for the queue that is on its way, then go b
   Object.assign(lead, { isInMergeQueue: true, mergeQueueEntry: { position: 141, jump: false }, autoMergeRequest: null, commits: fix(9, 0).commits });
   await main([], g.deps);
   assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("a fix for the queue goes first without a restart too, and the others follow at the restart that makes", async () => {
+  const fixes = [fix(7, 56), fix(9, 140, { ...forQueue, ...queuedFor(RESTART_MS) })];
+  const g = github({ fixes, builds: () => [build(1, fixes[1].mergeQueueEntry?.jump ? 0 : HOUR)] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
+});
+
+test("no fix waits more than three hours for the fixes for the queue on their way, with or without a restart", async () => {
+  for (const started of [0, HOUR]) {
+    for (const [queued, calls] of [[LEAD_MS - 1000, []], [LEAD_MS, ["out pr7", "front pr7"]]]) {
+      const g = github({ fixes: [fix(7, 56, queuedFor(queued)), onItsWay()], builds: [build(1, started)] });
+      await main([], g.deps);
+      assert.deepEqual(g.calls, calls);
+    }
+  }
 });
 
 test("a fix for the queue that is stuck, can't join or is for another queue doesn't keep the others waiting", async () => {

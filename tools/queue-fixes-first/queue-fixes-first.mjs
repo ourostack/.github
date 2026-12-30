@@ -3,8 +3,9 @@
 // a moment when that costs almost nothing: once, and once more if its build then fails there and it's queued again.
 // Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
 // somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
-// restarted anyway, as it does when an entry at the front fails. One labelled `fixes-the-queue` goes in front of the
-// others, because without it their builds can fail on the very problem it fixes (#1025).
+// restarted anyway, as it does when an entry at the front fails. That may never happen, so after RESTART_MS it goes anyway
+// (#1144). One labelled `fixes-the-queue` goes in front of the others, because without it their builds can fail on the very
+// problem it fixes (#1025).
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
@@ -27,6 +28,12 @@ const QUEUE_LABEL = "fixes-the-queue";
 // How long the other fixes wait for one labelled for the queue at each step on its way in. From auto-merge to joining, such
 // fixes took 29 to 87 minutes in ouroboros on 28 and 29 December 2026, and ouro-ui#7483 took 161.
 export const LEAD_MS = 3 * 60 * 60 * 1000;
+// How long a queued fix waits for the queue to restart by itself. In ouroboros, on 28 to 30 December 2026, it did so about every
+// 100 minutes, then not at all for over an hour once a failed build no longer stopped the ones behind it. After a restart it
+// took a median of 77 minutes to merge anything, so with a much shorter wait the pull requests that aren't fixes might never
+// merge. All the fixes that are ready go together, so one that waits this long was queued after the last move, which keeps the
+// restarts this job makes about this far apart. One whose optional checks ended late can still make one sooner (#1144).
+export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
@@ -55,7 +62,7 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
   timelineItems(last:5,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
-  entries(first:30){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+  entries(first:50){nodes{position pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
@@ -103,6 +110,9 @@ const hasAllFiles = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr
 // Whether GitHub would let this job put it back. A partial file list can't show that. `newWorkflow` is from `makesNewWorkflow`.
 const canRequeue = (pr) => hasAllFiles(pr) && !pr.newWorkflow;
 
+// How long it has been queued without a break. A build that fails there and a move that ends at the back both start it afresh.
+const queuedFor = (pr, now) => now - Date.parse(pr.timelineItems.nodes.findLast((e) => e.__typename === "AddedToMergeQueueEvent")?.createdAt);
+
 export const canGoFirst = (pr) => canRequeue(pr) && isBehind(pr) && isGreen(pr) && !isHeld(pr);
 
 // Nothing stops it: its checks haven't failed, it doesn't conflict and it isn't on hold.
@@ -149,6 +159,9 @@ export function justRestarted(entries, now) {
   });
 }
 
+// It has waited long enough for a restart, and no build of it is running that a jump would throw away.
+const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
+
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
 const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge https://github.com/${slug(pr)}/pull/${pr.number}\``;
@@ -180,13 +193,13 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
 // reads what happened.
-export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log }) {
+export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted" }) {
   if (!canRequeue(pr)) return;
   if (await makesNewWorkflow(pr, { gql, readCompare })) {
     log(`${label(pr)} stays where it is, because GitHub wouldn't let this job put it back`);
     return;
   }
-  await gql(NOTE, { id: pr.id, body: `The queue just restarted, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
+  await gql(NOTE, { id: pr.id, body: `${why}, so this fix goes to the front now ([the rule](${RULE})).\n${marker(pr)}` });
   try {
     await gql(OUT, { id: pr.id });
   } catch (err) {
@@ -342,7 +355,8 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
   const queueOf = (pr) => `${slug(pr)} ${pr.baseRefName}`;
   for (const [queue, ready] of Map.groupBy(found.filter(canGoFirst), queueOf)) {
     const leading = found.filter((pr) => queueOf(pr) === queue && isLeading(pr, now()));
-    const prs = leading.length ? ready.filter(fixesQueue) : ready;
+    // One that has been queued for LEAD_MS stops waiting for them, or a new one each time could keep it there for good.
+    const prs = leading.length ? ready.filter((pr) => fixesQueue(pr) || queuedFor(pr, now()) >= LEAD_MS) : ready;
     if (prs.length < ready.length) {
       again ||= "waiting";
       log(`${ready.filter((pr) => !prs.includes(pr)).map(label).join(", ")} waits for ${leading.map(label).join(", ")}, which fixes the queue`);
@@ -351,14 +365,17 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
     const { repository: { owner, name }, baseRefName: branch } = prs[0];
     const { repository } = await gql(BUILDS, { owner: owner.login, name, branch });
     again ||= "waiting";
-    if (!justRestarted(repository.mergeQueue?.entries.nodes ?? [], now())) {
-      log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts`);
+    const entries = repository.mergeQueue?.entries.nodes ?? [];
+    const restarted = justRestarted(entries, now());
+    if (!restarted && !prs.some((pr) => isOverdue(pr, entries, now()))) {
+      log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
       continue;
     }
+    const why = restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
     // GitHub puts each jump behind the earlier ones, so this is the order they get. A build holds everything ahead of it,
     // so the others, which go at a later look, are built with the fixes for the queue.
     prs.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
-    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log }));
+    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why }));
   }
   return again;
 }
