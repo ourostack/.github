@@ -86,7 +86,7 @@ Two reports of one fault share no issue number, so two sessions can fix it witho
 
 ## A conflict with one already in the merge queue
 
-A pull request can join a merge queue behind one it conflicts with. If that one merges, GitHub drops the second, often hours after its writer has gone. So when `gh ouro-pr` publishes, it ends its output with those ahead that yours conflicts with and the files, the front one first, three at most. Leave yours in the queue: in ouroboros, over 28 to 30 December 2026, a third of the pull requests that joined behind a conflict saw every one of those ahead leave without merging. Run the `gh ouro-pr watch` it prints, and if the other one merges, resolve the conflict while you still know the change. It needs a clone with its whole history, and says nothing when it can't read the queue within 30 seconds.
+A pull request can join a merge queue behind one it conflicts with. If that one merges, GitHub drops the second, often hours after its writer has gone. So when `gh ouro-pr` publishes, it ends its output with those ahead that yours conflicts with and the files, the front one first, three at most. Leave yours in the queue: in ouroboros, over 28 to 30 December 2026, a third of the pull requests that joined behind a conflict saw every one of those ahead leave without merging. Run the `gh ouro-pr watch` it prints, and if the other one merges, resolve the conflict while you still know the change. It looks once, as you publish, so it misses one that joins ahead of yours later. It needs a clone with its whole history. It says nothing when it can't read the queue, and says so when it runs out of time comparing.
 
 ## One writer per advisory
 

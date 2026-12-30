@@ -2659,7 +2659,7 @@ queue_clash_tests() (
   cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$*" in
-  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_QUEUE" ;;
+  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || { sleep 60 & echo $! >"$FAKE_ASKED.pid"; wait; }; cat "$FAKE_QUEUE" ;;
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
@@ -2686,12 +2686,13 @@ GH
   }
   entry() { # entry <number> <head> <file...>
     local n=$1 oid=$2; shift 2
-    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: .}] as $files
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: ., changeType: "MODIFIED"}] as $files
       | {position: $n, state: "QUEUED", pullRequest: {number: $n, title: "Number \($n)", url: "https://github.com/o/r/pull/\($n)", headRefOid: $oid, changedFiles: ($files | length), files: {nodes: $files}}}' >>"$tmp/entries"
   }
-  page() { jq '{data: {repository: {mergeQueue: {entries: {nodes: .}}}}}'; }
+  page() { jq --arg method "${1:-MERGE}" '{data: {repository: {mergeQueue: {configuration: {mergeMethod: $method}, entries: {nodes: .}}}}}'; }
   publish() { : >"$tmp/asked"; bash "$script" --title "Add a line" --body-file "$tmp/body" "$@" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
   silent() { if grep -q "already in the merge queue" "$tmp/out"; then fail "$1"; fi; }
+  gone() { for _ in 1 2 3 4 5; do kill -0 "$(cat "$tmp/asked.pid")" 2>/dev/null || return 0; sleep 1; done; fail "$1"; }
   named() { grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' '; }
 
   ahead 11 9 near          # the same file, too far away to conflict
@@ -2708,7 +2709,7 @@ GH
 ouro-pr: this conflicts with what is already in the merge queue, ahead of it:
   #13 Number 13 (near) https://github.com/o/r/pull/13
   #14 Number 14 (far, near) https://github.com/o/r/pull/14
-ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear when that is settled: gh ouro-pr watch https://github.com/o/r/pull/50 https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
+ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear what becomes of them: gh ouro-pr watch https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
 https://github.com/o/r/pull/50
 END
   FAKE_QUEUE="$tmp/none" publish
@@ -2730,6 +2731,27 @@ END
   FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
   silent "a read that hangs named one"
   tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
+  gone "a read that hangs was still running afterwards"
+  # A push that is refused ends the publication early.
+  printf '#!/bin/sh\nfor _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "%s" ] && exit 1; sleep 1; done; exit 1\n' "$tmp/asked.pid" >"$tmp/origin.git/hooks/pre-receive"; chmod +x "$tmp/origin.git/hooks/pre-receive"
+  : >"$tmp/asked.pid"; git commit -q --allow-empty -m "Once more"
+  if FAKE_SLOW=1 bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1; then fail "a refused push published"; fi
+  rm "$tmp/origin.git/hooks/pre-receive"
+  gone "a refused push left the read running"
+  # Reading was quick and comparing isn't.
+  printf '#!/bin/sh\ncase "$*" in *--stdin*) sleep 60 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
+  OURO_PR_QUEUE_WAIT=5 publish
+  rm "$tmp/bin/git"
+  grep -q "ran out of time comparing" "$tmp/out" || fail "one it couldn't finish comparing isn't told so"
+
+  jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
+  FAKE_QUEUE="$tmp/rebase" publish
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  # Queued itself already, in front of 14 and behind 13.
+  jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
+    | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"
+  FAKE_QUEUE="$tmp/within" publish
+  same "one behind this in the queue isn't named" "#13 " "$(named)"
 
   ahead 15 1 near; ahead 16 1 near
   jq -s . "$tmp/entries" | page >"$tmp/five"
@@ -2742,6 +2764,22 @@ END
   printf '%s\n' again 2 3 4 5 6 7 8 9 >near; git commit -qam "Build on it"
   publish
   same "one this builds on isn't named" "#14 " "$(named)"
+
+  # 17 renames far and changes its first line, which this one changes under the old name.
+  git checkout -q -b b17 main; git mv far moved; printf '%s\n' 'from 17' 2 3 4 5 6 7 8 9 >moved; git add -A; git commit -qm "Change 17"; git push -q origin HEAD:refs/pull/17/head
+  : >"$tmp/entries"; entry 17 "$(git rev-parse HEAD)" moved
+  jq -s 'map(.pullRequest.files.nodes[].changeType = "RENAMED")' "$tmp/entries" | page >"$tmp/renamed"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/renamed" publish
+  same "one that renames a file this changes is named" "#17 " "$(named)"
+
+  # 18 conflicts with main in wide, and changes near where this doesn't.
+  : >"$tmp/entries"; git checkout -q main; ahead 18 9 near wide
+  printf '%s\n' 1 2 3 4 5 6 7 8 newer >wide; git commit -qam "Main moves on"; git push -q origin main
+  git checkout -q -b later main; printf '%s\n' mine 2 3 4 5 6 7 8 9 >near; git commit -qam "Change near"
+  jq -s . "$tmp/entries" | page >"$tmp/stale"
+  FAKE_QUEUE="$tmp/stale" publish
+  silent "a conflict that is main's own was called this one's"
   [ "$fails" = 0 ] || exit 1
   echo "ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not"
 )

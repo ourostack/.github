@@ -226,33 +226,49 @@ say_same_files() {
   say "If $which fixes the same fault, comment there with what yours adds and close yours$close. If yours does something else, leave $leave open."
 }
 # The pull requests in the merge queue that commit $2 conflicts with, the front one first, into $1/found as
-# "number<tab>title<tab>files". It leaves out those $2 builds on and those GitHub will drop anyway. It moves no branch and
-# changes no file. A list of files stops at 100, so a longer one is compared whatever it shows.
+# "number<tab>title<tab>files", with every number in the queue in $1/order and how it merges in $1/method. It leaves out those
+# GitHub says it can't merge as the queue stands. It moves no branch and changes no file. GitHub lists 100 files at most and no
+# renamed file's old name, so one with more files or with a rename is compared whatever its list shows.
 find_queue_clashes() {
-  local commits number refs=()
-  git -c core.quotePath=false diff --name-only "$base_oid...$2" >"$1/mine" && [ -s "$1/mine" ] && commits=$(git rev-list "$base_oid..$2") || return 0
+  local number old refs=()
+  old=$(git merge-base "$base_oid" "$2") && git -c core.quotePath=false diff --name-only --no-renames "$old" "$2" >"$1/mine" && [ -s "$1/mine" ] || return 0
   # shellcheck disable=SC2016
   gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
-        mergeQueue(branch:$base){entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
-          nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path}}}}}}}}' >"$1/queue" || return 0
-  jq -rs --rawfile mine "$1/mine" --rawfile commits <(printf '%s' "$commits") '
-      ($mine | split("\n") | map(select(. != ""))) as $mine | ($commits | split("\n")) as $commits
+        mergeQueue(branch:$base){configuration{mergeMethod} entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
+          nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
+  jq -rs '[.[].data.repository.mergeQueue.entries.nodes[]?] | sort_by(.position)[].pullRequest.number' "$1/queue" >"$1/order"
+  jq -rs --rawfile mine "$1/mine" '
+      ($mine | split("\n") | map(select(. != ""))) as $mine
       | [.[].data.repository.mergeQueue.entries.nodes[]? | select(.state != "UNMERGEABLE") | {position} + .pullRequest
-          | .headRefOid as $head | select(($commits | index($head)) == null)
-          | select(.changedFiles > 100 or any(.files.nodes[].path; . as $f | $mine | index($f)))]
+          | select(.changedFiles > 100 or any(.files.nodes[]; .changeType == "RENAMED" or (.path as $f | $mine | index($f))))]
       | sort_by(.position)[] | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
+  jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
   while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <"$1/rows"
   (git_silently fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
   # One that was pushed to since then wasn't fetched. Comparing it would make a partial clone fetch the whole history.
   cut -f2 "$1/rows" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype)' | paste - "$1/rows" | sed -n $'s/^commit\t//p' >"$1/ahead"
-  # One Git for them all, because starting one each took minutes on a busy Mac.
-  cut -f2 "$1/ahead" | sed "s/^/$2 /" | GIT_TERMINAL_PROMPT=0 git merge-tree --stdin --name-only --no-messages | tr '\0' '\n' |
-    awk -F'\t' -v ahead="$1/ahead" '
-      part == 0 { conflict = ($0 == "0"); getline row < ahead; split(row, pr, "\t"); files = ""; n = 0; part = 1; next }
+  conflicts_with "$2" "$1/ahead" >"$1/all"
+  # What already conflicted with the main this branch started from isn't this one's doing.
+  awk -F'\t' 'NR == FNR { hit[$1]; next } $1 in hit' "$1/all" "$1/ahead" >"$1/again"
+  conflicts_with "$old" "$1/again" >"$1/before"
+  awk -F'\t' '
+    FILENAME == ARGV[1] { before[$1, $3]; next }
+    ($1, $3) in before { next }
+    !($1 in n) { order[++count] = $1; title[$1] = $2 }
+    ++n[$1] <= 3 { files[$1] = files[$1] (n[$1] > 1 ? ", " : "") $3 }
+    END { for (i = 1; i <= count; i++) { k = order[i]; print k "\t" title[k] "\t" files[k] (n[k] > 3 ? " and " n[k] - 3 " more" : "") } }' "$1/before" "$1/all" >"$1/found"
+  : >"$1/finished"
+}
+# Each file commit $1 conflicts in with each pull request in $2 ("number<tab>head<tab>title"), as "number<tab>title<tab>file".
+# One Git for them all, because starting one each took minutes on a busy Mac.
+conflicts_with() {
+  cut -f2 "$2" | sed "s/^/$1 /" | GIT_TERMINAL_PROMPT=0 git merge-tree --stdin --name-only --no-messages | tr '\0' '\n' |
+    awk -F'\t' -v ahead="$2" '
+      part == 0 { conflict = ($0 == "0"); getline row < ahead; split(row, pr, "\t"); part = 1; next }
       part == 1 { part = 2; next }
-      $0 != "" { if (++n <= 3) files = files (n > 1 ? ", " : "") $0; next }
-      { if (conflict) print pr[1] "\t" pr[3] "\t" files (n > 3 ? " and " n - 3 " more" : ""); part = 0 }' >"$1/found"
+      $0 == "" { part = 0; next }
+      conflict { print pr[1] "\t" pr[3] "\t" $0 }'
 }
 # In ouroboros two in three that conflicted with one ahead saw one merge, hours later, and were dropped after their writer had
 # gone (#1156). One in three saw all of them come to nothing, so this only tells: it never refuses, waits or holds anything.
@@ -261,19 +277,35 @@ find_queue_clashes() {
 start_queue_clashes() {
   [ "$dry" != 1 ] && [ "$probe" != 1 ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
   queue_at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-queue.XXXXXX") || { queue_at=""; return 0; }
+  trap end_queue_clashes EXIT
+  set -m # a process group of its own, so that ending it ends the Git and gh it started too
   find_queue_clashes "$queue_at" "$(git rev-parse HEAD)" >/dev/null 2>&1 </dev/null &
   queue_pid=$!
+  set +m
+}
+end_queue_clashes() {
+  [ -n "${queue_at:-}" ] || return 0
+  { kill -- "-$queue_pid" || true; wait "$queue_pid" || true; } 2>/dev/null
+  rm -rf "$queue_at"
+  queue_at=""
 }
 say_queue_clash() {
   [ -n "${queue_at:-}" ] || return 0
-  local watcher number title files links="" it="it" them="It" found
-  (sleep "${OURO_PR_QUEUE_WAIT:-30}" && kill "$queue_pid") >/dev/null 2>&1 &
+  local watcher number title files links="" it="it" them="It" found="" method="" late="" again
+  (sleep "${OURO_PR_QUEUE_WAIT:-30}" && : >"$queue_at/late" && kill -- "-$queue_pid") >/dev/null 2>&1 &
   watcher=$!
   wait "$queue_pid" 2>/dev/null || true
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
-  found=$(awk -F'\t' -v mine="${url##*/}" '$1 != mine && ++n <= 3' "$queue_at/found" 2>/dev/null) || found=""
-  queue_at=""
+  if [ -e "$queue_at/finished" ]; then
+    # One that is queued already is told only of those before it.
+    found=$(awk -F'\t' -v mine="${url##*/}" '
+      FILENAME == ARGV[1] { if ($1 == mine) behind = 1; if (behind) after[$1]; next }
+      !($1 in after) && ++n <= 3' "$queue_at/order" "$queue_at/found" 2>/dev/null) || found=""
+  elif [ -e "$queue_at/late" ] && [ -s "$queue_at/method" ]; then late=1; fi
+  method=$(cat "$queue_at/method" 2>/dev/null) || method=""
+  end_queue_clashes
+  [ -z "$late" ] || say "ran out of time comparing this with what is already in the merge queue, so it may conflict with one ahead of it."
   [ -n "$found" ] || return 0
   say "this conflicts with what is already in the merge queue, ahead of it:"
   while IFS=$'\t' read -r number title files; do
@@ -281,7 +313,10 @@ say_queue_clash() {
     links="$links https://github.com/$name/pull/$number"
   done <<<"$found"
   [[ $found != *$'\n'* ]] || { it="one of them"; them="Any of them"; }
-  say "If $it merges first, GitHub can't merge this one and drops it from the queue. $them may also leave the queue without merging, so leave this one as it is. To hear when that is settled: gh ouro-pr watch $url$links. If $it merged, merge $base into this branch, resolve the conflict, push, and run gh ouro-pr again."
+  # A REBASE queue leaves merge commits out, and the resolved conflict with them.
+  if [ "$method" = REBASE ]; then again="rebase this branch onto $base, resolve the conflict, push with --force-with-lease"
+  else again="merge $base into this branch, resolve the conflict, push"; fi
+  say "If $it merges first, GitHub can't merge this one and drops it from the queue. $them may also leave the queue without merging, so leave this one as it is. To hear what becomes of $([ "$it" = it ] && echo it || echo them): gh ouro-pr watch$links. If $it merged, $again, and run gh ouro-pr again."
 }
 run() { if [ "$dry" = 1 ]; then printf '[dry-run]' >&2; printf ' %q' "$@" >&2; echo >&2; else "$@"; fi; }
 probe_description="Opened to read a CI result; never meant to merge"
