@@ -30,6 +30,8 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
+// For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
 const FIXES = `query{
@@ -39,6 +41,9 @@ const FIXES = `query{
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
+const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
+  pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
@@ -206,7 +211,55 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-const runLinks = (pr) => pr.closingIssuesReferences.nodes.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
+// The issues in its own repository that a pull request says it relates to, at the start of a paragraph or sentence. Anywhere
+// else, or in a quote, crossed out, in code or in a comment, it only mentions them. It reads the description as GitHub shows
+// it, so GitHub decides what is code and which numbers are issues. A line can also start within a wrapped sentence, so there
+// it takes a capital.
+const NAMED = "(?:\u0001\\d+|\u0002)"; // An issue in the same repository, or anything else on GitHub with a number.
+const ISSUES = `${NAMED}(?:(?:,| and|, and)\\s+${NAMED})*`;
+// A quotation opens before a word and closes after one, so an inch mark or an apostrophe is neither. Nor is the one in '26 or '90s,
+// or one right after code, a link or a quotation, as in `make`'s.
+const QUOTED = [/(?<![\w`\u0002])["“](?=\S)([^]*?)["”](?!\w)/g, /(?<![\w`\u0002])['‘](?!(?:\d\ds?|em|til|tis|twas|n)\b)(?=\S)([^]*?)['’](?!\w)/gi];
+const unquoted = (text) => QUOTED.reduce((rest, quoted) => rest.replace(quoted, (_, said) => `\`${/[.!?]\s*$/.test(said) ? "." : ""}`), text);
+const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo]\\b(?:[:,\\s]|and\\b)*(${ISSUES})`, "g");
+export function relatesTo({ bodyHTML, repository: { nameWithOwner: repo } }) {
+  let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`")
+    .replace(/<(del|s|strike)\b[^>]*>[^]*?<\/\1>/g, "\u0003").replace(/(?:, and|,| and)? ?\u0003(?=,| and\b)/g, "").replaceAll("\u0003", "");
+  for (let before; before !== html;) {
+    before = html;
+    html = html.replace(/<blockquote\b(?:(?!<blockquote\b)[^])*?<\/blockquote>/g, "<p>");
+  }
+  const link = new RegExp(`<a\\b[^>]*\\shref="https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/(\\d+)(?:#[^"]*)?"[^>]*>[^]*?</a>`, "gi");
+  const other = /<a\b[^>]*\shref="https:\/\/github\.com\/[^"\/]+\/[^"\/]+\/(?:issues|pull)\/\d+[^"]*"[^>]*>[^]*?<\/a>/g;
+  const text = html.replace(link, "\u0001$1").replace(other, "\u0002").replace(/\s+/g, " ").replace(/(?:<br\b[^>]*> ?)+/g, "\n")
+    .replace(/<\/?(?:p|li|ul|ol|h[1-6]|hr|div|section|table|thead|tbody|tr|td|th|details|summary)\b[^>]*>/g, "\n\n").replace(/<[^>]*>/g, "").replaceAll("&quot;", '"');
+  const numbers = text.split("\n\n").flatMap((part) => [...unquoted(part).matchAll(SAID)])
+    .flatMap((said) => [...said[1].matchAll(/\u0001(\d+)/g)].map((issue) => issue[1]));
+  return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
+}
+
+// GitHub answers a pull request's number as an open Issue too; only its id tells them apart.
+const isOpenIssue = (issue) => issue?.state === "OPEN" && !issue.id.startsWith("PR_");
+
+async function findRelating(gql) {
+  const prs = [];
+  for (let after = null; ;) {
+    const { nodes, pageInfo } = (await gql(RELATING, after ? { after } : {})).relating;
+    prs.push(...nodes.map((pr) => ({ ...pr, urls: relatesTo(pr) })).filter((pr) => pr.urls.length));
+    if (!pageInfo.hasNextPage) break;
+    after = pageInfo.endCursor;
+  }
+  const urls = [...new Set(prs.flatMap((pr) => pr.urls))];
+  const issues = {};
+  for (let i = 0; i < urls.length; i += 100) {
+    const some = urls.slice(i, i + 100);
+    const found = await gql(related(some), {});
+    some.forEach((url, j) => { issues[url] = found[`i${j}`]; });
+  }
+  return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter(isOpenIssue) }));
+}
+
+const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
   .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
   .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
 
@@ -235,7 +288,8 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(queued.nodes, gql, ended)].map((pr) => pr.id))];
+  const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
     try {

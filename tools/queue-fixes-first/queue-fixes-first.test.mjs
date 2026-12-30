@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, main, moveToFront } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -30,6 +30,11 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
 // A queued pull request that closes an issue with this text.
 const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
+// A queued pull request with this description, as GitHub shows it: `#n` becomes a link to an issue, and `!n` one to a pull request.
+const shown = (path, text) => `<a class="issue-link js-issue-link" data-id="1" data-url="https://github.com/ourostack/${path}" href="https://github.com/ourostack/${path}">${text}</a>`;
+const says = (number, html) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
+  bodyHTML: html.replace(/other#(\d+)/g, (_, n) => shown(`other/issues/${n}`, `ourostack/other&#35;${n}`)).replace(/(?<!&)#(\d+)/g, (all, n) => shown(`app/issues/${n}`, all)).replace(/!(\d+)/g, (_, n) => shown(`app/pull/${n}`, `#${n}`)) });
+const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 const CI = ".github/workflows/ci.yml";
@@ -40,7 +45,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], ran = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {} }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -67,7 +72,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -78,6 +83,11 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
           seen.looks++;
           return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
+        if (kind === "relating") {
+          const page = Number(vars.after ?? 0);
+          return { relating: { pageInfo: { hasNextPage: page + 1 < relating.length, endCursor: `${page + 1}` }, nodes: relating[page] } };
+        }
+        if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "blobs") return { repository: Object.fromEntries([...query.matchAll(/(\w+):object\(expression:"([^":]+):?([^"]*)"/g)].map(([, as, commit, path]) =>
           [as, !repo[commit] ? null : !path ? { oid: commit } : repo[commit][path] ? { oid: repo[commit][path] } : null])) };
@@ -263,6 +273,81 @@ test("a fix whose issue links a run that failed in the queue goes first without 
     await main([], g.deps);
     assert.deepEqual(g.calls, moved, name);
   }
+});
+
+test("a fix that only relates to an open issue about a failed queue run goes first without a label", async () => {
+  const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "pull_request", checkSuite: { conclusion: "FAILURE" } } };
+  const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }), 5: issue(`${RUN}1`, { id: "PR_5" }) };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [body, calls]] of Object.entries({
+    "an issue about a failed queue run": ["<p>Gives it time.</p>\n<p>Relates to #1. It stays open until it's tried.</p>", moved],
+    "one of two issues": ["Relates to #2 and #1", moved],
+    "an issue whose run wasn't the queue's": ["Relates to #2", []],
+    "a closed issue": ["Relates to #3", []],
+    "an issue that moved to another repository": ["Relates to #4", []],
+    "a number nobody has": ["Relates to #9", []],
+    "a pull request": ["Relates to !5", []],
+    "a pull request linked as an issue": ["Relates to #5", []],
+    "a pull request and an issue": ["Relates to !5 and #1", moved],
+    "an issue named after the pull request it replaces": ["Replaces #8. Relates to #1.", moved],
+    "a mention": ["The same machine as in #1.", []],
+  })) {
+    const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[], [says(7, body)]], open, ran, builds: [build(1, 0)] });
+    await main(nine, g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+});
+
+test("only a sentence that starts with `Relates to` says what a pull request is for", () => {
+  const numbers = (html) => relatesTo(says(7, html)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
+  for (const [html, expected] of [
+    ["<p dir=\"auto\">relates to: #1</p>", ["1"]],
+    ["<ul>\n<li>Relates to #1, #2, and #3.</li>\n</ul>", ["1", "2", "3"]],
+    ["<p>Relates to #1. Replaces #2 and #3.</p>", ["1"]],
+    ["<p>Replaces #2 (see <a href=\"https://example.test\">why</a>). Relates to #1.</p>", ["1"]],
+    ["<p>Relates to #1<br>\nRelates to #2<br>\nRelates to #1</p>", ["1", "2"]],
+    ["<h2>What</h2>\n<p><strong>Relates to</strong> #1</p>", ["1"]],
+    ["<p>Relates to !3 and #1</p>\n<p>Relates to #2, other#3, and #4</p>", ["1", "2", "4"]],
+    ["<p><code>make</code> is the command.</p>\n<p>Relates to #1</p>", ["1"]],
+    ["<p>Relates to <a href=\"https://github.com/OuroStack/App/issues/1#issuecomment-2\">the flaky test</a></p>", ["1"]],
+    ["<p>It said \"no\". Relates to #1</p>", ["1"]],
+    ["<p>It said \"It failed.\" Relates to #1</p>", ["1"]],
+    ["<p>It failed on a 13\" Mac. Relates to #1</p>", ["1"]],
+    ["<p>It's the agents' queue. Relates to #1</p>", ["1"]],
+    ["<p>It said 'Done. Relates to #1' before.</p>", []],
+    ["<p>It said “Done. Relates to #1” before.</p>", []],
+    ["<p>It has failed since the '90s. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>It lets 'em finish. Relates to #1. It's the agents' queue.</p>", ["1"]],
+    ["<p><code>make</code>'s output is cut. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>!5's test is flaky. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>The \"daemon\"'s wait is short. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>It broke in Dec '26. Relates to #1. The agents' queue waits.</p>", ["1"]],
+    ["<p>'Til then it waits. Relates to #1. The agents' queue.</p>", ["1"]],
+    ["<p>It said 'Cause: a timeout. Relates to #1' before.</p>", []],
+    ["<p>It said '2 tests failed. Relates to #1' before.</p>", []],
+    ["<p>It said—\"Done. Relates to #1\"—and closed.</p>", []],
+    ["<p>It said:\"Done. Relates to #1\" there.</p>", []],
+    ["<p>The \"Done. Relates to #1\"-style line is only an example.</p>", []],
+    ["<p><del>Relates to #1</del></p>", []],
+    ["<p>Relates to <del>#2</del>, #1, <del>#3</del>, and #4</p>", ["1", "4"]],
+    ["<p>Relates to <del>#2</del> #1</p>", ["1"]],
+    ["<p>Relates to <del>#2, #3</del> and #1 <del>#5</del>, #4</p>", ["1", "4"]],
+    ["<p><del>#2</del> Relates to #1</p>", ["1"]],
+    ["<p>Relates to: <del>#2</del>, #1</p>", ["1"]],
+    ["<p><strong>Relates to:</strong> <del>#2</del>, and #1</p>", ["1"]],
+    ["<p>Relates to: <del>#1</del></p>", []],
+    ["<pre class=\"notranslate\"><code>Relates to #1\n</code></pre>\n<p>Relates to #2</p>", ["2"]],
+    ["<blockquote>\n<p>a</p>\n<blockquote>\n<p>b</p>\n</blockquote>\n<p>Relates to #1</p>\n</blockquote>", []],
+    ["<p><code>Done. Relates to #1</code></p>", []],
+    ["<p>!5 said \"Replaces #2. Relates to #1\" and was closed.</p>", []],
+    ["<p>This no longer relates to #1</p>", []],
+    ["<p>This no longer<br>\nrelates to #1</p>", []],
+    ["<p>Refs #1</p>", []],
+    ["<p>Relates to how #1 was found</p>", []],
+    ["<p>Relates to other#1</p>", []],
+    ["<p>Relates to !1</p>", []],
+    ["", []],
+  ]) assert.deepEqual(numbers(html), expected, html);
 });
 
 test("a linked run that has ended is read once, and one still running is read again", async () => {
@@ -627,7 +712,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
   graphql) cat "${dir}/answer.json" ;;
