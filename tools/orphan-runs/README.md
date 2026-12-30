@@ -7,11 +7,13 @@ left the queue, with that repository's own `GITHUB_TOKEN` (`actions: write`), so
 It force-cancels them. After an ordinary cancel, a job with `if: always()` still waits for a machine: in one ouroboros run it
 waited 26 minutes and then ran for 3 seconds. Nobody reads what a dropped group's last job reports.
 
-A group is in the queue while its branch under `gh-readonly-queue/` exists. GitHub makes that branch before the group's runs and
-deletes it when the group leaves, and one request lists the branches of every queue in the repository.
+A run's group has left the queue when its branch under `gh-readonly-queue/` is gone. GitHub makes that branch before the group's runs
+and deletes it when the group leaves, but now and then it never does. So a run older than five minutes also counts when its queue's
+whole list has no entry for it. If that list can't be read in full, the run is left alone.
 
-A restarted queue starts one cleanup for each group. Each stops ten runs at random and then looks again, so together they
-don't spend the repository's API allowance on the same runs.
+A restarted queue starts one cleanup for each group. They share the dropped runs out between them, and each looks again after its
+share, so the runs of a cleanup that died are stopped by another. A cleanup stops early, with a warning, after two and a half minutes
+or when a fifth of the repository's hourly API allowance is left. The next one goes on from there.
 
 Cleanup jobs run side by side. A concurrency group would let a newer one replace a waiting one, which leaves a red cross
 on that group's commit once it lands on `main`. Two that cancel the same run do no harm.
