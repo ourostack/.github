@@ -242,12 +242,22 @@ stub ""; link_note "$tree/lane/a" NONE; pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status with a branch linked by somebody who can't write here" ouro "$work/c1/clone" "" status 7
 check "their link keeps nobody's claim live" outputs "lapsed session-a"
 check "and costs no request" lacks "/activity"
-for link in "\`$tree/lane/a\`" "$tree/lane/a, and tests next." "**$tree/lane/a**" "It's '$tree/lane/a'." "$tree/lane/a/" "<$tree/lane/a>"; do
+for link in "\`$tree/lane/a\`" "$tree/lane/a, and tests next." "**$tree/lane/a**" "It's '$tree/lane/a'." "$tree/lane/a/" "<$tree/lane/a>" \
+  "|$tree/lane/a|building|" "_${tree}/lane/a_" "$tree/lane/a's tests" "$tree/lane/a’s tests" "$tree/lane/a—tests next" "$tree/lane/a…" "(see $tree/lane/a)"; do
   stub ""; link_note "$link"; pushed_at "$RECENT|$RECENT_ISO"
   expect 0 "status with the link written $link" ouro "$work/c1/clone" "" status 7
   check "the claim is live" outputs "claimed session-a"
   check "exactly that branch is read" logged "ref=refs/heads/lane/a -F"
 done
+stub ""; link_note "[work]($tree/feat(x))"; pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "status with brackets in the branch's name" ouro "$work/c1/clone" "" status 7
+check "the whole name is read" logged "ref=refs/heads/feat(x) -F"
+# GitHub answers a branch that doesn't exist with an empty list, so a folder's link would look like a branch nobody pushed to.
+stub ""; link_note "$tree/lane/a/docs/notes"; jq -n --arg at "$RECENT_ISO" '{"lane/a": [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
+expect 0 "status with a link to a folder on the branch" ouro "$work/c1/clone" "" status 7
+check "the branch is found" outputs "claimed session-a"
+same "with one request for each part of the name" 3 "$(grep -c '/activity' "$work/stub/log")"
+rm "$work/stub/activity-by-ref"
 stub ""; link_note "See $tree/main and $tree/main/docs."; pushed_at "$RECENT|$RECENT_ISO"
 echo '[]' >"$work/stub/activity"
 expect 0 "status with a link to the default branch" ouro "$work/c1/clone" "" status 7
@@ -278,6 +288,13 @@ stub "$({ claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev releas
 pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status after its session released the issue and claimed it afresh" ouro "$work/c1/clone" "" status 7
 check "a link from before the release doesn't count" outputs "lapsed session-a"
+# A linked branch is no pull request, so finished work isn't said to be in one.
+stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev ready ourostack/example "" "$RECENT" 1111111111111111111111111111111111111111 https://example.test/ready; linked "$RECENT"; })"
+pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "a takeover of finished work whose branch is linked" ouro "$work/c1/clone" session-b claim 7 --take-over "stopped" --from session-a
+check "the finished work is named" outputs "1111111"
+check "the branch isn't called open" lacks_out "it's open and"
+check "nor on the issue" lacks "it's open and"
 stub ""
 expect 0 "a new claim" ouro "$work/c1/clone" session-b claim 7
 check "asks for the branch's link" outputs "link it in a comment on the issue: $tree/<branch>"
@@ -407,7 +424,7 @@ check "it says to claim again" outputs "could not read it back. Claim it again b
 stub "$(claim7 session-b)"
 echo alice >"$work/stub/assignees"
 expect 0 "a claim this session already holds is left alone" ouro "$work/c1/clone" session-b claim 7
-check "it says until when" outputs "#7 is already claimed by session-b, until 09:50 UTC."
+check "it says until when" outputs "#7 is already claimed by session-b, until at least 09:50 UTC."
 check "it assigns nobody" lacks "/assignees"
 check "it adds no comment" lacks "POST repos/ourostack/example/issues/7/comments"
 # Under a tenth of the shared API allowance left: one line says so, and the command carries on (#729).
@@ -1116,7 +1133,7 @@ expect 1 "so another session can't take the issue" ouro "$work/c1/clone" session
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
 pushes "https://github.com/ourostack/example/pull/3	ourostack/example	feature"; pushed_at "$((NOW-3600))|2027-01-15T07:00:00Z"
 expect 0 "a push keeps this session's claim live" ouro "$work/c1/clone" session-a claim 7
-check "it counts from the push" outputs "#7 is already claimed by session-a, until 09:00 UTC."
+check "it counts from the push" outputs "#7 is already claimed by session-a, until at least 09:00 UTC."
 check "it adds no comment" lacks "POST repos/ourostack/example/issues/7/comments"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 0 "a claim of its own that may have lapsed is renewed" ouro "$work/c1/clone" session-a claim 7

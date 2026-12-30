@@ -34,9 +34,23 @@ export function claimOn(comments) {
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
   for (const { release, session, from, by, at } of all) {
     if (release) { if (held?.session === session) held = null; }
-    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at };
+    else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) held = { session, at, since: held?.session === session && !by ? held.since : at };
   }
   return held;
+}
+
+// The branches of `repository` linked in comments since the claim's holder took the issue, by the rules of comment_events and
+// issue_events in tools/ouro-pr/ouro-pr.sh: not in a code fence, and only from people with write access.
+export function linkedBranches(comments, since, repository) {
+  const refs = new Set();
+  for (const { body } of comments.filter((c) => mayDecide(c) && Date.parse(c.createdAt) >= since)) {
+    const text = (body ?? "").replace(/^ {0,3}(`{3,}|~{3,})[^\n]*(\n[^]*?(\n {0,3}\1[`~]*[ \t]*\r?$|$(?![^])))/gm, "");
+    for (const [, repo, linked] of text.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/tree\/((?:[^\s<>[\]()"?#`*~^:|'‘’“”…–—\\]|\([^\s()]*\))+)/g)) {
+      if (repo.toLowerCase() !== repository.toLowerCase()) continue;
+      try { refs.add(decodeURIComponent(linked.replace(/[.,;!_/]+$/, ""))); } catch { /* not a branch's name */ }
+    }
+  }
+  return [...refs].filter(Boolean);
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
@@ -57,7 +71,8 @@ export function waitOn(comments) {
   return { until: until[1], why: why.length > 240 ? `${why.slice(0, 239)}…` : why, moves: times.size - 1 };
 }
 
-// One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or to a branch
+// linked on it, or null.
 export function whoHas(issues, now, pushedAt = () => null) {
   let left = "";
   const waits = [];
@@ -101,6 +116,20 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         for (const pr of prs.filter((p) => p.repository?.nameWithOwner === full && names.test(p.body ?? ""))) {
           const pushed = (await rest(`/repos/${pr.headRepository?.nameWithOwner ?? full}/activity?ref=${encodeURIComponent(`refs/heads/${pr.headRefName}`)}&per_page=1`))[0]?.timestamp;
           if (pushed && !(pushes.get(number) > pushed)) pushes.set(number, pushed);
+        }
+        // Linked branches are read only for a claim that would otherwise have lapsed.
+        const claim = claimOn([issue, ...(issue.comments?.nodes ?? [])].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })));
+        if (!claim || Date.parse(now) - Math.max(claim.at, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
+        const seen = new Set([main.name]);
+        for (let ref of linkedBranches(issue.comments?.nodes ?? [], claim.since, full)) {
+          // A link can go on to a folder on the branch, and a branch that doesn't exist has no activity: then try the name without its last part.
+          for (; ref && !seen.has(ref); ref = ref.slice(0, Math.max(0, ref.lastIndexOf("/")))) {
+            seen.add(ref);
+            const pushed = (await rest(`/repos/${full}/activity?ref=${encodeURIComponent(`refs/heads/${ref}`)}&per_page=10`)).find((a) => a.activity_type !== "branch_deletion")?.timestamp;
+            if (!pushed) continue;
+            if (!(pushes.get(number) > pushed)) pushes.set(number, pushed);
+            break;
+          }
         }
       }
       main.who = whoHas(issues, now, (issue) => pushes.get(issue.number));

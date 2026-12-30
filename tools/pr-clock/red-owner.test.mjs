@@ -90,6 +90,31 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
   for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
 });
 
+test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it", async () => {
+  const tree = "https://github.com/ourostack/x/tree";
+  const old = claim("drain-1", "2026-12-27T01:00:00Z");
+  const note = (body, over = {}) => ({ ...said(body, "2026-12-27T01:30:00Z"), ...over });
+  const has = `\`drain-1\` has it: ${LINK}`;
+  const who = async (comments, activity = [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }], branch = "lane/a") => {
+    const m = main(), asked = [];
+    const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
+    await findOwners([m], [], NOW, read, async (path) => { asked.push(path); return path.includes(`refs%2Fheads%2F${encodeURIComponent(branch)}&`) ? activity : []; });
+    return { who: m.who, asked: asked.length };
+  };
+  for (const link of [`${tree}/lane/a`, `\`${tree}/lane/a\`.`, `|${tree}/lane%2Fa|building|`, `_${tree}/lane/a_`, `${tree}/lane/a's tests`, `${tree}/lane/a/docs/notes`, `\`\`\`\nexample\n\`\`\`\n${tree}/lane/a`]) assert.equal((await who([old, note(link)])).who, has, link);
+  assert.equal((await who([old, note(`[work](${tree}/feat(x))`)], undefined, "feat(x)")).who, has);
+  const stopped = async (comments, activity, branch) => assert.match((await who(comments, activity, branch)).who, /stopped/);
+  await stopped([old, note(`${tree}/main`)], undefined, "main");
+  await stopped([old, note(`${tree}/lane/a`, { authorAssociation: "NONE" })]);
+  await stopped([old, note("https://github.com/ourostack/y/tree/lane/a")]);
+  await stopped([old, note(`\`\`\`\n${tree}/lane/a\n\`\`\``)]);
+  await stopped([note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), old]);
+  await stopped([old, note(`${tree}/lane/a`)], [{ activity_type: "branch_deletion", timestamp: "2026-12-27T03:30:00Z" }, { activity_type: "push", timestamp: "2026-12-27T01:00:00Z" }]);
+  const renewed = [claim("drain-1", "2026-12-27T00:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T00:30:00Z" }), claim("drain-1", "2026-12-27T01:45:00Z")];
+  assert.equal((await who(renewed)).who, has, "a renewal keeps the link");
+  assert.deepEqual(await who([claim("drain-1", "2026-12-27T03:00:00Z"), note(`${tree}/lane/a`, { createdAt: "2026-12-27T03:10:00Z" })]), { who: has, asked: 0 }, "a fresh claim costs no request");
+});
+
 test("issues it can't read are said, never called nobody's", async () => {
   const m = main();
   await findOwners([m], [], NOW, async () => { throw new Error("502"); }, null, () => {});

@@ -391,8 +391,8 @@ comment_events() {
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
     | (if $writer then
-        ($lines[] | scan("https://github[.]com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/([^\\s<>\\[\\]()\"?#`*~^:\\\\]+)")
-          | ["branch", (.[1] | sub("[.,;!\u0027/]+$"; "") | gsub("\\|"; "%7C")), .[0], $t, $iso, $c.html_url] | join("|")),
+        ($lines[] | scan("https://github[.]com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/((?:[^\\s<>\\[\\]()\"?#`*~^:|\u0027‘’“”…–—\\\\]|\\([^\\s()]*\\))+)")
+          | ["branch", (.[1] | sub("[.,;!_/]+$"; "")), .[0], $t, $iso, $c.html_url] | join("|")),
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if any($lines[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i")) then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
@@ -440,7 +440,8 @@ open_pr_pushes() {
 # read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line. When the
 # claim would otherwise look lapsed, the pushes to this repository's branches linked since its holder took the issue come last, renewals
 # included: a worker links its branch once. The default branch doesn't count, because everybody's merges move it, and deleting a
-# branch is no push, though GitHub lists it as the branch's newest activity.
+# branch is no push, though GitHub lists it as the branch's newest activity. Their lines have "branch" for how, because no pull
+# request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
 issue_events() {
   local name=$1 n=$2 pushes events status refs ref dated held main seen=$'\n'
   events=$(claim_events "$name" "$n") || return 1
@@ -462,15 +463,19 @@ issue_events() {
     [ -n "$ref" ] || continue
     [[ "$ref" != *\\* && ! "$ref" =~ %([^[:xdigit:]]|$|[[:xdigit:]]([^[:xdigit:]]|$)) && ! "$ref" =~ %([01][[:xdigit:]]|7[fF]) ]] || continue
     ref=$(printf '%b' "${ref//%/\\x}")
-    git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 || continue
-    [ "$ref" != "$main" ] || continue
-    if awk -F'|' -v repo="$name" -v ref="$ref" '$1 == "checked" && tolower($3) == tolower(repo) && $2 == ref { found = 1 } END { exit !found }' <<<"$pushes"; then continue; fi
-    case "$seen" in *$'\n'"$ref"$'\n'*) continue ;; esac
-    seen+="$ref"$'\n'
-    dated=$(gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null) || {
-      printf 'unread|||0||\n'; continue;
-    }
-    [ -z "$dated" ] || printf 'push|||%s|https://github.com/%s/tree/%s\n' "$dated" "$name" "$ref"
+    # A link can go on to a folder on the branch, and GitHub answers a branch that doesn't exist with an empty list. So a name
+    # with no activity is tried again without its last part.
+    while git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 && [ "$ref" != "$main" ]; do
+      if awk -F'|' -v repo="$name" -v ref="$ref" '$1 == "checked" && tolower($3) == tolower(repo) && $2 == ref { found = 1 } END { exit !found }' <<<"$pushes"; then break; fi
+      case "$seen" in *$'\n'"$ref"$'\n'*) break ;; esac
+      seen+="$ref"$'\n'
+      dated=$(gh api --method GET "repos/$name/activity" -f ref="refs/heads/$ref" -F per_page=10 --jq '[.[] | select(.activity_type != "branch_deletion")][0].timestamp // empty | [(fromdateiso8601), .] | join("|")' 2>/dev/null </dev/null) || {
+        printf 'unread|||0||\n'; break
+      }
+      if [ -n "$dated" ]; then printf 'push|branch||%s|https://github.com/%s/tree/%s\n' "$dated" "$name" "$ref"; break; fi
+      [[ "$ref" == */* ]] || break
+      ref=${ref%/*}
+    done
   done <<<"$refs"
 }
 
@@ -652,7 +657,7 @@ find_saved_work() {
   IFS='|' read -r pr_state pr into <<<"$found"
   [ -z "$into" ] || into=", but only into the branch $into"
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
-  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
+  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $2 != "branch" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
     saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
@@ -1146,7 +1151,7 @@ tell_claimants() {
 # Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
 # cause standing in another. It only asks; nothing checks for an answer.
 where_else() {
-  say "When you push your branch, link it in a comment on the issue: https://github.com/$1/tree/<branch>. From then on its pushes keep your claim live, even before there is a pull request. Without the link they don't count."
+  say "When you push your branch, link it in a comment on the issue: https://github.com/$1/tree/<branch>. Until a pull request for the issue is open, its pushes keep your claim live only if it's linked."
   say "Once you know the cause, write it in one sentence with no tool, language or file in it (\"a saved copy goes stale\", not \"the price page is old\"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
 }
 
@@ -1189,9 +1194,9 @@ do_claim() {
         say "renewing your claim on #$n before it lapses."
       else
         if [ "$renew_claim" = 1 ]; then
-          say "#$n is yours until $(utc_time "$ends") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_time $((ends - claim_lapse_seconds / 2))) UTC."
+          say "#$n is yours until at least $(utc_time "$ends") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_time $((ends - claim_lapse_seconds / 2))) UTC."
         else
-          say "#$n is already claimed by $session, until $(utc_time "$ends") UTC. A qualifying branch or pull request push makes that later."
+          say "#$n is already claimed by $session, until at least $(utc_time "$ends") UTC. A push to its pull request or linked branch makes that later."
         fi
         [ -z "$saved_say" ] || say "$saved_say"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
@@ -1453,7 +1458,8 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--renew | --take-over "<
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after the claim or the last push to a referencing open
   pull request or to a branch of the same repository, other than its default one, linked in a comment on the issue since you
-  first claimed it. Only links from people who can write to the repository count.
+  first claimed it. Only links from people who can write to the repository count. Linked branches are read only once the claim
+  would otherwise have lapsed, so until then the time this gives, and the last activity from status, can be too early.
   After checking your worker is still working, use claim <issue> --renew to renew your own claim in its last hour, or after it
   lapses. Earlier runs and immediate repeats post nothing. Editing the claim comment does not renew it; no timer renews it.
 HELP
