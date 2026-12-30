@@ -486,21 +486,26 @@ comment_jq='
 # has new text for the claim in that commit, and "ouro-claim withdraws <commit>" takes that one back. Only somebody who can write
 # to the repository can push there, so who they are isn't asked. No such ref is a 404, or a 409 in an empty repository. Any other failure fails.
 commit_claims() {
-  local got
+  local got commits
   got=$(gh api --paginate "repos/$1/commits?sha=refs/ouro-claims/$2&per_page=100" \
-    --jq '.[] | {sha, at: .commit.committer.date, who: (.author.login // .commit.author.name), text: .commit.message} | tojson' 2>&1) ||
-    case $got in
+    --jq '.[] | "commit " + ({sha, at: .commit.committer.date, who: (.author.login // .commit.author.name), text: .commit.message} | tojson)' 2>&1) || {
+    # Only GitHub's own words count here. A claim's text can say "(HTTP 404)" too, and a later page can fail after some were read.
+    case $'\n'$got in
+      *$'\n'"commit {"*) ;;
       *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
-      *) printf '%s\n' "$got" >&2; return 1 ;;
     esac
-  got=$(grep '^{' <<<"$got") || return 0
+    printf '%s\n' "$got" | grep -v '^commit {' >&2
+    return 1
+  }
+  commits=$(sed -n 's/^commit //p' <<<"$got")
+  [ -n "$commits" ] || return 0
   # shellcheck disable=SC2016 # jq variables, not shell ones
   jq -cs --arg repo "$1" 'reverse | reduce .[] as $c ([];
     ([$c.text | capture("^ouro-claim (?<does>says|withdraws) (?<sha>[0-9a-f]{40})(\n(?<text>[\\s\\S]*))?$")] | first) as $on
     | if $on == null then . + [{sha: $c.sha, body: $c.text, created_at: $c.at, updated_at: $c.at, author_association: "MEMBER",
         user: {login: $c.who}, html_url: "https://github.com/\($repo)/commit/\($c.sha)"}]
       elif $on.does == "withdraws" then map(select(.sha != $on.sha))
-      else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)' <<<"$got"
+      else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)' <<<"$commits"
 }
 
 # Both kinds' lines. A failed read of either fails, because what it missed may be a claim.

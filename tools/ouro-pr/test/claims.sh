@@ -86,4 +86,32 @@ for read in 'commits.sha=refs/ouro-claims' 'issues/7/comments --jq'; do
   same "and posts nothing" "[]" "$(jq -c . "$work/stub/comments")"
 done
 
+# An old claim with <count> - 1 later commits: new text for it each time, the last saying what it waits for.
+many() { # many <count>
+  local first i text
+  in_ref "$(claimed a)" 130; first=$(tip)
+  for ((i = 2; i <= $1; i++)); do
+    text="ouro-claim says $first"$'\n'"$(claimed a)"
+    if [ "$i" = "$1" ]; then text+=$'\n\nWaiting for: a push.\nLook again by: 2027-01-16T00:00Z'; fi
+    printf 'commit refs/ouro-claims/7\ncommitter alice <x@y> %s +0000\ndata %s\n%s\n' $((NOW - 60)) "${#text}" "$text"
+    if [ "$i" = 2 ]; then printf 'from %s\n' "$first"; fi
+  done | github fast-import --quiet
+}
+for count in 1 100 101 250; do
+  new_issue; many $count; want=claimed
+  if [ $count = 1 ]; then want=lapsed; fi
+  same "a claim with $count commits keeps its holder, its time and its newest text" "$want a since 2027-01-15T05:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
+  in_ref "ouro-claim withdraws $(github rev-list --max-parents=0 refs/ouro-claims/7)" 0
+  same "and one of $count that was withdrawn never counts" "free no-release" "$(standing)"
+done
+for why in "HTTP 404" "HTTP 409" "HTTP 502"; do
+  for text in "$(claimed a)" "$(claimed a)"$'\n\nIt fails with (HTTP 404).\n(HTTP 404)'; do
+    new_issue; in_ref "$text" 10; echo "$why" >"$work/stub/page-2"
+    expect 1 "a later page that fails with $why isn't an issue without claims" ouro b claim "$ISSUE"
+    same "and nothing is posted" "[]" "$(jq -c . "$work/stub/comments")"
+  done
+done
+new_issue; : >"$work/stub/empty-repository"
+same "a repository without commits has no claims" "free no-release" "$(standing)"
+
 exit $fails

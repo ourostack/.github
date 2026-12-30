@@ -42,11 +42,14 @@ if [ -d "$STUB_DIR/github.git" ]; then
   case "$*" in
     "api --paginate repos/ourostack/example/commits?sha=refs/ouro-claims/7&per_page=100 --jq "*)
       github() { git --git-dir="$STUB_DIR/github.git" "$@"; }
+      if [ -f "$STUB_DIR/empty-repository" ]; then echo '{"message":"Git Repository is empty."}'; echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
       github rev-parse -q --verify refs/ouro-claims/7 >/dev/null || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      for sha in $(github rev-list refs/ouro-claims/7); do
-        jq -n --arg sha "$sha" --arg at "$(TZ=UTC github show -s --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ "$sha")" --arg who "$(github show -s --format=%an "$sha")" --arg text "$(github show -s --format=%B "$sha")" \
-          '{$sha, commit: {message: $text, committer: {date: $at}, author: {name: $who}}, author: (if $who == "nobody" then null else {login: $who} end)}'
-      done | jq -s . | jq -r "${@: -1}"; exit ;;
+      # A $STUB_DIR/page-2 file holds how the second page of 100 fails, and an empty-repository file makes the first one fail.
+      pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' refs/ouro-claims/7 | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
+      if [ -f "$STUB_DIR/page-2" ]; then
+        jq '.[:100]' <<<"$pages" | jq -r "${@: -1}"; echo '{"message":"No"}'; echo "gh: No ($(cat "$STUB_DIR/page-2"))" >&2; exit 1
+      fi
+      jq -r "${@: -1}" <<<"$pages"; exit ;;
   esac
 fi
 case "$*" in
