@@ -771,7 +771,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -779,7 +779,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
 // #1155: a PR the queue dropped over a conflict at 02:00, which nobody has touched since.
 const dropped = (over = {}) => takenOut({
   mergeable: "CONFLICTING", headRefName: "lane/fix", body: "Relates to #5", labels: { nodes: [] }, repository: { nameWithOwner: "o/r" }, createdAt: "2026-12-28T12:00:00Z",
-  mergeQueue: { configuration: { mergeMethod: "REBASE" } },
+  mergeQueue: { configuration: { mergeMethod: "REBASE" } }, joined: { nodes: [{ createdAt: "2026-12-29T01:00:00Z" }] },
   commits: { nodes: [{ commit: { oid: "abc123", committedDate: "2026-12-28T12:00:00Z" } }] },
   ...over,
 });
@@ -918,8 +918,14 @@ test("a full set of ordinary offers doesn't hold up an urgent one, but five urge
 
 test("a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (#1156)", (t) => {
   const told = and(clashNote("7", "2026-12-29T01:30:00Z"));
-  assert.match(offers(t, dropped(told), { now: "2026-12-29T02:05:00Z" })[1][1].b, /named in a comment here as already settled/);
+  const soon = { now: "2026-12-29T02:05:00Z" };
+  assert.match(offers(t, dropped(told), soon)[1][1].b, /already settled, and it was made from this pull request's newest commit/);
   assert.doesNotMatch(offers(t, dropped())[1][1].b, /already settled/);
+  assert.match(offers(t, dropped({ ...told, mergeQueue: { configuration: { mergeMethod: "MERGE" } } }), soon)[1][1].b, /already settled, its last commit shows how/);
+  assert.deepEqual(offers(t, dropped(and(clashNote("7", "2026-12-29T00:30:00Z"))), soon), [], "told in an earlier stay, so its writer hasn't had the hour");
+  const busy = (at) => dropped(and(clashNote("7", "2026-12-29T01:30:00Z"), writer("Settling this now.", at)));
+  assert.deepEqual(offers(t, busy("2026-12-29T01:50:00Z"), soon), [], "the writer answered while it was still queued");
+  assert.equal(offers(t, busy("2026-12-29T01:20:00Z"), soon).length, 2, "said before the conflict was known");
 });
 
 test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
@@ -932,7 +938,7 @@ test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t)
 // #1156: #8 joined the queue at 02:00, behind #7, which it conflicts with. The keeper says so at 03:05.
 const behindOne = (over = {}) => dropped({
   mergeable: "UNKNOWN", isInMergeQueue: true, comments: { totalCount: 0, nodes: [] },
-  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
+  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, joined: { nodes: [{ createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
 });
 const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]) });
 const clashNote = (numbers = "7", at = "2026-12-29T03:05:01Z") => keeperSaid(`<!-- ourostack:rearm-merges:clash:${numbers} -->`, at);

@@ -265,6 +265,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
+    joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
@@ -816,7 +817,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           why = "conflict";
         } else if (!repairable) {
           if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}${why === "unmergeable" ? `; ${blocker}` : ""}`);
-          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict${ahead ? ", and it conflicts with no single one ahead" : ""}`);
+          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict${ahead && !ahead.unread ? ", and it conflicts with no single one ahead" : ""}`);
           continue;
         } else {
           why = "unmergeable";
@@ -895,9 +896,9 @@ const CLASH = (numbers) => `<!-- ourostack:rearm-merges:clash:${numbers.join(","
 const CLASHES = /<!-- ourostack:rearm-merges:clash:([\d,]+) -->/;
 const numbered = (numbers) => numbers.map((n) => `#${n}`).join(", ").replace(/, (?=[^,]*$)/, " and ");
 
-// The clashes this PR was told of since it joined the queue. After it has left and come back, they are news again.
+// The clashes this PR was told of since it last joined the queue, also once it has left. After it has come back, they are news again.
 function clashNotes(pr) {
-  const joined = (pr.lastMove?.nodes ?? []).find((m) => m?.__typename === "AddedToMergeQueueEvent")?.createdAt;
+  const joined = pr.joined?.nodes?.[0]?.createdAt;
   return keeperSaid(pr, "<!-- ourostack:rearm-merges:clash:").filter((c) => !joined || Date.parse(c.createdAt) >= Date.parse(joined));
 }
 
@@ -910,8 +911,8 @@ function clashText(pr, numbers) {
   return [
     `**This conflicts with ${them}, ahead of it in the merge queue.** It's clean on ${base} and stays queued, because ${many ? "they" : "it"} may still leave without merging. If ${many ? "one of them" : "it"} merges, the queue drops this one, so settle it now instead of hours from now.`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
-    `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once. Push the branch without opening a pull request, and say here which branch and commit it is.`,
-    `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
+    `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once, so that this one's whole change is the last commit. Push the branch without opening a pull request, and say here which branch and commit it is, and which commit of this pull request it was made from. If this pull request changes after that, or conflicts with another one ahead, make a new branch the same way instead of adding to it.`,
+    `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
     `**If ${them} ${many ? "leave" : "leaves"} without merging,** this one needs nothing.`,
   ].join("\n\n") + `\n\n${CLASH(numbers)}`;
 }
@@ -977,6 +978,9 @@ const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) =>
 const isPutOff = (said, now) => said.some((c) => Date.parse(waitOn([c])?.until) > now);
 const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
 
+// A plain comment by a writer who was told while it was still queued counts from then on, not only from the drop.
+const heardAt = (pr) => Math.min(...[clashNotes(pr)[0], pr.lastMove.nodes[0]].filter(Boolean).map((e) => Date.parse(e.createdAt)));
+
 // Dropped by the keeper over a conflict that still stands, long enough ago, and nobody has said anything on the PR that stops an offer.
 // takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
@@ -984,7 +988,7 @@ function lies(pr, now) {
   const out = Date.parse(pr.lastMove.nodes[0].createdAt);
   // One that heard of the conflict while it was queued has had its time.
   if ((now - out < OFFER_AFTER_MS && !clashNotes(pr).length) || Date.parse(headCommit(pr)?.committedDate) > out) return false;
-  return isFree(pr, out, out, now);
+  return isFree(pr, heardAt(pr), out, now);
 }
 
 // Told of a conflict with one ahead of it in the queue. It's offered at once: the wait after a drop is for a writer who hasn't heard yet,
@@ -1038,7 +1042,7 @@ function issueComments(repo, n) {
 function takenHere(pr, now) {
   const kept = commitClaims(pr.repository.nameWithOwner, pr.number);
   if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
-  return isPutOff(kept, now) || isTalkedOf(kept, Date.parse(pr.lastMove.nodes[0].createdAt), now) ? "somebody was on it since" : null;
+  return isPutOff(kept, now) || isTalkedOf(kept, heardAt(pr), now) ? "somebody was on it since" : null;
 }
 
 // "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
@@ -1064,13 +1068,14 @@ function takenElsewhere(pr, now) {
 // earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). On a REBASE queue a push on top doesn't help either:
 // the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
 function replaceIt(pr, base) {
-  const settled = clashNotes(pr).length ? "If a branch is named in a comment here as already settled, `git cherry-pick` only its last commit there instead of that merge. " : "";
+  const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, and it was made from this pull request's newest commit, `git cherry-pick` only its last commit there instead of that merge. " : "";
   return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. ${settled}Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
 
 function mergeIt(pr, base, method) {
   const why = whyNotKeeper(pr, method);
-  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
+  const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, its last commit shows how. " : "";
+  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
 }
 
 function offerText(pr) {
@@ -1089,7 +1094,7 @@ function clashOffer(pr) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already, and go on from it. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as finished until that one has merged. Don't start a comment with `Waiting on`: that would put this pull request on hold. Whoever takes it after that publishes it.",
+    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and covers every one named ahead; otherwise make a new one. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as finished until that one has merged. Don't start a comment with `Waiting on`: that would put this pull request on hold. Whoever takes it after that publishes it.",
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
