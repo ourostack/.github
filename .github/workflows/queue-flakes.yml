@@ -1,8 +1,8 @@
 name: Queue flakes
 
 # A required check that fails in a merge queue build and later passes with nothing repaired leaves its failed test and a
-# run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). Every hour this looks at the last
-# day of queue builds in each public ourostack repository that has a merge queue. It runs after the fact, so it holds up no
+# run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). Every three hours this looks at the
+# last 12 hours of queue builds in each public ourostack repository that has a merge queue. It runs after the fact, so it holds up no
 # merge, and what's already recorded isn't written again. What it did is in the run's log and summary.
 #
 # To read back further, or to see what it would write:
@@ -13,11 +13,11 @@ name: Queue flakes
 # it gets a dry run, which writes nothing.
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       since:
-        description: Read back from this time, such as 2026-12-30T07:10:00Z. Empty means the last 24 hours.
+        description: Read back from this time, such as 2026-12-30T07:10:00Z. Empty means the last 12 hours.
         type: string
       dry-run:
         description: Say what it would record, and write nothing.
@@ -56,7 +56,7 @@ jobs:
           sparse-checkout: tools
       - name: Test what is recorded
         run: node --test tools/queue-flakes/queue-flakes.test.mjs
-      - name: Dry run on the last day
+      - name: Dry run on the last 12 hours
         if: github.event_name == 'pull_request'
         # GitHub's trouble, or a used-up allowance, doesn't fail the pull request: the tests above do that.
         continue-on-error: true

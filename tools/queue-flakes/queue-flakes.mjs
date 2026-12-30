@@ -22,9 +22,9 @@ import { TRANSIENT_TEXT } from "../infra/infra.mjs";
 
 const OWNER = "ourostack";
 const HOUR = 3600000;
-const DEFAULT_HOURS = 24;
+const DEFAULT_HOURS = 12;
 // A run is listed by when it was created, and its failure can come hours after that.
-const RUN_LOOKBACK_MS = 24 * HOUR;
+const RUN_LOOKBACK_MS = 6 * HOUR;
 // GitHub returns at most this many runs for a filtered list.
 const LIST_CAP = 1000;
 const FILES_SHOWN = 15;
@@ -291,14 +291,19 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
 }
 
 export function gh(env = process.env) {
-  const call = (args, token, input) => JSON.parse(execFileSync("gh", ["api", ...args], {
-    encoding: "utf8", input, maxBuffer: 256 * 1024 * 1024, env: { ...env, ...(token && { GH_TOKEN: token }) }, stdio: ["pipe", "pipe", "pipe"],
-  }));
+  let calls = 0;
+  const call = (args, token, input) => {
+    calls++;
+    return JSON.parse(execFileSync("gh", ["api", ...args], {
+      encoding: "utf8", input, maxBuffer: 256 * 1024 * 1024, env: { ...env, ...(token && { GH_TOKEN: token }) }, stdio: ["pipe", "pipe", "pipe"],
+    }));
+  };
   return {
+    calls: () => calls,
     get: (path) => call([path], env.READ_TOKEN),
     graphql: (query, variables) => call(["graphql", "--input", "-"], env.READ_TOKEN, JSON.stringify({ query, variables })).data,
     post: (path, body) => call(["-X", "POST", path, "--input", "-"], undefined, JSON.stringify(body)),
-    log: jobLog,
+    log: (url) => (calls++, jobLog(url)),
   };
 }
 
@@ -327,7 +332,7 @@ export function main(argv, api = gh(), { now = Date.now(), log = console.log, wa
       failed ||= Boolean(done.failed);
     });
   }
-  log(`${count} ${dryRun ? "to record" : "recorded"}`);
+  log(`${count} ${dryRun ? "to record" : "recorded"}${api.calls ? `, after ${api.calls()} calls to GitHub` : ""}`);
   return failed ? 1 : 0;
 }
 
