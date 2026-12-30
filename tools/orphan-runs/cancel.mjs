@@ -1,22 +1,19 @@
 #!/usr/bin/env node
-// Cancels this repository's merge_group runs whose group commit is no longer a merge-queue entry. A reformed queue
+// Cancels this repository's merge_group runs whose merge group is no longer in the queue. A reformed queue
 // leaves the old groups' runs going, and they hold runners (macOS ones above all) that the live groups wait for.
 // It runs with the repository's own GITHUB_TOKEN (actions: write), so no personal token is involved.
 // Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name node cancel.mjs [--dry-run]
 import { execFileSync } from "node:child_process";
 
-const QUERY = `query($o:String!,$n:String!,$b:String!,$after:String){repository(owner:$o,name:$n){mergeQueue(branch:$b){entries(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{headCommit{oid}}}}}}`;
 // The ways a run can be unfinished and still take a machine later. A pending one waits for its concurrency group.
 const UNFINISHED = ["queued", "in_progress", "pending"];
 
-// The branch whose queue a run's group was in.
-const queueOf = (branch) => /^gh-readonly-queue\/(.+)\/pr-\d+-/.exec(branch ?? "")?.[1];
+const QUEUE = "gh-readonly-queue/";
 
-// A run is live while some entry in its queue has its commit as the group's. A queue with no groups proves nothing about
-// others being gone, so it leaves every run alone.
-export function orphanRuns(runs, liveShas) {
-  const live = new Map(Object.entries(liveShas).map(([branch, shas]) => [branch, new Set(shas)]));
-  return runs.filter((r) => live.get(queueOf(r.head_branch))?.size && !live.get(queueOf(r.head_branch)).has(r.head_sha));
+// GitHub makes a branch for each group before its runs, and deletes it when the group leaves its queue.
+export function orphanRuns(runs, groups) {
+  const live = new Set(groups.map((g) => `${g.ref} ${g.object.sha}`));
+  return runs.filter((r) => r.head_branch?.startsWith(QUEUE) && !live.has(`refs/heads/${r.head_branch} ${r.head_sha}`));
 }
 
 export function gh(args) {
@@ -26,7 +23,7 @@ export function gh(args) {
 const refusal = (err) => String(err.stderr ?? err.message).trim().split("\n")[0];
 const spent = (err) => /rate limit/i.test(refusal(err));
 const finished = (err) => /run that is completed/.test(refusal(err));
-const passing = (err) => /HTTP 5\d\d|timed? ?out|connection|connect:|TLS|\bEOF\b|no such host/i.test(refusal(err));
+const passing = (err) => /HTTP 5\d\d|something went wrong|stream error|timed? ?out|connection|connecting|connect:|TLS|\bEOF\b|no such host/i.test(refusal(err));
 
 // A cancelled run still runs its `if: always()` jobs, so it waits for a machine to run them on. Force-cancel skips those.
 // Where GitHub refuses to force it, the ordinary cancel does what it can.
@@ -80,7 +77,7 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log, force = false, 
 }
 
 // GitHub lists the newest first. A run that starts meanwhile pushes others onto the next page, so one can turn up twice. One
-// that ends pulls others onto a page already read, and the next cleanup finds those.
+// that ends pulls others onto a page already read, and looking again finds those.
 function mergeGroupRuns(status, { repo, call }) {
   const found = new Map();
   for (let page = 1; ; page++) {
@@ -91,41 +88,33 @@ function mergeGroupRuns(status, { repo, call }) {
   }
 }
 
-// The group commits in one branch's queue, front first.
-function groupsIn(branch, { repo, call }) {
-  const [owner, name] = repo.split("/");
-  const shas = [];
-  // No cursor on the first page: gh sends a null one as the word "null", which GitHub refuses.
-  for (let after = []; ;) {
-    const args = ["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`, "-f", `b=${branch}`, ...after];
-    const entries = JSON.parse(call(args)).data?.repository?.mergeQueue?.entries;
-    if (!entries) return [];
-    shas.push(...entries.nodes.map((n) => n.headCommit?.oid).filter(Boolean));
-    if (!entries.pageInfo?.hasNextPage) return shas;
-    after = ["-f", `after=${entries.pageInfo.endCursor}`];
+// Cleanups often run side by side, one for each group of a restarted queue. Each stops a few at random and looks again, so
+// they share the runs out: a dozen that each stopped them all spent the repository's API allowance.
+const AT_ONCE = 10;
+
+// self: the ID of the workflow run this is in, which it must not stop.
+export function run({ repo, dryRun = false, call = gh, log = console.log, self, random = Math.random }) {
+  const tried = new Set([Number(self)]);
+  const sum = { cancelled: 0, failed: 0 };
+  for (let more = true; more;) {
+    // Runs first, groups second: read the other way round, a group made in between has a run but no branch.
+    const found = new Map(UNFINISHED.flatMap((s) => mergeGroupRuns(s, { repo, call })).map((r) => [r.id, r]));
+    const groups = JSON.parse(call(["api", `repos/${repo}/git/matching-refs/heads/${QUEUE}`]));
+    const left = orphanRuns([...found.values()], groups).filter((r) => !tried.has(r.id));
+    const batch = dryRun ? left : left.map((r) => [random(), r]).sort(([a], [b]) => a - b).slice(0, AT_ONCE).map(([, r]) => r);
+    for (const r of batch) tried.add(r.id);
+    const { cancelled, failed } = cancelRuns(batch, { repo, why: "its merge group is gone", dryRun, call, log, force: true, runsAgain: true });
+    sum.cancelled += cancelled;
+    sum.failed += failed;
+    // Looking once more finds a run that moved to a page already read while the others ended.
+    more = batch.length > 0 && !dryRun;
   }
+  log(`${sum.cancelled} orphaned merge-group run${sum.cancelled === 1 ? "" : "s"} cancelled.`);
+  return sum;
 }
 
-// self: the workflow run this is, as { id, event, sha, branch }.
-export function run({ repo, dryRun = false, call = gh, log = console.log, self = {} }) {
-  // A restarted queue starts a cleanup for each new group at once. The last group's does the work of them all: a dozen
-  // cancelling the same runs spent the repository's API allowance.
-  if (self.event === "merge_group" && groupsIn(queueOf(self.branch), { repo, call }).at(-1) !== self.sha) {
-    log("Left to the cleanup of the last group in the queue, or to the next scheduled one.");
-    return { cancelled: 0, failed: 0 };
-  }
-  // Runs first, queue second: read the other way round, an entry that joins in between has a run but no place in the queue.
-  const found = new Map(UNFINISHED.flatMap((s) => mergeGroupRuns(s, { repo, call })).map((r) => [r.id, r]));
-  found.delete(Number(self.id));
-  const runs = [...found.values()];
-  const live = Object.fromEntries([...new Set(runs.map((r) => queueOf(r.head_branch)).filter(Boolean))].map((b) => [b, groupsIn(b, { repo, call })]));
-  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log, force: true, runsAgain: true });
-  log(`${cancelled} orphaned merge-group run${cancelled === 1 ? "" : "s"} cancelled.`);
-  return { cancelled, failed };
-}
-
-// The next scheduled run does the same work, so a spent API allowance or GitHub's own trouble skips this one: a red check here reads as the queued
-// pull request's own failure.
+// The next scheduled run does the same work, so a spent API allowance or GitHub's own trouble skips this one: a red
+// check here reads as the queued pull request's own failure.
 export function runOrSkip(options) {
   try {
     return run(options);
@@ -139,6 +128,5 @@ export function runOrSkip(options) {
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo) throw new Error("GITHUB_REPOSITORY is not set");
-  const self = { id: process.env.GITHUB_RUN_ID, event: process.env.GITHUB_EVENT_NAME, sha: process.env.GITHUB_SHA, branch: process.env.GITHUB_REF_NAME };
-  if (runOrSkip({ repo, self, dryRun: process.argv.includes("--dry-run") }).failed > 0) process.exitCode = 1;
+  if (runOrSkip({ repo, self: process.env.GITHUB_RUN_ID, dryRun: process.argv.includes("--dry-run") }).failed > 0) process.exitCode = 1;
 }
