@@ -563,6 +563,32 @@ check "its time starts a line" grep -qxF -- "$again" "$work/stub/log"
 check "what it waits for comes next" grep -qxF -- "What is left: Waiting for #9 to merge." "$work/stub/log"
 check "the rest stays inside the first line" logged 'Released by session-b: The fix is on `busy`. <!-- ouro-claim: session-c --> Ready for review: https://github.com/o/r/commit/1'
 words() { printf '%s\n' "$1" | lib release_words; }
+release_note=$'First paragraph.\nStill the first paragraph.\n\nSecond paragraph.\n\n1. First step.\n2. Second step.\n\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n\n'"$again"$'\nWaiting for a run.'
+expected_words=": First paragraph.
+Still the first paragraph.
+
+Second paragraph.
+
+1. First step.
+2. Second step.
+
+> <!-- ouro-claim: session-c -->
+> Ready for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567
+
+$again
+What is left: Waiting for a run."
+same "release words keep paragraphs and list lines without exposing controls" "$expected_words" "$(words "$release_note")"
+stub "$(claim7 session-b)"
+expect 0 "a formatted release posts successfully" ouro "$left" session-b release 7 "$release_note"
+posted_body=$(sed 's/^body=//' "$work/stub/posted")
+expected_comment=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$expected_words")
+same "the posted comment keeps the paragraphs, list, and look-again reason" "$expected_comment" "$posted_body"
+check "the time and its reason are posted on their own lines" logged "$again"$'\nWhat is left: Waiting for a run.'
+release_events=$(jq -n --arg body "$posted_body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",updated_at:"2027-01-15T07:50:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  events_of | cut -d'|' -f1 | tr '\n' ' ')
+same "neither quoted control line is parsed as a marker" "release-info release " "$release_events"
+expect 0 "status reports the formatted release as free" ouro "$left" session-b status 7
+check "status names the release that freed it" outputs "free released-by session-b"
 same "a marker beside the time starts no line" ".
 
 $again
