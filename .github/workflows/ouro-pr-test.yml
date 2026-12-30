@@ -37,4 +37,6 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
+      - if: runner.os == 'macOS'
+        run: bash tools/ouro-pr/test/mac-ruby.sh
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh

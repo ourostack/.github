@@ -25,10 +25,6 @@ same() { # same <name> <expected> <actual>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$3', wanted '$2'"; fi
 }
 
-# macOS ships Ruby 2.6 with Psych.safe_load, but without these newer file loaders.
-same "Mac-run scripts avoid Psych file loaders absent from Ruby 2.6" "" \
-  "$(grep -nE '(Psych|YAML)\.(safe_load_file|unsafe_load_file)([^[:alnum:]_]|$)' "$here"/../*.sh)"
-
 # Pure functions: run in their own shell, so the script's set -e never reaches this one.
 lib() { OURO_PR_LIB=1 OURO_PR_MAIN=1 bash -c 'source "$1"; shift; "$@"' _ "$script" "$@"; }
 ev() { printf '%s|%s|%s|%s|%s|%s\n' "$@"; } # ev <kind> <session> <login> <epoch> <created_at> <url>
