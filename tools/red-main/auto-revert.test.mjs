@@ -8165,6 +8165,154 @@ ${others}`;
   }
 });
 
+test("a later commit that added tests in a new group or a table settles nothing (#1119)", async () => {
+  const js = (own, rest = "", before = "") => `import { describe, test } from "node:test";
+describe("shared", () => {
+  beforeEach(() => {
+    ${before}
+  });
+  test("x works", () => {
+    ${own}
+  });
+});
+${rest}`;
+  const group = 'describe("offline", () => {\n  beforeEach(() => {\n    cut();\n  });\n  test("y works", () => {\n    ok();\n  });\n});\n';
+  const table = (row = "[1, 2]") => `test.each([\n  ${row},\n  [3, 4],\n])("adds %i to %i", (a, b) => {\n  ok();\n});\n`;
+  const tagged = 'test.each`\n  a | b\n  ${1} | ${2}\n`("adds $a to $b", ({ a, b }) => {\n  ok();\n});\n';
+  const py = (own, rest = "", setup = "pass") => `class Base(TestCase):
+    def setUp(self):
+        ${setup}
+
+class T(Base):
+    def test_x(self):
+        ${own}
+${rest}`;
+  const pyGroup = () => `
+@skipIf(windows, "no")
+class Others(TestCase):
+    def setUp(self):
+        self.a = 1
+
+    def test_y(self):
+        one()
+`;
+  const swift = (own, rest = "") => `struct Shared {
+    @Test func x() {
+        ${own}
+    }
+}
+${rest}`;
+  const suite = "\n@Suite(\"Others\")\nstruct Others {\n    let a = 1\n\n    @Test(arguments: [\n        1,\n        2,\n    ])\n    func y(n: Int) {\n        look()\n    }\n}\n";
+  const inherits = (n) => `\nclass Disk(T):\n    def setUp(self):\n        self.v = ${n}\n\n    def test_y(self):\n        ok()\n`;
+  const named = (own, rest) => swift(own, rest).replace("@Test func x", '@Test("Looks right")\n    func x');
+  const oneLine = (n) => `struct Feel {\n    @Test func x() { check(size()) }\n    func size() -> Int {\n        ${n}\n    }\n}\n`;
+  const actor = (n) => `@MainActor func size() -> Int {\n    ${n}\n}\n@Test func y() {\n    ok()\n}\n`;
+  const x = { file: "t", roots: ["t"], test: "x works" };
+  const px = { ...x, test: "test_x" };
+  const sx = { file: null, test: null, roots: ["t"], spots: ["t:3"] };
+  for (const [what, f, before, after, settles] of [
+    ["a new describe block", x, js("ok()"), js("ok()", group), false],
+    ["a describe block gone, whose setup may have broken the failing test", x, js("ok()", group), js("ok()"), true],
+    ["the setup of a describe block that was there", x, js("ok()", group), js("ok()", group.replace("cut()", "mend()")), true],
+    ["only a test in a describe block that was there", x, js("ok()", group), js("ok()", group.replace("ok()", "fine()")), false],
+    ["the failing test, beside a new describe block", x, js("ok()"), js("fixed()", group), true],
+    ["the failing test's own group's setup", x, js("ok()"), js("ok()", group, "wait()"), true],
+    ["a new table", x, js("ok()"), js("ok()", table()), false],
+    ["a new tagged table", x, js("ok()"), js("ok()", tagged), false],
+    ["the failing test, beside a new table", x, js("ok()"), js("fixed()", table()), true],
+    ["the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table("[1, 3]")), true],
+    ["a test beside the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table() + group), false],
+    ["a table whose title could be the failing test's", x, js("ok()", table().replace("adds %i to %i", "%s works")), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s works")), true],
+    ["a table whose title numbers its rows, beside another that fits the name", { ...x, test: "case 0 works" }, js("ok()", table().replace("adds %i to %i", "case %# works") + table().replace("adds %i to %i", "%s works")), js("ok()", table("[1, 3]").replace("adds %i to %i", "case %# works") + table().replace("adds %i to %i", "%s works")), true],
+    ["a table whose title has a percent sign, beside another that fits the name", { ...x, test: "50% full" }, js("ok()", table().replace("adds %i to %i", "%i%% full") + table().replace("adds %i to %i", "%s full")), js("ok()", table("[1, 3]").replace("adds %i to %i", "%i%% full") + table().replace("adds %i to %i", "%s full")), true],
+    ["a table of nothing but placeholders, when a test elsewhere has the failing name too", x, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s") + group), true],
+    ["the failing test, when its name comes with its group's and a table's title fits that", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s works") + group), js("ok()", table().replace("adds %i to %i", "%s works") + group.replace("ok()", "fine()")), true],
+    ["a new table of nothing but placeholders", x, js("ok()"), js("ok()", table().replace("adds %i to %i", "%s")), false],
+    ["the failing table, when its name comes with its group's and a looser title fits that", { ...x, test: "math > adds 1 to 2" }, js("ok()", table() + table().replace("adds %i to %i", "%s to %s")), js("ok()", table("[1, 3]") + table().replace("adds %i to %i", "%s to %s")), true],
+    ["another test, when only a table of nothing but placeholders fits the name", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table().replace("adds %i to %i", "%s") + group.replace("ok()", "fine()")), true],
+    ["any test, when the whole file failed", { ...x, test: "t" }, js("ok()"), js("ok()", group), true],
+    ["a new Python class", px, py("ok()"), py("ok()", pyGroup()), false],
+    ["the failing Python test, beside a new class", px, py("ok()"), py("fixed()", pyGroup()), true],
+    ["the class the failing one extends", px, py("ok()"), py("ok()", pyGroup(), "wait()"), true],
+    ["a class with tests that the file uses elsewhere", px, py("ok()", `${pyGroup()}\nHELP = Others\n`), py("ok()", `${pyGroup().replace("self.a = 1", "self.a = 2")}\nHELP = Others\n`), true],
+    ["the setup of a class that inherits the failing test", px, py("ok()", inherits(2)), py("ok()", inherits(1)), true],
+    ["a new class with a test named as one that was there", px, py("ok()", "\n    def test_y(self):\n        ok()\n"), py("ok()", `\n    def test_y(self):\n        ok()\n${pyGroup()}`), false],
+    ["a class with no tests", px, py("ok()"), py("ok()", "\nclass Fake:\n    def get(self):\n        return 1\n"), true],
+    ["a new Swift suite with a table", sx, swift("ok()"), swift("ok()", suite), false],
+    ["a new Swift suite on one line with its attribute", sx, swift("ok()"), swift("ok()", suite.replace('("Others")\nstruct', "(.serialized, .tags(.a)) enum")), false],
+    ["a new Swift suite, when the failure is at the failing test's attribute", { ...sx, spots: ["t:2"] }, named("ok()"), named("ok()", suite), false],
+    ["the helper below the failing Swift test", sx, swift("ok()\n    }\n    func size() -> Int {\n        2"), swift("ok()\n    }\n    func size() -> Int {\n        1"), true],
+    ["the helper below a failing Swift test on one line", { ...sx, spots: ["t:2"] }, oneLine(2), oneLine(1), true],
+    ["a helper with an attribute above another Swift test", sx, swift("size()", actor(2)), swift("size()", actor(1)), true],
+    ["the failing Swift test, beside a new suite", sx, swift("ok()"), swift("fixed()", suite), true],
+  ]) {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: ["t"] }];
+    const spared = await otherTestsOnly({ read: async (at) => (at === sha("w") ? after : before) }, f, changedLater, sha("n"));
+    assert.equal(Boolean(settledBy(f, { changedLater, spared })), settles, what);
+  }
+});
+
+test("a Python traceback and Swift Testing's bare file name say where a test failed (#1119)", async () => {
+  const PY = "tests/test_a.py", SW = "app/Tests/FeelTests.swift";
+  const files = new Set([PY, SW, "tests/help.py", ".github/workflows/app.yml"]);
+  const YML = "name: App\non: [push]\njobs:\n  app:\n    runs-on: macos-latest\n    steps:\n      - name: Test\n        run: python3 tests/test_a.py\n";
+  const failed = async (log, path = null) => {
+    const r = run({ path: ".github/workflows/app.yml" });
+    const j = { id: 9, name: "app", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test", conclusion: "failure" }] };
+    const lines = [...log, "##[error]Process completed with exit code 1."].map((l) => `2026-12-30T01:00:00.0000000Z ${l}`);
+    const gh = fakeGitHub([r], { [r.id]: lines, "job:9": lines });
+    const get = gh.get;
+    if (path) gh.get = async (p) => (/\/annotations/.test(p) ? [{ annotation_level: "failure", path, message: "Expectation failed" }] : get(p));
+    return (await runFailures("o/r", { ...r, jobs: [j] }, { a: gh, files, read: async (p) => (p === ".github/workflows/app.yml" ? YML : null) })).failures[0];
+  };
+  const frame = (file, line, fn) => `  File "/home/runner/work/r/r/${file}", line ${line}, in ${fn}`;
+  const block = (test, frames, head = "FAIL") => ["=".repeat(70), `${head}: ${test} (tests.test_a.T.${test})`, "-".repeat(70), ...(frames.length ? ["Traceback (most recent call last):", ...frames, "    ok()", "ValueError: no", ""] : [])];
+  const end = ["-".repeat(70), "Ran 3 tests in 0.1s", "", "FAILED (failures=1)"];
+  const text = `import unittest
+
+class T(unittest.TestCase):
+    def check(self):
+        ok()
+
+    def test_x(self):
+        self.check()
+
+    def test_y(self):
+        ok()
+`;
+  const settles = async (f, file, before, after) => {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: [file] }];
+    return Boolean(settledBy(f, { changedLater, spared: await otherTestsOnly({ read: async (at, p) => (p !== file ? null : at === sha("w") ? after : before) }, f, changedLater, sha("n")) }));
+  };
+  const later = `${text}\n    def test_z(self):\n        ok()\n`;
+  const x = await failed([...block("test_x", [frame(PY, 8, "test_x"), frame(PY, 5, "check")]), ...end]);
+  assert.deepEqual(x.spots, [`${PY}:8`], JSON.stringify(x));
+  assert.equal(await settles(x, PY, text, later), false, "only another test");
+  assert.equal(await settles(x, PY, text, text.replace("self.check()", "fixed()")), true, "the failing test");
+  assert.equal(await settles(x, PY, text, text.replace("ok()", "wait()")), true, "the helper it calls");
+  const handled = await failed(["Traceback (most recent call last):", frame(PY, 11, "test_y"), "ValueError: handled", "Something else failed"]);
+  assert.equal(await settles(handled, PY, text, later), true, "a traceback under no failed test may be one the code handled");
+  const setUp = await failed([...block("test_x", [frame(PY, 5, "setUp")], "ERROR"), ...end]);
+  assert.equal(await settles(setUp, PY, text, later), true, "a failure outside its test");
+  const unplaced = await failed([...block("test_x", [frame(PY, 8, "test_x")]), ...block("test_y", [], "UNEXPECTED SUCCESS"), ...end]);
+  assert.equal(await settles(unplaced, PY, text, text.replace(/ok\(\)\n$/, "fixed()\n")), true, "a listed test with no line of its own");
+
+  const inherited = await failed([...block("test_x", [frame("tests/help.py", 3, "test_x")]), ...end]);
+  assert.equal(await settles(inherited, PY, text, text.replace("self.check()", "fixed()")), true, "the file the step runs, when the test it inherits is in another");
+  const allowed = await failed(["##[group]Run python3 tests/test_a.py", ...block("test_x", [frame(PY, 8, "test_x")]), ...end, "##[error]Process completed with exit code 1.", "##[group]Run python3 tests/test_a.py --all", "Budget exceeded: failed"]);
+  assert.equal(await settles(allowed, PY, text, later), true, "a failed test in a step before the one that failed");
+
+  const swift = "struct Feel {\n    @Test func looks() {\n        ok()\n    }\n}\n";
+  const s = await failed(["✘ Test looks() recorded an issue at FeelTests.swift:3:9: Expectation failed: (text withheld)"], SW);
+  assert.deepEqual(s.spots, [`${SW}:3`], JSON.stringify(s));
+  assert.ok(s.roots.includes(SW), JSON.stringify(s));
+  assert.equal(await settles(s, SW, swift, swift.replace(/}\n$/, "\n    @Test func moves() {\n        ok()\n    }\n}\n")), false, "only another Swift test");
+  assert.equal(await settles(s, SW, swift, swift.replace("ok()", "fixed()")), true, "the failing Swift test");
+  const known = "✘ Test looks() recorded a known issue at FeelTests.swift:3:9: Expectation failed: 1 == 2";
+  assert.equal((await failed([known, "error: Exited with unexpected signal code 5"], SW)).spots, undefined, "a known issue isn't the failure");
+  assert.equal((await failed([known.replace("a known", "an"), "FeelTests/FeelTests.swift:9: Fatal error: Unexpectedly found nil"], SW)).spots, undefined, "a crash whose file isn't found may be the failure");
+});
+
 test("a red is reported when a later commit only added tests beside the one that failed (#1086)", async () => {
   const text = 'test("x works", () => {\n  ok();\n});\n';
   const w = { sha: sha("w"), parent: sha("n"), subject: "Add a test (#14)", pr: 14, files: ["test/x.test.ts"] };
