@@ -54,7 +54,7 @@ case "$*" in
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
   "api user "*) echo alice ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
-  "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim-release: "*)
+  "api --method POST repos/ourostack/example/issues/"*"/comments --jq .html_url -f body=Released by "*"<!-- ouro-claim-release: "*)
     body=${*: -1}; printf '%s' "$body" >"$STUB_DIR/posted"
     session=$(sed -nE 's/^[[:space:]]*<!-- ouro-claim-release: ([A-Za-z0-9._-]+) -->[[:space:]]*$/\1/p' <<<"${body#body=}")
     echo "release|$session|alice|$OURO_PR_NOW|now|https://example.test/7#issuecomment-2" >>"$STUB_DIR/events"
