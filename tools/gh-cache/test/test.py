@@ -114,6 +114,60 @@ class Cache(unittest.TestCase):
         self.assertIn("answer 403", self.gh("api", "/refused")); self.assertIn("answer 302", self.gh("api", "/moved")); self.assertEqual(self.notes(), ["refused", "charged"])
         lines_ = [l.rstrip("\n").split("\t")[5:] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]; self.assertEqual(lines_, [["core", "1798369093"], []])
 
+    def test_api_error_bodies_with_and_without_filters(self):
+        filters = ((), ("--jq", ".state"), ("--jq=.state",), ("-q.state",), ("--template", "{{.state}}"), ("-t{{.state}}",))
+        for status, message in ((404, "Not Found"), (403, "API rate limit exceeded")):
+            body = json.dumps({"message": message, "status": str(status)})
+            env = dict(FAKE_API_RESULT=body, FAKE_API_ERROR="gh: %s (HTTP %s)\n" % (message, status), FAKE_EXIT="1")
+            for off in ("", "1"):
+                for args in filters:
+                    with self.subTest(status=status, off=off, args=args):
+                        out = self.gh("api", "/thing", *args, GH_CACHE_OFF=off, **env)
+                        self.assertEqual(out, "" if args else body)
+                        self.assertEqual((self.code, self.err), (1, env["FAKE_API_ERROR"]))
+                        if args:
+                            self.assertEqual(self.gh("api", "/thing", "-i", *args, GH_CACHE_OFF=off, **env), body)
+                            self.assertEqual((self.code, self.err), (1, env["FAKE_API_ERROR"]))
+
+    def test_filtered_api_success_and_flags_that_are_values(self):
+        env = dict(FAKE_API_RESULT="answer\n")
+        for args in (("--jq", ".state"), ("--template={{.state}}",), ("-iq", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, **env), "answer\n")
+            self.assertEqual((self.code, self.err), (0, ""))
+        for args in (("--header", "--jq"), ("--input", "-q"), ("--", "--jq")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "answer\n")
+            self.assertEqual(self.code, 7)
+        for args in (("-iq", ".state"), ("--include", "--jq", ".state"), ("--include=1", "-q", ".state"), ("--verbose", "-q", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "answer\n")
+            self.assertEqual(self.code, 7)
+        for args in (("--include=false", "-q", ".state"), ("-i=false", "-q", ".state"), ("--verbose=false", "-q", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "")
+            self.assertEqual(self.code, 7)
+
+    def test_filtered_api_passes_signals_to_gh(self):
+        env = {**self.env, "FAKE_API_RESULT": "partial", "FAKE_API_ERROR": "ready\n", "FAKE_API_SLEEP": "30"}
+        p = subprocess.Popen([self.cache_gh, "api", "/thing", "--jq", "."], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stderr.readline(), "ready\n"); p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=5)
+        self.assertEqual((p.returncode, out, err), (-signal.SIGTERM, "", ""))
+
+    def test_real_gh_api_errors_through_the_cache(self):
+        real = shutil.which("gh")
+        if not real: self.skipTest("gh is not installed")
+        os.unlink(self.home + "/real/gh"); os.symlink(real, self.home + "/real/gh")
+        open(self.home + "/.config/gh/hosts.yml", "w").write("{}\n")
+        for status, message in ((404, "Not Found"), (403, "API rate limit exceeded")):
+            body = {"message": message, "status": str(status)}
+            scripted["/repos/o/r/missing"] = [(status, {"Content-Type": "application/json", "X-RateLimit-Remaining": "0"}, body)]
+            for args in ((), ("--jq", ".state"), ("--template", "{{.state}}"), ("-i", "--jq", ".state")):
+                plain = self.gh("api", "repos/o/r/missing", *args, GH_TOKEN="test", GH_CACHE_FILTERING="1")
+                code, err = self.code, self.err
+                self.assertEqual(code, 1); self.assertIn(message, err)
+                out = self.gh("api", "repos/o/r/missing", *args, GH_TOKEN="test")
+                self.assertEqual((self.code, self.err), (code, err))
+                self.assertEqual(out, "" if args and args[0] != "-i" else plain)
+                if not args: self.assertEqual(json.loads(out), body)
+
     def test_large_and_chunked_answers_arrive_whole(self):
         self.assertIn(" 5 first", self.gh("api", "/chunked")); thing["size"] = 9 << 20
         for path in ("/thing", "/chunked"): self.assertIn(" %d first" % ((9 << 20) + 5), self.gh("api", path))

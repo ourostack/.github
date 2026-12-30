@@ -90,6 +90,42 @@ case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; 
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
 helper=$helper/../current/gh_cache.py
+filtered=${GH_CACHE_FILTERING:-}; unset GH_CACHE_FILTERING
+if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
+  filter="" include="" verbose="" value=""
+  for arg in "${@:2}"; do
+    if [ -n "$value" ]; then value=""; continue; fi
+    case $arg in
+      --) break ;;
+      --jq|--template) filter=1; value=1 ;;
+      --jq=*|--template=*) filter=1 ;;
+      --include=false|--include=FALSE|--include=False|--include=0|-i=false|-i=FALSE|-i=False|-i=0) include="" ;;
+      --include|--include=*|-i|-i=*) include=1 ;;
+      --verbose=false|--verbose=FALSE|--verbose=False|--verbose=0) verbose="" ;;
+      --verbose|--verbose=*) verbose=1 ;;
+      --header|--method|--field|--raw-field|--hostname|--cache|--input|--preview|--repo) value=1 ;;
+      --*) ;;
+      -?*)
+        short=${arg#-}
+        while [ -n "$short" ]; do
+          flag=${short:0:1}; short=${short:1}
+          case $flag in
+            i) include=1 ;;
+            q|t) filter=1; [ -n "$short" ] || value=1; break ;;
+            H|X|F|f|p|R) [ -n "$short" ] || value=1; break ;;
+          esac
+        done ;;
+    esac
+  done
+  if [ -n "$filter" ] && [ -z "$include$verbose" ] && [ -f "${helper%/*}/api_filter.py" ]; then
+    for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
+      [ -x "$python" ] || continue
+      [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
+      export GH_CACHE_FILTERING=1
+      exec "$python" -I -S "${helper%/*}/api_filter.py" "$0" "$@"
+    done
+  fi
+fi
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
 after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in
