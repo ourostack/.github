@@ -118,6 +118,7 @@ if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
     esac
   done
   if [ -n "$filter" ] && [ -z "$include$verbose" ] && [ -f "${helper%/*}/api_filter.py" ]; then
+    # shellcheck disable=SC2093 # the first one found takes over
     for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
       [ -x "$python" ] || continue
       [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break

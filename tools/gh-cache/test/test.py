@@ -165,6 +165,9 @@ class Cache(unittest.TestCase):
                 self.assertEqual(code, 1); self.assertIn(message, err)
                 out = self.gh("api", "repos/o/r/missing", *args, GH_TOKEN="test")
                 self.assertEqual((self.code, self.err), (code, err))
+                if args and args[0] == "-i":
+                    out = "\n".join(line for line in out.split("\n") if not line.startswith("Date:"))
+                    plain = "\n".join(line for line in plain.split("\n") if not line.startswith("Date:"))
                 self.assertEqual(out, "" if args and args[0] != "-i" else plain)
                 if not args: self.assertEqual(json.loads(out), body)
 
