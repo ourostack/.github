@@ -916,6 +916,19 @@ test("a full set of ordinary offers doesn't hold up an urgent one, but five urge
   assert.deepEqual(given([...five(urgent), ...next]), []);
 });
 
+test("a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (#1156)", (t) => {
+  const told = and(clashNote("7", "2026-12-29T01:30:00Z"));
+  assert.match(offers(t, dropped(told), { now: "2026-12-29T02:05:00Z" })[1][1].b, /named in a comment here as already settled/);
+  assert.doesNotMatch(offers(t, dropped())[1][1].b, /already settled/);
+});
+
+test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
+  const queued = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `q${n}` })), out = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `d${n}` }));
+  const ids = queued.map((pr) => pr.id);
+  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  assert.deepEqual(given.toSorted(), ["d1", "d2", "d3", "d4", "d5", "q1", "q2", "q3", "q4", "q5"]);
+});
+
 // #1156: #8 joined the queue at 02:00, behind #7, which it conflicts with. The keeper says so at 03:05.
 const behindOne = (over = {}) => dropped({
   mergeable: "UNKNOWN", isInMergeQueue: true, comments: { totalCount: 0, nodes: [] },

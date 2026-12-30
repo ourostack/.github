@@ -816,7 +816,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           why = "conflict";
         } else if (!repairable) {
           if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}${why === "unmergeable" ? `; ${blocker}` : ""}`);
-          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
+          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict${ahead ? ", and it conflicts with no single one ahead" : ""}`);
           continue;
         } else {
           why = "unmergeable";
@@ -909,7 +909,7 @@ function clashText(pr, numbers) {
   const them = numbered(numbers);
   return [
     `**This conflicts with ${them}, ahead of it in the merge queue.** It's clean on ${base} and stays queued, because ${many ? "they" : "it"} may still leave without merging. If ${many ? "one of them" : "it"} merges, the queue drops this one, so settle it now instead of hours from now.`,
-    `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise it's offered to a Dev Box, in the repositories boxes work in.`,
+    `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
     `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once. Push the branch without opening a pull request, and say here which branch and commit it is.`,
     `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
     `**If ${them} ${many ? "leave" : "leaves"} without merging,** this one needs nothing.`,
@@ -949,7 +949,8 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log } =
 export const OFFER_AFTER_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
-// How many wait for a box at once. A box takes pull requests before issues, so offering all of a backlog would hold up every issue.
+// How many wait for a box at once, so that a backlog can't take every box. Those the queue dropped and those still queued behind one they
+// conflict with have as many each: 18 dropped ones waited on 30 December 2026, and either kind could keep the other out for hours.
 // An urgent one waits only for other urgent ones, since a person is waiting for it.
 // One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
 const OFFERS_OUT = 5;
@@ -981,7 +982,8 @@ const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) 
 function lies(pr, now) {
   if (pr.mergeable !== "CONFLICTING" || !leftToKeeper(pr, now)) return false;
   const out = Date.parse(pr.lastMove.nodes[0].createdAt);
-  if (now - out < OFFER_AFTER_MS || Date.parse(headCommit(pr)?.committedDate) > out) return false;
+  // One that heard of the conflict while it was queued has had its time.
+  if ((now - out < OFFER_AFTER_MS && !clashNotes(pr).length) || Date.parse(headCommit(pr)?.committedDate) > out) return false;
   return isFree(pr, out, out, now);
 }
 
@@ -1062,7 +1064,8 @@ function takenElsewhere(pr, now) {
 // earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). On a REBASE queue a push on top doesn't help either:
 // the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
 function replaceIt(pr, base) {
-  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
+  const settled = clashNotes(pr).length ? "If a branch is named in a comment here as already settled, `git cherry-pick` only its last commit there instead of that merge. " : "";
+  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. ${settled}Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
 
 function mergeIt(pr, base, method) {
@@ -1086,13 +1089,13 @@ function clashOffer(pr) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already, and go on from it. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as waiting for that pull request. Whoever takes it after that publishes it.",
+    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already, and go on from it. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as finished until that one has merged. Don't start a comment with `Waiting on`: that would put this pull request on hold. Whoever takes it after that publishes it.",
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
 // clashes: the queued PRs that conflict with one ahead, told: those that heard of it in this run, building: those GitHub is building now.
 export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set() } = {}) {
-  let offered = 0;
+  const offered = [];
   let failed = 0;
   let spent = false;
   const ids = new Map();
@@ -1154,7 +1157,8 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove.nodes[0].createdAt);
   const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
   for (const pr of lying) {
-    if (spent || (isUrgent(pr) ? waiting.filter(isUrgent) : waiting).length + offered >= OFFERS_OUT) break;
+    if (spent) break;
+    if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
     tryOn(pr, () => {
       const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
       if (why) return log(`didn't offer ${label(pr)}: ${why}`);
@@ -1170,12 +1174,12 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
           throw err;
         }
       }
-      offered++;
+      offered.push(pr);
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered} wait for a box.`);
-  return { offered, failed };
+  if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered.length} wait for a box.`);
+  return { offered: offered.length, failed };
 }
 
 export function main(work = run, log = console.log) {

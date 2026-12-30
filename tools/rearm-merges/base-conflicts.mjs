@@ -88,7 +88,7 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
           deadline - now() - WARM_RESERVE_MS, env);
         const pairs = ahead.filter(([e]) => OID.test(e.pullRequest.headRefOid ?? "")).flatMap(([e, them]) => them.map((a) => `${a.pullRequest.headRefOid} ${e.pullRequest.headRefOid}`));
         if (pairs.length) {
-          runGit(dir, ["-c", `alias.warm-ahead=!printf '%s\\n' ${pairs.join(" ")} | xargs -P ${WARM_JOBS} -n 2 git merge-tree --write-tree >/dev/null 2>&1`, "warm-ahead"],
+          runGit(dir, ["-c", `alias.warm-ahead=!printf '%s\\n' ${pairs.slice(0, 1000).join(" ")} | xargs -P ${WARM_JOBS} -n 2 git merge-tree --write-tree >/dev/null 2>&1`, "warm-ahead"],
             deadline - now() - WARM_RESERVE_MS, env);
         }
         state = { dir, deadline };
