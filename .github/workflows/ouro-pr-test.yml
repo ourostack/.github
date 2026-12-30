@@ -38,3 +38,5 @@ jobs:
         with:
           sparse-checkout: tools
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
+      - if: matrix.os == 'macos-15' && matrix.script == 'watch'
+        run: bash tools/ouro-pr/test/wait-macos.sh

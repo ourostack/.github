@@ -892,36 +892,42 @@ pull_refs() {
   local repo=$1 text=$2 ref target_repo number
   while IFS= read -r ref; do
     if [[ $ref =~ ^https://github\.com/([[:alnum:]_.-]+/[[:alnum:]_.-]+)/(pull|issues)/([0-9]+)$ ]]; then
-      target_repo=${BASH_REMATCH[1],,}; number=${BASH_REMATCH[3]}
+      target_repo=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+      number=${BASH_REMATCH[3]}
     elif [[ $ref =~ ^([[:alnum:]_.-]+/[[:alnum:]_.-]+)#([0-9]+)$ ]]; then
-      target_repo=${BASH_REMATCH[1],,}; number=${BASH_REMATCH[2]}
-    elif [[ $ref =~ ^[^[:alnum:]_]\#([0-9]+)$ ]]; then
-      target_repo=${repo,,}; number=${BASH_REMATCH[1]}
+      target_repo=$(printf '%s' "${BASH_REMATCH[1]}" | tr '[:upper:]' '[:lower:]')
+      number=${BASH_REMATCH[2]}
     else
-      continue
+      number=${ref##*#}
+      case $number in ''|*[!0-9]*) continue ;; esac
+      target_repo=$(printf '%s' "$repo" | tr '[:upper:]' '[:lower:]')
     fi
     printf '%s#%s\n' "$target_repo" "$number"
-  done < <(grep -Eio 'https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(pull|issues)/[0-9]+|[[:alnum:]_.-]+/[[:alnum:]_.-]+#[0-9]+|(^|[^[:alnum:]_])#[0-9]+' <<<"$text" | sort -fu)
+  done < <(grep -Eio 'https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(pull|issues)/[0-9]+|[[:alnum:]_.-]+/[[:alnum:]_.-]+#[0-9]+|(^|[^[:alnum:]_])#[0-9]+' <<<"$text") | sort -fu
 }
 
 # Warn, but never stop a wait, when a pull request it names has a standing wait back to it.
 warn_wait_cycle() {
-  local url=$1 text=$2 current_repo current_number current_ref refs ref target_repo target_number target_url held state id waiting other_refs label
+  local url=$1 text=$2 current_repo current_number current_ref refs ref target_repo target_number target_url target_state held state id waiting other_refs label
   current_repo=${url#https://github.com/}; current_repo=${current_repo%/pull/*}
-  current_number=${url##*/}; current_ref="${current_repo,,}#$current_number"
+  current_number=${url##*/}
+  current_repo=$(printf '%s' "$current_repo" | tr '[:upper:]' '[:lower:]')
+  current_ref="$current_repo#$current_number"
   refs=$(pull_refs "$current_repo" "$text") || return 0
   while IFS= read -r ref; do
     [ -n "$ref" ] || continue
     [ "$ref" != "$current_ref" ] || continue
     target_repo=${ref%#*}; target_number=${ref##*#}
     target_url="https://github.com/$target_repo/pull/$target_number"
+    target_state=$(gh pr view "$target_url" --json state --jq .state 2>/dev/null) || continue
+    [ "$target_state" = OPEN ] || continue
     held=$(holds "$target_url" 2>/dev/null) || continue
     while read -r state id waiting; do
       [ "$state" = on ] || continue
       other_refs=$(pull_refs "$target_repo" "$waiting")
       if grep -Fxiq "$current_ref" <<<"$other_refs"; then
         label="#$target_number"
-        [ "$target_repo" = "${current_repo,,}" ] || label="$target_repo#$target_number"
+        [ "$target_repo" = "$current_repo" ] || label="$target_repo#$target_number"
         say "$label is waiting for this pull request too, so neither may be able to go first. Decide which goes first, and move the other's condition to it."
         break
       fi
