@@ -67,10 +67,10 @@ EOF
 
 if [ "${1:-}" = --uninstall ]; then
   if command -v launchctl >/dev/null 2>&1; then
-    from=$(loaded_from)
-    if [ "$from" = "$plist" ] || [ "$from" -ef "$plist" ]; then mine=1; else mine=; fi
     rm -f "$plist" # first, so that a gh running just now has nothing to load again
-    [ -z "$mine" ] || launchctl bootout "$job" >/dev/null 2>&1 || true
+    from=$(loaded_from)
+    # The file has gone, so its folder says whose it was, by whichever path launchd knows it.
+    if [ "$from" = "$plist" ] || { [ -n "$from" ] && [ "$(dirname "$from")" -ef "$(dirname "$plist")" ]; }; then launchctl bootout "$job" >/dev/null 2>&1 || true; fi
   fi
   while IFS= read -r file; do
     [ -f "$file" ] || continue
@@ -159,7 +159,7 @@ if [ -f "$from" ] && ! [ "$from" -ef "$plist" ]; then
 elif [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
   # Stopped between these two, the updater would stay unloaded, so Control-C and the like wait.
   trap '' HUP INT TERM
-  launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
+  launchctl bootout "$job" >/dev/null 2>&1 || true # by name, since one loaded from a home folder that has gone keeps this one out
   # bootout can still be finishing when it returns, and bootstrap fails until it has. launchd gives a running job 20 seconds to end.
   for try in {1..30}; do
     if launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null; then try=; break; fi

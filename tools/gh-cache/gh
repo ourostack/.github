@@ -100,8 +100,8 @@ if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command
   if [ -t 2 ] && [ "$state/stopped" -nt "$state/attempt" ]; then
     echo "gh-cache: its updater has stopped and couldn't be loaded again, so this Mac gets no new versions. To see why: launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" >&2
   fi
+  trap '' HUP # a terminal opened for this one command closes when gh ends, and would end what this starts
   (
-    trap '' HUP # a terminal opened for this one command closes when gh ends, and would end this too
     [ -n "$(/usr/bin/find "$state/attempt" -mmin +120)" ] || exit 0
     [ -z "$(/usr/bin/find "$state/checked" -mmin -10)" ] || exit 0 # looked just now, so not every command does
     domain=gui/$(/usr/bin/id -u)
@@ -117,6 +117,7 @@ if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command
     fi
     echo >"$state/checked"
   ) </dev/null >/dev/null 2>&1 &
+  trap - HUP
 fi
 after="" # what says something once gh has ended
 case "${1:-} ${2:-}" in

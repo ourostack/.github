@@ -501,7 +501,8 @@ class Cache(unittest.TestCase):
         self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
 
     def test_a_terminal_that_closes_with_gh_doesnt_stop_the_loading(self):
-        self.updater('[ "$1" = bootstrap ] || { sleep 2; exit 113; }')
+        # The first look ends only once the terminal has closed, however slow the machine is.
+        self.updater('[ "$1" != print ] || { for _ in {1..300}; do [ ! -e "$HOME/closed" ] || exit 113; sleep 0.1; done; }')
         pid, terminal = pty.fork()
         if not pid:
             signal.signal(signal.SIGHUP, signal.SIG_DFL) # whoever runs the tests may ignore it, and that is inherited
@@ -509,7 +510,7 @@ class Cache(unittest.TestCase):
         try:
             while os.read(terminal, 4096): pass
         except OSError: pass # how Linux says it closed
-        os.waitpid(pid, 0); os.close(terminal); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
+        os.waitpid(pid, 0); os.close(terminal); open(self.home + "/closed", "w").close(); self.assertEqual(self.launchctl(2), ["print", "bootstrap"])
 
     def test_an_updater_that_cant_be_loaded_is_told_to_a_terminal_only(self):
         state = self.updater("exit 5")
@@ -534,7 +535,7 @@ class Cache(unittest.TestCase):
 
     def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
         plist = "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
-        self.updater('[ "$1" != print ] || echo "	path = %s"; [ "$1" != bootout ] || ! [ -e "%s" ] || echo "still there" >>"$HOME/launchctl.log"' % (plist, plist))
+        self.updater('[ "$1" != print ] || echo "	path = %s"; ! [ -e "%s" ] || echo "still there" >>"$HOME/launchctl.log"' % (plist, plist))
         for _ in range(2): # the second as after one stopped halfway, when the file has gone and the updater may not have
             self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
         self.assertEqual(self.launchctl(4), ["print", "bootout"] * 2)
@@ -545,6 +546,11 @@ class Cache(unittest.TestCase):
         self.assertEqual(r.returncode, 0); self.assertIn("another home folder's", r.stderr)
         self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
         self.assertEqual(self.launchctl(), ["print", "print"])
+
+    def test_an_updater_left_by_a_home_folder_that_has_gone_gives_way(self):
+        r = self.load('[ "$1" != print ] || echo "	path = /gone/bot.ouro.gh-cache.update.plist"')
+        self.assertEqual((r.returncode, r.stderr), (0, "")); self.assertEqual(self.launchctl(3), ["print", "bootout", "bootstrap"])
+        self.assertIn("bootout gui/%d/bot.ouro.gh-cache.update\n" % os.getuid(), open(self.home + "/launchctl.log").read())
 
     def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
         state = self.updater("exit 5"); plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
@@ -875,7 +881,7 @@ class Cache(unittest.TestCase):
             self.assertEqual(r.stderr.split(), ["picked", "real", "picked", "real"], how)
 
     def test_a_block_without_its_end_leaves_the_file_alone(self):
-        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"
+        start, end = "# >>> gh-cache PATH >>>\n", "# <<< gh-cache PATH <<<\n"; self.updater() # so that this Mac's launchctl isn't asked
         for text in ("export A=1\n" + start + "export KEEP=2\n", start + "export KEEP=2\n" + start + "x=1\n" + end):
             for how in ("--set-up", "--uninstall"):
                 open(self.home + "/.zshrc", "w").write(text)
