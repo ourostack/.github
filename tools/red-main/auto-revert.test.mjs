@@ -8225,6 +8225,8 @@ ${rest}`;
     ["a table whose title could be the failing test's", x, js("ok()", table().replace("adds %i to %i", "%s works")), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s works")), true],
     ["a table of nothing but placeholders, when a test elsewhere has the failing name too", x, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s") + group), true],
     ["the failing test, when its name comes with its group's and a table's title fits that", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s works") + group), js("ok()", table().replace("adds %i to %i", "%s works") + group.replace("ok()", "fine()")), true],
+    ["a new table of nothing but placeholders", x, js("ok()"), js("ok()", table().replace("adds %i to %i", "%s")), false],
+    ["the failing table, when its name comes with its group's and a looser title fits that", { ...x, test: "math > adds 1 to 2" }, js("ok()", table() + table().replace("adds %i to %i", "%s to %s")), js("ok()", table("[1, 3]") + table().replace("adds %i to %i", "%s to %s")), true],
     ["another test, when only a table of nothing but placeholders fits the name", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table().replace("adds %i to %i", "%s") + group.replace("ok()", "fine()")), true],
     ["any test, when the whole file failed", { ...x, test: "t" }, js("ok()"), js("ok()", group), true],
     ["a new Python class", px, py("ok()"), py("ok()", pyGroup()), false],

@@ -2975,21 +2975,23 @@ function newGroups(lines, tests, before) {
 }
 // Whether block `b` is the test a log calls `name`: "it" when its name says so, a table's title standing for each of its rows'
 // names; "maybe" when it only could be, which doesn't tell which test failed: a table titled with nothing but placeholders,
-// which any name fits, or a test whose name is the end of this one, which may begin with its group's.
+// which any name fits, or one whose name is the end of this one, which may begin with its group's.
 function declares(b, name) {
   if (!b.table) return b.name === name ? "it" : name.endsWith(b.name) && !/\w/.test(name.at(-b.name.length - 1) ?? "x") ? "maybe" : null;
   const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  if (!new RegExp(`^${parts.join("[^]*")}$`).test(name)) return null;
-  return parts.some((x) => /\w/.test(x)) ? "it" : "maybe";
+  const fits = (from) => new RegExp(`${from}${parts.join("[^]*")}$`).test(name);
+  if (parts.some((x) => /\w/.test(x)) && fits("^")) return "it";
+  return fits("(?:^|\\W)") ? "maybe" : null;
 }
 // A test file without its other tests and the groups of them that `before` didn't have, or null when it doesn't declare the
-// failing one (`own`), whose lines all stay, as do those of each test that may be it. Blank lines don't count. A function named like a test that the file also uses is a
+// failing one (`own`), whose lines all stay, as do those of each test in `before` that may be it. Blank lines don't count. A function named like a test that the file also uses is a
 // helper, and stays, and so does a class of tests that anything else there names. The setup of a group that was there already
 // stays too: it can run around a failing test the group inherits, or leave something behind for one that runs after it.
 function withoutOthers(text, own, before = text) {
   const lines = text.split("\n");
   const blocks = testBlocks(lines);
-  const its = blocks.filter(own);
+  const had = new Set(testBlocks(before.split("\n")).map((b) => b.name));
+  const its = blocks.filter((b) => own(b) === "it" || (own(b) && had.has(b.name)));
   if (!its.some((b) => own(b) === "it")) return null;
   const inside = (b, i) => i >= b.from && i <= b.to;
   const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && !blocks.some((o) => o.from === i && o.name === b.name) && new RegExp(`\\b${b.name}\\b`).test(l));
