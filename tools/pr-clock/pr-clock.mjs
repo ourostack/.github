@@ -113,7 +113,11 @@ function holding(pr, now) {
         text: pr.autoMergeRequest ? `green, and auto-merge has not fired: merge it${advisory}` : `green: merge now${advisory}`,
       };
     case "BEHIND":
-      return { kind: "behind", text: "behind its base: update the branch" };
+      return {
+        kind: "behind",
+        text: pr.autoMergeRequest && !pr.isMergeQueueEnabled && /^ourostack\//i.test(pr.repository?.nameWithOwner ?? "")
+          ? "behind its base: `rearm-merges` updates it when its turn comes, unless it changes a workflow file: then its owner does" : "behind its base: update the branch",
+      };
   }
   if (red.length) return { kind: "red", text: `red: ${namesOf(red)}` };
   if (pending.length) {

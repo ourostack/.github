@@ -47,9 +47,11 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out.
+  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 6 it goes on without you.
   Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works. One from
   GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits, so there a refusal ends it with 2.
+  On a machine that keeps waits for its agents, one with no news for ten minutes can end with 6: it goes on outside your session, and the answer
+  comes to you as a message. End your turn, and don't start it again.
 HELP
 }
 every=${OURO_WATCH_SECONDS:-30}
@@ -517,7 +519,7 @@ question() {
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-  state isDraft mergeStateStatus autoMergeRequest{enabledAt} mergeQueueEntry{state}
+  state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} mergeQueue{id} reviewDecision reviewThreads(last:50){nodes{isResolved}} autoMergeRequest{enabledAt} mergeQueueEntry{state}
   baseRef{refUpdateRule{requiredStatusCheckContexts} rules(first:50){nodes{parameters{... on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}}
   timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt reason}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
@@ -526,7 +528,10 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
     .data.repository.pullRequest | .commits.nodes[0].commit as $head | (.timelineItems.nodes[0] // {}) as $out
     | (["pull", .state, .mergeStateStatus, (.isDraft | tostring), (if .mergeQueueEntry then "queued" elif .autoMergeRequest then "auto" else "" end),
         # Out of the queue since the last commit, and not put back since. Merging takes it out too.
-        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // "")] | @tsv),
+        (if .mergeQueueEntry == null and ($out.createdAt // "") > $head.committedDate and ($out.createdAt // "") > (.autoMergeRequest.enabledAt // "") and (($out.reason // "") | ascii_downcase) != "merged" then ($out.reason // "removed") else "" end), ($out.createdAt // ""),
+        # The merge keeper (tools/rearm-merges) cannot update a fork, or a pull request that changes a workflow file, and gives
+        # turns only where there is no queue. One with a review to answer goes last.
+        (if .mergeQueue or .isCrossRepository or (.files.totalCount // 0) > 100 or any(.files.nodes[]?; .path | startswith(".github/workflows/")) then "by hand" elif (.reviewDecision | IN("REVIEW_REQUIRED", "CHANGES_REQUESTED")) or any(.reviewThreads.nodes[]?; .isResolved == false) then "review" else "" end)] | @tsv),
       # The checks rulesets require, and those of a branch protected the older way.
       (.baseRef | (.rules.nodes[]? | .parameters.requiredStatusChecks[]?.context), .refUpdateRule.requiredStatusCheckContexts[]? | ["must", ., @uri] | @tsv),
       ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
@@ -613,7 +618,7 @@ judge() {
   # Every page repeats the pull request's own line. The newest run of a check is the one that counts, so sort by time first.
   answer=$(sort -t$'\t' -k1,1r -k2,2 <<<"$got" | awk -F'\t' -v only_checks="$only_checks" -v repo="$1" '
     function add(list, name) { return list == "" ? name : index(", " list ", ", ", " name ", ") ? list : list ", " name }
-    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7 }
+    $1 == "pull" { state = $2; merge = $3; draft = $4; itself = $5; out = $6; left = $7; hand = $8 }
     $1 == "check" && $2 != "9" && (began == "" || $2 < began) { began = $2 }
     # Nothing but this stands between --checks and a merge, so a run for a push never stands in for one for the pull request.
     only_checks { $3 = $8 "/" $3; if ($4 == "STALE") $4 = "FAILURE" }
@@ -625,7 +630,7 @@ judge() {
       for (k in how) {
         any = 1
         if (how[k] ~ /^(PENDING|EXPECTED)$/) running++
-        else if (how[k] == "WAITING") held = add(held, name[k])
+        else if (how[k] == "WAITING") { held = add(held, name[k]); if (required[k] == "true") gate = add(gate, name[k]) }
         else if (how[k] == "CANCELLED") { if (required[k] == "true") off = add(off, name[k]); else spare = add(spare, name[k]) }
         else if (how[k] !~ /^(SUCCESS|SKIPPED|NEUTRAL|STALE)$/) { if (required[k] == "true" || only_checks) bad = add(bad, name[k]); else { spare = add(spare, name[k]); if (run[k] != "") { lost[run[k]] = add(lost[run[k]], name[k]); of[run[k]] = k } } }
         if (required[k] == "true" && run[k] != "" && how[k] ~ /^(PENDING|EXPECTED|WAITING)$/) due[run[k]] = add(due[run[k]], name[k])
@@ -651,6 +656,12 @@ judge() {
       else if (off != "") print "idle cancelled, and nothing is running again: " off
       else if (held != "" && itself == "") print "idle waits for somebody to approve its deployment: " held
       else if (draft == "true") print "idle a draft, and nothing is running"
+      # The keeper updates one at a time, the one that lands next. Updating this one early only restarts its checks (ourostack/ouro-md#433).
+      else if (merge == "BEHIND" && itself == "auto" && hand != "by hand" && tolower(repo) ~ /^ourostack\//) {
+        if (hand != "") print "idle behind its base branch, and others land first until its review and comments are answered"
+        else if (gate != "") print "idle behind its base branch, and others land first until somebody approves its deployment: " gate
+        else print "wait"
+      }
       else if (merge == "BEHIND") print "idle behind its base branch, which has to be merged into it first"
       else if (merge == "BLOCKED") print "idle blocked with nothing running: it needs a review, an answer to a comment, or a required check that has not reported" (held == "" ? "" : ". Waiting for somebody to approve: " held) (spare == "" ? "" : ". Failed or cancelled, though not required: " spare)
       else if (merge == "UNKNOWN") print "unsure"
@@ -920,21 +931,10 @@ go_on() {
   for i in $apps; do say "if all $i posts is a status on a timer, add --skip ${i%"[bot]"}"; done
 }
 
-# renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
-# so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
-# address costs no API call. Whatever is wrong with what came, this one goes on.
-this_text=${BASH_EXECUTION_STRING:-} renew_every=${OURO_WATCH_RENEW_SECONDS:-1800}
-# Not all of them at once, and not in the first ten minutes: the raw address can serve the text from before a change for five.
-renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
-shopt -s execfail
-renew() {
-  local new i again=() finished_with="" words_only=""
-  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] && [ -n "$had_answer" ] || return 0 # the new one takes it that this one had answers
-  # What was last said on one that has just merged or closed is read first.
-  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
-  renew_at=$((SECONDS + renew_every))
-  new=$(curl -q -fsSL --proto =https --connect-timeout 20 --max-time 30 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh 2>/dev/null) || return 0
-  [ "$new" != "$this_text" ] && [[ $new == '#!/usr/bin/env bash'$'\n# gh ouro-pr watch'*$'\nrenew() {'* ]] && bash -n <<<"$new" 2>/dev/null || return 0
+# resumed: in again, the options with which another process goes on from here, and in finished_with and words_only what those can't say.
+resumed() {
+  local i
+  again=() finished_with="" words_only=""
   for i in "${!kinds[@]}"; do
     [ -n "${finished[$i]}${hears[$i]}" ] || again+=("$(link "$i")")
     if [ -z "${finished[$i]}${hears[$i]}${approves[$i]}" ]; then :
@@ -949,11 +949,46 @@ renew() {
   # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
   [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi
+}
+# renew: goes on as main's watch.sh when that's another one than this, about half an hour after the change. The process stays the same,
+# so whoever waits for it notices nothing. Only the text ouro-pr.sh fetched does this; a clone's own file stays what it is. The raw
+# address costs no API call. Whatever is wrong with what came, this one goes on.
+this_text=${BASH_EXECUTION_STRING:-} renew_every=${OURO_WATCH_RENEW_SECONDS:-1800}
+# Not all of them at once, and not in the first ten minutes: the raw address can serve the text from before a change for five.
+renew_at=$((renew_every / 3 + RANDOM % (renew_every * 2 / 3 + 1)))
+shopt -s execfail
+renew() {
+  local new i again finished_with words_only
+  [ -n "$this_text" ] && [ "$SECONDS" -ge "$renew_at" ] && [ -n "$had_answer" ] || return 0 # the new one takes it that this one had answers
+  # What was last said on one that has just merged or closed is read first.
+  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
+  renew_at=$((SECONDS + renew_every))
+  new=$(curl -q -fsSL --proto =https --connect-timeout 20 --max-time 30 https://raw.githubusercontent.com/ourostack/.github/main/tools/ouro-pr/watch.sh 2>/dev/null) || return 0
+  [ "$new" != "$this_text" ] && [[ $new == '#!/usr/bin/env bash'$'\n# gh ouro-pr watch'*$'\nrenew() {'* ]] && bash -n <<<"$new" 2>/dev/null || return 0
+  resumed
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
   OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) exec bash -c "$new" watch "${again[@]}"
   unset OURO_WATCH_SO_FAR OURO_WATCH_DONE OURO_WATCH_WORDS_ONLY; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
+}
+
+# hand_over: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
+# An agent with something in the background is never idle, so whatever would stop it to save memory can't. What the keeper is, and which waits it
+# takes, is the machine's own affair: without that file, or when it says no, this goes on. It gets this process's number, and the options and OURO_WATCH_
+# settings to go on with, and what it prints is for the agent. It's asked once.
+keeper=$HOME/.config/ouro-pr/keep-watch keep_after=${OURO_WATCH_KEEP_SECONDS:-600}
+hand_over() {
+  local i again finished_with words_only told
+  [ -n "$keep_after" ] && [ -z "$minutes$merge_checks" ] && [ $((SECONDS - started)) -ge "$keep_after" ] && [ -n "$had_answer" ] || return 0
+  # What was last said on one that has just merged or closed is read first.
+  for i in "${!kinds[@]}"; do [ -z "$heard_until" ] || [ "${kinds[$i]}" = run ] || [ -z "${gone[$i]}" ] || [ -n "${left_out[$i]}" ] || return 0; done
+  keep_after=""
+  [ -x "$keeper" ] || return 0
+  resumed
+  told=$(OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) "$keeper" --take $$ -- "${again[@]}" 2>/dev/null </dev/null) || return 0
+  say "$told"
+  exit 6
 }
 
 refusal="gh isn't signed in here, or its sign-in was refused"
@@ -1038,6 +1073,7 @@ while :; do
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
+  hand_over
   renew
   share
 done

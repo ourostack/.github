@@ -2,7 +2,7 @@ name: Actions cache prune tests
 
 on:
   pull_request:
-    paths: ["tools/cache-prune/**", ".github/workflows/cache-prune*.yml"]
+    paths: ["tools/cache-prune/**", "tools/branch-prune/quota-retry.mjs", ".github/workflows/cache-prune*.yml"]
 
 permissions:
   contents: read

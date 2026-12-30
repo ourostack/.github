@@ -102,6 +102,7 @@ if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command
   fi
   (
     [ -n "$(/usr/bin/find "$state/attempt" -mmin +120)" ] || exit 0
+    [ -z "$(/usr/bin/find "$state/stopped" -mmin -10)" ] || exit 0 # it couldn't be loaded just now, so not every command tries
     domain=gui/$(/usr/bin/id -u)
     job=$domain/bot.ouro.gh-cache.update
     # The second look is for when another gh loaded it in between.

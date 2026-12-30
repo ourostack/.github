@@ -366,6 +366,87 @@ test("behind PRs: never merge the base or toggle auto-merge on a REBASE or unrea
   assert.ok(!logs.some((m) => /would (update|re-arm).*#[1-5]\b/.test(m)));
 });
 
+test("where PRs must be up to date and there is no queue, only the PR that lands next is updated", (t) => {
+  const now = Date.parse("2026-12-29T18:00:00Z");
+  const at = (hour) => `2026-12-29T${hour}:00:00Z`;
+  const pr = (number, over = {}, state = "SUCCESS", committed = at("12")) => ({
+    ...racing, number, id: `P${number}`, isInMergeQueue: false, mergeQueue: null, baseRefName: "main", mergeable: "MERGEABLE",
+    mergeStateStatus: "BEHIND", createdAt: at(String(number).padStart(2, "0")), reviewThreads: { nodes: [] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+    commits: { nodes: [{ commit: { statusCheckRollup: state && { state }, committedDate: committed } }] }, ...over,
+  });
+  const running = (number, over) => pr(number, { mergeStateStatus: "BLOCKED", ...over }, "PENDING", at("17"));
+  const urgent = { labels: { nodes: [{ name: "priority" }] } };
+  const redMain = { closingIssuesReferences: { nodes: [{ title: "main is red: Swift tests", labels: { nodes: [] } }] } };
+  let refused;
+  const writes = [];
+  const comments = [];
+  const checks = {};
+  setTransport((query, { id, b }) => {
+    if (query.includes("addComment")) comments.push(b);
+    if (query.includes("updatePullRequestBranch")) {
+      if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
+      writes.push(id);
+    }
+    if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: checks[id] } }] } } };
+    return { node: { comments: { nodes: [] } } };
+  });
+  t.after(() => setTransport(null));
+  const updated = (...prs) => {
+    writes.length = 0;
+    assert.equal(processPrs(prs, new Set(), { now, log: () => {} }).failed, 0);
+    return [...writes];
+  };
+
+  assert.deepEqual(updated(pr(3), pr(1), pr(2)), ["P1"], "the oldest goes first");
+  assert.deepEqual(updated(pr(1), running(2)), [], "one is already landing");
+  assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED" }, null, at("17"))), [], "its checks haven't started yet");
+  assert.deepEqual(updated(pr(1), pr(2), pr(3, redMain)), ["P3"], "a fix for a red main goes first");
+  assert.deepEqual(updated(pr(1), pr(3, urgent), running(2)), ["P3"], "an urgent fix doesn't wait for an ordinary one");
+  assert.deepEqual(updated(pr(1, urgent), running(2, urgent)), [], "it waits for another urgent one");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(2)), ["P2"], "one whose checks failed goes last");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE")), ["P1"], "but isn't left out");
+  assert.deepEqual(updated(pr(1, { baseRefName: "release" }), pr(2)), ["P1", "P2"], "each base branch has its own turn");
+  assert.deepEqual(updated(pr(1, { repository: { nameWithOwner: "o/other" } }), pr(2)), ["P1", "P2"], "so does each repository");
+  for (const [why, over, state, committed] of [
+    ["it waits for a review", { reviewDecision: "REVIEW_REQUIRED" }, "PENDING", at("17")],
+    ["it has an open conversation", { reviewThreads: { nodes: [{ isResolved: false }] } }, "PENDING", at("17")],
+    ["a check failed", {}, "FAILURE", at("17")],
+    ["it is green and still not merged", {}, "SUCCESS", at("17")],
+    ["its checks have run too long", {}, "PENDING", at("14")],
+    ["it is a conflict", { mergeable: "CONFLICTING" }, "PENDING", at("17")],
+    ["auto-merge is off", { autoMergeRequest: null }, "PENDING", at("17")],
+  ]) assert.deepEqual(updated(pr(1), pr(2, { mergeStateStatus: "BLOCKED", ...over }, state, committed)), ["P1"], why);
+
+  // Each merge puts the one that had its turn behind again, still with the checks that never ended.
+  assert.deepEqual(updated(pr(1, {}, "PENDING", at("14")), pr(2)), ["P2"], "one whose checks never end goes last from then on");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "an urgent fix whose checks failed goes last too");
+  assert.deepEqual(updated(pr(3, urgent, "FAILURE"), running(2)), [], "and doesn't interrupt one that is landing");
+  assert.deepEqual(updated(pr(2), pr(1, { closingIssuesReferences: { nodes: [null] } })), ["P1"], "an issue the app may not read stops nothing");
+
+  const only = (state, required, optional) => ({ state, contexts: { nodes: [
+    { name: "Swift tests", isRequired: true, conclusion: required }, { name: "Pictures", isRequired: false, conclusion: optional },
+  ] } });
+  checks.P3 = only("FAILURE", "SUCCESS", "FAILURE");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P3"], "a failed optional check costs a fix for a red main nothing");
+  checks.P3 = only("FAILURE", null, "FAILURE");
+  assert.deepEqual(updated(pr(1), pr(3, { mergeStateStatus: "BLOCKED" }, "FAILURE", at("17"))), [], "nor one whose required checks still run");
+  assert.deepEqual(updated(pr(1, {}, "FAILURE"), pr(3, {}, "FAILURE", at("14"))), ["P1"], "until they have run too long");
+  checks.P3 = only("FAILURE", "SUCCESS", "FAILURE");
+  checks.P3.contexts.nodes.push(null);
+  assert.deepEqual(updated(pr(1), pr(3, { mergeStateStatus: "BLOCKED" }, "FAILURE", at("17"))), ["P1"], "nor does one that waits for a check that never started");
+  checks.P3 = only("PENDING", "SUCCESS", null);
+  assert.deepEqual(updated(pr(3, {}, "PENDING"), pr(4)), ["P3"], "an optional check that never ends costs nothing either");
+  checks.P3 = only("FAILURE", "FAILURE", "SUCCESS");
+  assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "a failed required one does");
+
+  refused = "P1";
+  assert.deepEqual(updated(pr(1), pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
+  comments.length = 0;
+  updated(pr(1, { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }), running(2));
+  assert.match(comments[0], /changes a workflow file/, "its owner hears so even while another lands");
+});
+
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
   const nodes = ["denied", "ordinary"].map((id) => ({ ...racing, id, mergeStateStatus: "BEHIND", mergeQueue: null, isInMergeQueue: false }));
   const errors = [{ type: "FORBIDDEN", path: ["search", "nodes", 0, "mergeQueue"] }];

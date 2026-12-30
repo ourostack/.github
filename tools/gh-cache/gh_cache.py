@@ -19,6 +19,9 @@ KEEP_DAYS, KEEP_LOG_DAYS, KEEP_BYTES = 7, 14, 300 << 20
 TIP_SECONDS = 600
 # A private file's download_url, a private repository's clone token, a private picture's link and a storage link.
 SHORT_LIVED = re.compile(rb'token=|jwt=|X-Amz-Signature=|sig=|"temp_clone_token":\s*"[^"]')
+# What an answer depends on besides its address: two sign-ins may see different things, and one address answers in several formats, all
+# with one ETag.
+ASKED_WITH = ("Authorization", "Accept", "Accept-Encoding", "X-GitHub-Api-Version", "X-GitHub-Next-Global-ID", "GraphQL-Features")
 PER_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "content-length"}
 
 
@@ -36,6 +39,20 @@ def private_config(folder, sock):
     with open(os.path.join(folder, "config.yml"), "w") as f:
         f.write(text.rstrip("\n") + "\nhttp_unix_socket: " + sock + "\n")
     os.symlink(os.path.join(real, "hosts.yml"), os.path.join(folder, "hosts.yml"))
+
+
+def trusted():
+    """Whom to trust to be GitHub."""
+    import ssl
+    trust = ssl.create_default_context()
+    if not trust.cert_store_stats()["x509_ca"] and not os.path.isdir(ssl.get_default_verify_paths().capath or ""):
+        raise RuntimeError("this Python trusts nobody, so it couldn't reach GitHub")
+    return trust
+
+
+def named(parts):
+    """The name an answer is kept under. read.py finds what gh was told, and the other way round, because both ask here."""
+    return hashlib.sha256("\0".join(parts).encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def kept(key):
@@ -76,10 +93,10 @@ def worth_keeping(body, encoding, tip):
     return body is not None and not SHORT_LIVED.search(body) and not (tip and b'"errors"' in body)
 
 
-def tidy():
-    """About one run in 128 drops what hasn't been read for a week, then the oldest past 300 MB, and the folders of helpers
+def tidy(now=False):
+    """About one run in 128, or now, drops what hasn't been read for a week, then the oldest past 300 MB, and the folders of helpers
     that were killed before they could remove their own."""
-    if os.urandom(1)[0] > 1:
+    if not now and os.urandom(1)[0] > 1:
         return
     for folder in glob.glob("/tmp/gh-cache-*-*"):
         try:
@@ -246,12 +263,11 @@ class Between(BaseHTTPRequestHandler):
         every = lambda *names: ["\n".join(self.headers.get_all(name) or []) for name in names]
         key = old = tip = None
         if self.command == "GET" and ours and not any(every("If-None-Match", "If-Modified-Since", "Range")):
-            # Two sign-ins may see different things, and one address answers in several formats, all with one ETag.
-            key = [self.path] + every("Authorization", "Accept", "Accept-Encoding", "X-GitHub-Api-Version", "X-GitHub-Next-Global-ID", "GraphQL-Features")
+            key = [self.path] + every(*ASKED_WITH)
         elif self.command == "POST" and ours and self.path == "/graphql" and TIP and b"query PullRequestForRun(" in (sent or b""):
             tip = True; key = ["tip", sent.decode("utf-8", "replace")] + every("Authorization", "Accept", "Accept-Encoding")
         if key:
-            key = hashlib.sha256("\0".join(key).encode("utf-8", "surrogateescape")).hexdigest(); old = kept(key)
+            key = named(key); old = kept(key)
         if tip and old:
             if fresh_enough(key):
                 note("kept", "POST", "/graphql PullRequestForRun")
@@ -337,11 +353,8 @@ def main(real, args):
         # Where gh was started with its input or output closed, nothing of ours may take that place. These close again for gh.
         while os.open(os.devnull, os.O_RDWR) < 2:
             pass
-        import ssl
         TIP = args[:2] == ["run", "view"] and any(a == "--json" or a.startswith("--json=") for a in args)
-        TRUST = ssl.create_default_context()
-        if not TRUST.cert_store_stats()["x509_ca"] and not os.path.isdir(ssl.get_default_verify_paths().capath or ""):
-            raise RuntimeError("this Python trusts nobody, so it couldn't reach GitHub")
+        TRUST = trusted()
         os.makedirs(STORE, 0o700, exist_ok=True)
         folder = tempfile.mkdtemp(prefix="gh-cache-%d-" % os.getpid(), dir="/tmp")
         sock = os.path.join(folder, "s")
@@ -384,4 +397,5 @@ def main(real, args):
         os._exit(0)
 
 
-main(sys.argv[1], sys.argv[2:])
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2:])

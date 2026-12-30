@@ -26,8 +26,8 @@
 // converged within its window, and closes it once the audit is green.
 // A repository missing from brand/surfaces.json is likewise an organization-wide gap: on a pull request that does not change
 // its registration it is "unregistered-pending" (listed, not failed), and on main (push, schedule, converge) it is
-// "unregistered" and fails, so converge.mjs files the same one issue for it. A pull request that edits a repository's
-// registration still fails on its own mistake.
+// "unregistered" and fails once it is a day old, so converge.mjs files the same one issue for it. A pull request that edits a repository's
+// registration still fails on its own mistake, once the repository is more than a day old.
 // BRAND_COMMIT=<commit> reads canonical bytes at that commit but still audits production (the converge job sets it).
 // BRAND_BASE=<commit> is the base the pull request was built on, where its registry is compared from (CI sets it; empty means main).
 // BRAND_REF=<commit> checks that commit's canonical bytes instead of main's (CI sets it on pull requests).
@@ -40,7 +40,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fetchWithRetry, postJson, settledFetch } from "./fetch-retry.mjs";
-import { NEW_REPO_WINDOW_HOURS, afterMergeFor, needsUploadFor, pendingFor, unregisteredFor } from "./pending.mjs";
+import { afterMergeFor, needsUploadFor, pendingFor, pendingReason, unregisteredFor } from "./pending.mjs";
 import { canonicalUrl } from "./canonical.mjs";
 
 const BRAND = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -425,16 +425,11 @@ async function coverage() {
   const main = pr ? await get(canonicalUrl(registry.canonicalRaw, "surfaces.json", process.env.BRAND_BASE)).then((res) => (res.status === 200 ? JSON.parse(res.body.toString("utf8")) : null), () => null) : null;
   const created = new Map(repos.map((r) => [r.name, r.created_at]));
   const status = (name) => unregisteredFor({ pr, registry, main, name, createdAt: created.get(name) });
-  const creatorOf = async (name) => {
-    const commits = await ghJson(`/repos/${registry.org}/${name}/commits?per_page=100`).catch(() => []);
-    const first = commits.at(-1);
-    return first?.author?.login ?? first?.commit?.author?.name ?? "unknown";
-  };
-  const pendingNote = (name) => (status(name) === "unregistered-pending" ? { reason: pr ? "an organization-wide gap this pull request does not touch: the post-merge audit files an issue for it" : `created ${created.get(name)}, inside its ${NEW_REPO_WINDOW_HOURS} hour grace window: red after it`, createdAt: created.get(name) } : {});
+  const pendingNote = (name) => (status(name) === "unregistered-pending" ? { reason: pendingReason({ pr, createdAt: created.get(name) }), createdAt: created.get(name) } : {});
   const out = [];
   for (const r of repos) {
     if (r.archived || abouts.has(r.name)) continue;
-    out.push({ id: `unregistered:about:${r.name}`, status: status(r.name), ...pendingNote(r.name), ...(status(r.name) === "unregistered-pending" && !pr ? { creator: await creatorOf(r.name) } : {}), problems: [`ourostack/${r.name} has no github-about entry in brand/surfaces.json`], fix: "Add an about:<repo> entry with its family (home, ouroboros, desk, ouro-ui, apps, tools or labs) and homepage." });
+    out.push({ id: `unregistered:about:${r.name}`, status: status(r.name), ...pendingNote(r.name), problems: [`ourostack/${r.name} has no github-about entry in brand/surfaces.json`], fix: "Add an about:<repo> entry with its family (home, ouroboros, desk, ouro-ui, apps, tools or labs) and homepage." });
   }
   for (const r of repos) {
     if (r.name in (registry.excluded ?? {}) || r.archived) continue;
@@ -444,7 +439,6 @@ async function coverage() {
         id: `unregistered:${r.name}`,
         status: status(r.name),
         ...pendingNote(r.name),
-        ...(status(r.name) === "unregistered-pending" && !pr ? { creator: await creatorOf(r.name) } : {}),
         problems: [`ourostack/${r.name} has no ${missing.join(" or ")} entry in brand/surfaces.json`],
         fix: "Add it to brand/surfaces.json (draw its header with the prompt chain in brand/provenance.json), or list it under excluded with the reason.",
       });
