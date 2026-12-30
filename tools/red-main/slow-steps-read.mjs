@@ -93,8 +93,8 @@ function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
 }
 
 // A Copilot agent's run lasts as long as the task it was given, so its usual time says nothing about CI (#1134). GitHub runs these
-// from a path of its own; the other `dynamic/` paths, such as Pages, are ordinary CI.
-const agentRun = (run) => run.path?.startsWith("dynamic/copilot-");
+// from `dynamic/copilot-swe-agent/` and its code reviewer from `dynamic/agents/`; other `dynamic/` paths, such as Pages, are ordinary CI.
+const agentRun = (run) => /^dynamic\/(agents\/|copilot-)/.test(run.path ?? "");
 
 // The runs to read. A day that ended over a day ago is listed once and kept: a busy repository has thousands of runs a day,
 // and only a rerun started later than that is missed.

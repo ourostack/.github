@@ -42,28 +42,30 @@ function slowRuns(path) {
   return { now, runs, calls, get };
 }
 
-test("reports a slow step in ordinary CI, GitHub's own Pages runs included", async () => {
-  for (const path of [".github/workflows/ci.yml", "dynamic/pages/pages-build-deployment"]) {
+test("reports a slow step in ordinary CI, GitHub's own Pages and Dependabot runs included", async () => {
+  for (const path of [".github/workflows/ci.yml", "dynamic/pages/pages-build-deployment", "dynamic/dependabot/dependabot-updates"]) {
     const { now, get } = slowRuns(path);
     assert.deepEqual((await scan("example/project", now, get)).map((e) => [e.run, e.step, e.kinds]), [[13, "Work", ["stall"]]]);
   }
 });
 
-test("leaves out a Copilot agent's runs, also when an earlier scan cached them", async () => {
-  const { now, runs, calls, get } = slowRuns("dynamic/copilot-swe-agent/copilot");
-  assert.deepEqual(await scan("example/project", now, get), []);
-  assert.ok(calls.every((url) => url.includes("?created=")), "none of their jobs are read");
+for (const agent of ["dynamic/copilot-swe-agent/copilot", "dynamic/agents/copilot-pull-request-reviewer"]) {
+  test(`leaves out Copilot agent runs from ${agent}, also when an earlier scan cached them`, async () => {
+    const { now, runs, calls, get } = slowRuns(agent);
+    assert.deepEqual(await scan("example/project", now, get), []);
+    assert.ok(calls.every((url) => url.includes("?created=")), "none of their jobs are read");
 
-  const cache = { lists: { "example/project": {} } };
-  for (const run of runs) {
-    const { id, path, created_at, html_url, run_attempt } = run;
-    (cache.lists["example/project"][created_at.slice(0, 10)] ??= []).push({ id, path, created_at, html_url, run_attempt });
-    const { jobs } = await get(`/repos/example/project/actions/runs/${id}/attempts/1/jobs`);
-    cache[`example/project/${id}/1`] = [{ run: { id, path, created_at, html_url }, job: jobs[0], attempt: 1 }];
-  }
-  assert.deepEqual(await scan("example/project", now, get, cache), []);
-  assert.deepEqual(Object.keys(cache), ["lists"]);
-});
+    const cache = { lists: { "example/project": {} } };
+    for (const run of runs) {
+      const { id, path, created_at, html_url, run_attempt } = run;
+      (cache.lists["example/project"][created_at.slice(0, 10)] ??= []).push({ id, path, created_at, html_url, run_attempt });
+      const { jobs } = await get(`/repos/example/project/actions/runs/${id}/attempts/1/jobs`);
+      cache[`example/project/${id}/1`] = [{ run: { id, path, created_at, html_url }, job: jobs[0], attempt: 1 }];
+    }
+    assert.deepEqual(await scan("example/project", now, get, cache), []);
+    assert.deepEqual(Object.keys(cache), ["lists"]);
+  });
+}
 
 test("rejects malformed repository names before making requests", async () => {
   await assert.rejects(scan("../project", Date.now(), () => { throw new Error("unexpected request"); }), /owner\/repository/);
