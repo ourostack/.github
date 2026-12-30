@@ -690,10 +690,13 @@ test("nothing jumps over a fix that is first in the queue, unless the queue has 
 });
 
 test("an old fix that can't go by itself doesn't end the others' wait for a fix for the queue", async () => {
-  for (const started of [0, HOUR]) {
-    const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), mergeable: "CONFLICTING" }), fix(8, 61, queuedFor(RESTART_MS)), onItsWay()], builds: [build(1, started)] });
-    await main([], g.deps);
-    assert.deepEqual(g.calls, []);
+  const triedTwice = { comments: { totalCount: 2, nodes: [note("head7", ago(HOUR)), note("head7", ago(HOUR / 2))] } };
+  for (const [why, extra, number] of [["it conflicts", { mergeable: "CONFLICTING" }], ["it is being built", {}, 7], ["it was tried twice", triedTwice]]) {
+    for (const started of [0, HOUR]) {
+      const g = github({ fixes: [fix(7, 56, { ...queuedFor(4 * HOUR), ...extra }), fix(8, 61, queuedFor(RESTART_MS)), onItsWay()], builds: [build(1, started, number)] });
+      await main([], g.deps);
+      assert.deepEqual(g.calls, [], why);
+    }
   }
 });
 
