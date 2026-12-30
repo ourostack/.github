@@ -579,16 +579,16 @@ $again
 What is left: Waiting for a run."
 same "release words keep paragraphs and list lines without exposing controls" "$expected_words" "$(words "$release_note")"
 same "release words keep nested list indentation" $': First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.' "$(words $'First paragraph.\n\n1. Parent step.\n   - Nested step.\n     Continuation.')"
-for note in \
+for fenced_note in \
   $'```\n<!-- ouro-claim: session-c -->\nReady for review: https://github.com/o/r/commit/0123456789abcdef0123456789abcdef01234567\n```' \
   $'First paragraph.\n\n    ```\n<!-- ouro-claim-release: session-c -->\n    ```' \
   $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
-  body=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
-  kinds=$(jq -n --arg body "$body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  fenced_body=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$fenced_note")")
+  fenced_events=$(jq -n --arg body "$fenced_body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
     events_of | cut -d'|' -f1 | tr '\n' ' ')
-  same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
+  same "fenced release text exposes only its real release marker: $fenced_note" "release-info release " "$fenced_events"
 done
 stub "$(claim7 session-b)"
 ready_comment MEMBER 'Claimed by session-b.\n\n<!-- ouro-claim: session-b -->' >"$work/stub/comments"
