@@ -113,6 +113,20 @@ test("a PR whose workflow edit GitHub would refuse, or that can't be read, keeps
   }
 });
 
+test("the owner hears when the base changes the workflow between the check and the re-arm (#1118)", (t) => {
+  const about = aboutWorkflow();
+  const said = [];
+  setTransport((query, vars) => {
+    if (/enablePullRequestAutoMerge/.test(query)) throw new Error("refusing to allow a GitHub App to create or update workflow without `workflows` permission");
+    if (/addComment/.test(query)) said.push(vars.b);
+    return about(query) ?? {};
+  });
+  t.after(() => setTransport(null));
+  rearm(takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH" }, files: { totalCount: 1, nodes: [{ path: CI }] } }), { log: () => {} });
+  assert.equal(said.length, 1);
+  assert.match(said[0], /Auto-merge is off here.*gh ouro-pr merge /);
+});
+
 test("the owner hears once each time GitHub turns auto-merge off over a workflow file (#1118)", (t) => {
   const writes = recordMutations(t, () => assert.fail("unexpected read"));
   const off = (over = {}, at = "2026-12-29T02:00:00Z", reasonCode = "workflow_policy_update_error") => takenOut({ mergeQueue: null, mergeStateStatus: "CLEAN", lastMove: { nodes: [{ __typename: "AutoMergeDisabledEvent", createdAt: at, reasonCode }] }, ...over });
@@ -135,14 +149,18 @@ test("the owner hears once each time GitHub turns auto-merge off over a workflow
 test("restarting a PR's checks tells the owner when that loses auto-merge for good (#1118)", (t) => {
   const pr = { ...takenOut({ mergeQueue: null, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#8)" }, lastMove: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: CI }] } }), url: "u",
     commits: { nodes: [{ commit: { oid: "h", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: null } }] } };
-  const run = (baseChanged) => {
-    const about = aboutWorkflow({ baseChanged });
+  const run = (about) => {
     const writes = recordMutations(t, (query) => about(query) ?? { node: { comments: { nodes: [] } } });
-    processPrs([{ ...pr }], new Set(), { log: () => {} });
+    assert.equal(processPrs([{ ...pr }], new Set(), { log: () => {} }).failed, 0);
     return writes;
   };
-  assert.equal(run(false).at(-1)[0], "enablePullRequestAutoMerge");
-  const [op, { b }] = run(true).at(-1);
+  const back = "enablePullRequestAutoMerge";
+  assert.equal(run(aboutWorkflow()).at(-1)[0], back);
+  assert.equal(run(aboutWorkflow({ missing: true })).at(-1)[0], back, "it still tries when it can't tell");
+  for (const said of ["HTTP 502", "API rate limit exceeded for installation ID 1. (HTTP 403)"]) {
+    assert.deepEqual(run((query) => { if (query.startsWith("GET ")) throw new Error(said); }), [], "left for the next look");
+  }
+  const [op, { b }] = run(aboutWorkflow({ baseChanged: true })).at(-1);
   assert.equal(op, "addComment");
   assert.match(b, /turned auto-merge off.*gh ouro-pr merge u/);
 });
@@ -658,7 +676,7 @@ test("a PR the keeper can't put back is told how, once, even after an older prom
   const writes = recordMutations(t, (query) => about(query) ?? assert.fail("unexpected read"));
   const run = (over, opts = {}) => {
     writes.length = 0;
-    processPrs([takenOut(over)], new Set(), { log: () => {}, ...opts });
+    assert.equal(processPrs([takenOut(over)], new Set(), { log: () => {}, ...opts }).failed, 0);
     return writes.map(([op, v]) => (op === "addComment" ? v.b : op));
   };
   const workflow = { files: { totalCount: 1, nodes: [{ path: CI }] } };
@@ -674,8 +692,10 @@ test("a PR the keeper can't put back is told how, once, even after an older prom
   assert.deepEqual(run({ ...workflow, isDraft: true }), []);
   assert.deepEqual(run({ ...workflow, lastMove: { nodes: [] } }), []);
   assert.deepEqual(run({}), ["enablePullRequestAutoMerge"], "one it can put back gets no comment");
-  about = () => { throw new Error("HTTP 502"); };
-  assert.deepEqual(run(workflow), [], "nor does one GitHub can't answer for just now");
+  for (const said of ["HTTP 502", "API rate limit exceeded for installation ID 1. (HTTP 403)"]) {
+    about = () => { throw new Error(said); };
+    assert.deepEqual(run(workflow), [], "nor does one GitHub can't answer for just now");
+  }
 });
 
 test("a fix that queue-fixes-first is moving is left to it, and comes back if it was removed later (ouro-ui#7606)", (t) => {

@@ -185,7 +185,7 @@ export function whyNotKeeper(pr, method) {
     return newWorkflow(pr);
   } catch (err) {
     // The next look may read it, and what the owner is told here is told once.
-    if (TRANSIENT.test(errorText(err)) || QUOTA_OUT.test(errorText(err))) throw err;
+    if (passes(err)) throw err;
     return UNREAD_WORKFLOW;
   }
 }
@@ -196,11 +196,12 @@ const queueIt = (pr, why) => `the merge keeper can't queue it again, because ${w
 // GitHub turns off auto-merge that this app turned on when the base then changes a workflow file the PR changes too, and says so
 // only in the timeline (#1118). The owner's own token may merge it, so they are told, once each time.
 const TURNED_OFF_MARKER = "<!-- ourostack:rearm-merges:turned-off -->";
+const sayOff = (pr, what) => gql(COMMENT, { id: pr.id, b: `${what}, because \`${pr.baseRefName}\` has changed a workflow file that this changes too, and the merge keeper may not write workflow files. Your own sign-in may: run \`gh ouro-pr merge ${pr.url}\`.\n\n${TURNED_OFF_MARKER}` });
 function sayTurnedOff(pr, { dryRun, log = console.log }) {
   const last = pr.lastMove?.nodes?.[0];
   if (last?.reasonCode !== "workflow_policy_update_error" || pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || standingWaits(pr).length) return;
   if (keeperSaid(pr, TURNED_OFF_MARKER).some((c) => Date.parse(c.createdAt) >= Date.parse(last.createdAt))) return;
-  if (!dryRun) gql(COMMENT, { id: pr.id, b: `GitHub turned auto-merge off here, because \`${pr.baseRefName}\` has changed a workflow file that this changes too, and the app that turned auto-merge on may not write workflow files. Your own sign-in may: run \`gh ouro-pr merge ${pr.url}\`.\n\n${TURNED_OFF_MARKER}` });
+  if (!dryRun) sayOff(pr, "GitHub turned auto-merge off here");
   log(`${dryRun ? "would tell" : "told"} ${label(pr)} that GitHub turned its auto-merge off over a workflow file`);
 }
 
@@ -397,6 +398,7 @@ const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 // GitHub can't be asked: while auto-merge is on it always says yes, and turning it off first may lose it. A queue replays or
 // batches commits, so there a branch with the base merged into it counts as new too. Returns why, or null, and
 // throws when it can't tell.
+const passes = (err) => TRANSIENT.test(errorText(err)) || QUOTA_OUT.test(errorText(err));
 const UNREAD_WORKFLOW = "it changes a workflow file, and GitHub didn't say whether this app may merge it";
 const NEW_WORKFLOW = "its base has changed a workflow file that it changes too, and this app may not write those";
 const checkedWorkflows = new WeakMap();
@@ -449,6 +451,7 @@ export function rearm(pr, { dryRun = false, log = console.log } = {}) {
     // A PR that is already mergeable cannot wait on auto-merge, so merge it with the same message.
     if (!/clean status|unstable status/i.test(String(err.stderr ?? err.message))) {
       log(`could not re-arm ${label(pr)}: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
+      if (NO_WORKFLOW_SCOPE.test(errorText(err))) sayOff(pr, "Auto-merge is off here"); // The base changed after the check above.
       return;
     }
     gql(MERGE, { id: pr.id, o: pr.commits?.nodes?.[0]?.commit?.oid, m: method, h: headline, b: body });
@@ -506,8 +509,14 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
     log(`would close and reopen ${label(pr)} to start PR checks on ${sha.slice(0, 7)} (0 check runs)`);
     return true;
   }
-  // Reopening it turns auto-merge off, and its checks matter more, so where this can't turn it back on, the owner is told.
-  const refused = pr.autoMergeRequest && whyNotArm(pr);
+  // Closing it turns auto-merge off. Without checks it can't merge at all, so it's still restarted when GitHub would refuse to
+  // turn that back on, and the owner is told. If GitHub is briefly unable to say, the next look does it.
+  let refused = null;
+  try {
+    refused = pr.autoMergeRequest && newWorkflow(pr);
+  } catch (err) {
+    if (passes(err)) throw err;
+  }
   gql(CLOSE, { id: pr.id });
   gql(REOPEN, { id: pr.id });
   gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).${refused ? ` That turned auto-merge off, and the merge keeper left it off, because ${refused}. To turn it on again, run \`gh ouro-pr merge ${pr.url}\`.` : ""}\n\n${marker}` });
@@ -518,6 +527,7 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
       gql(ENABLE, { id: pr.id, m: method, h: headline, b: body });
     } catch (err) {
       log(`reopened ${label(pr)}, could not restore auto-merge: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`);
+      if (NO_WORKFLOW_SCOPE.test(errorText(err))) sayOff(pr, "Auto-merge is off here");
     }
   }
   log(`reopened ${label(pr)} to start PR checks on ${sha.slice(0, 7)}`);
@@ -588,7 +598,7 @@ export function processPrs(open, args, opts = {}) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         const action = blocker ? "Rebase onto the base branch" : "Merge the base branch into it";
         if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
-      } else if (TRANSIENT.test(msg) || HEAD_MOVED.test(msg)) {
+      } else if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, queued, already armed or disarmed by someone else, so nothing to do`);
