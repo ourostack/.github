@@ -69,9 +69,18 @@ async function skippedTheWork(names, before, at, jobsOf) {
   return false;
 }
 
+/**
+ * Whether a run was replaced at once by its twin: GitHub can start a workflow many times in a second for one trigger, and
+ * a concurrency group then cancels all but one. The twin answers for both. GitHub doesn't say what replaced a run, so
+ * the twin is one made for the same commit within 2 seconds. One replaced later, or cancelled at work, had its own reason.
+ */
+const hasTwin = (run, kept, at) => outcome(run, at) === "no answer" && lasted(run, at) <= 60_000 &&
+  kept.some((twin) => twin.event === run.event && twin.head_sha === run.head_sha && twin.display_title === run.display_title && Math.abs(Date.parse(twin.created_at) - Date.parse(run.created_at)) <= 2000);
+
 /** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs. */
 export async function unanswered(runs, at, jobsOf) {
   const waiting = []; // newest first, as they come
+  const kept = []; // runs that weren't cancelled
   const doubtful = []; // passes that ran one job, and how many waiting runs are newer than each
   let unread = []; // passes whose jobs only matter once an older run turns out to wait
   let ended = false, idle = false;
@@ -83,6 +92,7 @@ export async function unanswered(runs, at, jobsOf) {
   for await (const run of runs) {
     if (run.created_at > at || run.event === "workflow_dispatch" || run.event.startsWith("pull_request")) continue;
     const came = outcome(run, at);
+    if (came !== "no answer") kept.push(run);
     if (came === "nothing to do") { idle = true; continue; }
     if (came === "answer") {
       if (doubtful.length) { unread.push(run); continue; }
@@ -98,19 +108,15 @@ export async function unanswered(runs, at, jobsOf) {
   for (const { names, newer } of doubtful) {
     if (newer < waiting.length && !(await skippedTheWork(names, waiting.slice(newer), at, jobsOf))) { waiting.length = newer; ended = true; }
   }
-  for (let i = waiting.length - 1; i >= 0; i--) {
-    if (outcome(waiting[i], at) !== "no answer") continue;
-    const jobs = await jobsOf(waiting[i]);
-    if (jobs.length && jobs.every((job) => job.status === "completed" && job.conclusion === "skipped" && job.completed_at <= at)) { idle = true; waiting.splice(i, 1); }
-  }
+  const alone = waiting.filter((run) => !hasTwin(run, kept, at));
   // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
-  if (waiting.length && idle) {
+  if (alone.length && !ended && idle) {
     let worked = false;
-    for (const run of longestFirst(waiting, at)) if ((await jobsOf(run)).length) { worked = true; break; }
+    for (const run of longestFirst(alone, at)) if ((await jobsOf(run)).length) { worked = true; break; }
     if (!worked) return [];
   }
-  return waiting.reverse();
+  return alone.reverse();
 }
 
 /** A watcher's runs that no watcher was there for: the ones made since the last one with a machine ended, and its next in line. */
@@ -140,6 +146,8 @@ export async function heed(waiting, at, jobsOf, notesOf) {
   const left = [];
   for (const run of [...waiting].reverse()) {
     let said;
+    // Cancelled or not, a run that skipped every job had nothing to do.
+    if (outcome(run, at) === "no answer") { const jobs = await jobsOf(run); if (jobs.length && jobs.every(({ conclusion }) => conclusion === "skipped")) continue; }
     // Only a job that ran and stopped its own run can have left the note.
     if (outcome(run, at) === "no answer") for (const job of (await jobsOf(run)).filter((job) => job.conclusion === "cancelled" && job.steps?.length)) {
       for (const { title, message } of await notesOf(job)) said ??= ["Already answered", "Nothing to do"].find((kind) => kind === title) ?? UNTITLED.find(([words]) => !title && words.test(message))?.[1];
