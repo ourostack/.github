@@ -254,7 +254,7 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision headRefName
+  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
     repository{nameWithOwner}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
@@ -953,18 +953,26 @@ function takenElsewhere(pr, now) {
   return by ? `#${by.number} replaces it` : null;
 }
 
-function offerText(pr) {
-  const oid = headCommit(pr).oid;
-  const method = pr.mergeQueue?.configuration?.mergeMethod;
-  const settle = method === "REBASE"
-    ? `This queue skips merge commits, so rebase the branch on \`${pr.baseRefName ?? "main"}\` and push it with \`--force-with-lease=${pr.headRefName}:${oid}\`. If that's refused, somebody has pushed since: read their commits first.`
-    : `Merge \`${pr.baseRefName ?? "main"}\` into the branch and push.`;
+// A worker who takes this inherits the branch, and no rule of ours lets it rewrite one it didn't push last: the first two boxes stopped at an
+// earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). On a REBASE queue a push on top doesn't help either:
+// the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
+function replaceIt(pr, base) {
+  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
+}
+
+function mergeIt(pr, base, method) {
   const why = whyNotKeeper(pr, method);
-  const after = why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on after that, which queues it once green.";
+  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
+}
+
+function offerText(pr) {
+  const base = `\`${pr.baseRefName ?? "main"}\``;
+  const method = pr.mergeQueue?.configuration?.mergeMethod;
   return [
-    `**Nobody has taken this up since it left the merge queue, so it's offered to a Dev Box,** which carries on on this branch.`,
+    "**Nobody has taken this up since the merge queue dropped it over a conflict, so it's offered to a Dev Box.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and \`${pr.baseRefName ?? "main"}\` doesn't already. ${settle} Keep what this change does and what \`${pr.baseRefName ?? "main"}\` changed since. ${after}`,
+    `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and ${base} doesn't already. Keep what this change does and what ${base} changed since.`,
+    method === "REBASE" ? replaceIt(pr, base) : mergeIt(pr, base, method),
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
