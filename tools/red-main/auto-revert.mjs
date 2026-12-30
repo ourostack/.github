@@ -411,15 +411,27 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   }
   // The newest push runs cover a short while in a repository with many workflows on each merge (#1129): a workflow that runs
   // for a few files only may have its last pass, or its last failure, further back. When they aren't every push run, one
-  // read of the newest failed ones finds those failures, and each workflow that may be red with no pass in sight is read
-  // from its own list, HIDDEN_READS of them at most.
+  // read each of the newest failed and timed out ones finds those failures, and each workflow that may be red with no pass
+  // in sight is read from its own list, HIDDEN_READS of them at most.
   const readBeyond = async () => {
-    const path = `/repos/${repo}/actions/runs?branch=main&event=push&status=failure&per_page=100`;
-    const failed = runList(await get(`${path}${created}`), path, { page: 1, perPage: 100 })
-      .map((r) => replay(r, asOf))
-      .filter((r) => r?.conclusion === "failure" && r.workflow_id != null && !ignored(r, ignore))
-      .sort((x, y) => ms(y.created_at) - ms(x.created_at));
     const failing = (r) => r.conclusion === "failure" || r.conclusion === "timed_out";
+    // The first read of a repository goes back HIDDEN_FRESH_MS (the newest 100 of ourostack/desk's failed runs held 8 days'):
+    // from then on `open` keeps each failure once it has been listed.
+    const first = !cache || asOf || !cache.hidden?.[repo];
+    const listed = [];
+    for (const status of ["failure", "timed_out"]) {
+      const path = `/repos/${repo}/actions/runs?branch=main&event=push&status=${status}&per_page=100`;
+      for (let page = 1; page <= (first ? maxPages : 1); page++) {
+        const p = page === 1 ? path : `${path}&page=${page}`;
+        const got = runList(await get(`${p}${created}`), p, { page, perPage: 100 });
+        listed.push(...got);
+        if (got.length < 100 || now - ms(got.at(-1).created_at) > HIDDEN_FRESH_MS) break;
+      }
+    }
+    const failed = listed
+      .map((r) => replay(r, asOf))
+      .filter((r) => r && failing(r) && r.workflow_id != null && !ignored(r, ignore))
+      .sort((x, y) => ms(y.created_at) - ms(x.created_at));
     const seen = groupBy(all.filter((r) => r.workflow_id != null), (r) => r.workflow_id);
     // Ranked: a red in sight (0), a failure out of sight (1), a run that may hold a failed job (2).
     const want = new Map();
@@ -428,20 +440,29 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (rs.some(failing)) want.set(id, { rank: 0 });
       else if (rs.some((r) => r.status !== "completed" || r.conclusion === "cancelled")) want.set(id, { rank: 2 });
     }
-    // Those read before, until a pass is read, kept by --cache: a re-run takes one off GitHub's failed list while it runs,
-    // and a re-run that passes never puts it back.
+    // Those listed before, until a pass is read, kept by --cache: a re-run takes one off GitHub's failed list while it runs,
+    // a re-run that passes never puts it back, and newer failures push it past the first page.
     const open = cache && !asOf ? ((cache.hidden ??= {})[repo] ??= {}) : {};
     for (const [id, [failure]] of groupBy([...failed, ...Object.values(open)], (r) => r.workflow_id)) {
       // It passed after this failure, as an earlier tick read.
       const passed = !asOf && cache?.settled?.[`${repo}|${id}`] === `${failure.id}:${failure.run_attempt}`;
       if (passed || (seen.get(id) ?? []).some((r) => isGreen(r) || failing(r)) || now - ms(failure.updated_at) > HIDDEN_FRESH_MS) delete open[id];
-      else want.set(id, { rank: 1, failure });
+      else {
+        want.set(id, { rank: 1, failure });
+        open[id] = Object.fromEntries(["id", "workflow_id", "run_attempt", "conclusion", "name", "path", "created_at", "updated_at"].map((k) => [k, failure[k]]));
+      }
     }
     // A workflow that is disabled or gone can't run again, so a failure out of sight says nothing of main.
     if (!asOf && [...want.values()].some((w) => w.failure)) {
       if (live === undefined) await readLive();
-      const states = await get(`/repos/${repo}/actions/workflows?per_page=100`).catch(unlessLimited(null));
-      const off = new Set((states?.workflows ?? []).filter((w) => String(w.state).startsWith("disabled")).map((w) => w.id));
+      // Read until each such workflow is on a page: ourostack/desk has 168.
+      const ask = new Set([...want].filter(([, w]) => w.failure).map(([id]) => id));
+      const off = new Set();
+      for (let page = 1; page <= maxPages && ask.size; page++) {
+        const states = (await get(`/repos/${repo}/actions/workflows?per_page=100${page === 1 ? "" : `&page=${page}`}`).catch(unlessLimited(null)))?.workflows ?? [];
+        for (const w of states) if (ask.delete(w.id) && String(w.state).startsWith("disabled")) off.add(w.id);
+        if (states.length < 100) break;
+      }
       for (const [id, { failure }] of want) if (failure && (off.has(id) || gone(failure))) { want.delete(id); delete open[id]; }
     }
     const ranked = [...want].sort(([, x], [, y]) => x.rank - y.rank);
@@ -455,7 +476,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (last && isGreen(last)) {
         (cache.settled ??= {})[`${repo}|${id}`] = `${failure.id}:${failure.run_attempt}`;
         delete open[id];
-      } else open[id] = Object.fromEntries(["id", "workflow_id", "run_attempt", "conclusion", "name", "path", "created_at", "updated_at"].map((k) => [k, failure[k]]));
+      }
     }
     return ranked.length - HIDDEN_READS;
   };
@@ -5305,6 +5326,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.running, 20);
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
+    for (const [k, v] of Object.entries(cache.lists ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.lists[k];
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
     for (const [k, at] of Object.entries(cache.unlisted ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.unlisted[k];
