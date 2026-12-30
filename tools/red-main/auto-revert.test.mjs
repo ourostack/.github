@@ -514,6 +514,11 @@ test("readHistory: a kept list isn't judged again once a read of its workflow's 
   cache.hiddenRead["o/r"] = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === Number(order[0][0]) ? NOW : 0]));
   assert.equal(await tick(3), 1);
   assert.equal(await tick(4), 0);
+  // A refusal for the quota ends the tick, and leaves its list as untold as any other.
+  const first = Number(Object.entries(cache.hiddenRead["o/r"]).sort(([, x], [, y]) => x - y)[0][0]);
+  await assert.rejects(tick(5, () => { throw new Error("API rate limit exceeded"); }), /rate limit/);
+  cache.hiddenRead["o/r"] = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === first ? NOW : 0]));
+  assert.equal(await tick(6), 1);
 });
 
 test("check: verify branches are pruned only once every workflow that may be red is read (#1129)", async () => {

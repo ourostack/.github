@@ -494,6 +494,8 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       }
       turns++;
       lastRead[id] = now;
+      // Not judged from again until this turn's reads have all come back, a refusal for the quota included.
+      if (kept()) kept().judged = false;
       // A workflow that is disabled or gone can't run again, so a failure out of sight says nothing of main. One whose state
       // GitHub didn't tell may be either: it is judged on a tick that can tell.
       if (failure && !asOf) {
@@ -503,7 +505,6 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
           continue;
         }
         if (state !== "active") {
-          if (kept()) kept().judged = false;
           untold++;
           continue;
         }
