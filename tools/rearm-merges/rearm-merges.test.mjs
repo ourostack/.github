@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
@@ -31,6 +31,9 @@ import {
   ghArgs,
   main,
 } from "./rearm-merges.mjs";
+
+// The keeper runs these tests in each of its jobs, where GitHub would show a made-up pull request's "::error" as a real one.
+mock.method(console, "log", () => {});
 
 const green = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
 
@@ -1214,6 +1217,7 @@ test("ghArgs sends a number as a typed -F value and a string as -f (an Int! PR n
 });
 
 import { QUOTA_OUT, TRANSIENT } from "./rearm-merges.mjs";
+
 test("an exhausted quota is told apart from a transient failure", () => {
   assert.match("gh: API rate limit exceeded for user ID 1. (HTTP 403)", QUOTA_OUT);
   assert.doesNotMatch("You have exceeded a secondary rate limit", QUOTA_OUT);
