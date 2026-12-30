@@ -46,8 +46,10 @@ gh ouro-pr watch <pull request or run>... [--any] [--for <minutes>] [--checks] [
   Use it for one that has already ended a wait, that waits for somebody else, or whose job you're waiting for:
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
   The command it prints to go on uses it for those that ended this wait.
+  It ends once the agent that started it has gone, since nobody would hear the answer, and the command it was part of ends with
+  it. To let one outlive its agent, send its output to a file of yours.
   Exit codes: 0 all merged or passed, or one did with --any; 1 one needs you or somebody wrote, even beside a merge, and the last lines say what, and which are still going;
-  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 6 it goes on without you.
+  2 it can't tell what to watch, or gh isn't signed in as it starts; 4 --for ran out; 5 the agent that started it has gone; 6 it goes on without you.
   Once it has looked, a refused sign-in doesn't end it: it says so, and looks again by itself when gh's sign-in works. One from
   GH_TOKEN or GITHUB_TOKEN can't be renewed while it waits, so there a refusal ends it with 2.
   On a machine that keeps waits for its agents, one with no news for ten minutes can end with 6: it goes on outside your session, and the answer
@@ -968,9 +970,117 @@ renew() {
   resumed
   rm -rf "$heard" ${registered:+"$registered"} # exec leaves the trap out
   registered=""
-  OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) exec bash -c "$new" watch "${again[@]}"
-  unset OURO_WATCH_SO_FAR OURO_WATCH_DONE OURO_WATCH_WORDS_ONLY; mkdir -m 700 "$heard" 2>/dev/null
+  OURO_WATCH_DONE=$finished_with OURO_WATCH_WORDS_ONLY=$words_only OURO_WATCH_SO_FAR=$((SECONDS - started)) OURO_WATCH_AGENT=$agent exec bash -c "$new" watch "${again[@]}"
+  unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT OURO_WATCH_DONE OURO_WATCH_WORDS_ONLY; mkdir -m 700 "$heard" 2>/dev/null
   traps # it couldn't, so this one goes on, and macOS's bash has dropped them
+}
+
+# When an agent goes, what it had running in the background goes on under launchd: a tenth of the waits on one Mac did (#901).
+# A wait ends with its agent only when nobody can hear the answer and no other work is cut off. What comes after a wait in the
+# foreground never runs then: nothing told it that the wait was over. So all of this has to be true:
+# - The agent that started it has gone. That's the nearest claude or copilot above it, whatever variables it was given: a claude can
+#   be started from a Copilot that lives on.
+# - Only shells and gh are above it, and those run nothing else but the filters it prints into: a tail, head, cat or grep. With
+#   anything else there, it may have been put in the background with &, before work that has to be finished.
+# - What it, those shells and those filters print goes to a pipe that nobody reads or to the file Claude Code gives a background
+#   task. A file, /dev/null, tee, a loop that reads it or a shell that keeps it in a variable can use it.
+# - It wasn't started with nohup, and it isn't a merge's own, which acts on the answer itself.
+# Only macOS's lsof shows a pipe's other end, so elsewhere a wait with a pipe goes on. Whatever can't be told, it goes on too.
+#
+# agent is its number and name. It's looked for once, as this starts, since each look has to stay cheap (#845).
+agent=${OURO_WATCH_AGENT:-} passes=0 check_at=$quiet_every above=()
+find_agent() {
+  local pid=$$ parent name
+  [ -z "$agent$merge_checks" ] && [ -n "${COPILOT_CLI:-}${CLAUDECODE:-}" ] || return 0
+  while [ "$pid" -gt 1 ] && read -r parent name <<<"$(ps -o ppid=,comm= -p "$pid" 2>/dev/null)" && [ -n "$name" ]; do
+    case ${name##*/} in claude|copilot) agent="$pid ${name##*/}"; return ;; esac
+    pid=$parent
+  done
+  # Its shell has ended already, or an older watch.sh became this one after the agent had gone. Copilot names itself.
+  [ -n "${CLAUDECODE:-}" ] || [ -z "${COPILOT_LOADER_PID:-}" ] || agent="$COPILOT_LOADER_PID copilot"
+}
+# around: the shells and gh above this, on a second line what else those run, and on a third every filter that this may print into,
+# which has no shell above it once that has ended. False when it can't be one that was left behind.
+around() {
+  ps -axo pid=,ppid=,comm= 2>/dev/null | awk -v me=$$ '
+    { pid = $1; up[pid] = $2; sub(/^ *[0-9]+ +[0-9]+ +/, ""); sub(/^.*\//, ""); sub(/^-/, ""); sub(/ +$/, ""); name[pid] = $0 }
+    function top(p) { return p + 0 <= 1 || name[p] ~ /^(launchd|systemd|init)$/ }
+    END {
+      if (!(me in up)) exit 1
+      for (p = up[me]; !top(p) && name[p] ~ /^(sh|bash|dash|zsh|gh)$/; p = up[p]) { shells = shells " " p; above[p] = 1 }
+      if (!top(p)) exit 1
+      for (p in up) if (p != me && !(p in above)) {
+        filter = name[p] ~ /^(tail|head|cat|grep)$/
+        if (up[p] in above) { if (!filter) exit 1; beside = beside " " p }
+        if (filter && ((up[p] in above) || top(up[p]))) filters = filters " " p
+      }
+      print shells; print beside; print filters "."
+    }'
+}
+# unheard <the agent's name> <what around said>: true when this prints only to nobody, straight or through filters, those shells
+# do too, and they run nothing but those filters.
+unheard() {
+  local shells beside filters list
+  { IFS= read -r shells; IFS= read -r beside; IFS= read -r filters; } <<<"$2"; filters=${filters%.}
+  # shellcheck disable=SC2086 # process numbers
+  printf -v list '%s,' $$ $shells $filters
+  PATH=$PATH:/usr/sbin lsof -a -p "${list%,}" -d 0,1 -Fpftdn 2>/dev/null | awk -v agent="$1" -v me=$$ -v shells="$shells" -v beside="$beside" -v filters="$filters " '
+    { value = substr($0, 2) }
+    /^p/ { pid = value }
+    /^f/ { fd = value; type = device = "" }
+    /^t/ { type = value }
+    /^d/ { device = value }
+    /^n/ && fd == "0" && type == "PIPE" && index(filters, " " pid " ") { reader["->" device] = pid }
+    /^n/ && fd == "1" {
+      if (type == "PIPE") to[pid] = value
+      else if (type == "REG" && agent == "claude" && value ~ /\/claude-.*\/tasks\/[^\/]*\.output$/) to[pid] = ""
+    }
+    END {
+      for (p = me; (p in to) && to[p] != ""; p = next_one) {
+        if (!(to[p] in reader)) exit 1
+        next_one = reader[to[p]]
+        if (next_one in fed) exit 1
+        fed[next_one] = 1
+      }
+      if (!(p in to)) exit 1
+      count = split(shells, each, " ")
+      for (i = 1; i <= count; i++) {
+        p = each[i]
+        if (!(p in to)) exit 1
+        if (to[p] != "" && (!(to[p] in reader) || !(reader[to[p]] in fed))) exit 1
+      }
+      count = split(beside, each, " ")
+      for (i = 1; i <= count; i++) if (!(each[i] in fed)) exit 1
+    }'
+}
+left_behind() {
+  local pid name now seen again
+  passes=$((passes + 1))
+  [ -n "$agent" ] && [ "$passes" -ge "$check_at" ] || return 1
+  check_at=$((passes + quiet_every))
+  read -r pid name <<<"$agent"
+  if kill -0 "$pid" 2>/dev/null; then # and it isn't another program that has its number by now
+    now=$(ps -o comm= -p "$pid" 2>/dev/null); now=${now##*/}
+    [ -n "$now" ] && [ "${now%% *}" != "$name" ] || return 1
+  fi
+  seen=$(around) || return 1
+  unheard "$name" "$seen" || return 1
+  [ "$(perl -e 'print $SIG{HUP} // "heard"' 2>/dev/null)" = heard ] || return 1
+  again=$(around) && [ "${again%$'\n'*}" = "${seen%$'\n'*}" ] || return 1 # between two of its commands, a shell has nothing beside this for a moment
+  read -ra above <<<"${seen%%$'\n'*}"
+}
+# Ends the shells above gh first, so that none takes this for the wait's answer and goes on to its next command. The alias's own,
+# below gh, still has its file to remove.
+leave() {
+  local i pid name
+  trap '' PIPE
+  for ((i = ${#above[@]} - 1; i >= 0; i--)); do
+    pid=${above[$i]} name=$(ps -o comm= -p "${above[$i]}" 2>/dev/null)
+    [ "${name##*/}" != gh ] || break
+    kill "$pid" 2>/dev/null
+  done
+  say "the agent that started this has gone, so it ends." 2>/dev/null
+  exit 5
 }
 
 # hand_over: once this has waited ten minutes, a keeper on this machine may go on with it outside the agent's session, and send the answer there as a message.
@@ -999,7 +1109,8 @@ case ${OURO_WATCH_SO_FAR:-} in
   ''|*[!0-9]*) say "watching ${#kinds[@]}${from:+, and listening from $at}. Nothing more is printed until one ends or needs you.${from:+ If this is stopped before it says how to go on, give the next one --since $at}" ;;
   *) started=$((SECONDS - OURO_WATCH_SO_FAR)) ;; # an older one became this one
 esac
-unset OURO_WATCH_SO_FAR
+unset OURO_WATCH_SO_FAR OURO_WATCH_AGENT
+find_agent
 [ -z "$from_now" ] || start_hearing
 # A wait that names only --hear lasts as long as there's one to listen to. Otherwise those don't hold it up, and none of them is its success.
 named=""
@@ -1073,6 +1184,7 @@ while :; do
     exit 4
   fi
   sleep "$every" >/dev/null 2>&1 & wait $! # so that being told to stop is heard at once
+  ! left_behind || leave
   hand_over
   renew
   share
