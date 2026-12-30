@@ -1026,7 +1026,9 @@ def alone(name):
     p = subprocess.Popen([sys.executable, __file__, "Cache." + name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try: said = p.communicate(timeout=LIMIT)[0]; ended = "ok" if p.returncode == 0 else "FAIL"
     except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL); said = p.communicate()[0]; ended = "STALLED"
+        os.killpg(p.pid, signal.SIGKILL); ended = "STALLED"
+        try: said = p.communicate(timeout=5)[0]
+        except subprocess.TimeoutExpired as e: said = (e.stdout or b"").decode(errors="replace") # a helper in a session of its own still holds the pipe
     print(f"{ended:7} {time.time() - began:5.1f}s {name}" + ("" if ended == "ok" else "\n" + said), flush=True)
     return ended == "ok"
 
