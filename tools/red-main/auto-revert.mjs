@@ -2973,22 +2973,24 @@ function newGroups(lines, tests, before) {
     return [{ name, called: name !== l.trim(), top: topOf(lines, from), from, to }];
   });
 }
-// Whether block `b` declares the test a log calls `name`: a table's title stands for each of its rows' names, unless it's all
-// placeholders, which any name fits.
+// Whether block `b` is the test a log calls `name`: "it" when its name says so, a table's title standing for each of its rows'
+// names; "maybe" when it only could be, which doesn't tell which test failed: a table titled with nothing but placeholders,
+// which any name fits, or a test whose name is the end of this one, which may begin with its group's.
 function declares(b, name) {
-  if (!b.table) return b.name === name;
+  if (!b.table) return b.name === name ? "it" : name.endsWith(b.name) && !/\w/.test(name.at(-b.name.length - 1) ?? "x") ? "maybe" : null;
   const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return parts.some((x) => /\w/.test(x)) && new RegExp(`^${parts.join("[^]*")}$`).test(name);
+  if (!new RegExp(`^${parts.join("[^]*")}$`).test(name)) return null;
+  return parts.some((x) => /\w/.test(x)) ? "it" : "maybe";
 }
 // A test file without its other tests and the groups of them that `before` didn't have, or null when it doesn't declare the
-// failing one (`own`), whose lines all stay. Blank lines don't count. A function named like a test that the file also uses is a
+// failing one (`own`), whose lines all stay, as do those of each test that may be it. Blank lines don't count. A function named like a test that the file also uses is a
 // helper, and stays, and so does a class of tests that anything else there names. The setup of a group that was there already
 // stays too: it can run around a failing test the group inherits, or leave something behind for one that runs after it.
 function withoutOthers(text, own, before = text) {
   const lines = text.split("\n");
   const blocks = testBlocks(lines);
   const its = blocks.filter(own);
-  if (!its.length) return null;
+  if (!its.some((b) => own(b) === "it")) return null;
   const inside = (b, i) => i >= b.from && i <= b.to;
   const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && !blocks.some((o) => o.from === i && o.name === b.name) && new RegExp(`\\b${b.name}\\b`).test(l));
   const others = [...blocks, ...newGroups(lines, blocks, before)].filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
@@ -3021,7 +3023,7 @@ export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
     let own = f.test && f.test !== f.file && file === f.file ? (b) => declares(b, f.test) : null;
     if (!own) {
       const names = await at(file);
-      if (names.length && names.every(Boolean)) own = (b) => names.includes(b.name);
+      if (names.length && names.every(Boolean)) own = (b) => names.includes(b.name) && "it";
     }
     if (!own) continue;
     for (const c of changes) {
