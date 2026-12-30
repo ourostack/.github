@@ -70,6 +70,7 @@ jobs:
         if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }} # The app may not read job logs.
         shell: bash
         run: node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       # It waits for this run to end, then starts. A scheduled run that already waits does as well.

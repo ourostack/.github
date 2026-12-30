@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, RESTART_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
+import { FRESH_MS, LEAD_MS, RESTART_MS, main, moveToFront, namesTest, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -28,13 +28,13 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
   closedByPullRequestsReferences: { nodes: numbers.map((n) => ({ id: `pr${n}`, repository: { nameWithOwner: "ourostack/app" } })) }, ...extra });
 
 // A queued pull request that closes an issue with this text.
-const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
-  closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
+const closes = (number, body, issueRepo = "ourostack/app", extra = {}) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
+  closingIssuesReferences: { nodes: [{ id: `I_${number}`, title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: issueRepo }, ...extra }] } });
 // A queued pull request with this description, as GitHub shows it: `#n` becomes a link to an issue, and `!n` one to a pull request.
 const shown = (path, text) => `<a class="issue-link js-issue-link" data-id="1" data-url="https://github.com/ourostack/${path}" href="https://github.com/ourostack/${path}">${text}</a>`;
 const says = (number, html) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   bodyHTML: html.replace(/other#(\d+)/g, (_, n) => shown(`other/issues/${n}`, `ourostack/other&#35;${n}`)).replace(/(?<!&)#(\d+)/g, (all, n) => shown(`app/issues/${n}`, all)).replace(/!(\d+)/g, (_, n) => shown(`app/pull/${n}`, `#${n}`)) });
-const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
+const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 const CI = ".github/workflows/ci.yml";
@@ -45,10 +45,10 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, comments = {}, jobLogs = {} }) {
   const calls = [];
   const logs = [];
-  const seen = { looks: 0 };
+  const seen = { looks: 0, comments: 0, logs: [] };
   let clock = NOW;
   const at = () => new Date(clock).toISOString();
   const put = (pr, jump) => {
@@ -70,9 +70,14 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       sleep: async (ms) => { clock += ms; },
       log: (line) => logs.push(line),
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
+      readLog: (url) => {
+        seen.logs.push(url);
+        if (jobLogs[url] instanceof Error) throw jobLogs[url];
+        return jobLogs[url] ?? "";
+      },
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{comments:") ? "comments" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -89,6 +94,10 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         }
         if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
+        if (kind === "comments") {
+          seen.comments++;
+          return { comments: Object.entries(comments).filter(([id]) => query.includes(`"${id}"`)).map(([id, bodies]) => ({ id, comments: { nodes: bodies.map((body) => ({ body })) } })) };
+        }
         if (kind === "blobs") return { repository: Object.fromEntries([...query.matchAll(/(\w+):object\(expression:"([^":]+):?([^"]*)"/g)].map(([, as, commit, path]) =>
           [as, !repo[commit] ? null : !path ? { oid: commit } : repo[commit][path] ? { oid: repo[commit][path] } : null])) };
         if (kind === "read") return structuredClone({ nodes: fixes.filter((pr) => query.includes(`"${pr.id}"`)) });
@@ -296,6 +305,61 @@ test("a fix that only relates to an open issue about a failed queue run goes fir
     await main(nine, g.deps);
     assert.deepEqual(g.calls, calls, what);
   }
+});
+
+const failedRun = (n, event = "merge_group") => ({ event, checkSuite: { conclusion: "FAILURE", failed: { nodes: [{ completedAt: ago(HOUR), detailsUrl: `${RUN}${n}/job/${n}` }] }, stopped: { nodes: [] } } });
+const failedTest = (name) => `2026-12-30T02:11:09.1234567Z test ${name} ... FAILED\n`;
+
+test("a failed queue run linked in a comment counts when the issue or that comment names a test that failed in it", async () => {
+  const ran = { [`${RUN}1`]: failedRun(1), [`${RUN}2`]: failedRun(2), [`${RUN}3`]: failedRun(3, "pull_request"), [`${RUN}4`]: failedRun(4) };
+  const jobLogs = { [`${RUN}1/job/1`]: failedTest("stops::a_panic_ends_it"), [`${RUN}2/job/2`]: failedTest("socket::a_port_is_taken"),
+    [`${RUN}3/job/3`]: failedTest("stops::a_panic_ends_it"), [`${RUN}4/job/4`]: new Error("HTTP 410: Gone") };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [issue, comments, calls]] of Object.entries({
+    "the description names it": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}1`], moved],
+    "the title names it": [{ title: "Flaky: a_panic_ends_it" }, [`Again: ${RUN}1`], moved],
+    "the comment names it": [{ body: "Some tests are too strict." }, ["Mine.", `\`stops::a_panic_ends_it\` stopped the queue: ${RUN}1/job/1`], moved],
+    "the run failed on another test": [{ body: "`a_panic_ends_it` can fail." }, [`The queue failed on something else: ${RUN}2`], []],
+    "nobody names a test": [{ body: "Some tests are too strict." }, [`Again: ${RUN}1`], []],
+    "another comment names it": [{ body: "Some tests are too strict." }, ["a_panic_ends_it is slow.", `Unrelated: ${RUN}1`], []],
+    "the run wasn't the queue's": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}3`], []],
+    "its log is gone": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}4`], []],
+    "another repository's issue": [{ body: "`a_panic_ends_it` can fail.", repository: { nameWithOwner: "ourostack/other" } }, [`Again: ${RUN}1`], []],
+  })) {
+    const pr = closes(7, "", "ourostack/app", issue);
+    const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], queued: [pr], ran, jobLogs, comments: { I_7: comments } });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+  const open = { 1: issue("`a_panic_ends_it` can fail.") };
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], relating: [[says(7, "<p>Relates to #1</p>")]], open, ran, jobLogs, comments: { I_1: [`Again: ${RUN}1`] } });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, moved, "a pull request that only relates to the issue");
+});
+
+test("comments and logs are read once while a fix waits, and comments again when the issue changes", async () => {
+  const named = { title: "Flaky: a_panic_ends_it" };
+  const pr = closes(7, "", "ourostack/app", named);
+  const g = github({ fixes: [fix(7, 56)], builds: (looks) => {
+    if (looks === 5) pr.closingIssuesReferences.nodes[0].updatedAt = ago(0);
+    return [build(1, HOUR)];
+  }, labelled: [], queued: [pr], ran: { [`${RUN}1`]: failedRun(1) }, jobLogs: { [`${RUN}1/job/1`]: failedTest("stops::a_panic_ends_it") }, comments: { I_7: [`Again: ${RUN}1`] } });
+  await main(nine, g.deps);
+  assert.ok(g.seen.looks > 5);
+  assert.equal(g.seen.comments, 2);
+  assert.deepEqual(g.seen.logs, [`${RUN}1/job/1`]);
+});
+
+test("a test is named by its whole name or by its last part, unless that is a single plain word", () => {
+  for (const [text, name, expected] of [
+    ["`a_panic_ends_it` failed", "stops::a_panic_ends_it", true],
+    ["It is a_panic_ends_it.", "stops::a_panic_ends_it", true],
+    ["a_panic_ends_it_twice failed", "stops::a_panic_ends_it", false],
+    ["It works now", "stops::works", false],
+    ["stops::works failed", "stops::works", true],
+    ["'shows the (new) card' failed", "src/card.test.ts > card > shows the (new) card", true],
+    ["the card", "src/card.test.ts > card > shows the (new) card", false],
+  ]) assert.equal(namesTest(text, name), expected, `${text} / ${name}`);
 });
 
 test("only a sentence that starts with `Relates to` says what a pull request is for", () => {

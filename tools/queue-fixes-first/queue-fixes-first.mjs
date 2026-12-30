@@ -11,7 +11,7 @@
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --dry-run     # look once and only say what it would do
 //
-// Needs GH_TOKEN with contents and pull requests write.
+// Needs GH_TOKEN with contents and pull requests write, and READ_TOKEN to read job logs if that one may not.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
-import { MARKER as OWN_TESTS_MARKER } from "../rearm-merges/own-tests.mjs";
+import { MARKER as OWN_TESTS_MARKER, jobLog, whatFailed } from "../rearm-merges/own-tests.mjs";
 import { comparePath, hasNewVersion, versionsQuery } from "../rearm-merges/new-workflow.mjs";
 
 const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
@@ -40,6 +40,7 @@ export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
+// A comment on the issue can link that run too, but then the issue or the comment has to name a test that failed in it: comments also link runs that failed on something else (#1172).
 // For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
 // somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
@@ -50,12 +51,13 @@ const FIXES = `query{
   filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
-    id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
+    id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id title body updatedAt repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
-const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state title body updatedAt repository{nameWithOwner}}}`).join(" ")}}`;
+const remarks = (ids) => `query{comments:nodes(ids:${JSON.stringify(ids)}){... on Issue{id comments(last:100){nodes{body}}}}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
-const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
+const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT", "detailsUrl")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue changedFiles repository{owner{login} name} labels(first:20){nodes{name}}
@@ -281,9 +283,10 @@ async function findRelating(gql) {
   return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter(isOpenIssue) }));
 }
 
-const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
-  .flatMap((issue) => issue.body.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
-  .filter((url) => url.startsWith(`https://github.com/${pr.repository.nameWithOwner}/`));
+const ownIssues = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner);
+const linksIn = (text, repo) => (text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+/g) ?? [])
+  .filter((url) => url.startsWith(`https://github.com/${repo}/`));
+const runLinks = (pr) => ownIssues(pr).flatMap((issue) => linksIn(issue.body, issue.repository.nameWithOwner));
 
 // GitHub stops a queue run once its entry is dropped, so a run whose job failed often ends as cancelled. A healthy run that is
 // stopped can also hold a failed job: a summary job that runs last and sees the others cancelled. So the failure has to come first.
@@ -295,23 +298,89 @@ function hasFailed(suite) {
   return first([...suite.failed.nodes, ...suite.stopped.nodes.filter(ranOutOfTime)]) < first(suite.stopped.nodes.filter((job) => !ranOutOfTime(job)));
 }
 
-// `ended` keeps the answer for each run that has ended, because reading its notes at every look would use up the API allowance.
-async function failedInQueue(prs, gql, ended) {
-  const urls = [...new Set(prs.flatMap(runLinks))].filter((url) => !ended.has(url));
-  const found = urls.length ? await gql(runs(urls), {}) : {};
-  urls.forEach((url, i) => {
-    const run = found[`r${i}`];
-    if (run?.checkSuite?.conclusion) ended.set(url, run.event === "merge_group" && hasFailed(run.checkSuite));
-  });
-  return prs.filter((pr) => runLinks(pr).some((url) => ended.get(url)));
+// Whether a text names a test, given what its job's log calls it. People often leave out the path or suite in front, so the last
+// part is enough, unless it's a single word such as `works`, which any text may hold.
+export function namesTest(text, test) {
+  const last = test.split(/::| > /).at(-1).trim();
+  return [test, ...(/[\s_]/.test(last) ? [last] : [])]
+    .some((name) => new RegExp(`(?<!\\w)${name.replace(/[^\w\s]/g, "\\$&")}(?!\\w)`).test(text));
 }
 
-async function findFixes(gql, readFiles, readCompare, log, ended) {
+// `known` keeps what was read, because reading it again at every look would use up the API allowance: for each run that has
+// ended, whether it failed in the queue, with its failed jobs; what each of those jobs says failed; and each issue's comments.
+export const nothingKnown = () => ({ runs: new Map(), failures: new Map(), comments: new Map() });
+
+async function readRuns(links, gql, known) {
+  const urls = [...new Set(links)].filter((url) => !known.runs.has(url));
+  for (let i = 0; i < urls.length; i += 50) {
+    const some = urls.slice(i, i + 50);
+    const found = await gql(runs(some), {});
+    some.forEach((url, j) => {
+      const run = found[`r${j}`];
+      if (run?.checkSuite?.conclusion) known.runs.set(url, { failed: run.event === "merge_group" && hasFailed(run.checkSuite), jobs: run.checkSuite.failed?.nodes ?? [] });
+    });
+  }
+}
+
+async function readComments(issues, gql, known) {
+  const ids = [...new Set(issues.filter((issue) => known.comments.get(issue.id)?.updatedAt !== issue.updatedAt).map((issue) => issue.id))];
+  const updated = new Map(issues.map((issue) => [issue.id, issue.updatedAt]));
+  for (let i = 0; i < ids.length; i += 50) {
+    for (const issue of (await gql(remarks(ids.slice(i, i + 50)), {})).comments.filter(Boolean)) {
+      known.comments.set(issue.id, { updatedAt: updated.get(issue.id), bodies: issue.comments.nodes.map((c) => c.body) });
+    }
+  }
+}
+
+// What the logs of a run's failed jobs name. One that can't be read names nothing, and is tried again at the next look only
+// if that may help.
+async function testsFailedIn(url, { readLog, log, known }) {
+  const all = [];
+  for (const { detailsUrl } of known.runs.get(url).jobs) {
+    if (!known.failures.has(detailsUrl)) {
+      try {
+        known.failures.set(detailsUrl, [...whatFailed(await readLog(detailsUrl))]);
+      } catch (err) {
+        const why = String(err.stderr || err.message).trim();
+        log(`${detailsUrl}: its log could not be read, so a comment that links it moves nothing: ${why.split("\n")[0]}`);
+        if (!mayPass({ message: why })) known.failures.set(detailsUrl, []);
+      }
+    }
+    all.push(...known.failures.get(detailsUrl) ?? []);
+  }
+  return all;
+}
+
+async function failedInQueue(prs, { gql, readLog, log, known }) {
+  const failed = (url) => known.runs.get(url)?.failed;
+  await readRuns(prs.flatMap(runLinks), gql, known);
+  const byDescription = prs.filter((pr) => runLinks(pr).some(failed));
+  const others = prs.filter((pr) => !byDescription.includes(pr));
+  await readComments(others.flatMap(ownIssues), gql, known);
+  const linking = (issue) => (known.comments.get(issue.id)?.bodies ?? []).map((body) => ({ body, urls: linksIn(body, issue.repository.nameWithOwner) }));
+  await readRuns(others.flatMap(ownIssues).flatMap(linking).flatMap((comment) => comment.urls), gql, known);
+  const isReported = async (pr) => {
+    for (const issue of ownIssues(pr)) {
+      for (const { body, urls } of linking(issue)) {
+        for (const url of new Set(urls.filter(failed))) {
+          const tests = await testsFailedIn(url, { readLog, log, known });
+          if (tests.some((test) => [issue.title, issue.body, body].some((text) => namesTest(text, test)))) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const byComment = [];
+  for (const pr of others) if (await isReported(pr)) byComment.push(pr);
+  return [...byDescription, ...byComment];
+}
+
+async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
   const { labelled, titled, filed, hit, queued } = await gql(FIXES, {});
   const closing = [...[...titled.nodes, ...filed.nodes].filter(aboutRedMain), ...hit.nodes]
     .flatMap((issue) => issue.closedByPullRequestsReferences.nodes.filter((pr) => pr.repository.nameWithOwner === issue.repository.nameWithOwner));
   const linking = [...queued.nodes.map((pr) => ({ ...pr, issues: pr.closingIssuesReferences.nodes })), ...await findRelating(gql)];
-  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, gql, ended)].map((pr) => pr.id))];
+  const ids = [...new Set([...labelled.nodes, ...closing, ...await failedInQueue(linking, { gql, readLog, log, known })].map((pr) => pr.id))];
   const found = ids.length ? (await gql(waiting(ids), {})).nodes.filter(Boolean) : [];
   for (const pr of found) {
     try {
@@ -328,8 +397,8 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
 // try a run.
-export async function look({ gql, readFiles = realFiles, readCompare = realCompare, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), dryRun = false }) {
-  const found = await findFixes(gql, readFiles, readCompare, log, ended);
+export async function look({ gql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep, log, now, failed = [], tried = new Set(), known = nothingKnown(), dryRun = false }) {
+  const found = await findFixes({ gql, readFiles, readCompare, readLog, log, known });
   let again = false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
@@ -417,18 +486,18 @@ const realCompare = (pr) => rest([comparePath(slug(pr), pr.baseRefName, pr.headR
 
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
-export async function main(argv, { gql = realGql, readFiles = realFiles, readCompare = realCompare, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
+export async function main(argv, { gql = realGql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), log = console.log, now = Date.now } = {}) {
   const dryRun = argv.includes("--dry-run");
   const minutes = argv.includes("--minutes") ? Number(argv[argv.indexOf("--minutes") + 1]) : 0;
   const end = now() + minutes * 60 * 1000;
   const failed = [];
   const tried = new Set();
-  const ended = new Map();
+  const known = nothingKnown();
   let again;
   for (;;) {
     again = "waiting";
     try {
-      again = await look({ gql, readFiles, readCompare, sleep, log, now, failed, tried, ended, dryRun });
+      again = await look({ gql, readFiles, readCompare, readLog, sleep, log, now, failed, tried, known, dryRun });
     } catch (err) {
       if (!mayPass(err)) throw err;
       log(`GitHub didn't answer: ${err.message.split("\n")[0]}`);
