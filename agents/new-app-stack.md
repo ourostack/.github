@@ -17,6 +17,7 @@ Shared guidance for every agent and person starting an app, site or service in o
 - How we use the kits is in [Interfaces follow Ouro UI](interfaces-follow-ouro-ui.md). Each kit's README says how to add it.
 - **A repository's own AGENTS.md has to point here,** because agents don't open every page it links. Search yours for `new-app-stack.md`. If it isn't there:
   - **[Ouro Current](https://ui.ouroboros.bot/current/) updates the repository:** do nothing. The next Ouro UI update adds the paragraph and keeps it in step.
+    - **Unless it's holding your repository back:** [its latest run](https://github.com/ourostack/ouro-ui/actions/workflows/ouro-current.yml) then says "Held back" and why. The paragraph comes only after that is fixed, so fix it.
   - **Ouro Current leaves your AGENTS.md alone** (`.github/ouro-current.json` lists it under `ignore`) **or doesn't update the repository:** copy the paragraph `NEW_APP` from [`agents.mjs`](https://github.com/ourostack/ouro-ui/blob/main/scripts/current/agents.mjs), beside your link to Interfaces follow Ouro UI if you have one.
   - **There is no AGENTS.md:** nothing to do until you write one. Then follow whichever line above fits.
   - To change its words, change them in `agents.mjs`, then in the copies made by hand.
