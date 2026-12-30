@@ -1381,9 +1381,12 @@ agent copilot "bash -c '$its' & perl -e 'sleep 1 until -f \"\$ENV{STUB_DIR}/go\"
 goes_on "one beside other work"; : >"$STUB_DIR/go"
 ends "it"
 [ -f "$STUB_DIR/after" ] && echo "ok   and that work was finished" || { echo "FAIL the work beside it was cut off"; fails=1; }
-agent copilot "bash -c '$its' & : >\"\$STUB_DIR/log2\"; tail -f \"\$STUB_DIR/log2\" | grep -q READY; echo done >\"\$STUB_DIR/after\""
-goes_on "one beside a tail and a grep of something else"
-for ((try = 0; try < 300; try++)); do [ ! -f "$STUB_DIR/after" ] || break; echo READY >>"$STUB_DIR/log2"; sleep 0.1; done
+# The tail waits until something is written to the pipe.
+mkfifo "$STUB_DIR/ready"
+agent copilot "bash -c '$its' & tail -n 1 \"\$STUB_DIR/ready\" | grep -q READY && echo done >\"\$STUB_DIR/after\""
+goes_on "one beside a tail and a grep of something else"; echo READY >"$STUB_DIR/ready" & ready=$!
+for ((try = 0; try < 300; try++)); do [ ! -f "$STUB_DIR/after" ] || break; sleep 0.1; done
+kill "$ready" 2>/dev/null
 [ -f "$STUB_DIR/after" ] && echo "ok   and what comes after those runs" || { echo "FAIL what comes after those was cut off"; fails=1; }
 ends "it"
 agent copilot "bash -c '$its' | tail -5 & :"
