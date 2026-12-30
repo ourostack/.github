@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { failedJobs, issueFor, lookAt, main, queueRuns, recorded, testsIn, verdict } from "./queue-flakes.mjs";
+import { failedJobs, issueFor, laterBuilds, lookAt, main, queueRuns, recorded, testsIn, verdict } from "./queue-flakes.mjs";
 
 const recordedData = JSON.parse(readFileSync(new URL("fixtures/recorded.json", import.meta.url), "utf8"));
 const { repo, mac, rerun, repaired } = recordedData;
@@ -79,6 +79,18 @@ test("#4921's Mac failure reaches #4821 as not known, with what else was in the 
   assert.doesNotMatch(body, /\*\*chance\*\*/);
 });
 
+test("a failed run that no later build could show passing is not read", () => {
+  const data = macData();
+  // Without #4874's build, nothing shows #4942's holds the failed commit.
+  data.runs = data.runs.filter((r) => r.id !== mac.later[1].id);
+  const api = github(data);
+  const get = api.get.bind(api);
+  const asked = [];
+  api.get = (path) => (asked.push(path), get(path));
+  assert.deepEqual([...look(api)], []);
+  assert.deepEqual(asked.filter((path) => !path.includes("/actions/runs?")), []);
+});
+
 test("looking again writes nothing, and reads no recorded job's log", () => {
   const api = github(macData());
   look(api);
@@ -102,12 +114,13 @@ test("a failure from before the time asked for is left alone", () => {
 test("the same test failing again adds to the issue the first failure opened, and opens no second one", () => {
   const data = macData();
   data.issues = [];
-  const again = { ...data.runs[0], id: 2, head_sha: "f".repeat(40), created_at: "2026-12-30T05:49:23Z" };
+  // #4956's build, cancelled that day, stood on the failed one, and #4942's stands on it. Here it fails the same way.
+  const again = { ...data.runs.find((r) => r.id === mac.later[0].id), id: 2, conclusion: "failure" };
   data.runs.push(again);
   const [failed] = mac.jobs[mac.failed.id].filter((j) => j.name === "rust (macos-latest)");
   data.jobs = { ...data.jobs, 2: mac.jobs[mac.failed.id].map((j) => ({ ...j, id: j.id + 1 })) };
   data.logs[failed.id + 1] = data.logs[failed.id];
-  data.compares[`${again.head_sha}...${mac.later.at(-1).head_sha}`] = { status: "ahead", files: [] };
+  data.compares[`${again.head_sha}...${mac.later.at(-1).head_sha}`] = { status: "ahead", files: files(["a.rs"]) };
   const api = github(data);
   look(api);
   assert.deepEqual(api.posts.map((p) => p.path), [`repos/${repo}/issues`, `repos/${repo}/issues/9001/comments`]);
@@ -166,7 +179,7 @@ test("the same pull request built again with the same lines is not known, but no
       [`${baseOf(later)}...${later.head_sha}`]: { files: files(repaired.failedChange).map((f) => ({ ...f, patch: f.patch.replace("-1 +1", moved) })) },
     };
     const read = { jobs: (run) => repaired.jobs[run.id], compare: (a, b) => compares[`${a}...${b}`] ?? { status: "diverged" } };
-    return verdict(read, [repaired.failed, later], repaired.failed, job);
+    return verdict(read, laterBuilds([repaired.failed, later])(repaired.failed), repaired.failed, job);
   };
   assert.deepEqual([of("ahead", "-9 +9").kind, of("ahead", "-9 +9").changed], ["not known", ["main.rs"]]);
   assert.equal(of("diverged", "-9 +9"), null);

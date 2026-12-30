@@ -25,8 +25,6 @@ const HOUR = 3600000;
 const DEFAULT_HOURS = 24;
 // A run is listed by when it was created, and its failure can come hours after that.
 const RUN_LOOKBACK_MS = 24 * HOUR;
-// Past this many later builds, none of which held the failed change, the change has left the queue.
-const LATER_LIMIT = 40;
 // GitHub returns at most this many runs for a filtered list.
 const LIST_CAP = 1000;
 const FILES_SHOWN = 15;
@@ -114,39 +112,54 @@ function ownChange(compare) {
 
 const names = (compare) => (compare.files ?? []).map((f) => f.filename);
 
-// Whether a failed job later passed with nothing repaired: { kind, url, pullRequest, changed }, or null. `builds` are the
-// repository's queue runs.
-export function verdict(read, builds, run, job) {
+// The later builds that could show a failure passing: green ones of the same workflow and queue that have the failed commit
+// in them, or its tree, or the same pull request. A group is built on the group ahead, and its branch's name ends with that
+// commit, so the list of runs answers what each build holds without asking GitHub. `builds` are all the queue's runs.
+export function laterBuilds(builds) {
+  const under = new Map(builds.map((r) => [r.head_sha, QUEUE_BRANCH.exec(r.head_branch)[3]]));
+  const holds = (head, commit) => {
+    for (let at = under.get(head), i = 0; at && i < under.size; at = under.get(at), i++) if (at === commit) return true;
+    return false;
+  };
+  const green = builds.filter((r) => r.conclusion === "success");
+  return (run) => {
+    const [, branch, pr] = QUEUE_BRANCH.exec(run.head_branch);
+    const tree = run.head_commit?.tree_id;
+    return green.filter((r) => r.id !== run.id && r.workflow_id === run.workflow_id && r.created_at >= run.created_at).flatMap((build) => {
+      const [, laterBranch, laterPr, base] = QUEUE_BRANCH.exec(build.head_branch);
+      const found = { build, base, pullRequest: Number(laterPr), samePr: laterPr === pr,
+        sameTree: Boolean(tree) && build.head_commit?.tree_id === tree, holds: holds(build.head_sha, run.head_sha) };
+      return laterBranch === branch && (found.samePr || found.sameTree || found.holds) ? [found] : [];
+    });
+  };
+}
+
+// Whether a failed job later passed with nothing repaired: { kind, url, pullRequest, changed }, or null. `later` is what
+// laterBuilds found for the run.
+export function verdict(read, later, run, job) {
   const passed = (jobs) => jobs.find((j) => j.name === job.name && j.conclusion === "success");
   const again = passed(read.jobs(run).filter((j) => j.run_attempt > job.run_attempt));
   if (again) return { kind: "chance", url: again.html_url };
-  const failed = QUEUE_BRANCH.exec(run.head_branch);
-  const [, branch, pr, base] = failed;
-  const later = builds.filter((r) => r.id !== run.id && r.workflow_id === run.workflow_id && r.conclusion === "success"
-    && r.created_at >= run.created_at && QUEUE_BRANCH.exec(r.head_branch)?.[1] === branch);
-  const tree = run.head_commit?.tree_id;
-  for (const r of later.filter((r) => tree && r.head_commit?.tree_id === tree)) {
-    const same = passed(read.jobs(r));
+  for (const { build } of later.filter((l) => l.sameTree)) {
+    const same = passed(read.jobs(build));
     if (same) return { kind: "chance", url: same.html_url };
   }
-  let looked = 0;
-  for (const r of later) {
-    const [, , laterPr, laterBase] = QUEUE_BRANCH.exec(r.head_branch);
-    if (laterPr !== pr && ++looked > LATER_LIMIT) continue;
+  const base = QUEUE_BRANCH.exec(run.head_branch)[3];
+  for (const { build, base: laterBase, pullRequest, holds } of later) {
+    const same = passed(read.jobs(build));
+    if (!same) continue;
     let changed;
-    const since = read.compare(run.head_sha, r.head_sha);
-    if (since.status === "ahead") changed = names(since);
+    if (holds) changed = names(read.compare(run.head_sha, build.head_sha));
     // The same pull request built again: the failed build's base has to be in it still, since taking out something that
     // was ahead could be the repair, and the pull request's own lines have to be the same.
-    else if (laterPr === pr) {
+    else {
       const onMain = read.compare(base, laterBase);
       if (onMain.status !== "ahead" && onMain.status !== "identical") continue;
       const before = ownChange(read.compare(base, run.head_sha));
-      if (before === null || before !== ownChange(read.compare(laterBase, r.head_sha))) continue;
+      if (before === null || before !== ownChange(read.compare(laterBase, build.head_sha))) continue;
       changed = names(onMain);
-    } else continue;
-    const same = passed(read.jobs(r));
-    if (same) return { kind: "not known", url: same.html_url, pullRequest: Number(laterPr), changed };
+    }
+    return { kind: "not known", url: same.html_url, pullRequest, changed };
   }
   return null;
 }
@@ -221,21 +234,24 @@ ${marker(job.id, test, of)}`;
 
 // Reads one repository and records what it finds. Returns what it did, one entry a test.
 export function lookAt(api, repo, { since, now, dryRun = false, log = console.log, warn = log }) {
-  const runs = queueRuns(api, repo, since - RUN_LOOKBACK_MS, now);
+  const runs = queueRuns(api, repo, since - RUN_LOOKBACK_MS, now).filter((r) => QUEUE_BRANCH.test(r.head_branch ?? ""));
+  const passedLater = laterBuilds(runs);
   const read = reader(api, repo);
   const done = [];
   let issues, written;
-  for (const run of runs) {
-    const queued = QUEUE_BRANCH.exec(run.head_branch ?? "");
-    // A cancelled run's required check never failed: the queue built something else instead.
-    if (!queued || !(FAILED.has(run.conclusion) || run.run_attempt > 1)) continue;
+  // A cancelled run's required check never failed: the queue built something else instead. A failed run with no rerun and no
+  // later build that could count is left unread, which keeps this within the token's hourly allowance.
+  const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.run_attempt > 1)
+    .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
+  log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed`);
+  for (const { run, later } of worth) {
     try {
-      for (const job of failedJobs(read.jobs(run), read.required(queued[1]))) {
+      for (const job of failedJobs(read.jobs(run), read.required(QUEUE_BRANCH.exec(run.head_branch)[1]))) {
         if (Date.parse(job.completed_at) < since) continue;
         if (!issues) written = recorded(issues = issuesOf(api, repo, since));
         const before = written.get(String(job.id));
         if (before && before.tests.size >= before.of) continue;
-        const found = verdict(read, runs, run, job);
+        const found = verdict(read, later, run, job);
         if (!found) continue;
         let text;
         try {
