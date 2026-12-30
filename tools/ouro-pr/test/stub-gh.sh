@@ -106,7 +106,7 @@ case "$*" in
         cat "$STUB_DIR/events"
         # What the comments become once they've been read: another run posted in between.
         if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
-      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)|$([ ! -f "$STUB_DIR/is-pull" ] || echo pull)" ;;
+      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)$(case "$*" in *pull_request*) echo "|$([ ! -f "$STUB_DIR/is-pull" ] || echo pull)" ;; esac)" ;;
       *'if .pull_request then'*)
         if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;

@@ -163,7 +163,7 @@ same "so it doesn't have the issue once the first is released" "free released-by
 new_issue; elsewhere in_ref "$(released b "done")" 0
 expect 0 "a session whose push came second to something else tries again, and gets it" ouro a claim "$ISSUE"
 same "after what was written" "claimed a 2" "$(standing) $(commits)"
-new_issue; elsewhere in_comment "$(claimed b)" 0
+new_issue; elsewhere in_comment "$(claimed b)" -1 # GitHub dates it after this one, so whoever wrote it may have seen no claim
 expect 1 "a session that claims in git as another does in a comment gives way" ouro a claim "$ISSUE"
 has "it's told why" "b claimed #7 at the same moment"
 same "and the other has the issue" "claimed b" "$(standing)"
