@@ -26,6 +26,11 @@ without_block() { awk -v start="$start" -v end="$end" '$0 == start { bad = bad |
 # Whether a gh is a copy of ours: the second line of every version names gh_cache.py.
 ours() { [ -f "$1" ] && awk 'NR == 2 { found = /gh_cache\.py/; exit } END { exit !found }' "$1"; }
 
+# The file the loaded updater came from, or nothing. launchd knows a job by its name alone, whichever home folder it came from, so in a
+# throwaway home, such as a test's, it's this user's real updater that is loaded.
+job=gui/$(id -u)/bot.ouro.gh-cache.update
+loaded_from() { { launchctl print "$job" 2>/dev/null || true; } | sed -n 's/^[[:space:]]*path = //p'; }
+
 damaged() { echo "$1 was left as it is: its gh-cache block has lost its last line, \"$end\". Put that back or take the block out, then run this again." >&2; }
 
 write_path_block() {
@@ -61,9 +66,11 @@ EOF
 }
 
 if [ "${1:-}" = --uninstall ]; then
-  if command -v launchctl >/dev/null 2>&1 && [ -f "$plist" ]; then
+  if command -v launchctl >/dev/null 2>&1; then
+    from=$(loaded_from)
+    if [ "$from" = "$plist" ] || [ "$from" -ef "$plist" ]; then mine=1; else mine=; fi
     rm -f "$plist" # first, so that a gh running just now has nothing to load again
-    launchctl bootout "gui/$(id -u)/bot.ouro.gh-cache.update" >/dev/null 2>&1 || true
+    [ -z "$mine" ] || launchctl bootout "$job" >/dev/null 2>&1 || true
   fi
   while IFS= read -r file; do
     [ -f "$file" ] || continue
@@ -145,7 +152,11 @@ cat >"$plist" <<EOF
 </dict>
 </plist>
 EOF
-if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
+from=
+[ "${2:-}" != --load ] || ! command -v launchctl >/dev/null 2>&1 || from=$(loaded_from)
+if [ -f "$from" ] && ! [ "$from" -ef "$plist" ]; then
+  echo "The updater loaded for this user is another home folder's ($from), so it was left alone, and this copy won't stay up to date." >&2
+elif [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
   # Stopped between these two, the updater would stay unloaded, so Control-C and the like wait.
   trap '' HUP INT TERM
   launchctl bootout "gui/$(id -u)" "$plist" >/dev/null 2>&1 || true
@@ -156,6 +167,6 @@ if [ "${2:-}" = --load ] && command -v launchctl >/dev/null 2>&1; then
   done
   trap - HUP INT TERM
   # A bootout that failed leaves it loaded.
-  [ -z "$try" ] || launchctl print "gui/$(id -u)/bot.ouro.gh-cache.update" >/dev/null 2>&1 || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
+  [ -z "$try" ] || launchctl print "$job" >/dev/null 2>&1 || echo "The updater isn't running, so this copy won't stay up to date. Run install.sh again while this user is logged in at the Mac." >&2
 fi
 [ "${2:-}" != --load ] || echo "Installed gh-cache at $bin/gh. Run 'gh-cache status' to check this machine."

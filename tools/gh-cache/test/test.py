@@ -522,9 +522,18 @@ class Cache(unittest.TestCase):
         del self.env["SANDBOXED"]; self.gh("pr", "list"); self.assertEqual(self.launchctl(6), tried + ["print", "bootstrap"])
 
     def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
-        self.updater('[ "$1" != bootout ] || ! [ -e "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" ] || echo "still there" >>"$HOME/launchctl.log"')
+        plist = "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
+        self.updater('[ "$1" != print ] || echo "	path = %s"; [ "$1" != bootout ] || ! [ -e "%s" ] || echo "still there" >>"$HOME/launchctl.log"' % (plist, plist))
+        for _ in range(2): # the second as after one stopped halfway, when the file has gone and the updater may not have
+            self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
+        self.assertEqual(self.launchctl(4), ["print", "bootout"] * 2)
+
+    def test_a_throwaway_home_leaves_the_users_real_updater_loaded(self):
+        real = self.home + "/real.plist"; open(real, "w").close()
+        r = self.load('[ "$1" != print ] || echo "	path = %s"' % real)
+        self.assertEqual(r.returncode, 0); self.assertIn("another home folder's", r.stderr)
         self.assertEqual(subprocess.run(["bash", TOOL + "/install.sh", "--uninstall"], env=self.env, capture_output=True, timeout=60).returncode, 0)
-        self.assertEqual(self.launchctl(1), ["bootout"])
+        self.assertEqual(self.launchctl(), ["print", "print"])
 
     def test_without_an_updater_or_launchctl_nothing_is_said_or_done(self):
         state = self.updater("exit 5"); plist = self.home + "/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"
