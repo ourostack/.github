@@ -8203,12 +8203,18 @@ class Others(TestCase):
 }
 ${rest}`;
   const suite = "\n@Suite(\"Others\")\nstruct Others {\n    let a = 1\n\n    @Test(arguments: [\n        1,\n        2,\n    ])\n    func y(n: Int) {\n        look()\n    }\n}\n";
+  const inherits = (n) => `\nclass Disk(T):\n    def setUp(self):\n        self.v = ${n}\n\n    def test_y(self):\n        ok()\n`;
+  const named = (own, rest) => swift(own, rest).replace("@Test func x", '@Test("Looks right")\n    func x');
+  const oneLine = (n) => `struct Feel {\n    @Test func x() { check(size()) }\n    func size() -> Int {\n        ${n}\n    }\n}\n`;
+  const actor = (n) => `@MainActor func size() -> Int {\n    ${n}\n}\n@Test func y() {\n    ok()\n}\n`;
   const x = { file: "t", roots: ["t"], test: "x works" };
   const px = { ...x, test: "test_x" };
   const sx = { file: null, test: null, roots: ["t"], spots: ["t:3"] };
   for (const [what, f, before, after, settles] of [
     ["a new describe block", x, js("ok()"), js("ok()", group), false],
-    ["a describe block gone", x, js("ok()", group), js("ok()"), false],
+    ["a describe block gone, whose setup may have broken the failing test", x, js("ok()", group), js("ok()"), true],
+    ["the setup of a describe block that was there", x, js("ok()", group), js("ok()", group.replace("cut()", "mend()")), true],
+    ["only a test in a describe block that was there", x, js("ok()", group), js("ok()", group.replace("ok()", "fine()")), false],
     ["the failing test, beside a new describe block", x, js("ok()"), js("fixed()", group), true],
     ["the failing test's own group's setup", x, js("ok()"), js("ok()", group, "wait()"), true],
     ["a new table", x, js("ok()"), js("ok()", table()), false],
@@ -8221,8 +8227,15 @@ ${rest}`;
     ["the failing Python test, beside a new class", px, py("ok()"), py("fixed()", pyGroup()), true],
     ["the class the failing one extends", px, py("ok()"), py("ok()", pyGroup(), "wait()"), true],
     ["a class with tests that the file uses elsewhere", px, py("ok()", `${pyGroup()}\nHELP = Others\n`), py("ok()", `${pyGroup().replace("self.a = 1", "self.a = 2")}\nHELP = Others\n`), true],
+    ["the setup of a class that inherits the failing test", px, py("ok()", inherits(2)), py("ok()", inherits(1)), true],
+    ["a new class with a test named as one that was there", px, py("ok()", "\n    def test_y(self):\n        ok()\n"), py("ok()", `\n    def test_y(self):\n        ok()\n${pyGroup()}`), false],
     ["a class with no tests", px, py("ok()"), py("ok()", "\nclass Fake:\n    def get(self):\n        return 1\n"), true],
     ["a new Swift suite with a table", sx, swift("ok()"), swift("ok()", suite), false],
+    ["a new Swift suite on one line with its attribute", sx, swift("ok()"), swift("ok()", suite.replace('("Others")\nstruct', "(.serialized, .tags(.a)) enum")), false],
+    ["a new Swift suite, when the failure is at the failing test's attribute", { ...sx, spots: ["t:2"] }, named("ok()"), named("ok()", suite), false],
+    ["the helper below the failing Swift test", sx, swift("ok()\n    }\n    func size() -> Int {\n        2"), swift("ok()\n    }\n    func size() -> Int {\n        1"), true],
+    ["the helper below a failing Swift test on one line", { ...sx, spots: ["t:2"] }, oneLine(2), oneLine(1), true],
+    ["a helper with an attribute above another Swift test", sx, swift("size()", actor(2)), swift("size()", actor(1)), true],
     ["the failing Swift test, beside a new suite", sx, swift("ok()"), swift("fixed()", suite), true],
   ]) {
     const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: ["t"] }];
@@ -8275,6 +8288,11 @@ class T(unittest.TestCase):
   assert.equal(await settles(setUp, PY, text, later), true, "a failure outside its test");
   const unplaced = await failed([...block("test_x", [frame(PY, 8, "test_x")]), ...block("test_y", [], "UNEXPECTED SUCCESS"), ...end]);
   assert.equal(await settles(unplaced, PY, text, text.replace(/ok\(\)\n$/, "fixed()\n")), true, "a listed test with no line of its own");
+
+  const inherited = await failed([...block("test_x", [frame("tests/help.py", 3, "test_x")]), ...end]);
+  assert.equal(await settles(inherited, PY, text, text.replace("self.check()", "fixed()")), true, "the file the step runs, when the test it inherits is in another");
+  const allowed = await failed(["##[group]Run python3 tests/test_a.py", ...block("test_x", [frame(PY, 8, "test_x")]), ...end, "##[error]Process completed with exit code 1.", "##[group]Run python3 tests/test_a.py --all", "Budget exceeded: failed"]);
+  assert.equal(await settles(allowed, PY, text, later), true, "a failed test in a step before the one that failed");
 
   const swift = "struct Feel {\n    @Test func looks() {\n        ok()\n    }\n}\n";
   const s = await failed(["✘ Test looks() recorded an issue at FeelTests.swift:3:9: Expectation failed: (text withheld)"], SW);

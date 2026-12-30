@@ -858,12 +858,15 @@ export async function parseLog(lines) {
 
 // Where Python's unittest says each failed test failed, as "<path>:<line>": the frames of the traceback under its heading. Any
 // other traceback in the log may be one the code handled. In the file with the test's own frame only that frame counts, since a
-// helper it called there says less. None when a test it lists has no frame: that one could be anywhere.
+// helper it called there says less. None when a test it lists has no frame: that one could be anywhere. Only the last step
+// that failed counts, since one before it may be allowed to fail.
 function pythonSpots() {
-  const found = [];
+  let found = [], failed = [];
   let cur = null, ruled = false;
   return {
     read(line) {
+      if (line.startsWith("##[group]Run ")) found = [];
+      else if (line.startsWith("##[error]Process completed with exit code")) failed = found;
       const head = ruled ? /^(?:FAIL|ERROR|UNEXPECTED SUCCESS): (\S+)/.exec(line) : null;
       ruled = /^={10,}$/.test(line);
       if (head) found.push((cur = { test: head[1], frames: [] }));
@@ -872,8 +875,8 @@ function pythonSpots() {
       if (at) cur.frames.push({ path: at[1], line: at[2], own: at[3] === cur.test });
     },
     spots() {
-      if (found.some((f) => !f.frames.length)) return [];
-      return [...new Set(found.flatMap(({ frames }) => {
+      if (failed.some((f) => !f.frames.length)) return [];
+      return [...new Set(failed.flatMap(({ frames }) => {
         const its = new Set(frames.filter((x) => x.own).map((x) => x.path));
         return frames.filter((x) => x.own || !its.has(x.path)).map((x) => `${x.path}:${x.line}`);
       }))];
@@ -1373,10 +1376,12 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
     const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
     // Where in those files it says it failed ("<path>:<line>"), and then the files it names itself, without what its step runs.
-    // Swift Testing gives a file's name without its folder: every file of that name is meant.
+    // Swift Testing gives a file's name without its folder: every file of that name is meant. Neither that nor a Python
+    // traceback clears what the step runs: a test another file inherits fails at a line of the file that declares it.
     const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? [...files].filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
-    const spots = [...new Set([...[...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]), ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots, names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    const said = [...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]);
+    const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -1388,8 +1393,8 @@ function dedupe(fs) {
     else {
       had.jobs = [...new Set([...had.jobs, f.job])];
       had.roots = [...new Set([...had.roots, ...f.roots])];
-      if (f.spots) had.spots = [...new Set([...(had.spots ?? []), ...f.spots])];
       // One that doesn't say where it failed can have failed in anything its step runs.
+      had.spots = had.spots && f.spots ? [...new Set([...had.spots, ...f.spots])] : undefined;
       if (had.names) had.names = f.names ? [...new Set([...had.names, ...f.names])] : null;
       if (f.setup) had.setup = [...new Set([...(had.setup ?? []), ...f.setup])];
     }
@@ -2899,9 +2904,9 @@ const TEST_DECLARED = [/^\s*(?:test|it)(?:\.\w+)*\(\s*(["'`])((?:(?!\1)[^\\$])*)
 const TEST_TABLE = /^\s*(?:test|it)(?:\.\w+)*\.each\b/;
 const TABLE_TITLE = /[)`]\s*\(\s*(["'`])((?:(?!\1)[^\\])*)\1/;
 // A group of tests: a describe block, or a class.
-const GROUP_DECLARED = [/^\s*(?:describe|suite)(?:\.\w+)*(?:\(\s*["'`]|\.each\b)/, /^\s*(?:[\w@]+\s+)*(?:class|struct|actor)\s+(?<name>\w+)/];
-// What can stand above a test and belong to it: a comment, an attribute or a decorator.
-const ABOVE_TEST = /^\s*(?:\/\/|\/\*|\*[\s/]|\*$|#\s|@\w)/;
+const GROUP_DECLARED = [/^\s*(?:describe|suite)(?:\.\w+)*(?:\(\s*["'`]|\.each\b)/, /^\s*(?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s+|\w+\s+)*(?:class|struct|actor|enum)\s+(?<name>\w+)/];
+// What can stand above a test and belong to it: a comment, an attribute or a decorator, unless it declares something itself.
+const ABOVE_TEST = /^\s*(?:\/\/|\/\*|\*[\s/]|\*$|#\s|@\w(?!.*\b(?:func|var|let|init|class|struct|actor|enum)\b))/;
 const indent = (l) => l.match(/^\s*/)[0].length;
 // Where what stands above the declaration at `from` begins, an attribute or a decorator over several lines included.
 function topOf(lines, from) {
@@ -2911,10 +2916,10 @@ function topOf(lines, from) {
       top--;
       continue;
     }
-    if (!/^\s*[)\]}]/.test(lines[top - 1]) || indent(lines[top - 1]) !== indent(lines[from])) break;
+    if (!/^\s*[)\]]+\s*$/.test(lines[top - 1]) || indent(lines[top - 1]) !== indent(lines[from])) break;
     let i = top - 2;
     while (i >= 0 && (!lines[i].trim() || indent(lines[i]) > indent(lines[from]))) i--;
-    if (i < 0 || indent(lines[i]) !== indent(lines[from]) || !/^\s*@\w/.test(lines[i])) break;
+    if (i < 0 || indent(lines[i]) !== indent(lines[from]) || !/^\s*@[\w.]+\(/.test(lines[i]) || !ABOVE_TEST.test(lines[i])) break;
     top = i;
   }
   return top;
@@ -2949,14 +2954,20 @@ export function testBlocks(lines) {
     return m ? block(m.groups?.name ?? m[2], { called: Boolean(m.groups?.name) }) : [];
   });
 }
-// Its groups of tests, as testBlocks gives tests. A class with no test in it is a helper.
-function groupBlocks(lines, tests) {
+// What a line that opens a describe block or a class calls it.
+function groupName(l) {
+  const m = GROUP_DECLARED.map((re) => re.exec(l)).find(Boolean);
+  return m ? m.groups?.name ?? l.trim() : null;
+}
+// The groups of tests that aren't in `before`, as testBlocks gives tests. A class with no test in it is a helper.
+function newGroups(lines, tests, before) {
+  const had = new Set(before.split("\n").map(groupName));
   return lines.flatMap((l, from) => {
-    const m = GROUP_DECLARED.map((re) => re.exec(l)).find(Boolean);
-    if (!m) return [];
+    const name = groupName(l);
+    if (!name || had.has(name)) return [];
     const to = endOf(lines, from);
     if (!tests.some((t) => t.from > from && t.from <= to)) return [];
-    return [{ name: m.groups?.name ?? null, called: Boolean(m.groups?.name), top: topOf(lines, from), from, to }];
+    return [{ name, called: name !== l.trim(), top: topOf(lines, from), from, to }];
   });
 }
 // Whether block `b` declares the test a log calls `name`: a table's title stands for each of its rows' names.
@@ -2965,17 +2976,18 @@ function declares(b, name) {
   const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
   return new RegExp(`^${parts.join("[^]*")}$`).test(name);
 }
-// A test file without its other tests and the groups that hold only those, or null when it doesn't declare the failing one
-// (`own`), whose lines all stay. Blank lines don't count. A function named like a test that the file also uses is a helper, and
-// stays, and so does a class of tests that anything else there names, as one that another extends.
-function withoutOthers(text, own) {
+// A test file without its other tests and the groups of them that `before` didn't have, or null when it doesn't declare the
+// failing one (`own`), whose lines all stay. Blank lines don't count. A function named like a test that the file also uses is a
+// helper, and stays, and so does a class of tests that anything else there names. The setup of a group that was there already
+// stays too: it can run around a failing test the group inherits, or leave something behind for one that runs after it.
+function withoutOthers(text, own, before = text) {
   const lines = text.split("\n");
   const blocks = testBlocks(lines);
   const its = blocks.filter(own);
   if (!its.length) return null;
   const inside = (b, i) => i >= b.from && i <= b.to;
-  const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && new RegExp(`\\b${b.name}\\b`).test(l));
-  const others = [...blocks, ...groupBlocks(lines, blocks)].filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
+  const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && !blocks.some((o) => o.from === i && o.name === b.name) && new RegExp(`\\b${b.name}\\b`).test(l));
+  const others = [...blocks, ...newGroups(lines, blocks, before)].filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
   return lines.filter((l, i) => its.some((o) => inside(o, i)) || (l.trim() && !others.some((b) => i >= b.top && i <= b.to))).join("\n");
 }
 // Which of `changedLater` changed the file failure `f` is in only in its other tests, as "<sha> <file>": they fixed nothing here
@@ -2989,7 +3001,7 @@ export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
   const at = async (file) => {
     const spots = (f.spots ?? []).filter((s) => s.replace(/:\d+$/, "") === file).map((s) => Number(s.slice(file.length + 1)) - 1);
     const blocks = spots.length ? testBlocks(((await read(red, file)) ?? "").split("\n")) : [];
-    return spots.map((n) => blocks.find((b) => n >= b.from && n <= b.to)?.name);
+    return spots.map((n) => blocks.find((b) => n >= b.top && n <= b.to)?.name);
   };
   const ran = f.names ? (f.roots ?? []).filter((x) => !f.names.includes(x) && !blamed.includes(x)) : [];
   const later = changedLater.flatMap((c) => ran.filter((x) => c.files?.includes(x)).map((x) => `${c.sha} ${x}`));
@@ -3011,7 +3023,7 @@ export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
       const [before, after] = [await read(c.parent, file), await read(c.sha, file)];
       if (typeof before !== "string" || typeof after !== "string" || before === after) continue;
       const rest = withoutOthers(before, own);
-      if (rest !== null && rest === withoutOthers(after, own)) spared.add(`${c.sha} ${file}`);
+      if (rest !== null && rest === withoutOthers(after, own, before)) spared.add(`${c.sha} ${file}`);
     }
   }
   return spared;
