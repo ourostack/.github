@@ -670,11 +670,13 @@ for words in 'Fixes #7' 'Fixes: ourostack/example#7' 'Closes https://github.com/
   check "it keeps its words" grep -qxF "$words" "$work/stub/created-body"
   check "the claimant is told, with the link" told
   check "the claim is left alone" lacks "<!-- ouro-claim: session-b -->"
+  check "a run with a name isn't told it has none" bash -c "! grep -qF 'no session name' '$work/out'"
 done
 new_repo "$work/r2"
 stub "$(claim7 session-a)"
 expect 0 "it opens without a session name too" ouro "$work/r2/clone" "" --body-file "$body"
-check "the claimant is told without one" logged "For session-a: another session opened https://github.com/ourostack/example/pull/9"
+check "it says whose claim it is, in case it's theirs" outputs "If it is, pass --as session-a from now on, and ignore the comment on #7."
+check "the claimant is told without one, and not that somebody else did it" logged "For session-a: someone opened https://github.com/ourostack/example/pull/9, which names this issue too, without giving a session name. If it was you, there's nothing to do."
 new_repo "$work/r2b"
 stub "$(claim7 session-a)"; refuse 'POST .*/comments'
 expect 0 "a claimant who can't be told doesn't stop it" ouro "$work/r2b/clone" session-b --body-file "$body"
