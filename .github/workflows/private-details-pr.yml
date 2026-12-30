@@ -13,7 +13,8 @@ name: No real phone numbers or places on the pull request
 #   jobs:
 #     private-details:
 #       uses: ourostack/.github/.github/workflows/private-details-pr.yml@main
-# and require "private-details / guard". In a merge queue it checks what the queued commits add and their messages. A
+# and require "private-details / guard". In a merge queue it checks every queued commit that isn't on the branch yet, and
+# not only the last pull request's, because the queue may merge them all on the last one's pass. A
 # run it can't finish (a failed checkout, an unreadable range) is red, never a pass.
 on:
   workflow_call:
@@ -82,9 +83,24 @@ jobs:
         working-directory: repo
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          QUEUE_REF: ${{ github.event.merge_group.base_ref }}
           HEAD: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         # Reading what changed downloads the files' old contents, which can hang as a checkout can. Only that is tried again:
         # 124 is timeout's own code, so what the check finds is never asked twice.
         run: |
-          check() { timeout 60 node ../guard-tools/tools/private-details/check.mjs "$BASE...$HEAD"; }
-          check || { code=$?; [ "$code" = 124 ] || exit "$code"; echo "Stopped after a minute. Trying once more."; check; }
+          check() { timeout 60 node ../guard-tools/tools/private-details/check.mjs "$1...$2"; }
+          checked() { check "$@" || { code=$?; [ "$code" = 124 ] || return "$code"; echo "Stopped after a minute. Trying once more."; check "$@"; }; }
+          [ -n "$QUEUE_REF" ] || { checked "$BASE" "$HEAD"; exit; }
+
+          # Each queued pull request is compared with the one before it: compared all at once, a later one could hide what an
+          # earlier one adds. GitHub keeps a branch at each one's last commit, named for the commit before its first. Where that
+          # branch is gone, the commits are checked one by one until the next one.
+          branch="${QUEUE_REF#refs/heads/}"
+          failed=0
+          while ! git merge-base --is-ancestor "$HEAD" "origin/$branch"; do
+            checked "$BASE" "$HEAD" || failed=1
+            HEAD="$BASE"
+            BASE="$(git for-each-ref --points-at="$HEAD" --format='%(refname)' "refs/remotes/origin/gh-readonly-queue/$branch/" | sed 's/.*-//' | grep -vx "$HEAD" | head -n 1 || true)"
+            git merge-base --is-ancestor "${BASE:-none}" "$HEAD" 2>/dev/null || BASE="$(git rev-parse --verify "$HEAD^")"
+          done
+          exit "$failed"
