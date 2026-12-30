@@ -84,6 +84,10 @@ export async function unanswered(runs, at, jobsOf) {
     if (run.created_at > at || run.event === "workflow_dispatch" || run.event.startsWith("pull_request")) continue;
     const came = outcome(run, at);
     if (came === "nothing to do") { idle = true; continue; }
+    if (came === "no answer") {
+      const jobs = await jobsOf(run);
+      if (jobs.length && jobs.every((job) => job.status === "completed" && job.conclusion === "skipped" && job.completed_at <= at)) { idle = true; continue; }
+    }
     if (came === "answer") {
       if (doubtful.length) { unread.push(run); continue; }
       if (await settle(run)) { ended = true; break; }
@@ -100,7 +104,7 @@ export async function unanswered(runs, at, jobsOf) {
   }
   // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
-  if (waiting.length && !ended && idle) {
+  if (waiting.length && idle) {
     let worked = false;
     for (const run of longestFirst(waiting, at)) if ((await jobsOf(run)).length) { worked = true; break; }
     if (!worked) return [];

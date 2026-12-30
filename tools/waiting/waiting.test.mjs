@@ -153,6 +153,50 @@ test("cancelled runs of a workflow that has never had a job to do aren't waiting
   assert.deepEqual(await waits(guard.slice(1, 3), "2026-12-27T10:00:00Z"), [2, 3]);
 });
 
+test("Rerun guard's replaced and skipped-only runs have no row, even after an older answer", async () => {
+  // The first reported cancellation had no jobs; its annotation names a first-attempt PR trigger.
+  const guard = [
+    [52630562315, "skipped", "2026-12-29T22:47:19Z", "2026-12-29T22:47:27Z", [["guard", "skipped"]]],
+    [52630560237, "cancelled", "2026-12-29T22:47:18Z", "2026-12-29T22:47:19Z"],
+    [1, "success", "2026-12-29T20:00:00Z", "2026-12-29T20:01:00Z", [["guard", "success", 3]]],
+  ];
+  const at = "2026-12-30T09:31:00Z";
+  const listedGuard = async (list) => {
+    const runs = runsOf(list).map((run) => ({ ...run, workflow_id: 7, path: ".github/workflows/rerun-guard.yml", display_title: "Rerun guard" }));
+    const workflows = await lookAt({ full_name: "ourostack/ouro-ui", default_branch: "main" }, at, async (path) => {
+      if (/\/workflows\/7$/.test(path)) return { name: "Rerun guard", state: "active" };
+      const id = path.match(/runs\/(\d+)\/jobs/)?.[1];
+      return id ? { jobs: await madeOf(runs.find((run) => run.id === Number(id))) } : { workflow_runs: runs };
+    });
+    return render({ workflows, apps: [], repos: 1 }, at);
+  };
+  assert.deepEqual((await listedGuard(guard)).rows, []);
+  // GitHub can also record skipped jobs on a cancelled run; their existence is not evidence of work.
+  assert.deepEqual((await listedGuard(guard.with(1, [...guard[1], [["guard", "skipped"]]]))).rows, []);
+});
+
+test("real cancelled work still waits beside cancelled runs whose jobs all skipped", async () => {
+  const at = "2026-12-27T10:00:00Z";
+  const runs = [
+    [4, "skipped", "2026-12-27T04:00:00Z", "2026-12-27T04:00:00Z", [["test", "skipped"]]],
+    [3, "cancelled", "2026-12-27T03:00:00Z", "2026-12-27T03:01:00Z", [["test", "cancelled"]]],
+    [2, "cancelled", "2026-12-27T02:00:00Z", "2026-12-27T02:01:00Z", [["test", "skipped"]]],
+    [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T01:01:00Z", [["test", "cancelled", 3]]],
+  ];
+  const waiting = await unanswered(runsOf(runs).map((run) => ({ ...run, display_title: "CI" })), at, madeOf);
+  assert.deepEqual(waiting.map(({ id }) => id), [1, 3]);
+  const { rows } = render({ workflows: [{ repo: "a/a", name: "CI", waiting, cause: {} }], apps: [], repos: 1 }, at);
+  assert.equal(rows.length, 1);
+  assert.match(rows[0].what, /2 runs without an answer/);
+  assert.deepEqual(await waits(runs.slice(1).filter(([id]) => id !== 2), at), [1, 3]);
+});
+
+test("a skipped-only cancellation that was still open at the replay time keeps waiting", async () => {
+  assert.deepEqual(await waits([
+    [1, "cancelled", "2026-12-27T01:00:00Z", "2026-12-27T11:00:00Z", [["test", "skipped"]]],
+  ], "2026-12-27T10:00:00Z"), [1]);
+});
+
 // Spoonjoy's two-phone walks of 26 and 27 December: the first waited a day for its Mac, and passed.
 const walks = [
   [52045416306, "cancelled", "2026-12-27T02:37:00Z", "2026-12-27T03:41:00Z", [["See whether a walk ran today", "cancelled", 5], ["Chef and cook on two phones", "cancelled"], ["Say how the walk went", "cancelled"]]],
