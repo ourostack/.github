@@ -81,7 +81,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         if (no) throw new Error(no.worked);
         if (kind === "search") {
           seen.looks++;
-          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
+          return { labelled: { nodes: labelled.map((pr) => ({ id: pr.id })) }, titled: { nodes: issues }, reported: { nodes: issues }, filed: { nodes: issues }, hit: { nodes: hit }, queued: { nodes: queued } };
         }
         if (kind === "relating") {
           const page = Number(vars.after ?? 0);
@@ -687,6 +687,7 @@ test("the search for labelled pull requests and issues asks for `priority`", asy
   const asked = [];
   await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
   assert.match(asked[0], /labelled:search\(query:"[^"]* is:pr label:[^"\s]*\bpriority\b/);
+  assert.match(asked[0], /reported:search\(query:"[^"]* is:issue in:title \\"main red\\""/);
   assert.match(asked[0], /hit:search\(query:"[^"]* is:issue label:priority"/);
 });
 
@@ -712,7 +713,7 @@ test("a change made through the real gh command doesn't end the run", async () =
   const path = process.env.PATH;
   const out = fix(7, 0, { isInMergeQueue: false, mergeQueueEntry: null, comments: { totalCount: 1, nodes: [note("head7", ago(HOUR))] },
     timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR))] } });
-  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
+  writeFileSync(join(dir, "answer.json"), JSON.stringify({ data: { labelled: { nodes: [out] }, titled: { nodes: [] }, reported: { nodes: [] }, filed: { nodes: [] }, hit: { nodes: [] }, queued: { nodes: [] }, relating: { nodes: [], pageInfo: {} }, nodes: [out] } }));
   writeFileSync(join(dir, "gh"), `#!/bin/sh
 case "$2" in
   graphql) cat "${dir}/answer.json" ;;

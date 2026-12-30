@@ -90,6 +90,17 @@ test("a push to a pull request that is part of the issue, or relates to it, in a
   for (const body of ["Part of #260", "Apart of #26", "Part of ourostack/y#26"]) assert.match(await who(body), /stopped/, body);
 });
 
+test("a \"Main red: ...\" issue counts without the label, and its claim is read", async () => {
+  const titled = { title: "Main red: the soak lost the reader's place" };
+  const other = "A one-off failure keeps main red in most repositories, because the central reporter isn't allowed to rerun it";
+  const m = main();
+  await findOwners([m], [], NOW, async (query) => ({ repository: query.includes("issue(number:26)")
+    ? { issue: issue([claim("drain-1", "2026-12-27T03:00:00Z")], titled) }
+    : { labelled: { nodes: [] }, recent: { nodes: [{ number: 25, title: other }, { number: 26, ...titled }] } } }), null);
+  assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
+  assert.ok(!aboutRedMain({ title: other }));
+});
+
 test("issues it can't read are said, never called nobody's", async () => {
   const m = main();
   await findOwners([m], [], NOW, async () => { throw new Error("502"); }, null, () => {});
