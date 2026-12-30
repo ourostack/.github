@@ -99,9 +99,9 @@ if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
       --) break ;;
       --jq|--template) filter=1; value=1 ;;
       --jq=*|--template=*) filter=1 ;;
-      --include=false|--include=FALSE|--include=False|--include=0|-i=false|-i=FALSE|-i=False|-i=0) include="" ;;
+      --include=false|--include=FALSE|--include=False|--include=f|--include=F|--include=0|-i=false|-i=FALSE|-i=False|-i=f|-i=F|-i=0) include="" ;;
       --include|--include=*|-i|-i=*) include=1 ;;
-      --verbose=false|--verbose=FALSE|--verbose=False|--verbose=0) verbose="" ;;
+      --verbose=false|--verbose=FALSE|--verbose=False|--verbose=f|--verbose=F|--verbose=0) verbose="" ;;
       --verbose|--verbose=*) verbose=1 ;;
       --header|--method|--field|--raw-field|--hostname|--cache|--input|--preview|--repo) value=1 ;;
       --*) ;;

@@ -140,7 +140,7 @@ class Cache(unittest.TestCase):
         for args in (("-iq", ".state"), ("--include", "--jq", ".state"), ("--include=1", "-q", ".state"), ("--verbose", "-q", ".state")):
             self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "answer\n")
             self.assertEqual(self.code, 7)
-        for args in (("--include=false", "-q", ".state"), ("-i=false", "-q", ".state"), ("--verbose=false", "-q", ".state")):
+        for args in (("--include=false", "-q", ".state"), ("-i=false", "-q", ".state"), ("--include=F", "-q", ".state"), ("--verbose=f", "-q", ".state"), ("--verbose=false", "-q", ".state")):
             self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "")
             self.assertEqual(self.code, 7)
 
