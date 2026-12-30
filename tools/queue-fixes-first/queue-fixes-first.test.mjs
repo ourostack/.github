@@ -45,7 +45,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {}, history = [[]] }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -72,7 +72,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{p0:") ? "merges" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{p0:") ? "merges" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.includes("pullRequests(baseRefName") ? "history" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -86,6 +86,10 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         if (kind === "relating") {
           const page = Number(vars.after ?? 0);
           return { relating: { pageInfo: { hasNextPage: page + 1 < relating.length, endCursor: `${page + 1}` }, nodes: relating[page] } };
+        }
+        if (kind === "history") {
+          const page = Number(vars.after ?? 0);
+          return { repository: { pullRequests: { pageInfo: { hasNextPage: page + 1 < history.length, endCursor: `${page + 1}` }, nodes: history[page] } } };
         }
         if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
@@ -398,6 +402,97 @@ test("a fix that is ready just after such a move has its own two hours, so the q
   const next = github({ fixes, builds });
   assert.equal(await main(nine, next.deps), true);
   assert.deepEqual(next.calls, []);
+});
+
+// A pull request this job moved, wherever it is now.
+const wasMoved = (ms, extra = {}) => ({ updatedAt: ago(ms), comments: { nodes: [note("gone", ago(ms))] }, timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(ms - 2000))] }, ...extra });
+
+test("a fix that gets its label after hours in the queue waits until two hours after the last move there, then all that are ready go", async () => {
+  const fixes = [fix(7, 56, queuedFor(20 * HOUR)), fix(8, 61, queuedFor(60_000))];
+  const builds = [build(1, HOUR)];
+  const g = github({ fixes, builds, history: [[wasMoved(RESTART_MS - 60_000)]] });
+  assert.equal(await main([], g.deps), true, "a fix still waits");
+  assert.deepEqual(g.calls, []);
+  assert.match(g.logs.join(), /#7, #8 waits until the queue restarts, or until 03:35 UTC, 2 hours after the last move there/);
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"], "a minute later");
+});
+
+test("just after the queue restarts, a fix moves however recent the last move was", async () => {
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 60_000)], history: [[wasMoved(10 * 60_000)]] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("within one run, a fix that becomes due after a move waits as well", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(9 * HOUR))];
+  const labelled = [fixes[0]];
+  const g = github({ fixes, labelled, builds: [build(1, HOUR)], answer: (kind) => { if (kind === "front" && labelled.length === 1) labelled.push(fixes[1]); } });
+  await main(nine, g.deps);
+  assert.ok(g.logs.some((line) => /#8 waits until .* after the last move/.test(line)));
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("the last move is found on a later page, and only this job's own moves count", async () => {
+  const other = { updatedAt: ago(1000), comments: { nodes: [] }, timelineItems: { nodes: [] } };
+  const [moves, stays] = [["out pr7", "front pr7"], []];
+  for (const [what, history, calls] of [
+    ["on the second page", [[other], [wasMoved(HOUR)]], stays],
+    ["two hours ago", [[wasMoved(RESTART_MS)]], moves],
+    ["GitHub refused to take it out", [[wasMoved(HOUR, { timelineItems: { nodes: [] } })]], moves],
+    ["somebody else took it out", [[wasMoved(HOUR, { timelineItems: { nodes: [removedBy("someone", ago(HOUR - 2000))] } })]], moves],
+    ["the app's other job took it out later", [[wasMoved(HOUR, { timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR / 2))] } })]], moves],
+    ["somebody else wrote the note", [[wasMoved(HOUR, { comments: { nodes: [note("gone", ago(HOUR), "someone")] } })]], moves],
+    ["it was only told that it stays", [[wasMoved(HOUR, { comments: { nodes: [{ ...note("gone", ago(HOUR)), body: "<!-- queue-fixes-first-stays: gone -->" }] } })]], moves],
+  ]) {
+    const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)], history });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+});
+
+test("the last move is read once a run, no further back than two hours, and only when a fix would move because of its wait", async () => {
+  const count = async (g) => {
+    let reads = 0;
+    await main(nine, { ...g.deps, gql: (query, vars) => { reads += query.includes("pullRequests(baseRefName"); return g.deps.gql(query, vars); } });
+    return reads;
+  };
+  const old = { updatedAt: ago(RESTART_MS), comments: { nodes: [] }, timelineItems: { nodes: [] } };
+  assert.equal(await count(github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)], history: [[wasMoved(HOUR), old], [old]] })), 1);
+  assert.equal(await count(github({ fixes: [fix(7, 56, queuedFor(HOUR))], builds: [build(1, HOUR)] })), 0);
+});
+
+test("a move that GitHub answers only with errors counts as one, so the next fix waits", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(9 * HOUR))];
+  const labelled = [fixes[0]];
+  const g = github({ fixes, labelled, builds: [build(1, HOUR)], answer: (kind, n) => {
+    if (kind !== "front" || n > 4) return null;
+    if (n === 4) labelled.push(fixes[1]);
+    return n === 4 ? { worked: "HTTP 502: Bad Gateway" } : "HTTP 502: Bad Gateway";
+  } });
+  await assert.rejects(main(nine, g.deps));
+  assert.ok(!g.calls.includes("out pr8"), g.calls.join());
+});
+
+test("when one queue's last move can't be read at all, the other queues still move and the run fails", async () => {
+  const other = { ...fix(8, 61, queuedFor(RESTART_MS)), baseRefName: "next" };
+  const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS)), other], builds: [build(1, HOUR)] });
+  await assert.rejects(main([], { ...g.deps, gql: async (query, vars) => {
+    if (query.includes("pullRequests(baseRefName") && vars.branch === "main") throw new Error("Resource limits for this query exceeded");
+    return g.deps.gql(query, vars);
+  } }), /Resource limits/);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
+});
+
+test("when the last move can't be read, nothing moves until a look that can", async () => {
+  const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)] });
+  let reads = 0;
+  await main(nine, { ...g.deps, gql: async (query, vars) => {
+    if (query.includes("pullRequests(baseRefName") && ++reads < 3) throw new Error("HTTP 502: Bad Gateway");
+    return g.deps.gql(query, vars);
+  } });
+  assert.equal(reads, 3);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
 test("a fix already being built keeps its place without a restart, because a jump would throw its build away", async () => {
