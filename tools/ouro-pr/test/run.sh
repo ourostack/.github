@@ -52,6 +52,15 @@ same "a comment by the claimant from before the claim does not" "lapsed|session-
 same "a push to a referencing PR after the claim keeps it alive" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+5000)) P5 pr5; } | status $((B+9000)) $LAPSE)"
 same "a push before the claim does not" "lapsed|session-a|C1|u1|C1" "$({ ev push "" "" $((B-500)) P0 pr0; ev claim session-a alice $B C1 u1; } | status $((B+9000)) $LAPSE)"
 same "a later comment does not move the last sign of life past a push" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+3000)) P5 pr5; ev note "" alice $((B+6000)) N6 u6; } | status $((B+9000)) $LAPSE)"
+same "a claim that waits until a time is live until then" "live|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+172800)) $LAPSE)"
+same "and for two hours after it" "live|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+180000)) $LAPSE)"
+same "and no longer" "lapsed|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+180001)) $LAPSE)"
+same "a claim made over two hours after the time replaces it" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; ev claim session-b bob $((B+180001)) C2 u2; } | status $((B+180002)) $LAPSE)"
+same "a wait written after the claim was replaced takes nothing back" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7201)) C2 u2; ev waits session-a $((B+7202)) $((B+172800)) W9 u1; } | status $((B+7203)) $LAPSE)"
+same "a takeover ends the wait" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+90000)) C2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
+same "a release ends it" "" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+90000)) R2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
+same "a wait in another comment doesn't count" "lapsed|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u2; } | status $((B+7201)) $LAPSE)"
+same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+20000)) P9 pr9; } | status $((B+20001)) $LAPSE)"
 
 # What it suggests to an agent that is about to wait.
 mkdir -p "$work/none" "$work/desk/desk/agent-capacity/_team/scripts" "$work/copy/.local/state/ouro-team/whole-copy/abc"
@@ -72,7 +81,7 @@ check "the refusal says how to run the checks without a pull request" grep -qF '
 # claim_events' own filter, on comments as GitHub returns them.
 comment() { printf '{"body":"%s","created_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"MEMBER","user":{"login":"alice"}}' "$1"; }
 kinds=$(printf '[%s,%s,%s,%s]' "$(comment 'Claimed by a.\n\n<!-- ouro-claim: a -->')" "$(comment 'Taken over by b from a: x\n\n<!-- ouro-claim: b -->')" "$(comment 'Released by b.\n\n<!-- ouro-claim-release: b -->')" "$(comment hello)" |
-  jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")" | cut -d'|' -f1-3 | tr '\n' ' ')
+  jq -r "$(lib eval 'printf "%s" "$comment_jq"')" | cut -d'|' -f1-3 | tr '\n' ' ')
 same "a claim, a takeover, a release and a note are told apart" "claim|a|alice by|b|alice takeover|b|a release|b|alice note||alice " "$kinds"
 
 refs=$(printf '%s\n' 'Fixes #1' 'closed #2' 'Resolves #3' 'Refs #4' 'Relates to #5' 'Fixes other/repo#6' 'Refs other/repo#7' \
@@ -85,7 +94,7 @@ same "a dot in the repository name is a dot, not any character" "3 " "$(printf '
 
 # A commit that's ready for review counts only from somebody with write access: anybody can comment, and link a fork's commit.
 sha=0123456789abcdef0123456789abcdef01234567
-events_of() { jq -r "$(lib declare -f comment_events | sed -n "/--jq/,/'\$/{s/.*--jq '//;s/'\$//;p;}" | sed "\$ s/'.*//")"; }
+events_of() { jq -r "$(lib eval 'printf "%s" "$comment_jq"')"; }
 ready_comment() { # ready_comment <author association> <body> [login]
   printf '[{"body":"%s","created_at":"2027-01-15T05:00:00Z","updated_at":"2027-01-15T07:50:00Z","html_url":"u","author_association":"%s","user":{"login":"%s"}}]' "$2" "$1" "${3:-alice}"
 }
@@ -461,6 +470,89 @@ holds7() { OURO_PR_NOW=$1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib claim
 body7() { jq -r ".[$1 - 1].body" "$work/stub/comments"; }
 hand() { ouro "$work/c1/clone" "$1" release 7 --to "$2" "${3:-the work is theirs}"; }
 a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-a -->'
+# A claim that says what it waits for and until when stands until then, so work kept for its next owner doesn't look free
+# (ourostack/desk#4338). Two days on, one claim says so and an ordinary one beside it doesn't.
+at7() { jq -nr "$1 | todateiso8601"; }
+later=$(at7 $((NOW + 172800)))
+waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for its coordinator to hand it on. It isn\'t free to take.}" "${1-Look again by: ${later%:00Z}Z}"; }
+stub ""; said7 0 "$(waits_claim)" | said
+same "a claim that waits is live two days on" "live|session-a" "$(holds7 $((NOW + 172800)))"
+same "and lapses when two hours pass after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 7201)))"
+NOW=$((NOW + 90000)) expect 1 "nobody else can claim it meanwhile" ouro "$work/c1/clone" session-b claim 7
+check "they hear until when it's kept" outputs "It waits until $later, and is kept until then."
+check "and nothing is posted" lacks "--method POST"
+stub ""; said7 0 "$a_claims" | said
+same "an ordinary claim has lapsed by then" "lapsed|session-a" "$(holds7 $((NOW + 172800)))"
+expect_waits() { stub ""; said7 0 "$2" "${4:-alice}" | said; same "$1" "$3|session-a" "$(holds7 $((NOW + 90000)))"; }
+expect_waits "Blocked counts too" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" live
+expect_waits "a time alone keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Building the second half.")" lapsed
+expect_waits "nor does a reason alone" "$(waits_claim "I'll look again soon.")" lapsed
+expect_waits "nor a time that isn't one" "$(waits_claim "Look again by: 2027-13-45T99:99Z")" lapsed
+expect_waits "nor an example in a code fence" "$(waits_claim $'```\nLook again by: '"${later%:00Z}Z"$'\n```')" lapsed
+stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for its next owner.\nLook again by: '"${later%:00Z}Z"; } | said
+same "nor another comment of the same writer" "lapsed|session-a" "$(holds7 $((NOW + 90000)))"
+stub ""; said7 5 "$(waits_claim)" | said
+expect 0 "a claim that waits is handed on" hand session-a session-b
+check "with a comment of its own, since the wait was the old holder's" logged "Taken over by session-b from session-a: the work is theirs"
+same "so the next one's claim is an ordinary one" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
+# What counts is the whole time since the holder took the issue, so a wait on any of its claims there keeps it.
+hour() { echo $((NOW + $1 * 3600)); }
+posted() { # posted <hour> <hour of its last edit> <body> [<login>]
+  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who}}'
+}
+until_hour() { local at; at=$(at7 "$(hour "$1")"); waits_claim "Look again by: ${at%:00Z}Z"; }
+marked() { printf '%s\n\n<!-- ouro-%s -->' "$1" "$2"; }
+a_renews=$(marked "Claim renewed by session-a: still working on this." "claim: session-a")
+b_claims=$(marked "Claimed by session-b: building this now." "claim: session-b")
+a_releases=$(marked "Released by session-a." "claim-release: session-a")
+stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_renews"; } | said
+same "a wait on the first claim still counts after a renewal" "live|session-a" "$(holds7 "$(hour 30)")"
+same "and is over two hours after its time" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+stub ""; { posted 0 0 "$a_claims"; posted 1 1 "$a_renews"; } | said
+same "without a wait a renewed claim lapses as before" "lapsed|session-a" "$(holds7 "$(hour 30)")"
+stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_releases"; posted 2 2 "$a_claims"; } | said
+same "a wait from before a release keeps nothing" "lapsed|session-a" "$(holds7 "$(hour 30)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
+same "a wait written after a lapsed claim was replaced takes nothing back" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 0 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
+same "a claim written by hand still takes an old claim that waits" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 1 1 "$b_claims" bob; } | said
+same "a claim that came second to a live one stays second" "live|session-a" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$(marked "Taken over by session-b from session-a: it stopped." "claim: session-b")" bob; } | said
+same "a takeover ends a wait" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 0 "$(until_hour 72)"; posted 25 25 "$a_releases"; } | said
+same "and so does a release" "" "$(holds7 "$(hour 26)")"
+stub ""; posted 0 0 "$a_claims" | said
+NOW=$(hour 5) expect 0 "a lapsed claim is replaced" ouro "$work/c1/clone" session-b claim 7
+# Going on with the work when a wait ends: renew, then take the wait out. The other way round it would lapse at once.
+kept_day=$(at7 "$(hour 50)"); kept_day=${kept_day%T*}
+stub ""; posted 0 0 "$(until_hour 48)" | said
+NOW=$(hour 24) expect 0 "a claim that waits is claimed again" ouro "$work/c1/clone" session-a claim 7
+check "it hears the day it's kept until" outputs "until $kept_day "
+check "and that a wait keeps it" outputs "two hours after the time it says it waits until."
+check "and nothing is posted then" lacks "--method POST repos/ourostack/example/issues/7/comments"
+NOW=$(hour 48) expect 0 "its holder renews it as the work goes on" ouro "$work/c1/clone" session-a claim 7 --renew
+check "which posts a renewal though the wait still runs" logged "Claim renewed by session-a: still working on this."
+stub ""; { posted 0 48 "$a_claims"; posted 48 48 "$a_renews"; } | said
+same "so it's live once the wait is out" "live|session-a" "$(holds7 "$(hour 49)")"
+same "for two hours, like any other" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+stub ""; posted 0 0 "$(until_hour 48)" | said
+NOW=$((NOW + 600)) expect 0 "a renewal just after the claim" ouro "$work/c1/clone" session-a claim 7 --renew
+check "posts nothing, as the claim stands without its wait" lacks "--method POST repos/ourostack/example/issues/7/comments"
+check "and gives the day too" outputs "$kept_day "
+# The same lines count here and in the board (claimWait in tools/pr-clock/red-owner.mjs).
+while IFS='~' read -r what when expected; do
+  expect_waits "$what" "$(waits_claim "$when")" "$expected"
+done <<'EOF'
+a day February doesn't have keeps nothing~Look again by: 2027-02-30T10:00Z~lapsed
+nor one April doesn't have~Look again by: 2027-04-31T10:00Z~lapsed
+nor hour 24~Look again by: 2027-04-30T24:00Z~lapsed
+a time indented by three spaces counts~   Look again by: 2027-04-30T10:00Z~live
+one indented as code doesn't~    Look again by: 2027-04-30T10:00Z~lapsed
+EOF
+cr=$(printf '\r')
+expect_waits "a Windows line ending is fine" "$(waits_claim "Look again by: 2027-04-30T10:00Z$cr")" live
+expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for its coordinator.")" lapsed
 stub ""; said7 40 "$a_claims" | said
 expect 0 "a claim made 40 minutes ago is handed on" hand session-a session-b
 check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
@@ -585,8 +677,8 @@ for note in \
   $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
-  body=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
-  kinds=$(jq -n --arg body "$body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  released=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
+  kinds=$(jq -n --arg body "$released" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
     events_of | cut -d'|' -f1 | tr '\n' ' ')
   same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
 done
@@ -1667,7 +1759,7 @@ same "the writer's own file is left alone" "What it does." "$(cat "$work/read-bo
 merges_by() { echo "{\"data\":{\"repository\":{\"autoMergeAllowed\":true,\"squashMergeAllowed\":true,\"mergeQueue\":$1}}}" >"$work/stub/queue"; }
 echo '[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "ci"}]}}]' >"$work/stub/rules"
 merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
-check "the post-open watch advice explains --any" outputs "If your next work waits for one of these, add --any, or watch that one by itself."
+check "the post-open watch advice explains --all" outputs "With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
 check "with the message at the end" told_last
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
 check "with the message at the end" told_last
@@ -2200,6 +2292,13 @@ refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
+for yaml in 'on: [' 'on: &events [workflow_dispatch]
+copy: *events' 'on: !ruby/object:Object {}'; do
+  printf '%s\n' "$yaml" >"$work/stub/workflow"; : >"$work/stub/log"
+  expect 1 "malformed or unsafe YAML cannot permit a checkless merge: $yaml" ouro "$clone" s merge 5
+  check "the parse refusal names the workflow" outputs "workflow .github/workflows/ci.yml, trigger unknown:"
+  check "a parse refusal never merges" lacks "pr merge --squash"
+done
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
@@ -2335,6 +2434,10 @@ expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
 echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
 expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
 rm -f "$work/stub/files"
+refuse "contents/.github/workflows/ci.yml"; : >"$work/stub/log"
+expect 1 "an unreadable workflow file cannot permit a checkless merge" ouro "$clone" s merge 5
+check "it explains the unreadable workflow" outputs "trigger unknown: could not read workflow."
+check "an unreadable workflow never merges" lacks "pr merge --squash"
 refuse "contents/.github/workflows"
 expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
 rm -f "$work/stub/refuse"
@@ -2545,6 +2648,149 @@ END
   echo "ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not"
 )
 same_files_tests || fails=1
+
+# .github#1156, 29 December: 50 of 60 pull requests ouroboros's queue dropped conflicted with one already ahead of them as they
+# joined, and their writers had gone by the time it merged.
+queue_clash_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/queue-clash"
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || { sleep 60 & echo $! >"$FAKE_ASKED.pid"; wait; }; cat "$FAKE_QUEUE" ;;
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json comments"*) [ -n "${FAKE_OPEN:-}" ] || exit 1 ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/50" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  printf '%s\n' 1 2 3 4 5 6 7 8 9 >far; cp far near; cp far wide
+  git add -A; git commit -q -m base; git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_QUEUE="$tmp/queue" FAKE_ASKED="$tmp/asked"
+  printf 'A line.\n\nRead by: a fresh agent.\nCaught by: this test.\n' >"$tmp/body"
+  ahead() { # ahead <number> <line> <file...>: a pull request that changes that line, as the queue lists it
+    local n=$1 line=$2; shift 2
+    git checkout -q -b "b$n" main
+    for f in "$@"; do sed "${line}s/.*/from $n/" "$f" >"$tmp/new"; cat "$tmp/new" >"$f"; done
+    git commit -qam "Change $n"; git push -q origin "HEAD:refs/pull/$n/head"
+    entry "$n" "$(git rev-parse HEAD)" "$@"
+    git checkout -q main; git branch -qD "b$n"
+  }
+  entry() { # entry <number> <head> <file...>
+    local n=$1 oid=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: ., changeType: "MODIFIED"}] as $files
+      | {position: $n, state: "QUEUED", pullRequest: {number: $n, title: "Number \($n)", url: "https://github.com/o/r/pull/\($n)", headRefOid: $oid, changedFiles: ($files | length), files: {nodes: $files}}}' >>"$tmp/entries"
+  }
+  page() { jq --arg method "${1:-MERGE}" '{data: {repository: {mergeQueue: {configuration: {mergeMethod: $method}, entries: {nodes: .}}}}}'; }
+  publish() { : >"$tmp/asked"; bash "$script" --title "Add a line" --body-file "$tmp/body" "$@" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "already in the merge queue" "$tmp/out"; then fail "$1"; fi; }
+  gone() { for _ in 1 2 3 4 5; do kill -0 "$(cat "$tmp/asked.pid")" 2>/dev/null || return 0; sleep 1; done; fail "$1"; }
+  named() { grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' '; }
+
+  ahead 11 9 near          # the same file, too far away to conflict
+  ahead 12 1 wide          # a conflict only in a file this one doesn't change, so not one with this
+  ahead 14 1 far near
+  ahead 13 1 near
+  jq -s '.[:2]' "$tmp/entries" | page >"$tmp/none"
+  { jq -s '.[:3]' "$tmp/entries" | page; jq -s '.[3:]' "$tmp/entries" | page; } >"$tmp/queue"
+
+  git checkout -q -b mine main; printf '%s\n' mine 2 3 4 5 6 7 8 9 | tee far >near; git commit -qam "Change both"
+  publish
+  tail -n 5 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the end is different"
+ouro-pr: this conflicts with what is already in the merge queue, ahead of it:
+  #13 Number 13 (near) https://github.com/o/r/pull/13
+  #14 Number 14 (far, near) https://github.com/o/r/pull/14
+ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear what becomes of them: gh ouro-pr watch https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
+https://github.com/o/r/pull/50
+END
+  FAKE_QUEUE="$tmp/none" publish
+  silent "one that changes the same file elsewhere was named"
+  jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
+  FAKE_QUEUE="$tmp/no-queue" publish
+  silent "a branch without a queue named one"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  FAKE_QUEUE="$tmp/leaving" publish
+  silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
+  FAKE_QUEUE="$tmp/long" publish
+  same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
+  FAKE_NO_READ=1 publish
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  publish --probe
+  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
+  FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
+  gone "a read that hangs was still running afterwards"
+  # A push that is refused ends the publication early.
+  printf '#!/bin/sh\nfor _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "%s" ] && exit 1; sleep 1; done; exit 1\n' "$tmp/asked.pid" >"$tmp/origin.git/hooks/pre-receive"; chmod +x "$tmp/origin.git/hooks/pre-receive"
+  : >"$tmp/asked.pid"; git commit -q --allow-empty -m "Once more"
+  if FAKE_SLOW=1 bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1; then fail "a refused push published"; fi
+  rm "$tmp/origin.git/hooks/pre-receive"
+  gone "a refused push left the read running"
+  # The first eight are compared in time and the rest aren't. 13 is seventh, and 14 comes after the eighth.
+  for n in 1 2 3 4 5 6; do git push -q origin "main:refs/pull/$n/head"; entry "$n" "$(git rev-parse main)" near; done
+  jq -s '[.[] | select(.position < 7)] + [.[] | select(.position == 13)] + [.[] | select(.position == 11)] + [.[] | select(.position == 14)]
+    | to_entries | map(.value + {position: .key})' "$tmp/entries" | page >"$tmp/many"
+  jq -c 'select(.position > 10)' "$tmp/entries" >"$tmp/kept"; cp "$tmp/kept" "$tmp/entries"
+  printf '#!/bin/sh\ncase "$*" in *--stdin*) echo x >>"%s"; [ "$(wc -l <"%s")" -lt 3 ] || sleep 60 ;; esac\nexec "%s" "$@"\n' "$tmp/merges" "$tmp/merges" "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
+  FAKE_QUEUE="$tmp/many" OURO_PR_QUEUE_WAIT=15 publish
+  rm "$tmp/bin/git"
+  same "what was found before time ran out is named" "#13 " "$(named)"
+  grep -q "ran out of time comparing" "$tmp/out" || fail "one it couldn't finish comparing isn't told so"
+
+  jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
+  FAKE_QUEUE="$tmp/rebase" publish
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  # Queued itself already, in front of 14 and behind 13.
+  jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
+    | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"
+  FAKE_OPEN=1 FAKE_QUEUE="$tmp/within" publish
+  same "one behind this in the queue isn't named" "#13 " "$(named)"
+
+  ahead 15 1 near; ahead 16 1 near
+  jq -s . "$tmp/entries" | page >"$tmp/five"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/five" publish
+  same "at most three are named, the front ones" "#13 #14 #15 " "$(named)"
+
+  # Built on 13 and changing the same line again: 13 merging leaves nothing to resolve.
+  git fetch -q origin refs/pull/13/head; git checkout -q -b onit FETCH_HEAD
+  printf '%s\n' again 2 3 4 5 6 7 8 9 >near; git commit -qam "Build on it"
+  publish
+  same "one this builds on isn't named" "#14 " "$(named)"
+
+  # 17 renames far and changes its first line, which this one changes under the old name.
+  git checkout -q -b b17 main; git mv far moved; printf '%s\n' 'from 17' 2 3 4 5 6 7 8 9 >moved; git add -A; git commit -qm "Change 17"; git push -q origin HEAD:refs/pull/17/head
+  : >"$tmp/entries"; entry 17 "$(git rev-parse HEAD)" moved
+  jq -s 'map(.pullRequest.files.nodes[].changeType = "RENAMED")' "$tmp/entries" | page >"$tmp/renamed"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/renamed" publish
+  same "one that renames a file this changes is named" "#17 " "$(named)"
+
+  # 18 conflicts with main in wide, and changes near where this doesn't.
+  : >"$tmp/entries"; git checkout -q main; ahead 18 9 near wide
+  printf '%s\n' 1 2 3 4 5 6 7 8 newer >wide; git commit -qam "Main moves on"; git push -q origin main
+  git checkout -q -b later main; printf '%s\n' mine 2 3 4 5 6 7 8 9 >near; git commit -qam "Change near"
+  jq -s . "$tmp/entries" | page >"$tmp/stale"
+  FAKE_QUEUE="$tmp/stale" publish
+  silent "a conflict that is main's own was called this one's"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not"
+)
+queue_clash_tests || fails=1
 
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (
