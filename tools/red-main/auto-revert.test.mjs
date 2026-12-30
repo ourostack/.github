@@ -8,7 +8,7 @@ import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
   CONFIG, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
+  KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -8086,4 +8086,122 @@ test("two filings in one tick use one issue, though GitHub's list doesn't have i
   const lists = new Map();
   for (const n of ["x", "z"]) await unknownIssue("o/r", [{ failure: { key: n, test: `${n} works`, file: `test/${n}.test.ts`, job: "tests" }, first: red, twice: "same", unnamed: "nobody" }], { run: red, apply: true, a: gh, lists, cache: {}, log() {} });
   assert.deepEqual(writes(gh).map((w) => w[1]), ["/repos/o/r/issues", "/repos/o/r/issues/501/comments"]);
+});
+
+test("a later commit that changed only other tests in the file settles nothing (#1086)", async () => {
+  const swift = (own, others = "", helper = "") => `final class AppUITests: XCTestCase {
+    private func see(_ s: String) { ${helper} }
+
+    /// The first.
+    func testFirst() {
+        launch()
+    }
+${others}
+    /// Asks and is answered.
+    func testAnswers() async throws {
+        launch(
+            [
+        "-looked"
+            ])
+        ${own}
+    }
+}
+`;
+  const added = `
+    /// Another.
+    func testAnother() {
+        launch(adding: true)
+    }
+`;
+  const js = (own, others = "", helper = "") => `import test from "node:test";
+const h = () => { ${helper} };
+test("x works", async () => {
+  ${own}
+});
+${others}`;
+  const py = (own, others = "") => `class T(TestCase):
+    def test_one(
+        self,
+    ):
+        ${others}
+        return 1
+
+    def test_x(self):
+        ${own}
+`;
+  const more = 'test("x works offline", () => {\n  h();\n});\ntest("z", () => 1);\n';
+  const named = { file: "t", roots: ["t"], test: "x works" };
+  // The line of `ok()`, the one that failed.
+  const line = (text) => text.split("\n").findIndex((l) => l.includes("ok()")) + 1;
+  const spot = { file: null, test: null, roots: ["t"], spots: [`t:${line(swift("ok()"))}`] };
+  for (const [what, f, before, after, settles] of [
+    ["another Swift test added", spot, swift("ok()"), swift("ok()", added), false],
+    ["the failing Swift test", spot, swift("ok()"), swift("fixed()"), true],
+    ["a helper in the Swift file", spot, swift("ok()"), swift("ok()", added, "wait()"), true],
+    ["a failure at a helper's line", { ...spot, spots: ["t:2"] }, swift("ok()"), swift("ok()", added), true],
+    ["a one-line test's neighbour", { ...named, test: "z" }, js("ok()", more), js("ok()", `${more}test("w", () => 2);\n`), false],
+    ["another test added", named, js("ok()"), js("ok()", more), false],
+    ["another test with its attributes on lines of their own", spot, swift("ok()"), swift("ok()", `    @MainActor
+    @Test("another")
+    func another() {
+        launch()
+    }
+`), false],
+    ["a helper named like a test", spot, swift("ok()", "    func testApp() -> App { one }", "testApp()"), swift("ok()", "    func testApp() -> App { two }", "testApp()"), true],
+    ["a JS helper named like a test", named, js("ok()", "function testServer() {\n  return 1;\n}"), js("ok()", "function testServer() {\n  return 2;\n}"), true],
+    ["a test whose name a placeholder fills", { ...named, test: "x works twice" }, js("ok()", "test(`x works ${n}`, () => 1);"), js("ok()", "test(`x works ${n}`, () => 2);"), true],
+    ["a file that failed whole", { ...named, test: "/w/test/x works" }, js("ok()"), js("ok()", more), true],
+    ["what looks like a comment in the failing test", named, js("ok(`\n# one\n`)"), js("ok(`\n# two\n`)"), true],
+    ["what looks like a test in the failing test", named, js('ok(`\n    test("in", () => 1)`)'), js('ok(`\n    test("in", () => 2)`)'), true],
+    ["the failing test", named, js("ok()"), js("fixed()", more), true],
+    ["a helper", named, js("ok()"), js("ok()", more, "wait()"), true],
+    ["a test the file doesn't declare", { ...named, test: "made by a loop" }, js("ok()"), js("ok()", more), true],
+    ["another Python test", { ...named, test: "test_x" }, py("ok()"), py("ok()", "wait()"), false],
+    ["the failing Python test", { ...named, test: "test_x" }, py("ok()"), py("fixed()"), true],
+  ]) {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: ["t"] }];
+    const spared = await otherTestsOnly({ read: async (at) => (at === sha("w") ? after : before) }, f, changedLater, sha("n"));
+    assert.equal(Boolean(settledBy(f, { changedLater, spared })), settles, what);
+  }
+});
+
+test("a red is reported when a later commit only added tests beside the one that failed (#1086)", async () => {
+  const text = 'test("x works", () => {\n  ok();\n});\n';
+  const w = { sha: sha("w"), parent: sha("n"), subject: "Add a test (#14)", pr: 14, files: ["test/x.test.ts"] };
+  const tick = (after) => {
+    const broke = NOBODY.map((c) => (c.pr === 13 ? { ...c, files: ["test/x.test.ts"] } : c));
+    return nobodyTick(nobodyCase({ minutes: 90 }), { over: {
+      commits: async (base) => (base === sha("n") ? [w] : broke),
+      later: async () => [{ ...w, body: "" }],
+      read: async (at, p) => (p !== "test/x.test.ts" ? SRC[p] ?? null : at === w.sha ? after : text),
+    } });
+  };
+  const only = await tick(`${text}test("y works", () => {\n  ok();\n});\n`);
+  assert.match(only.lines, /culprit #13 .*: report pending: not yet reproduced/);
+  const fixed = await tick(text.replace("ok()", "fixed()"));
+  assert.deepEqual(fixed.opened, [], fixed.lines);
+  assert.match(fixed.lines, /#14 \(.*changed test\/x\.test\.ts on main since/);
+});
+
+test("a failure that says where it failed isn't settled by a change to what its step runs (#1086)", async () => {
+  const YML = "name: App\non: [push]\njobs:\n  app:\n    runs-on: macos-latest\n    steps:\n      - name: Test the app\n        run: python3 scripts/page.py & xcodebuild test\n";
+  const files = new Set([HS_TEST, "scripts/page.py", ".github/workflows/app.yml"]);
+  const failed = async (log) => {
+    const r = run({ path: ".github/workflows/app.yml" });
+    const j = { id: 9, name: "app", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test the app", conclusion: "failure" }] };
+    return (await runFailures("o/r", { ...r, jobs: [j] }, { a: fakeGitHub([r], { [r.id]: log, "job:9": log }), files, read: async (p) => (p === ".github/workflows/app.yml" ? YML : null) })).failures[0];
+  };
+  const text = `${"\n".repeat(170)}    func testEveryScreen() {\n${"        look()\n".repeat(9)}    }\n`;
+  const settles = async (f, file, blamed = [], red = text) => {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: [file] }];
+    const read = async (at, p) => (p !== HS_TEST ? `${at}` : at === sha("w") ? red.replace("look()", "wait()") : red);
+    return Boolean(settledBy(f, { changedLater, spared: await otherTestsOnly({ read }, f, changedLater, sha("n"), blamed) }));
+  };
+  const said = await failed(HS_LOG);
+  assert.deepEqual(said.spots, [`${HS_TEST}:175`], JSON.stringify(said));
+  assert.ok(said.roots.includes("scripts/page.py"), JSON.stringify(said));
+  assert.deepEqual([await settles(said, "scripts/page.py"), await settles(said, HS_TEST)], [false, true]);
+  assert.equal(await settles(said, "scripts/page.py", ["scripts/page.py"]), true, "the culprit broke that script");
+  assert.equal(await settles(said, "scripts/page.py", [], "banned word\n".repeat(200)), true, "the line is in no test, as when a script checks a file");
+  assert.equal(await settles(await failed(HS_LOG.slice(1)), "scripts/page.py"), true, "nothing says where it failed");
 });
