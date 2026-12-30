@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { aboutRedMain, claimOn, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
@@ -907,31 +907,58 @@ function issuesOf(pr) {
   return [...new Set([...found].map(([, number]) => Number(number)))].slice(0, 5);
 }
 
-// Dropped by the keeper over a conflict that still stands, long enough ago, and nothing on the PR itself says somebody has it.
+const comments = (pr) => (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
+const isPutOff = (said, now) => said.some((c) => Date.parse(waitOn([c])?.until) > now);
+const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
+
+// Dropped by the keeper over a conflict that still stands, long enough ago, and nobody has said anything on the PR that stops an offer.
+// takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
   if (pr.mergeable !== "CONFLICTING" || pr.isCrossRepository || pr.comments?.totalCount > 100 || !leftToKeeper(pr, now)) return false;
   if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
   const out = Date.parse(pr.lastMove.nodes[0].createdAt);
   if (now - out < OFFER_AFTER_MS || Date.parse(headCommit(pr)?.committedDate) > out) return false;
   if (keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > out)) return false;
-  const said = (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
-  // A box takes no PR that has an assignee or a claim nobody released, however old.
-  if (pr.assignees?.totalCount || claimOn(said)) return false;
-  if (said.some((c) => Date.parse(waitOn([c])?.until) > now)) return false;
-  return !said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
+  const said = comments(pr);
+  return !pr.assignees?.totalCount && !isPutOff(said, now) && !isTalkedOf(said, out, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
 
+// The claims on issue or PR n that are kept as commits. One that can't be read throws: that isn't the same as having none.
+function commitClaims(repo, n) {
+  const commits = [];
+  for (let page = 1; ; page++) {
+    let got;
+    try {
+      got = rest(claimsPath(repo, n, page));
+    } catch (err) {
+      if (page === 1 && /\(HTTP (404|409)\)/.test(errorText(err))) return []; // no such ref, or an empty repository
+      throw err;
+    }
+    commits.push(...got);
+    if (got.length < COMMITS_PAGE) return keptClaims(commits);
+  }
+}
+
 function issueComments(repo, n) {
   const [owner, name] = repo.split("/");
+  let said;
   try {
-    return gql(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
+    said = gql(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
   } catch (err) {
     if (/Could not resolve to an? /i.test(errorText(err))) return []; // no such issue, or it's a pull request
     throw err;
   }
+  return inOrder([...said, ...commitClaims(repo, n)]);
+}
+
+// Whether somebody has the PR itself. A box takes no PR with a claim nobody released, however old.
+function takenHere(pr, now) {
+  const kept = commitClaims(pr.repository.nameWithOwner, pr.number);
+  if (claimOn(inOrder([...comments(pr), ...kept]))) return "it has a claim nobody released";
+  return isPutOff(kept, now) || isTalkedOf(kept, Date.parse(pr.lastMove.nodes[0].createdAt), now) ? "somebody was on it since" : null;
 }
 
 // "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
@@ -1013,10 +1040,16 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
   };
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
-  const isClaimed = (pr) => (pr.comments?.nodes ?? []).some((c) => Date.parse(c.createdAt) > offeredAt(pr) && mayDecide(c) && /<!-- ouro-claim: /.test(c.body ?? ""));
+  const claimed = new Map();
+  // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays, and counts as waiting.
+  const isClaimed = (pr) => {
+    const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
+    if (!claimed.has(pr)) claimed.set(pr, since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number))));
+    return claimed.get(pr);
+  };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
-  const isOver = (pr) => pr.isInMergeQueue || (pr.mergeable === "MERGEABLE" && !isClaimed(pr));
+  const isOver = (pr) => pr.isInMergeQueue || (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   for (const pr of offers.filter(isOver)) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
@@ -1032,7 +1065,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   for (const pr of lying) {
     if (spent || waiting + offered >= OFFERS_OUT) break;
     tryOn(pr, () => {
-      const why = takenElsewhere(pr, now);
+      const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
       if (why) return log(`didn't offer ${label(pr)}: ${why}`);
       const id = labelId(pr.repository.nameWithOwner);
       if (!id) return log(`can't offer ${label(pr)}: its repository has no ${BOX_LABEL} label`);
@@ -1050,7 +1083,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: out of the queue since ${new Date(since(pr)).toISOString()}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} dropped PR(s) show nobody on them; ${waiting + offered} wait for a box.`);
+  if (lying.length) log(`${lying.length} dropped PR(s) lie there; ${waiting + offered} wait for a box.`);
   return { offered, failed };
 }
 

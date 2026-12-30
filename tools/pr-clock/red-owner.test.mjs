@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { aboutRedMain, claimOn, findOwners, waitOn, whoHas } from "./red-owner.mjs";
+import { aboutRedMain, claimOn, findOwners, inOrder, keptClaims, waitOn, whoHas } from "./red-owner.mjs";
 
 const NOW = "2026-12-27T04:00:00Z";
 const said = (body, createdAt = "2026-12-26T03:18:04Z", edits = []) => ({ body, createdAt, authorAssociation: "MEMBER", userContentEdits: { nodes: edits.map((diff) => ({ diff })) } });
@@ -59,6 +59,36 @@ test("only somebody who can write to the repository can claim or hold it", () =>
   assert.equal(whoHas([issue([{ ...claim("stranger", "2026-12-27T03:00:00Z"), authorAssociation: "NONE" }])], NOW), `**Nobody has it**: ${LINK}`);
 });
 
+// Commits in a claims ref, newest first as GitHub gives them, from [sha, message, date] oldest first.
+const commits = (...list) => list.map(([sha, message, date]) => ({ sha: sha.repeat(40), commit: { message, committer: { date }, author: { name: "Alice" } }, author: { login: "alice" } })).reverse();
+const noRef = async (path) => { throw new Error(`GET ${path}: 404 "Not Found"`); };
+// Answers the pages of a ref that holds these commits, and anything else with `other`.
+const inRef = (list, other = noRef) => async (path) => {
+  const page = /^\/repos\/ourostack\/x\/commits\?sha=refs\/ouro-claims\/26&per_page=100&page=(\d+)$/.exec(path)?.[1];
+  return page ? list.slice((page - 1) * 100, page * 100) : other(path);
+};
+
+test("claims kept as commits count beside the comments, in the order they were made (#963)", () => {
+  const first = ["a", claim("a").body, "2026-12-27T01:00:00Z"];
+  const standing = (kept, comments = []) => claimOn(inOrder([...comments, ...keptClaims(kept)]))?.session;
+  assert.equal(standing([]), undefined);
+  assert.equal(standing(commits(first)), "a");
+  assert.equal(standing(commits(first), [claim("b", "2026-12-27T01:10:00Z")]), "a");
+  assert.equal(standing(commits(first), [claim("b", "2026-12-27T00:50:00Z")]), "b");
+  assert.equal(standing(commits(first, ["b", "Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-27T01:10:00Z"])), undefined);
+  assert.equal(standing(commits(first, ["b", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T01:10:00Z"])), undefined);
+  assert.equal(standing(commits(["c", "Quoted:\nouro-claim withdraws x", "2026-12-27T00:10:00Z"], first)), "a");
+});
+
+test("new text for a claim keeps the claim's own time, and the text before it is an edit", () => {
+  const text = `${claim("a").body}\n\nLook again by: 2026-12-28T04:00Z`;
+  const [kept] = keptClaims(commits(["a", claim("a").body, "2026-12-27T01:00:00Z"], ["b", `ouro-claim says ${"a".repeat(40)}\n${text}`, "2026-12-27T03:00:00Z"]));
+  assert.equal(kept.body, text);
+  assert.equal(kept.createdAt, "2026-12-27T01:00:00Z");
+  assert.equal(kept.updatedAt, "2026-12-27T03:00:00Z");
+  assert.deepEqual(kept.userContentEdits.nodes, [{ diff: claim("a").body }]);
+});
+
 test("the issue is found by its title or its label", () => {
   assert.ok(aboutRedMain({ title: "main is red: no secret" }));
   assert.ok(aboutRedMain({ title: "CI fails", labels: { nodes: [{ name: "fixes-main" }] } }));
@@ -73,14 +103,39 @@ const answers = async (query) => ({ repository: query.includes("issue(number:26)
 test("it reads the issue and the pushes to its pull requests", async () => {
   const m = main();
   const asked = [];
-  const rest = async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; };
+  const rest = inRef([], async (path) => { asked.push(path); return [{ timestamp: "2026-12-27T03:30:00Z" }]; });
   await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "fix/a", body: "Fixes #26" }, { repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body: "Fixes #267" }], NOW, answers, rest);
   assert.equal(m.who, `\`drain-1\` has it: ${LINK}`);
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=1"]);
 });
 
+const unclaimed = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue() } } : answers(query));
+const whoIn = async (rest) => {
+  const m = main();
+  await findOwners([m], [], NOW, unclaimed, rest, () => {});
+  return m.who;
+};
+
+test("it reads the claim that is kept as a commit, however many commits came after it", async () => {
+  const text = `${claim("drain-1").body}\n\nWaiting for: a token.\nLook again by: 2026-12-30T00:00Z`;
+  for (const count of [1, 100, 101, 250]) {
+    const list = [["a", claim("drain-1").body, "2026-12-27T00:00:00Z"], ...Array.from({ length: count - 1 }, (_, i) => ["b", `ouro-claim says ${"a".repeat(40)}\n${i === count - 2 ? text : claim("drain-1").body}`, "2026-12-27T03:00:00Z"])];
+    assert.equal(await whoIn(inRef(commits(...list))), count === 1 ? `**Nobody has it**. \`drain-1\` stopped: ${LINK}` : `\`drain-1\` has it, waiting until 2026-12-30 00:00 UTC: ${LINK}. Waiting for: a token.`, `${count}`);
+    assert.equal(await whoIn(inRef(commits(...list, ["c", `ouro-claim withdraws ${"a".repeat(40)}`, "2026-12-27T03:00:00Z"]))), `**Nobody has it**: ${LINK}`, `${count}, then withdrawn`);
+  }
+});
+
+test("only a 404 or a 409 on the first page means no claim is kept as a commit", async () => {
+  const fails = (status, onPage) => async (path) => {
+    if (path.endsWith(`&page=${onPage}`)) throw new Error(`GET ${path}: ${status} "No"`);
+    return commits(...Array.from({ length: 100 }, () => ["a", claim("drain-1").body, "2026-12-27T03:00:00Z"]));
+  };
+  for (const status of [404, 409]) assert.equal(await whoIn(fails(status, 1)), `**Nobody has it**: ${LINK}`);
+  for (const [status, page] of [[403, 1], [500, 1], [404, 2], [409, 2], [502, 2]]) assert.equal(await whoIn(fails(status, page)), "could not read its issues", `${status} on page ${page}`);
+});
+
 test("a push to a pull request that is part of the issue, or relates to it, in any form, keeps the claim", async () => {
-  const rest = async () => [{ timestamp: "2026-12-27T03:30:00Z" }];
+  const rest = inRef([], async () => [{ timestamp: "2026-12-27T03:30:00Z" }]);
   const who = async (body) => {
     const m = main();
     await findOwners([m], [{ repository: { nameWithOwner: "ourostack/x" }, headRefName: "b", body }], NOW, answers, rest);
