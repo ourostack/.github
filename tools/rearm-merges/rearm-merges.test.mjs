@@ -383,13 +383,13 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   const comments = [];
   const checks = {};
   setTransport((query, { id, b }) => {
-    if (query.includes("addComment")) comments.push(b);
+    if (query.includes("addComment")) comments.push({ id, body: b });
     if (query.includes("updatePullRequestBranch")) {
       if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
       writes.push(id);
     }
     if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: checks[id] } }] } } };
-    return { node: { comments: { nodes: [] } } };
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
   });
   t.after(() => setTransport(null));
   const updated = (...prs) => {
@@ -446,7 +446,85 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   refused = "P1";
   comments.length = 0;
   assert.deepEqual(updated(workflow, pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
-  assert.match(comments[0], /changes a workflow file/, "and its owner hears so");
+  assert.match(comments[0].body, /changes a workflow file/, "and its owner hears so");
+});
+
+test("a workflow branch needing another manual update gets a new notice and a protected turn", (t) => {
+  let now = Date.parse("2026-12-29T18:00:00Z");
+  const comments = [];
+  const updates = [];
+  const workflow = (sha, state = "BEHIND") => ({
+    ...racing, id: "P1", number: 1, url: "https://example.test/1", createdAt: "2026-12-29T01:00:00Z",
+    baseRefName: "main", mergeQueue: null, isInMergeQueue: false, mergeable: "MERGEABLE", mergeStateStatus: state,
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: sha, committedDate: new Date(now).toISOString(), statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: comments.filter((c) => c.id === "P1") },
+  });
+  const other = (number) => ({
+    ...workflow(`other${number}`), id: `P${number}`, number, createdAt: `2026-12-29T0${number}:00:00Z`,
+    files: { nodes: [] }, comments: { nodes: [] },
+  });
+  setTransport((q, { id, b }) => {
+    if (q.includes("updatePullRequestBranch")) {
+      if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      updates.push(id);
+    }
+    if (q.includes("addComment")) comments.push({ id, body: b, createdAt: new Date(now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
+  });
+  t.after(() => setTransport(null));
+  const tick = (...prs) => processPrs(prs, new Set(), { now, log: () => {} });
+
+  tick(workflow("a"), other(2), other(3));
+  assert.deepEqual(updates, ["P2"], "an inactive owner does not stop another PR");
+  tick(workflow("a"), other(2));
+  assert.equal(comments.length, 1, "the same refusal is not repeated");
+  now += 60_000;
+  tick(workflow("b"), other(3));
+  assert.equal(comments.length, 2, "a new head that fell behind needs another notice");
+  assert.deepEqual(updates, ["P2"], "the owner gets a chance to update without another PR taking the turn");
+  tick(workflow("b"), other(3));
+  assert.equal(comments.length, 2, "the second notice is also sent only once");
+  now += 60_000;
+  tick(workflow("c", "BLOCKED"), other(3));
+  assert.deepEqual(updates, ["P2"], "the manually updated PR runs its checks first");
+  tick(other(3));
+  assert.deepEqual(updates, ["P2", "P3"], "the next PR advances after it lands");
+});
+
+test("a workflow PR with a message needing its owner does not take or hold a turn", (t) => {
+  const comments = [];
+  const updates = [];
+  const now = Date.parse("2026-12-29T18:00:00Z");
+  const pr = (id, over = {}) => ({
+    ...racing, id, number: Number(id.slice(1)), url: `https://example.test/${id}`, baseRefName: "main",
+    createdAt: `2026-12-29T0${id.slice(1)}:00:00Z`, mergeQueue: null, isInMergeQueue: false,
+    mergeable: "MERGEABLE", mergeStateStatus: "BEHIND",
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: id, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: comments.filter((c) => c.id === id) }, ...over,
+  });
+  setTransport((q, { id, b }) => {
+    if (q.includes("updatePullRequestBranch")) updates.push(id);
+    if (q.includes("addComment")) comments.push({ id, body: b, createdAt: new Date(now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
+  });
+  t.after(() => setTransport(null));
+  const blocked = () => pr("P1", {
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+  });
+  const tick = (...prs) => processPrs(prs, new Set(), { now, log: () => {} });
+  tick(blocked(), pr("P2"));
+  assert.deepEqual(updates, ["P2"]);
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /gh ouro-pr merge/);
+  tick(blocked(), pr("P3"));
+  assert.deepEqual(updates, ["P2", "P3"]);
+  assert.equal(comments.length, 1, "the same message gets one notice");
+  tick(pr("P1", { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }));
+  assert.deepEqual(updates, ["P2", "P3", "P1"], "fixing the message lets it take a turn");
 });
 
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
