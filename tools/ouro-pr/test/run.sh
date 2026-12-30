@@ -2293,6 +2293,13 @@ refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
+for yaml in 'on: [' 'on: &events [workflow_dispatch]
+copy: *events' 'on: !ruby/object:Object {}'; do
+  printf '%s\n' "$yaml" >"$work/stub/workflow"; : >"$work/stub/log"
+  expect 1 "malformed or unsafe YAML cannot permit a checkless merge: $yaml" ouro "$clone" s merge 5
+  check "the parse refusal names the workflow" outputs "workflow .github/workflows/ci.yml, trigger unknown:"
+  check "a parse refusal never merges" lacks "pr merge --squash"
+done
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 expect 0 "a path-filtered workflow does not hold unrelated files" ouro "$clone" s merge 5
 check "it pins the observed head" logged "--match-head-commit head1"
@@ -2428,6 +2435,10 @@ expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
 echo '[[{"filename":".github/workflows/ci.yml","status":"modified"}]]' >"$work/stub/files"
 expect 1 "a changed workflow is not judged from the base alone" ouro "$clone" s merge 5
 rm -f "$work/stub/files"
+refuse "contents/.github/workflows/ci.yml"; : >"$work/stub/log"
+expect 1 "an unreadable workflow file cannot permit a checkless merge" ouro "$clone" s merge 5
+check "it explains the unreadable workflow" outputs "trigger unknown: could not read workflow."
+check "an unreadable workflow never merges" lacks "pr merge --squash"
 refuse "contents/.github/workflows"
 expect 1 "a refused workflow read cannot prove that none runs" ouro "$clone" s merge 5
 rm -f "$work/stub/refuse"
