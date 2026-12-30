@@ -27,7 +27,7 @@
 // A repository missing from brand/surfaces.json is likewise an organization-wide gap: on a pull request that does not change
 // its registration it is "unregistered-pending" (listed, not failed), and on main (push, schedule, converge) it is
 // "unregistered" and fails once it is a day old, so converge.mjs files the same one issue for it. A pull request that edits a repository's
-// registration still fails on its own mistake.
+// registration still fails on its own mistake, once the repository is more than a day old.
 // BRAND_COMMIT=<commit> reads canonical bytes at that commit but still audits production (the converge job sets it).
 // BRAND_BASE=<commit> is the base the pull request was built on, where its registry is compared from (CI sets it; empty means main).
 // BRAND_REF=<commit> checks that commit's canonical bytes instead of main's (CI sets it on pull requests).
