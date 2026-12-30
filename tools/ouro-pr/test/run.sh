@@ -52,6 +52,15 @@ same "a comment by the claimant from before the claim does not" "lapsed|session-
 same "a push to a referencing PR after the claim keeps it alive" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+5000)) P5 pr5; } | status $((B+9000)) $LAPSE)"
 same "a push before the claim does not" "lapsed|session-a|C1|u1|C1" "$({ ev push "" "" $((B-500)) P0 pr0; ev claim session-a alice $B C1 u1; } | status $((B+9000)) $LAPSE)"
 same "a later comment does not move the last sign of life past a push" "live|session-a|C1|u1|P5" "$({ ev claim session-a alice $B C1 u1; ev push "" "" $((B+3000)) P5 pr5; ev note "" alice $((B+6000)) N6 u6; } | status $((B+9000)) $LAPSE)"
+same "a claim that waits until a time is live until then" "live|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+172800)) $LAPSE)"
+same "and for two hours after it" "live|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+180000)) $LAPSE)"
+same "and no longer" "lapsed|session-a|C1|u1|W9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+180001)) $LAPSE)"
+same "a claim made over two hours after the time replaces it" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u1; ev claim session-b bob $((B+180001)) C2 u2; } | status $((B+180002)) $LAPSE)"
+same "a wait written after the claim was replaced takes nothing back" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev claim session-b bob $((B+7201)) C2 u2; ev waits session-a $((B+7202)) $((B+172800)) W9 u1; } | status $((B+7203)) $LAPSE)"
+same "a takeover ends the wait" "live|session-b|C2|u2|C2" "$({ ev claim session-a alice $B C1 u1; ev takeover session-b session-a $((B+90000)) C2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
+same "a release ends it" "" "$({ ev claim session-a alice $B C1 u1; ev release session-a alice $((B+90000)) R2 u2; ev waits session-a $B $((B+172800)) W9 u1; } | status $((B+90001)) $LAPSE)"
+same "a wait in another comment doesn't count" "lapsed|session-a|C1|u1|C1" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+172800)) W9 u2; } | status $((B+7201)) $LAPSE)"
+same "a push after the time still counts" "live|session-a|C1|u1|P9" "$({ ev claim session-a alice $B C1 u1; ev waits session-a $B $((B+8000)) W9 u1; ev push "" "" $((B+20000)) P9 pr9; } | status $((B+20001)) $LAPSE)"
 
 # What it suggests to an agent that is about to wait.
 mkdir -p "$work/none" "$work/desk/desk/agent-capacity/_team/scripts" "$work/copy/.local/state/ouro-team/whole-copy/abc"
@@ -461,6 +470,89 @@ holds7() { OURO_PR_NOW=$1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" lib claim
 body7() { jq -r ".[$1 - 1].body" "$work/stub/comments"; }
 hand() { ouro "$work/c1/clone" "$1" release 7 --to "$2" "${3:-the work is theirs}"; }
 a_claims=$'Claimed by session-a: building this now.\n\n<!-- ouro-claim: session-a -->'
+# A claim that says what it waits for and until when stands until then, so work kept for its next owner doesn't look free
+# (ourostack/desk#4338). Two days on, one claim says so and an ordinary one beside it doesn't.
+at7() { jq -nr "$1 | todateiso8601"; }
+later=$(at7 $((NOW + 172800)))
+waits_claim() { printf 'Claimed by session-a: building this now.\n\n%s\n%s\n\n<!-- ouro-claim: session-a -->' "${2-Waiting for its coordinator to hand it on. It isn\'t free to take.}" "${1-Look again by: ${later%:00Z}Z}"; }
+stub ""; said7 0 "$(waits_claim)" | said
+same "a claim that waits is live two days on" "live|session-a" "$(holds7 $((NOW + 172800)))"
+same "and lapses when two hours pass after its time" "lapsed|session-a" "$(holds7 $((NOW + 172800 + 7201)))"
+NOW=$((NOW + 90000)) expect 1 "nobody else can claim it meanwhile" ouro "$work/c1/clone" session-b claim 7
+check "they hear until when it's kept" outputs "It waits until $later, and is kept until then."
+check "and nothing is posted" lacks "--method POST"
+stub ""; said7 0 "$a_claims" | said
+same "an ordinary claim has lapsed by then" "lapsed|session-a" "$(holds7 $((NOW + 172800)))"
+expect_waits() { stub ""; said7 0 "$2" "${4:-alice}" | said; same "$1" "$3|session-a" "$(holds7 $((NOW + 90000)))"; }
+expect_waits "Blocked counts too" "$(waits_claim "Look again by: ${later%:00Z}Z" "Blocked: the key is its owner's to turn.")" live
+expect_waits "a time alone keeps nothing" "$(waits_claim "Look again by: ${later%:00Z}Z" "Building the second half.")" lapsed
+expect_waits "nor does a reason alone" "$(waits_claim "I'll look again soon.")" lapsed
+expect_waits "nor a time that isn't one" "$(waits_claim "Look again by: 2027-13-45T99:99Z")" lapsed
+expect_waits "nor an example in a code fence" "$(waits_claim $'```\nLook again by: '"${later%:00Z}Z"$'\n```')" lapsed
+stub ""; { said7 0 "$a_claims"; said7 0 $'Waiting for its next owner.\nLook again by: '"${later%:00Z}Z"; } | said
+same "nor another comment of the same writer" "lapsed|session-a" "$(holds7 $((NOW + 90000)))"
+stub ""; said7 5 "$(waits_claim)" | said
+expect 0 "a claim that waits is handed on" hand session-a session-b
+check "with a comment of its own, since the wait was the old holder's" logged "Taken over by session-b from session-a: the work is theirs"
+same "so the next one's claim is an ordinary one" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
+# What counts is the whole time since the holder took the issue, so a wait on any of its claims there keeps it.
+hour() { echo $((NOW + $1 * 3600)); }
+posted() { # posted <hour> <hour of its last edit> <body> [<login>]
+  jq -n --argjson at "$(hour "$1")" --argjson edited "$(hour "$2")" --arg body "$3" --arg who "${4:-alice}" '{body: $body, created_at: ($at | todateiso8601), updated_at: ($edited | todateiso8601), author_association: "MEMBER", user: {login: $who}}'
+}
+until_hour() { local at; at=$(at7 "$(hour "$1")"); waits_claim "Look again by: ${at%:00Z}Z"; }
+marked() { printf '%s\n\n<!-- ouro-%s -->' "$1" "$2"; }
+a_renews=$(marked "Claim renewed by session-a: still working on this." "claim: session-a")
+b_claims=$(marked "Claimed by session-b: building this now." "claim: session-b")
+a_releases=$(marked "Released by session-a." "claim-release: session-a")
+stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_renews"; } | said
+same "a wait on the first claim still counts after a renewal" "live|session-a" "$(holds7 "$(hour 30)")"
+same "and is over two hours after its time" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+stub ""; { posted 0 0 "$a_claims"; posted 1 1 "$a_renews"; } | said
+same "without a wait a renewed claim lapses as before" "lapsed|session-a" "$(holds7 "$(hour 30)")"
+stub ""; { posted 0 2 "$(until_hour 48)"; posted 1 1 "$a_releases"; posted 2 2 "$a_claims"; } | said
+same "a wait from before a release keeps nothing" "lapsed|session-a" "$(holds7 "$(hour 30)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
+same "a wait written after a lapsed claim was replaced takes nothing back" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 0 "$(until_hour 72)"; posted 25 25 "$b_claims" bob; } | said
+same "a claim written by hand still takes an old claim that waits" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 1 1 "$b_claims" bob; } | said
+same "a claim that came second to a live one stays second" "live|session-a" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 26 "$(until_hour 72)"; posted 25 25 "$(marked "Taken over by session-b from session-a: it stopped." "claim: session-b")" bob; } | said
+same "a takeover ends a wait" "live|session-b" "$(holds7 "$(hour 26)")"
+stub ""; { posted 0 0 "$(until_hour 72)"; posted 25 25 "$a_releases"; } | said
+same "and so does a release" "" "$(holds7 "$(hour 26)")"
+stub ""; posted 0 0 "$a_claims" | said
+NOW=$(hour 5) expect 0 "a lapsed claim is replaced" ouro "$work/c1/clone" session-b claim 7
+# Going on with the work when a wait ends: renew, then take the wait out. The other way round it would lapse at once.
+kept_day=$(at7 "$(hour 50)"); kept_day=${kept_day%T*}
+stub ""; posted 0 0 "$(until_hour 48)" | said
+NOW=$(hour 24) expect 0 "a claim that waits is claimed again" ouro "$work/c1/clone" session-a claim 7
+check "it hears the day it's kept until" outputs "until $kept_day "
+check "and that a wait keeps it" outputs "two hours after the time it says it waits until."
+check "and nothing is posted then" lacks "--method POST repos/ourostack/example/issues/7/comments"
+NOW=$(hour 48) expect 0 "its holder renews it as the work goes on" ouro "$work/c1/clone" session-a claim 7 --renew
+check "which posts a renewal though the wait still runs" logged "Claim renewed by session-a: still working on this."
+stub ""; { posted 0 48 "$a_claims"; posted 48 48 "$a_renews"; } | said
+same "so it's live once the wait is out" "live|session-a" "$(holds7 "$(hour 49)")"
+same "for two hours, like any other" "lapsed|session-a" "$(holds7 "$(hour 51)")"
+stub ""; posted 0 0 "$(until_hour 48)" | said
+NOW=$((NOW + 600)) expect 0 "a renewal just after the claim" ouro "$work/c1/clone" session-a claim 7 --renew
+check "posts nothing, as the claim stands without its wait" lacks "--method POST repos/ourostack/example/issues/7/comments"
+check "and gives the day too" outputs "$kept_day "
+# The same lines count here and in the board (claimWait in tools/pr-clock/red-owner.mjs).
+while IFS='~' read -r what when expected; do
+  expect_waits "$what" "$(waits_claim "$when")" "$expected"
+done <<'EOF'
+a day February doesn't have keeps nothing~Look again by: 2027-02-30T10:00Z~lapsed
+nor one April doesn't have~Look again by: 2027-04-31T10:00Z~lapsed
+nor hour 24~Look again by: 2027-04-30T24:00Z~lapsed
+a time indented by three spaces counts~   Look again by: 2027-04-30T10:00Z~live
+one indented as code doesn't~    Look again by: 2027-04-30T10:00Z~lapsed
+EOF
+cr=$(printf '\r')
+expect_waits "a Windows line ending is fine" "$(waits_claim "Look again by: 2027-04-30T10:00Z$cr")" live
+expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Look again by: 2027-04-30T10:00Z" "  Waiting for its coordinator.")" lapsed
 stub ""; said7 40 "$a_claims" | said
 expect 0 "a claim made 40 minutes ago is handed on" hand session-a session-b
 check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
