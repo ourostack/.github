@@ -373,7 +373,7 @@ class Cache(unittest.TestCase):
         for args in (["run", "rerun", "5", "-R", "o/r"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
             for ignored in ([], [signal.SIGHUP, signal.SIGINT]):
                 with self.subTest(args=args, ignored=ignored):
-                    subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN) for s in ignored])
+                    subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN if s in ignored else signal.SIG_DFL) for s in (1, 2, 3, 15)])
                     self.assertEqual(json.load(open(self.home + "/inherited")), [ignored, []]); os.unlink(self.home + "/inherited")
 
     def test_a_rerun_keeps_its_open_files_and_its_output(self):
