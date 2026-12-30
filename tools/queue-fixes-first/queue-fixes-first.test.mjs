@@ -1000,6 +1000,33 @@ test("a fix for something a person is hitting goes first at a restart, and an or
   assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
 });
 
+test("a fix that only relates to an open issue a person is hitting goes first without a label", async () => {
+  const hit = (extra = {}) => issue("They hear nothing.", { labels: { nodes: [{ id: "L0", name: "bug" }, { id: "L1", name: "priority" }] }, ...extra });
+  const open = { 1: hit(), 2: issue("Nicer words", { labels: { nodes: [{ name: "bug" }] } }), 3: hit({ state: "CLOSED" }), 4: hit({ repository: { nameWithOwner: "ourostack/moved" } }), 5: hit({ id: "PR_5" }) };
+  const moved = ["out pr7", "front pr7"];
+  for (const [what, [body, calls]] of Object.entries({
+    "an issue labelled `priority`": ["Relates to #1. It stays open until it's tried.", moved],
+    "one of two issues": ["Relates to #2 and #1", moved],
+    "an issue nobody is hitting": ["Relates to #2", []],
+    "a closed issue": ["Relates to #3", []],
+    "an issue that moved to another repository": ["Relates to #4", []],
+    "a pull request": ["Relates to #5", []],
+    "a mention": ["Found beside #1.", []],
+  })) {
+    const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[says(7, body)]], open, builds: [build(1, 0)] });
+    const asked = [];
+    const labelled = [];
+    await main(nine, { ...g.deps, gql: async (query, vars) => {
+      asked.push(query);
+      if (query.includes("addLabelsToLabelable")) return void labelled.push(`${vars.label} ${vars.id}`, g.calls.length);
+      return g.deps.gql(query, vars);
+    } });
+    assert.deepEqual(g.calls, calls, what);
+    assert.deepEqual(labelled, calls.length ? ["L1 pr7", 0] : [], `${what}: it gets the label once, before it leaves the queue`);
+    assert.ok(asked.filter((query) => query.startsWith("query{i0:")).every((query) => query.includes("labels(first:20){nodes{id name}}")), "it asks for the labels");
+  }
+});
+
 test("the search for labelled pull requests and issues asks for `priority`", async () => {
   const g = github({ fixes: [], builds: [] });
   const asked = [];
