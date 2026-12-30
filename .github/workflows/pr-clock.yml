@@ -11,9 +11,9 @@ on:
   workflow_dispatch:
   push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/pr-clock/**", "tools/red-main/red-main.mjs", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
+    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", "tools/red-main/**", ".github/workflows/pr-clock.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/pr-clock/**", "tools/red-main/red-main.mjs", "tools/infra/**", "tools/github-browser/**", ".github/workflows/pr-clock.yml"]
+    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", "tools/red-main/**", ".github/workflows/pr-clock.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read

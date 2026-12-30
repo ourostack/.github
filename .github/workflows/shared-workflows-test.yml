@@ -3,9 +3,9 @@ name: Shared workflow tests
 on:
   push:
     branches: [main]
-    paths: [".github/workflows/**", "tools/shared-workflows/**"]
+    paths: [".github/workflows/**", "tools/**"]
   pull_request:
-    paths: [".github/workflows/**", "tools/shared-workflows/**"]
+    paths: [".github/workflows/**", "tools/**"]
 
 permissions:
   contents: read

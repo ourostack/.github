@@ -4,7 +4,9 @@
 // can still be writing to the old one. Each run was also downloading this repository's 686 MB of art to use 2 MB of scripts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const dir = new URL("../../.github/workflows/", import.meta.url);
 const files = readdirSync(dir).filter((f) => f.endsWith(".yml"));
@@ -81,6 +83,44 @@ for (const file of runsTests) {
     assert.equal(trigger(file, "push"), `    branches: [main]\n${trigger(file, "pull_request")}`);
   });
 }
+
+// #1096 broke in tools/ouro-pr, but its suite also runs scripts of tools/internal-names, and a change there started nothing.
+// So a filter names every file its tests reach: what they import, and the repository files their code and scripts name.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*|\*/g, (m) => (m === "**" ? ".*" : "[^/]*"))}$`);
+const tools = readdirSync(join(root, "tools"), { recursive: true }).map((f) => `tools/${f}`).filter(isFile);
+function reached(file) {
+  const seen = new Set();
+  const next = [...source(file).split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
+    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").matchAll(/tools\/[\w./*-]+/g)])
+    .flatMap(([glob]) => tools.filter((f) => matcher(glob).test(f)));
+  while (next.length) {
+    const path = next.pop();
+    if (seen.has(path)) continue;
+    seen.add(path);
+    if (!/\.(mjs|js|sh|py)$/.test(path)) continue;
+    const text = readFileSync(join(root, path), "utf8").replace(/^\s*(\/\/|#).*$/gm, "");
+    const named = [
+      ...[...text.matchAll(/["'`](\.{1,2}\/[\w./-]+)|((?:\.\.\/)+[\w./-]+)/g)].map((m) => join(path, "..", m[1] ?? m[2])),
+      ...[...text.matchAll(/\b(?:tools|agents|\.github)\/[\w./-]+|\.github\/[\w./-]+/g)].map((m) => m[0]),
+    ];
+    next.push(...named.filter(isFile));
+  }
+  return [...seen];
+}
+
+for (const file of runsTests) {
+  const filters = [...trigger(file, "pull_request").matchAll(/"([^"]+)"|^ +- ([^\s"]+)$/gm)].map((m) => m[1] ?? m[2]);
+  if (!filters.length) continue;
+  test(`${file}: its tests run when any file they read changes`, () => {
+    assert.deepEqual(reached(file).filter((f) => !filters.some((g) => matcher(g).test(f))), []);
+  });
+}
+test("the files a suite reads outside its own folder are found", () => {
+  const found = reached("ouro-pr-test.yml");
+  for (const f of ["tools/ouro-pr/watch.sh", "tools/ouro-pr/test/watch.sh", "tools/internal-names/check.mjs", "tools/no-ai-trailer/ruleset-queue-push.json"]) assert.ok(found.includes(f), f);
+});
 
 // A scheduled run that shares a push run's group cancels it while it waits, and an outage in the live work would be blamed on
 // the merge. So a push run of a workflow that also works on a schedule has a group of its own and runs only the tests.
