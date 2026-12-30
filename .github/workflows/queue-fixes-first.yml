@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["tools/queue-fixes-first/**", ".github/workflows/queue-fixes-first.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/red-owner.mjs", ".github/workflows/queue-fixes-first.yml"]
   pull_request:
     paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/red-owner.mjs", ".github/workflows/queue-fixes-first.yml"]
 

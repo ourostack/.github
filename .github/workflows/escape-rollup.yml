@@ -8,6 +8,9 @@ on:
     # Monday morning, off the hour.
     - cron: "23 6 * * 1"
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["tools/escape-rollup/**", ".github/workflows/escape-rollup.yml"]
   pull_request:
     paths: ["tools/escape-rollup/**", ".github/workflows/escape-rollup.yml"]
 permissions:

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["tools/waiting/**", ".github/workflows/waiting.yml"]
+    paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
   pull_request:
     paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
 

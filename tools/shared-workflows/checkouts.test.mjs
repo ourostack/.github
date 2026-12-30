@@ -70,7 +70,13 @@ for (const file of files.filter((f) => f.endsWith("-pr.yml"))) {
 const triggers = (file) => source(file).split(/^on:\n/m)[1]?.split(/^\S/m)[0] ?? "";
 const trigger = (file, name) => new RegExp(`^  ${name}:.*\\n((?: {4}.*\\n)*)`, "m").exec(triggers(file))?.[1];
 
-for (const file of files.filter((f) => f.endsWith("-test.yml"))) {
+const runsTests = files.filter((f) => trigger(f, "pull_request") !== undefined && /--test |\/test\/|\btest\.mjs|\.test\./.test(source(f).split(/^jobs:\n/m)[1]));
+
+test("every tool's test workflow is among those checked below", () => {
+  assert.deepEqual(files.filter((f) => f.endsWith("-test.yml") && !runsTests.includes(f)), []);
+});
+
+for (const file of runsTests) {
   test(`${file}: its tests run on main for the same files as on a pull request`, () => {
     assert.equal(trigger(file, "push"), `    branches: [main]\n${trigger(file, "pull_request")}`);
   });

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["tools/weekly-use/weekly-use.mjs", ".github/workflows/weekly-use.yml"]
+    paths: ["tools/weekly-use/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/weekly-use.yml"]
   pull_request:
     paths: ["tools/weekly-use/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/weekly-use.yml"]
 
