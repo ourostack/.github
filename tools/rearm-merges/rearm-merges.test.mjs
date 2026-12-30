@@ -440,11 +440,13 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   checks.P3 = only("FAILURE", "FAILURE", "SUCCESS");
   assert.deepEqual(updated(pr(1), pr(3, redMain, "FAILURE")), ["P1"], "a failed required one does");
 
+  const workflow = pr(1, { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } });
+  assert.deepEqual(updated(workflow, running(2)), [], "one that changes a workflow file waits like the others");
+  assert.deepEqual(updated(workflow, pr(2)), ["P1"], "and has a turn like the others");
   refused = "P1";
-  assert.deepEqual(updated(pr(1), pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
   comments.length = 0;
-  updated(pr(1, { files: { nodes: [{ path: ".github/workflows/ci.yml" }] } }), running(2));
-  assert.match(comments[0], /changes a workflow file/, "its owner hears so even while another lands");
+  assert.deepEqual(updated(workflow, pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
+  assert.match(comments[0], /changes a workflow file/, "and its owner hears so");
 });
 
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
