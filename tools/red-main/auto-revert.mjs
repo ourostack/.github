@@ -3971,26 +3971,43 @@ const namesJob = (text, job) => {
   const j = job.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return (/^\w+$/.test(job) ? new RegExp(`[\`'"]${j}[\`'"]|\\bjobs?:?\\s+${j}\\b|\\b${j}\\s+jobs?\\b`, "i") : new RegExp(`(?<![\\w-])${j}(?![\\w-])`)).test(text);
 };
-// An issue somebody else filed covers failure `x` when it's labelled fixes-main and links one of `ids`, by the closest thing it
-// names of that run's failures (`all`): a test covers only itself, then a file its tests, then a job its failures; one that
-// names none of them is the whole run's.
-const byHand = (i, x, all, ids) => {
-  const text = `${i.title}\n${i.body ?? ""}`;
-  if (!(i.labels ?? []).some((l) => (l.name ?? l) === "fixes-main") || [REPORT_MARKER, UNKNOWN_MARKER].some((m) => text.includes(m)) || !ids.some((id) => linksRun(text, id))) return false;
-  // Not where it is part of another failure's longer name.
+// Whether prose covers failure `x`, by the closest thing it names of that run's failures (`all`): a test covers only itself,
+// then a file its tests, then a job its failures; prose that names none of them is the whole run's.
+const covers = (text, x, all) => {
+  // Not where it is part of a longer name: another failure's, or one in backquotes (a suite before the test is still the test).
   const says = (y, field) => {
     const name = y.failure[field];
-    const longer = name ? all.map((z) => z.failure[field]).filter((n) => n && n !== name && n.includes(name)).sort((m, n) => n.length - m.length) : [];
-    return Boolean(name) && longer.reduce((t, n) => t.replaceAll(n, ""), text).includes(name);
+    if (!name) return false;
+    const quoted = field === "test" ? [...text.matchAll(/`([^`\n]+)`/g)].map((m) => m[1]).filter((q) => !/(^|[>›:]\s*)$/.test(q.slice(0, q.lastIndexOf(name))) || !q.endsWith(name)) : [];
+    const longer = [...all.map((z) => z.failure[field]), ...quoted].filter((n) => n && n !== name && n.includes(name)).sort((m, n) => n.length - m.length);
+    return longer.reduce((t, n) => t.replaceAll(n, ""), text).includes(name);
   };
   const test = (y) => says(y, "test");
   const file = (y) => says(y, "file");
   const job = (y) => (y.failure.jobs ?? [y.failure.job]).some((n) => n && namesJob(text, n));
   if (test(x)) return true;
+  // It names only a test whose longer name has this one's in it.
+  if (x.failure.test && text.includes(x.failure.test)) return false;
   if (file(x)) return !all.some((y) => test(y) && y.failure.file === x.failure.file);
   if (all.some((y) => test(y) || file(y))) return false;
   return job(x) || !all.some(job);
 };
+// An issue somebody else filed has failure `x` when it's labelled fixes-main, links one of `ids` and covers it.
+const byHand = (i, x, all, ids) => {
+  const text = `${i.title}\n${i.body ?? ""}`;
+  return (i.labels ?? []).some((l) => (l.name ?? l) === "fixes-main") && ![REPORT_MARKER, UNKNOWN_MARKER].some((m) => text.includes(m)) && ids.some((id) => linksRun(text, id)) && covers(text, x, all);
+};
+// Those of `xs` that an issue naming a pull request for `run`'s workflow (a report, or a suspect issue) never told anybody of.
+// One closed since main passed still told them, of the runs it links or of any that passed since.
+async function untold(repo, i, xs, run, a) {
+  const body = String(i.body ?? "");
+  const suspect = body.includes(SUSPECT_MARKER) && i.title.endsWith(` main's ${run.name}`);
+  if (!suspect && !body.includes(REPORT_MARKER)) return xs;
+  const text = suspect ? body : await reportText(repo, i, a);
+  const its = xs.filter((x) => x.passedNow || (x.failedIn ?? [run.id]).some((id) => linksRun(text, id)));
+  const news = suspect ? its.filter(({ failure: f }) => !text.includes(f.test ? `- \`${f.test}\` (` : `- job \`${f.job}\`:`)) : unnamed(its, text, run.name);
+  return xs.filter((x) => !its.includes(x) || news.includes(x));
+}
 // The open issue of this kind for `workflow`, and its text with what its own comments added.
 const openUnknown = (open, workflow) => open.find((i) => !i.pull_request && i.title === unknownTitle(workflow) && String(i.body ?? "").includes(UNKNOWN_MARKER));
 
@@ -4014,11 +4031,13 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
     if (left.length) left = unnamed(left, String(i.body ?? ""), run.name);
     if (left.length && (i === had || i.title.endsWith(` main's ${run.name}`))) left = unnamed(left, await reportText(repo, i, a), run.name);
   }
+  for (const i of open) if (left.length) left = await untold(repo, i, left, run, a);
   left = left.filter((x) => !open.some((i) => byHand(i, x, all, x.failedIn ?? [run.id])));
   if (!left.length) return void log(`  its cause is unknown, and an open issue already has it`);
-  // Closed since the first of these runs began. GitHub's `since` is when an issue last changed.
+  // Closed since the first of these runs began. GitHub's `since` is when an issue last changed. Without a label asked for: a
+  // report can have lost its own, and a suspect issue has none.
   const from = left.map((x) => x.first.created_at).sort()[0];
-  const path = `/repos/${repo}/issues?state=closed&labels=fixes-main&since=${from}&per_page=100`;
+  const path = `/repos/${repo}/issues?state=closed&since=${from}&per_page=100`;
   const closed = await wholeList((p) => a.get(p), path, isIssue);
   if (!closed) throw unlisted(`${repo}'s closed issues`, path);
   const later = closed.length ? ((await src?.later?.(run.head_sha)) ?? []) : [];
@@ -4026,12 +4045,8 @@ export async function unknownIssue(repo, xs, { run, all = xs, apply, a = api, lo
     if (!left.length) break;
     // A merge closes its issue within moments of starting its own run on main, and that run judges the fix.
     if (ms(i.closed_at) - ms(run.created_at) <= CLOSED_WITH_MS && !later.some((m) => fixesIssue(repo, i.number).test(`${m.subject}\n${m.body ?? ""}`))) continue;
-    // A report somebody got for these: closed because main passed since, it still told them.
-    if (String(i.body ?? "").includes(REPORT_MARKER)) {
-      const text = await reportText(repo, i, a);
-      const told = left.filter((x) => x.passedNow || (x.failedIn ?? [run.id]).some((id) => linksRun(text, id)));
-      const news = unnamed(told, text, run.name);
-      left = left.filter((x) => !told.includes(x) || news.includes(x));
+    if (String(i.body ?? "").includes(REPORT_MARKER) || String(i.body ?? "").includes(SUSPECT_MARKER)) {
+      left = await untold(repo, i, left, run, a);
       continue;
     }
     const mine = i.title === title && String(i.body ?? "").includes(UNKNOWN_MARKER);
@@ -4717,9 +4732,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       else await openPrsNow();
       const { file, job, jobs = [job] } = x.failure;
       const fix = fixForRuns(openPrs, x.failedIn ?? []) ?? (file ? fixForFailure(openPrs, [{ file }]) : openPrs.find((o) => (o.labels ?? []).some((l) => l.name === "fixes-main") && jobs.some((n) => namesJob(`${o.title}\n${o.body ?? ""}`, n))));
-      const landed = later.find((c) => (x.failedIn ?? []).some((id) => linksRun(`${c.subject}\n${c.body ?? ""}`, id)));
+      const landed = later.find((c) => (x.failedIn ?? []).some((id) => linksRun(`${c.subject}\n${c.body ?? ""}`, id)) && covers(`${c.subject}\n${c.body ?? ""}`, x, r.results));
       if (landed) {
-        log(`  no issue for ${x.failure.key}: ${short(landed.sha)} on main since links its run`);
+        log(`  no issue for ${x.failure.key}: ${short(landed.sha)} on main since fixes it`);
         continue;
       }
       if (fix) {

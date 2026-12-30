@@ -7931,14 +7931,29 @@ test("a newer commit's first try holds the issue open only for the failure it li
 
 test("a run that passed its third try opens nothing for what was reported, fixed or failed once (#1086)", async () => {
   const tries = ["failure", "failure", "success"];
-  const told = nobodyCase({ tries });
-  const issue = { number: 600, title: "Main red: #12 broke main's ci", state: "closed", closed_at: at(0.1), created_at: at(1), labels: [{ name: "fixes-main" }], body: `Main's \`ci\` is red.\n\n- \`x works\` in \`test/x.test.ts\`, job \`tests\`: failed again. ${told.red.html_url}\n\n${REPORT_MARKER}` };
-  const reported = await nobodyTick(withGet(told, (p) => (/\/issues\?state=closed/.test(p) ? [issue] : null)));
-  assert.deepEqual(reported.opened, [], reported.lines);
+  const told = async (title, bodyOf, labels, state) => {
+    const c = nobodyCase({ tries });
+    const issue = { number: 600, title, state, closed_at: state === "closed" ? at(0.1) : null, created_at: at(1), labels, body: bodyOf(c.red) };
+    return nobodyTick(withGet(c, (p) => (!p.includes(`/issues?state=${state}`) ? null : /labels=/.test(p) && !labels.length ? [] : [issue])));
+  };
+  const reportOf = (red) => `Main's \`ci\` is red.\n\n- \`x works\` in \`test/x.test.ts\`, job \`tests\`: failed again. ${red.html_url}\n\n${REPORT_MARKER}`;
+  const suspectOf = (red) => `Main's \`ci\` is red (${red.html_url}).\n\n- \`x works\` (test/x.test.ts): first failed in ${red.html_url}\n\n${SUSPECT_MARKER}`;
+  const broke = "Main red: #12 broke main's ci";
+  const suspect = "Main red: #12 is one suspect of several for main's ci";
+  for (const [title, body, labels, state] of [[broke, reportOf, [{ name: "fixes-main" }], "closed"], [broke, reportOf, [], "closed"], [suspect, suspectOf, [], "closed"], [suspect, suspectOf, [], "open"]]) {
+    const { opened, lines } = await told(title, body, labels, state);
+    assert.deepEqual(opened, [], `${title} ${state}\n${lines}`);
+  }
+  assert.equal((await told(suspect, (red) => suspectOf(red).replaceAll("x works", "z works"), [], "closed")).opened.length, 1);
 
   const fixed = nobodyCase({ tries });
   const landed = await nobodyTick(fixed, { over: { later: async () => [{ sha: sha("w"), subject: "Fix x (#13)", body: `Fixes the red in ${fixed.red.html_url}` }] } });
   assert.deepEqual(landed.opened, [], landed.lines);
+  const half = nobodyCase({ tries, extra: TAP("z works", "test/z.test.ts") });
+  const rest = await nobodyTick(half, { over: { later: async () => [{ sha: sha("w"), subject: "Fix z works (#14)", body: half.red.html_url }] } });
+  assert.equal(rest.opened.length, 1, rest.lines);
+  assert.match(rest.opened[0].body, /- `x works`/);
+  assert.doesNotMatch(rest.opened[0].body, /- `z works`/);
 
   const lost = ["##[error]connect ECONNRESET 10.0.0.1:443"];
   const beside = (t) => {
@@ -7982,6 +7997,13 @@ test("only what names a red of unknown cause holds its issue back (#1086)", asyn
   assert.equal(its.opened.length, 1, its.lines);
   assert.match(its.opened[0].body, /- `x works` in/);
   assert.doesNotMatch(its.opened[0].body, /- `x works offline`/);
+  // The longer name isn't one of this run's failures.
+  const only = async (title) => {
+    const c = nobodyCase();
+    return (await nobodyTick(openNow(c, { number: 77, title, body: c.red.html_url, labels: [{ name: "fixes-main" }], created_at: at(1) }))).opened.length;
+  };
+  assert.equal(await only("`x works offline` is flaky"), 1);
+  assert.equal(await only("`suite > x works` is flaky"), 0);
 });
 
 test("a culprit found for part of an issue of unknown cause adds the rest to it (#1086)", async () => {
