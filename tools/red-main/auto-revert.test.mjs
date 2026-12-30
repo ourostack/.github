@@ -8191,10 +8191,17 @@ test("a failure that says where it failed isn't settled by a change to what its 
     const j = { id: 9, name: "app", status: "completed", conclusion: "failure", runner_id: 1, steps: [{ name: "Test the app", conclusion: "failure" }] };
     return (await runFailures("o/r", { ...r, jobs: [j] }, { a: fakeGitHub([r], { [r.id]: log, "job:9": log }), files, read: async (p) => (p === ".github/workflows/app.yml" ? YML : null) })).failures[0];
   };
-  const settles = (f, file) => Boolean(settledBy(f, { changedLater: [{ sha: sha("w"), pr: 14, files: [file] }] }));
+  const text = `${"\n".repeat(170)}    func testEveryScreen() {\n${"        look()\n".repeat(9)}    }\n`;
+  const settles = async (f, file, blamed = [], red = text) => {
+    const changedLater = [{ sha: sha("w"), parent: sha("n"), pr: 14, files: [file] }];
+    const read = async (at, p) => (p !== HS_TEST ? `${at}` : at === sha("w") ? red.replace("look()", "wait()") : red);
+    return Boolean(settledBy(f, { changedLater, spared: await otherTestsOnly({ read }, f, changedLater, sha("n"), blamed) }));
+  };
   const said = await failed(HS_LOG);
   assert.deepEqual(said.spots, [`${HS_TEST}:175`], JSON.stringify(said));
   assert.ok(said.roots.includes("scripts/page.py"), JSON.stringify(said));
-  assert.deepEqual([settles(said, "scripts/page.py"), settles(said, HS_TEST)], [false, true]);
-  assert.equal(settles(await failed(HS_LOG.slice(1)), "scripts/page.py"), true, "nothing says where it failed");
+  assert.deepEqual([await settles(said, "scripts/page.py"), await settles(said, HS_TEST)], [false, true]);
+  assert.equal(await settles(said, "scripts/page.py", ["scripts/page.py"]), true, "the culprit broke that script");
+  assert.equal(await settles(said, "scripts/page.py", [], "banned word\n".repeat(200)), true, "the line is in no test, as when a script checks a file");
+  assert.equal(await settles(await failed(HS_LOG.slice(1)), "scripts/page.py"), true, "nothing says where it failed");
 });
