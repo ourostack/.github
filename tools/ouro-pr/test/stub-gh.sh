@@ -99,6 +99,12 @@ case "$*" in
     echo "[]" ;;
   "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
     echo "" ;;
+  "pr view 6 --json url --jq .url")
+    [ -f "$STUB_DIR/target-pr" ] || exit 1
+    jq -r .url "$STUB_DIR/target-pr" ;;
+  "pr view https://github.com/ourostack/example/pull/6 --json comments --jq "*)
+    [ -f "$STUB_DIR/target-pr" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/target-pr" ;;
   "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
     [ -f "$STUB_DIR/published" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/published" ;;

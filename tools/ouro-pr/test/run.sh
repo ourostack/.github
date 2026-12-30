@@ -1711,6 +1711,7 @@ new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefName: "feature", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+target_pr() { jq --argjson comments "$(said "$@")" '.number = 6 | .url = "https://github.com/ourostack/example/pull/6" | .comments = $comments' "$work/stub/pr" >"$work/stub/target-pr"; }
 stub ""; waiting_pr; : >"$work/stub/target-repo"
 for flag in -R --repo; do
   expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
@@ -1893,6 +1894,29 @@ check "it asks who starts the run" outputs "who starts"
 check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this change"
+expect 0 "a wait names a pull request waiting back" ouro "$clone" s wait 5 "pull request #6, because its change needs this one"
+check "it warns that neither may go first" outputs "#6 is waiting for this pull request too"
+check "it still writes the wait" logged "pr comment"
+stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"
+expect 0 "a wait on the other pull request names the first" ouro "$clone" s wait 6 "pull request #5, because its change needs this one"
+check "it warns in the other direction too" outputs "#5 is waiting for this pull request too"
+check "it still writes the other wait" logged "pr comment"
+stub ""; waiting_pr; target_pr
+expect 0 "a referenced pull request with no wait says nothing new" ouro "$clone" s wait 5 "pull request #6, because its change needs this one"
+check "no reciprocal-wait warning is given" silent "waiting for this pull request too"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #9, because another change needs it"
+expect 0 "a referenced pull request waiting for something else says nothing new" ouro "$clone" s wait 5 "pull request #6, because its change needs this one"
+check "no unrelated-wait warning is given" silent "waiting for this pull request too"
+stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"
+expect 0 "a reciprocal wait can be rewritten with --hold" ouro "$clone" s wait 5 "pull request #6, because its change needs this one" --hold 101
+check "the rewrite warns about the reciprocal wait" outputs "#6 is waiting for this pull request too"
+check "the existing wait is rewritten instead of adding one" logged "--method PATCH repos/ourostack/example/issues/comments/101"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one"; refuse 'pull/6 --json comments'
+expect 0 "an unreadable referenced pull request does not stop the wait" ouro "$clone" s wait 5 "pull request #6, because its change needs this one"
+check "the wait is still written when the other PR cannot be read" logged "pr comment"
+check "an unreadable target does not get a guessed warning" silent "waiting for this pull request too"
+rm -f "$work/stub/refuse" "$work/stub/target-pr"
 entry() { echo "{\"data\":{\"resource\":{\"state\":\"$1\",\"isInMergeQueue\":$2,\"autoMergeRequest\":${3:-null},\"id\":\"PR_5\"}}}"; }
 wait_wrong() { ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder" "$@"; }
 check "outside a queue, it takes nothing out of one" lacks "dequeuePullRequest"

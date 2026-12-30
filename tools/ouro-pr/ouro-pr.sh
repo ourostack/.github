@@ -887,6 +887,48 @@ say_holds() {
   done <<<"$2"
 }
 
+# Pull-request references in wait text, normalized as lowercase owner/repo#number.
+pull_refs() {
+  local repo=$1 text=$2 ref target_repo number
+  while IFS= read -r ref; do
+    if [[ $ref =~ ^https://github\.com/([[:alnum:]_.-]+/[[:alnum:]_.-]+)/(pull|issues)/([0-9]+)$ ]]; then
+      target_repo=${BASH_REMATCH[1],,}; number=${BASH_REMATCH[3]}
+    elif [[ $ref =~ ^([[:alnum:]_.-]+/[[:alnum:]_.-]+)#([0-9]+)$ ]]; then
+      target_repo=${BASH_REMATCH[1],,}; number=${BASH_REMATCH[2]}
+    elif [[ $ref =~ ^[^[:alnum:]_]\#([0-9]+)$ ]]; then
+      target_repo=${repo,,}; number=${BASH_REMATCH[1]}
+    else
+      continue
+    fi
+    printf '%s#%s\n' "$target_repo" "$number"
+  done < <(grep -Eio 'https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(pull|issues)/[0-9]+|[[:alnum:]_.-]+/[[:alnum:]_.-]+#[0-9]+|(^|[^[:alnum:]_])#[0-9]+' <<<"$text" | sort -fu)
+}
+
+# Warn, but never stop a wait, when a pull request it names has a standing wait back to it.
+warn_wait_cycle() {
+  local url=$1 text=$2 current_repo current_number current_ref refs ref target_repo target_number target_url held state id waiting other_refs label
+  current_repo=${url#https://github.com/}; current_repo=${current_repo%/pull/*}
+  current_number=${url##*/}; current_ref="${current_repo,,}#$current_number"
+  refs=$(pull_refs "$current_repo" "$text") || return 0
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    [ "$ref" != "$current_ref" ] || continue
+    target_repo=${ref%#*}; target_number=${ref##*#}
+    target_url="https://github.com/$target_repo/pull/$target_number"
+    held=$(holds "$target_url" 2>/dev/null) || continue
+    while read -r state id waiting; do
+      [ "$state" = on ] || continue
+      other_refs=$(pull_refs "$target_repo" "$waiting")
+      if grep -Fxiq "$current_ref" <<<"$other_refs"; then
+        label="#$target_number"
+        [ "$target_repo" = "${current_repo,,}" ] || label="$target_repo#$target_number"
+        say "$label is waiting for this pull request too, so neither may be able to go first. Decide which goes first, and move the other's condition to it."
+        break
+      fi
+    done <<<"$held"
+  done <<<"$refs"
+}
+
 # Match an explicit hold on this PR, not ordinary uses of "wait" or quoted examples. It reads a sentence at a time, because a
 # description wraps its lines and explains other holds beside its own.
 description_waits() {
@@ -1006,6 +1048,7 @@ do_wait() {
     held=$(holds "$url") || exit 1
     grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
   fi
+  warn_wait_cycle "$url" "$2"
   post_wait "$url" "$2"
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
@@ -1466,6 +1509,7 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
   Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
   the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
   It fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  If a pull request it names is waiting for this one too, it says so; it still writes the wait.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
