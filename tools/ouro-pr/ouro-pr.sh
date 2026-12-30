@@ -1082,7 +1082,7 @@ check_claims() {
     else
       say "#$n is claimed by $who since $since ($url), last active $last. Publishing anyway; they hear of it on the issue."
     fi
-    [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, run export OURO_SESSION=$who before your next gh ouro-pr command, and ignore the comment on #$n."
+    [ -n "$session" ] || say "You gave no session name, so this can't tell whether that claim is yours. If it is, start each later command with it, as in: OURO_SESSION=$who gh ouro-pr. And ignore the comment on #$n."
     claimed_by_others+="$n|$who"$'\n'
   done
 }
