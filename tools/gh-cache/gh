@@ -137,30 +137,20 @@ if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
 fi
 proxy=${HTTPS_PROXY:-}${https_proxy:-}${ALL_PROXY:-}${all_proxy:-}
 # On a Mac a LaunchAgent brings new versions, and if it stops being loaded nothing of its own can say so. So when its last attempt
-# is over two hours old, it's loaded again in the background, holding none of gh's streams. If that fails, only a terminal is told,
-# so that nothing a script reads changes.
+# is over two hours old, reload.sh loads it again in the background. If that fails, only a terminal is told, so that nothing a script
+# reads changes.
 plist=${HOME:-}/Library/LaunchAgents/bot.ouro.gh-cache.update.plist
-if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command -v launchctl >/dev/null 2>&1; then
+if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && [ -f "${helper%/*}/reload.sh" ] && command -v launchctl >/dev/null 2>&1; then
   state=$HOME/.local/share/gh-cache/state
-  if [ -t 2 ] && [ "$state/stopped" -nt "$state/attempt" ]; then
-    echo "gh-cache: its updater has stopped and couldn't be loaded again, so this Mac gets no new versions. To see why: launchctl bootstrap gui/\$(id -u) ~/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" >&2
-  fi
+  if [ -t 2 ] && [ -s "$state/stopped" ] && [ "$state/stopped" -nt "$state/attempt" ]; then /bin/cat "$state/stopped" >&2; fi
   trap '' HUP # a terminal opened for this one command closes when gh ends, and would end what this starts
   (
-    [ -n "$(/usr/bin/find "$state/attempt" -mmin +120)" ] || exit 0
+    [ -z "$(/usr/bin/find "$state/attempt" -mmin -120)" ] || exit 0
     [ -z "$(/usr/bin/find "$state/checked" -mmin -10)" ] || exit 0 # looked just now, so not every command does
-    domain=gui/$(/usr/bin/id -u)
-    job=$domain/bot.ouro.gh-cache.update
-    # The second look is for when another gh loaded it in between.
-    if launchctl print "$job" || launchctl bootstrap "$domain" "$plist" || launchctl print "$job"; then rm -f "$state/stopped"
-    else
-      # A sandbox may not load it, and launchctl gives every failure the same number. But a sandbox may not start another one either,
-      # which gives 71. Then nothing is written down, so that the next gh outside loads it.
-      sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
-      [ "$?" != 71 ] || exit 0
-      echo >"$state/stopped"
-    fi
-    echo >"$state/checked"
+    # In a session of its own, since some callers end whatever a command leaves behind, and holding none of the caller's open files,
+    # since a caller may wait for one to close.
+    [ ! -x /usr/bin/perl ] || exec /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); POSIX::close($_) for 3..1023; exec @ARGV' /bin/bash "${helper%/*}/reload.sh" "$state" "$plist"
+    exec /bin/bash "${helper%/*}/reload.sh" "$state" "$plist"
   ) </dev/null >/dev/null 2>&1 &
   trap - HUP
 fi
