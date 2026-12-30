@@ -369,6 +369,13 @@ class Cache(unittest.TestCase):
                 except ProcessLookupError: went_on = False
                 self.assertEqual((went_on, code), (False, 128 + signal.SIGTERM if name == "closest.py" else -signal.SIGTERM))
 
+    def test_gh_starts_ignoring_what_its_caller_ignored(self): # as under nohup, or in a script's background job
+        for args in (["run", "rerun", "5", "-R", "o/r"], ["auth", "status"], ["api", "/thing", "--jq", "."], ["issue", "create", "-R", "o/r", "-t", "x", "-b", "words"]):
+            for ignored in ([], [signal.SIGHUP, signal.SIGINT]):
+                with self.subTest(args=args, ignored=ignored):
+                    subprocess.run(["gh", *args], executable=self.cache_gh, env={**self.env, "FAKE_INHERITED": " ".join(args[:2]), "FAKE_FOUND": '{"items": []}'}, capture_output=True, timeout=60, preexec_fn=lambda: [signal.signal(s, signal.SIG_IGN) for s in ignored])
+                    self.assertEqual(json.load(open(self.home + "/inherited")), [ignored, []]); os.unlink(self.home + "/inherited")
+
     def test_a_rerun_keeps_its_open_files_and_its_output(self):
         self.run5(self.FAILED); go = lambda line: subprocess.run(["bash", "-c", line], env={**self.env, "FAKE_RERUN": "1"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         r = go("gh api repos/o/r/actions/runs/5/rerun --input <(echo debug)"); self.assertIn("debug\n", r.stdout); self.assertIn("mirror unavailable", r.stderr)
