@@ -76,7 +76,9 @@ export function needsUpdate(pr) {
 // has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
 // A PR whose checks take longer than this loses its turn.
 export const TURN_MS = 3 * 60 * 60 * 1000;
-const OWNER_TURN_MS = 30 * 60 * 1000;
+// How long the turn is kept for an owner who updated their branch and saw it fall behind again. It doubles each time that
+// happens, up to TURN_MS, so somebody who takes longer than this to answer still lands (#1130).
+export const OWNER_TURN_MS = 30 * 60 * 1000;
 const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
 const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
 const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
@@ -243,7 +245,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path}}
     comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
-    messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
+    messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message author{name email}}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt}}}
@@ -319,7 +321,7 @@ function gql(query, vars) {
   });
 }
 
-const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message}}}}}}`;
+const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message author{name email}}}}}}}`;
 
 // Any commit may bring the cloud's line, so read every one GitHub lists: a PR's newest 250.
 function withAllMessages(pr) {
@@ -377,10 +379,19 @@ const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 // GitHub refuses a workflow file's pull request from an app without the workflows permission, which this one doesn't have.
 export const changesWorkflows = (pr) => Boolean(pr.files?.nodes?.some((f) => f.path.startsWith(".github/workflows/")));
 
+// GitHub's default message is built from the title, the description, the commits' messages and their authors.
+function breaksTheRule(pr) {
+  const armed = pr.autoMergeRequest;
+  const parts = armed.commitHeadline ? [armed.commitHeadline, armed.commitBody]
+    : [pr.title, pr.body, ...(pr.messages?.nodes ?? []).flatMap(({ commit: c }) => [c.message, c.author && `Co-authored-by: ${c.author.name} <${c.author.email}>`])];
+  return parts.some((part) => RULESET.test(part ?? ""));
+}
+
+// It can't merge with the message it has, and this app may not change that.
 function workflowNeedsMessage(pr) {
   const armed = pr.autoMergeRequest;
   return pr.mergeQueue === null && changesWorkflows(pr) && Boolean(armed)
-    && (needsRearm(pr) || RULESET.test(`${armed.commitHeadline ?? ""}\n${armed.commitBody ?? ""}`));
+    && (breaksTheRule(pr) || (Boolean(armed.commitHeadline) && needsRearm(pr)));
 }
 
 const OWNER_COMMENTS = `query($id:ID!,$before:String){node(id:$id){... on PullRequest{comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{body createdAt author{login}}}}}}`;
@@ -407,31 +418,47 @@ function sayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   log(`${dryRun ? "would tell" : "told"} ${label(pr)} to fix its auto-merge message`);
 }
 
-// A repeat refusal after an owner push gets a short turn; the first refusal never holds up other PRs.
+// How many of the base's commits the branch has. It grows only when the branch is updated, so a push that leaves the branch
+// behind isn't a new reason to tell its owner.
+const BASE_POSITION = `query($id:ID!,$head:String!){node(id:$id){... on PullRequest{baseRef{target{... on Commit{history{totalCount}}} compare(headRef:$head){behindBy}}}}}`;
+const positions = new WeakMap();
+function basePosition(pr) {
+  if (!positions.has(pr)) {
+    const head = headCommit(pr)?.oid ?? "unknown";
+    const base = gql(BASE_POSITION, { id: pr.id, head }).node?.baseRef;
+    const at = base?.target?.history?.totalCount - base?.compare?.behindBy;
+    positions.set(pr, Number.isFinite(at) ? `base-${at}` : head);
+  }
+  return positions.get(pr);
+}
+
+// The notice for where the branch is now, and how long the turn is kept for its owner: not at all until they have updated it
+// once, so an owner who does nothing holds up nobody.
+function ownerTurn(pr, comments, now) {
+  const marker = ownerMarker("workflow-update", basePosition(pr));
+  const notes = comments.filter((c) => c.body?.includes(OWNER_UPDATE));
+  const told = notes.find((c) => c.body.includes(marker));
+  const updates = new Set(notes.filter((c) => !c.body.includes(marker)).map((c) => c.body.split(OWNER_UPDATE)[1])).size;
+  const keptMs = updates && !isStopped(pr, now) ? Math.min(OWNER_TURN_MS * 2 ** (updates - 1), TURN_MS) : 0;
+  return { marker, told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
+}
+
+// Tells the owner once each time the branch falls behind. True while the turn is kept for them.
 function sayUpdateProblem(pr, { now, log = console.log }) {
-  const sha = headCommit(pr)?.oid ?? "unknown";
-  const marker = ownerMarker("workflow-update", sha);
-  const comments = ownerComments(pr);
-  const existing = comments.find((c) => c.body?.includes(marker));
-  const previous = comments.some((c) => c.body?.includes(OWNER_UPDATE) && !c.body.includes(marker));
-  if (!existing) {
-    const turn = previous && !isStopped(pr, now) ? " The keeper will leave its turn open for up to 30 minutes so you can update it again; urgent fixes can still go first." : "";
-    gql(COMMENT, { id: pr.id, b: `This PR is behind its base and changes a workflow file, which the merge keeper's token may not update. Merge the base branch into it with a token that can update workflows; auto-merge then continues once green.${turn}\n\n${marker}` });
+  const { marker, told, keptMs, open } = ownerTurn(pr, ownerComments(pr), now);
+  if (!told) {
+    const minutes = keptMs / 60_000;
+    const kept = keptMs ? ` The keeper keeps its turn for ${minutes < 60 ? `${minutes} minutes` : minutes === 60 ? "1 hour" : `${minutes / 60} hours`}, so update it in that time and it lands next, after any urgent fix.` : "";
+    gql(COMMENT, { id: pr.id, b: `This PR is behind its base and changes a workflow file, which the merge keeper's token may not update. Merge the base branch into it with a token that can update workflows; auto-merge then continues once green.${kept}\n\n${marker}` });
     log(`told ${label(pr)} to update its branch`);
   }
-  const since = existing ? Date.parse(existing.createdAt) : now;
-  return previous && !isStopped(pr, now) && Number.isFinite(since) && now - since < OWNER_TURN_MS;
+  return open;
 }
 
 function ownerTurnPending(pr, now) {
   if (pr.mergeQueue !== null || !needsUpdate(pr) || !changesWorkflows(pr) || workflowNeedsMessage(pr) || isStopped(pr, now)) return false;
   const comments = pr.comments?.totalCount > 100 ? ownerComments(pr) : keeperSaid(pr, OWNER_UPDATE);
-  const notes = comments.filter((c) => c.body?.includes(OWNER_UPDATE));
-  const marker = ownerMarker("workflow-update", headCommit(pr)?.oid ?? "unknown");
-  const current = notes.find((c) => c.body.includes(marker));
-  if (!notes.length) return false;
-  if (!current) return true;
-  return notes.some((c) => !c.body.includes(marker)) && now - Date.parse(current.createdAt) < OWNER_TURN_MS;
+  return comments.some((c) => c.body?.includes(OWNER_UPDATE)) && ownerTurn(pr, comments, now).open;
 }
 
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
@@ -550,10 +577,12 @@ export function processPrs(open, args, opts = {}) {
     try {
       sayQueueIt(pr, { ...opts, log });
       unsayLeft(pr, { ...opts, log });
-      if (workflowNeedsMessage(pr)) {
-        sayMessageProblem(pr, { ...opts, log });
-      } else if (isUnmergeable(pr)) {
+      const needsMessage = workflowNeedsMessage(pr);
+      if (needsMessage) sayMessageProblem(pr, { ...opts, log });
+      if (isUnmergeable(pr)) {
         unmergeable.push(label(pr));
+      } else if (needsMessage) {
+        continue;
       } else if (blocker && needsUpdate(pr)) {
         log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} alone: ${blocker}`);
       } else if (blocker && pr.isInMergeQueue) {

@@ -453,6 +453,8 @@ test("a workflow branch needing another manual update gets a new notice and a pr
   let now = Date.parse("2026-12-29T18:00:00Z");
   const comments = [];
   const updates = [];
+  // How many of the base's commits each head has.
+  const has = { a: 1, a2: 1, b: 2, b2: 2, c: 3, d: 4, e: 5 };
   const workflow = (sha, state = "BEHIND") => ({
     ...racing, id: "P1", number: 1, url: "https://example.test/1", createdAt: "2026-12-29T01:00:00Z",
     baseRefName: "main", mergeQueue: null, isInMergeQueue: false, mergeable: "MERGEABLE", mergeStateStatus: state,
@@ -465,7 +467,8 @@ test("a workflow branch needing another manual update gets a new notice and a pr
     ...workflow(`other${number}`), id: `P${number}`, number, createdAt: `2026-12-29T0${number}:00:00Z`,
     mergeStateStatus: state, files: { nodes: [] }, comments: { nodes: [] },
   });
-  setTransport((q, { id, b }) => {
+  setTransport((q, { id, b, head }) => {
+    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: { behindBy: 9 - has[head] } } } };
     if (q.includes("updatePullRequestBranch")) {
       if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
       updates.push(id);
@@ -484,29 +487,93 @@ test("a workflow branch needing another manual update gets a new notice and a pr
   assert.deepEqual(updates, ["P2", "P7"], "an owner who does nothing continues to hold nobody up");
   assert.equal(comments.length, 1);
   now += 60_000;
+  tick(workflow("a2"), other(8));
+  assert.equal(comments.length, 1, "a push that doesn't update the branch is no new reason to tell its owner");
+  assert.deepEqual(updates.splice(2), ["P8"], "and holds nobody up");
+  assert.doesNotMatch(comments[0].body, /keeps its turn/);
   tick(workflow("b"), other(3));
-  assert.equal(comments.length, 2, "a new head that fell behind needs another notice");
+  assert.equal(comments.length, 2, "a branch that was updated and fell behind again needs another notice");
+  assert.match(comments[1].body, /keeps its turn for 30 minutes/);
   assert.deepEqual(updates, ["P2", "P7"], "the owner gets a chance to update without another PR taking the turn");
   tick(workflow("b"), other(3));
   assert.equal(comments.length, 2, "the second notice is also sent only once");
   tick(workflow("b"), { ...other(4), labels: { nodes: [{ name: "priority" }] } });
   assert.deepEqual(updates, ["P2", "P7", "P4"], "an urgent fix still goes first");
-  now += 60_000;
+  now += 25 * 60_000;
+  tick(workflow("b2"), other(3));
+  assert.equal(comments.length, 2);
+  assert.deepEqual(updates, ["P2", "P7", "P4"], "another push keeps the turn it has");
   tick(workflow("c", "BLOCKED"), other(3));
   assert.deepEqual(updates, ["P2", "P7", "P4"], "the manually updated PR runs its checks first");
   tick(other(3));
   assert.deepEqual(updates, ["P2", "P7", "P4", "P3"], "the next PR advances after it lands");
   tick(workflow("d"), other(5));
   assert.deepEqual(updates, ["P2", "P7", "P4", "P3"], "another owner update earns a follow-up turn");
-  now += 30 * 60_000;
+  assert.match(comments.at(-1).body, /keeps its turn for 1 hour/, "twice as long as the one before");
+  now += 59 * 60_000;
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3"]);
+  now += 60_000;
   tick(workflow("d"), other(5));
   assert.deepEqual(updates, ["P2", "P7", "P4", "P3", "P5"], "an abandoned follow-up turn expires");
   assert.equal(comments.length, 3, "expiry does not repeat the notice");
   const stopped = () => ({ ...workflow("e"), reviewDecision: "CHANGES_REQUESTED" });
   tick(stopped());
-  assert.doesNotMatch(comments.at(-1).body, /leave its turn open/, "a stopped PR is not promised a turn");
+  assert.doesNotMatch(comments.at(-1).body, /keeps its turn/, "a stopped PR is not promised a turn");
   tick(stopped(), other(6));
   assert.deepEqual(updates, ["P2", "P7", "P4", "P3", "P5", "P6"], "a PR waiting on review does not hold a turn");
+});
+
+test("a workflow PR lands after a few others however long its owner takes, up to three hours, and one whose owner does nothing holds nobody (#1130)", (t) => {
+  t.after(() => setTransport(null));
+  // One busy lane: another PR is always waiting, its checks take 10 minutes, and the keeper looks every 5.
+  const othersBefore = (answerMinutes, hours = 48) => {
+    const comments = [];
+    let base = 1;
+    let branch = { has: 0, at: 0 };
+    let landing = null;
+    let others = 0;
+    let updated = null;
+    setTransport((q, { id, b }) => {
+      if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: base } }, compare: { behindBy: base - branch.has } } } };
+      if (q.includes("updatePullRequestBranch")) {
+        if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+        updated = id;
+      }
+      if (q.includes("addComment")) comments.push({ body: b, at: minute, createdAt: iso(minute), author: { login: "ouro-merge-keeper" } });
+      return { node: { comments: { nodes: comments } } };
+    });
+    const iso = (m) => new Date(T0 + m * 60_000).toISOString();
+    let minute = 0;
+    for (; minute < hours * 60; minute += 5) {
+      if (branch.has === base && minute - branch.at >= 10) return { others, comments: comments.length };
+      if (landing !== null && minute - landing >= 10) {
+        landing = null;
+        others++;
+        base++;
+      }
+      if (branch.has < base && comments.length && minute - comments.at(-1).at >= answerMinutes && comments.at(-1).at >= branch.at) branch = { has: base, at: minute };
+      const pr = (id, current, at) => ({
+        ...racing, id, number: Number(id.slice(1)), baseRefName: "main", createdAt: iso(Number(id.slice(1)) - 9), mergeQueue: null, isInMergeQueue: false,
+        mergeable: "MERGEABLE", mergeStateStatus: current ? "BLOCKED" : "BEHIND", autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+        files: { nodes: id === "P1" ? [{ path: ".github/workflows/ci.yml" }] : [] }, comments: { nodes: id === "P1" ? comments : [] },
+        commits: { nodes: [{ commit: { oid: `${id}-${at}`, committedDate: iso(at), statusCheckRollup: { state: "PENDING" } } }] },
+      });
+      updated = null;
+      processPrs([pr("P1", branch.has === base, branch.at), pr("P2", landing !== null, landing ?? minute)], new Set(), { now: T0 + minute * 60_000, log: () => {} });
+      if (updated) landing = minute;
+    }
+    return { others, comments: comments.length, landed: false };
+  };
+  for (const minutes of [5, 25, 40, 90, 175]) {
+    const { others, comments, landed } = othersBefore(minutes);
+    assert.notEqual(landed, false, `an owner who takes ${minutes} minutes lands`);
+    assert.ok(comments <= 5, `after ${comments} notices`);
+    assert.ok(others <= 5 * Math.ceil(minutes / 10) + 5, `and ${others} others, at ${minutes} minutes`);
+  }
+  const idle = othersBefore(Infinity, 24);
+  assert.equal(idle.comments, 1);
+  assert.ok(idle.others >= 140, `${idle.others} of the 144 the lane has room for`);
 });
 
 test("a workflow PR with a message needing its owner does not take or hold a turn", (t) => {
@@ -527,8 +594,10 @@ test("a workflow PR with a message needing its owner does not take or hold a tur
     return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
   });
   t.after(() => setTransport(null));
+  const messages = (message) => ({ nodes: [{ commit: { message } }] });
   const blocked = () => pr("P1", {
     files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    messages: messages("fix\n\nCo-authored-by: example[bot] <bot@example.test>"),
     autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
   });
   const tick = (...prs) => processPrs(prs, new Set(), { now, log: () => {} });
@@ -550,6 +619,11 @@ test("a workflow PR with a message needing its owner does not take or hold a tur
     autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "Co-authored-by: example[bot] <bot@example.test>" },
   }));
   assert.equal(comments.length, 3, "an explicitly rejected message also needs a notice");
+  tick({ ...blocked(), messages: messages("fix") });
+  assert.equal(comments.length, 3, "GitHub's own message is fine when nothing in it breaks the rule");
+  assert.equal(updates.at(-1), "P1", "so it takes a turn");
+  const conflicting = processPrs([{ ...blocked(), mergeable: "CONFLICTING" }], new Set(), { now, log: () => {} });
+  assert.deepEqual(conflicting.unmergeable, ["o/r#1"], "one that also conflicts is still listed");
 });
 
 test("owner notices look through older comment pages and ignore comments from others", (t) => {
@@ -558,7 +632,7 @@ test("owner notices look through older comment pages and ignore comments from ot
   const pr = {
     ...racing, id: "P1", number: 1, url: "https://example.test/1", mergeQueue: null,
     files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
-    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "Co-authored-by: example[bot] <bot@example.test>" },
   };
   setTransport((q, { b, before }) => {
     if (q.includes("addComment")) comments.push({ body: b, author: { login: "ouro-merge-keeper" } });
