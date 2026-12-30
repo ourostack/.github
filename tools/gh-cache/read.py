@@ -153,7 +153,8 @@ class Reader:
                 for what in self.down.values():
                     if what.aside and (self.over or not what.trying and time.time() >= what.due):
                         what.trying = True
-                        where = random.choice(list(what.aside))  # first a repository, so that a big one that's broken doesn't hide the others
+                        where = min(what.aside, key=lambda this: (what.turns[this], random.random()))  # each repository in turn, so that a broken one doesn't hide the others
+                        what.turns[where] += 1
                         those = what.aside[where]
                         address = those.pop(random.randrange(len(those)))
                         if not those:
@@ -181,7 +182,7 @@ class Reader:
         with self.lock:
             self.failing[what] += 1
             if self.failing[what] >= CONNECTIONS * (1 if what == "storage" or what and isinstance(what[-1], tuple) else 4) and what not in self.down:
-                self.down[what] = types.SimpleNamespace(why=why, aside={}, tried=0, due=time.time() + 1, trying=False, gone=False)
+                self.down[what] = types.SimpleNamespace(why=why, aside={}, turns=collections.Counter(), tried=0, due=time.time() + 1, trying=False, gone=False)
 
     def works(self, *those):
         with self.lock:
