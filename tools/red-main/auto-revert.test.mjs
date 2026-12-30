@@ -400,6 +400,31 @@ test("attribution: the PR closest to the failure is the culprit; type-only and u
   assert.equal(culprit(COMMITS.slice(0, 2), dist), null, "nothing reachable and more than one PR: unattributed");
 });
 
+// homebrew-tap#14: #13 added a workflow, a release pushed straight to main changed the cask that failed, and #13 was blamed.
+test("a red range with a direct push never blames its one pull request for being the only one (#1111)", async () => {
+  const direct = { sha: sha("n"), parent: sha("u"), subject: "x 1.7.3", pr: null, files: ["src/x.ts"] };
+  const pr = { sha: sha("u"), parent: sha("g"), subject: "Add a workflow (#13)", pr: 13, files: [".github/workflows/report.yml"] };
+  const filed = async (commits) => {
+    const { opened, lines } = await nobodyTick(nobodyCase(), { over: { commits: async () => commits } });
+    assert.equal(opened.length, 1, lines);
+    assert.doesNotMatch(opened[0].title, /#13/, lines);
+    return opened[0].body;
+  };
+  const named = await filed([direct, pr]);
+  assert.match(named, new RegExp(`with 1 pull request and 1 commit that names none, ${direct.sha.slice(0, 9)} \\(\`x 1\\.7\\.3\`\\), between`));
+  assert.match(named, new RegExp(`${direct.sha.slice(0, 9)}, which names no pull request, changed src/x\\.ts`));
+  assert.match(await filed([{ ...direct, files: ["docs/a.md"] }, pr]), /#13 isn't the only commit in the range, and nothing says which of them broke it/);
+  assert.match(await filed([direct, { ...pr, files: ["src/x.ts"] }]), new RegExp(`${direct.sha.slice(0, 9)} and #13 are as close to it as each other`));
+  assert.match(await filed([{ ...direct, files: ["docs/a.md"] }]), /which names no pull request, is the only commit in the range/);
+});
+
+test("a pull request nearer the failure than a direct push is still blamed (#1111)", () => {
+  const dist = new Map([["test/x.test.ts", 0], ["src/x.ts", 1]]);
+  const direct = { sha: sha("n"), subject: "Push", pr: null, files: ["src/x.ts"] };
+  const b = culprit([direct, { sha: sha("u"), subject: "Test (#13)", pr: 13, files: ["test/x.test.ts"] }], dist);
+  assert.deepEqual([b.pr, b.ties.length], [13, 1]);
+});
+
 test("analyse: a failure open past the walk is bisected among the older reds down to the green run, not left beyond the runs read", async () => {
   const g = run({ conclusion: "success", head_sha: sha("g") });
   const b = run({ head_sha: sha("b") });

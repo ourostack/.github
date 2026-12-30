@@ -1581,7 +1581,9 @@ async function pool(items, n, fn) {
 }
 
 // commits: the range's first-parent commits on main, newest first: { sha, subject, at, files, pr }.
-// Returns { pr, sha, subject, distance, file, how } or null.
+// Returns { pr, sha, subject, distance, file, how } or null. A commit pushed without a pull request can be the culprit as well as
+// any (its `pr` is null), and beside one the range's only pull request isn't its only suspect: homebrew-tap#13, which only added
+// a workflow, was blamed for a cask a direct push had changed (#1111).
 // `ties`: every PR at the best distance (newest first), for a tie-break on what the failure says (evidence()).
 // `named`: the directories the failure names (namedDirs). A file changed under one of them, inside a directory a test the
 // failure reaches scans, is as close as a file the failure names. Tandem, 2026-11-27: test/hui-boundary.test.ts scans
@@ -1593,7 +1595,7 @@ export function culprit(commits, dist, named = []) {
   let best = null;
   const at = new Map();
   for (const c of commits) {
-    if (!c.pr) continue;
+    const id = c.pr ?? c.sha;
     for (const f of c.files) {
       let d = dist.get(f);
       let file = f;
@@ -1619,15 +1621,19 @@ export function culprit(commits, dist, named = []) {
       }
       if (d === undefined) continue;
       how ??= d === 0 ? `changed ${f}, which the failure names` : `changed ${file}, ${d} reference${d > 1 ? "s" : ""} from the failure`;
-      if (!at.has(c.pr) || d < at.get(c.pr).distance) at.set(c.pr, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: d, file, how });
-      if (!best || d < best.distance) best = at.get(c.pr);
+      if (!at.has(id) || d < at.get(id).distance) at.set(id, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: d, file, how });
+      if (!best || d < best.distance) best = at.get(id);
     }
   }
   if (best) return { ...best, ties: [...at.values()].filter((x) => x.distance === best.distance) };
-  const prs = commits.filter((c) => c.pr);
-  if (prs.length === 1) return { pr: prs[0].pr, sha: prs[0].sha, parent: prs[0].parent, subject: prs[0].subject, distance: Infinity, file: null, how: "the only pull request in the range" };
-  return null;
+  if (commits.length !== 1) return null;
+  const [{ pr = null, sha, parent, subject }] = commits;
+  return { pr, sha, parent, subject, distance: Infinity, file: null, how: pr ? "the only pull request in the range" : "is the only commit in the range" };
 }
+// What a commit is called: its pull request, or itself when it names none.
+const nameOf = (c) => (c.pr ? `#${c.pr}` : short(c.sha));
+// Up to five commits that name no pull request, each with its subject, which can't close its quotes or mention anybody.
+const direct = (cs) => `${cs.slice(0, 5).map((c) => `${short(c.sha)} (\`${String(c.subject ?? "").replace(/`/g, "'").slice(0, 80)}\`)`).join(", ")}${cs.length > 5 ? ` and ${cs.length - 5} more` : ""}`;
 
 // The files that pin what a project builds with, and the code each one governs. A bump there changes every test in its
 // project, though no import names it: housesitter's app/project.yml moved Ouro UI for Apple to 1.21.0, a test in
@@ -1649,13 +1655,13 @@ function governs(pin, file, files) {
   for (let dir = posix.dirname(file); dir !== project && dir !== "."; dir = posix.dirname(dir)) if (files.has(`${dir}/${name}`)) return false;
   return true;
 }
-// The pull request in the range that changed a pin governing a file the failure is in or names, or null. The newest of
+// The commit in the range that changed a pin governing a file the failure is in or names, or null. The newest of
 // several, with all of them as its ties.
 export function pinned(commits, roots, files) {
   const at = new Map();
-  for (const c of commits.filter((x) => x.pr && !at.has(x.pr))) {
+  for (const c of commits.filter((x) => !at.has(x.pr ?? x.sha))) {
     const file = c.files.find((p) => roots.some((f) => governs(p, f, files)));
-    if (file) at.set(c.pr, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: 1, file, how: `changed ${file}, which pins what the failing test's project builds with` });
+    if (file) at.set(c.pr ?? c.sha, { pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: 1, file, how: `changed ${file}, which pins what the failing test's project builds with` });
   }
   const ties = [...at.values()];
   return ties.length ? { ...ties[0], ties } : null;
@@ -1724,7 +1730,7 @@ export function messageNamed(commits, message) {
   const is = (x) => names.some((n) => (n.includes("/") ? n === x || n.endsWith(`/${x}`) || x.endsWith(`/${n}`) : posix.basename(x) === n));
   const hits = [];
   for (const c of commits) {
-    const file = c.pr && c.files.find(is);
+    const file = c.files.find(is);
     if (file) hits.push({ pr: c.pr, sha: c.sha, parent: c.parent, subject: c.subject, distance: 0, file, message: true, how: `changed ${file}, which the failure's message names` });
   }
   return hits.length ? { ...hits[0], ties: hits } : null;
@@ -1905,7 +1911,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
       const narrow = await codeBlame(commits, (cs) => culprit(cs, own, named), src);
       const wide = blame;
       blame = narrow && narrow.distance !== Infinity ? narrow : null;
-      if (wide.pr !== blame?.pr) outside = `#${wide.pr} ${wide.file ? `changed ${wide.file}` : "was the range's only pull request"}, which ${f.file} does not import or read (its import graph is ${own.size} files), so it is cleared`;
+      if (nameOf(wide) !== (blame && nameOf(blame))) outside = `${nameOf(wide)} ${wide.file ? `changed ${wide.file}` : "was the range's only pull request"}, which ${f.file} does not import or read (its import graph is ${own.size} files), so it is cleared`;
     }
     // Nothing the failing step names or runs changed in the range: the job's setup before it (setupBefore) is read next.
     if ((!blame || blame.distance === Infinity) && f.setup?.length) {
@@ -1917,12 +1923,22 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     // Nothing closer changed: a pin in the failing test's project did.
     if (!blame || blame.distance === Infinity) blame = pinned(commits, f.roots, firstFiles) ?? blame;
     if (blame?.ties?.length > 1 && src.diff) blame = await evidence(blame, f, { src, testSha: first.run.head_sha });
+    // Only a pull request gets a report, so a commit without one is said here, and the failure goes in the issue for a red
+    // nobody knows the cause of (fileUnknown). A tie between the two names neither.
+    const loose = commits.filter((c) => !c.pr);
+    const prs = commits.length - loose.length;
+    if (blame && blame.sha && (!blame.pr || (blame.ties?.length > 1 && !blame.decided && blame.ties.some((t) => !t.pr)))) {
+      const ties = blame.ties ?? [];
+      outside = ties.length > 1 && !blame.decided ? `${ties.map(nameOf).join(" and ")} are as close to it as each other` : `${nameOf(blame)}, which names no pull request, ${blame.how}`;
+      blame = null;
+    }
+    if (!blame && !outside && prs === 1 && loose.length) outside = `${nameOf(commits.find((c) => c.pr))} isn't the only commit in the range, and nothing says which of them broke it`;
     // Its PR changed the failing test or a file its failure names: a failure seen on main before still counts against it.
     // The job's setup is neither: a failure main already had stays main's (knownBefore).
     const touched = blame?.distance === 0 && !blame.setup;
     const cleared = blame?.distance === Infinity ? loneCleared(commits.find((c) => c.pr === blame.pr), f) : null;
     const ciOnly = blame?.distance === Infinity && f.test ? ciOnlyCleared(commits.find((c) => c.pr === blame.pr), f, await jobRuns(read, first.run, f.job, firstFiles), cfg.outsideRelease ?? []) : null;
-    results.push({ ...r, prs: inRange.filter((c) => c.pr).length, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? `${f.roots.length ? "no pull request in the range touches what it reaches" : "its failure names no file and its step runs none"}` });
+    results.push({ ...r, prs, loose, blame, touched, cleared, ciOnly, why: blame ? blame.how : outside ?? `${f.roots.length ? "no pull request in the range touches what it reaches" : "its failure names no file and its step runs none"}` });
   }
   return { newest: newest.run, results, check, vi };
 }
@@ -2679,7 +2695,7 @@ export async function evidence(blame, f, { src, testSha }) {
   }));
   const top = scored.reduce((a, b) => (b.score > a.score ? b : a));
   if (!top.score || scored.filter((x) => x.score === top.score).length > 1) return blame;
-  return { ...top, ties: blame.ties, how: `${top.how}; of ${blame.ties.length} pull requests that did, its change has ${top.score} of the names the failing assertion uses` };
+  return { ...top, ties: blame.ties, decided: true, how: `${top.how}; of ${blame.ties.length} ${blame.ties.every((t) => t.pr) ? "pull requests" : "commits"} that did, its change has ${top.score} of the names the failing assertion uses` };
 }
 
 // Groups the attributed failures by culprit: [{ pr, sha, subject, failures, confirmed }].
@@ -3101,10 +3117,11 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   // 2026-11-25: #5789 added a product name to engine/crates/agents/tests/rules.rs, which test/product-names.test.ts names,
   // in a range of two, and got an issue rather than a revert).
   // Only a reproduced failure counts here: one that failed once is no evidence yet, so it names no one alone.
-  const alone = (x) => (x.prs ?? 1) <= 1 || (x.blame?.distance === 0 && x.blame?.pr === c.pr && (x.blame?.ties?.length ?? 1) === 1);
+  const size = (x) => (x.prs ?? 1) + (x.loose?.length ?? 0);
+  const alone = (x) => size(x) <= 1 || (x.blame?.distance === 0 && x.blame?.pr === c.pr && (x.blame?.ties?.length ?? 1) === 1);
   const sure = (c.failures ?? []).filter((x) => x.confirmed);
-  const shared = sure.find((x) => (x.prs ?? 1) > 1);
-  if (namedOnly && shared && !sure.some(alone)) return { action: "issue", reason: `#${c.pr} was picked from ${shared.prs} pull requests in the range (${shared.blame?.how ?? "by what it changed"}), not named alone` };
+  const shared = sure.find((x) => size(x) > 1);
+  if (namedOnly && shared && !sure.some(alone)) return { action: "issue", reason: `#${c.pr} was picked from ${size(shared)} ${shared.loose?.length ? "commits" : "pull requests"} in the range (${shared.blame?.how ?? "by what it changed"}), not named alone` };
   return { action: "report", reason: "reproduced" };
 }
 
@@ -3359,9 +3376,9 @@ export function otherSuspects(c, before = []) {
     const at = ties.findIndex((t) => t.pr === c.pr);
     if (at < 0) continue;
     const was = before.includes(x.failure.key);
-    for (const t of was ? ties.slice(at + 1) : ties) if (t.pr !== c.pr) (was ? older : tied).set(t.pr, t);
+    for (const t of was ? ties.slice(at + 1) : ties) if (t.pr !== c.pr) (was ? older : tied).set(nameOf(t), t);
   }
-  const list = (m) => [...m.values()].slice(0, 10).map((t) => `#${t.pr}`).join(", ") + (m.size > 10 ? ` and ${m.size - 10} more` : "");
+  const list = (m) => [...m.values()].slice(0, 10).map(nameOf).join(", ") + (m.size > 10 ? ` and ${m.size - 10} more` : "");
   return [
     ...(older.size ? [`Look at these first: ${list(older)}. A failure above was already there just before #${c.pr}, and they are older and as close to it.`] : []),
     ...(tied.size ? [`As close to a failure above as #${c.pr}, and not checked on their own for it: ${list(tied)}.`] : []),
@@ -3902,9 +3919,10 @@ export function reportLines(c) {
   }
   const out = [];
   for (const rs of groups.values()) {
-    const { first, base, prs = 1 } = rs[0];
+    const { first, base, prs = 1, loose = [] } = rs[0];
+    const beside = loose.length ? `, beside ${loose.length} commit${loose.length === 1 ? " that names" : "s that name"} none: ${direct(loose)}` : "";
     const these = rs.length === 1 ? "this failure points" : "these failures point";
-    const range = prs === 1 ? `, and #${c.pr} is the one pull request between:` : `. Of the ${prs} pull requests between, ${these} to #${c.pr}:`;
+    const range = prs === 1 ? `, and #${c.pr} is the one pull request between${beside}:` : `. Of the ${prs} pull requests between${beside ? ` (${beside.slice(2)})` : ""}, ${these} to #${c.pr}:`;
     out.push("", base ? `First failed at ${at(first)}, after passing at ${at(base)}${range}` : `First failed at ${at(first)}:`, "");
     for (const r of rs) {
       const f = r.failure;
@@ -4135,8 +4153,9 @@ function unknownLines(xs) {
   }
   const out = [];
   for (const g of groups.values()) {
-    const { first, base, prs = 0 } = g[0];
-    out.push("", g[0].passedNow || g[0].failure.infra ? `Failed at ${at(first)}:` : base ? `First failed at ${at(first)}, after passing at ${at(base)}, with ${prs} pull request${prs === 1 ? "" : "s"} between:` : `First seen failing at ${at(first)}; no run was found where it passed before that:`, "");
+    const { first, base, prs = 0, loose = [] } = g[0];
+    const between = `with ${prs} pull request${prs === 1 ? "" : "s"}${loose.length ? ` and ${loose.length} commit${loose.length === 1 ? "" : "s"} that name${loose.length === 1 ? "s" : ""} none, ${direct(loose)},` : ""} between`;
+    out.push("", g[0].passedNow || g[0].failure.infra ? `Failed at ${at(first)}:` : base ? `First failed at ${at(first)}, after passing at ${at(base)}, ${between}:` : `First seen failing at ${at(first)}; no run was found where it passed before that:`, "");
     for (const x of g) {
       const f = x.failure;
       const jobs = (f.jobs ?? [f.job]).filter(Boolean).map((j) => `\`${j}\``).join(", ");
