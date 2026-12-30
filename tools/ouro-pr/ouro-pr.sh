@@ -1345,22 +1345,35 @@ find_left_work() {
   elif [ -n "$branch" ] && [ "$branch" != "${base#origin/}" ]; then left_note="$place has no commits or changes of its own."; fi
 }
 
-# A release's words on standard input, as its comment gives them: on one line, so nothing in them reads as a marker or a "Ready for
-# review:" line. A time to look again comes after it, with its "Look again by:" at the start of a line, because programs read the
-# time only there, and what the wait is for only from the words after it (#903). Those words are the rest of the time's paragraph,
-# behind a label for the same reason as the one line; each of several times gets them all. A time with no words takes the paragraph
-# before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
+# A release's words on standard input, as its comment gives them: paragraphs and lines stay separate, except lines that could read
+# as a claim marker or a "Ready for review:" line are quoted. A time to look again comes after it, with its "Look again by:" at the
+# start of a line, because programs read the time only there, and what the wait is for only from the words after it (#903). Those
+# words are the rest of the time's paragraph, behind a label; each of several times gets them all. A time with no words takes the
+# paragraph before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
 release_words() {
   tr '\r' ' ' | sed 's/[[:space:]]*$//' | awk '
-    function add(more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : " ") more }
+    function add(more) { sub(/[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : "\n") more }
+    function fence_after(line, open, marker) {
+      if (match(line, /^[[:space:]]{0,3}(```+|~~~+)/)) {
+        marker = substr(line, 1, RLENGTH); sub(/^[[:space:]]+/, "", marker)
+        if (open == "") return marker
+        if (substr(marker, 1, 1) == substr(open, 1, 1) && length(marker) >= length(open) && line ~ /^[[:space:]]*[`~]+[[:space:]]*$/) return ""
+      }
+      return open
+    }
     BEGIN { RS = ""; again = "look again by[*_`]*[ \t]*:[*_` \t]*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
     { n = split($0, line, "\n")
       for (i = 1; i <= n; i++) {
         low = tolower(line[i]); at = 0
-        if (low ~ /^[ \t]*(```|~~~)/) fenced = !fenced
+        next_fence = fence_after(line[i], fenced)
+        if (next_fence != fenced) fenced = next_fence
         else if (!fenced && low !~ /^[ \t]*([-+*][ \t]+)?>/) while (match(substr(low, at + 1), again)) { at += RSTART; size = RLENGTH }
+        protected = (line[i] ~ /^[[:space:]]*<!--[ \t]*ouro-claim(-release)?: [A-Za-z0-9._-]+[ \t]*-->[[:space:]]*$/ || line[i] ~ /^[[:space:]]*Ready for review:/)
+        line_out = line[i]
+        if (protected) sub(/^([ \t]*)/, "&> ", line_out)
         head = substr(line[i], 1, at - 1)
-        if (!at || head ~ /("|“)$/) { add(line[i]); continue }
+        if (protected) sub(/^([ \t]*)/, "&> ", head)
+        if (!at || head ~ /("|“)$/) { add(line_out); continue }
         sub(/[ \t]*[*_`(]*$/, "", head)
         if (head !~ /^[ \t]*([-+*]|[0-9]+[.)]|#+)?[ \t]*(\[ \])?$/) add(head)
         times[NR]++; time[NR, times[NR]] = substr(line[i], at + size - 10)
@@ -1372,9 +1385,14 @@ release_words() {
         from = (i > 1 && !times[i - 1] && said[i - 1] != "") ? i - 1 : i + 1
         if (!times[from]) { said[i] = said[from]; said[from] = "" }
       }
-      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : " ") said[i]
-      printf "%s", (first == "" ? "." : ": " first)
-      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) printf "\n\nLook again by: %s%s", time[i, k], (said[i] == "" ? "" : "\nWhat is left: " said[i])
+      for (i = 1; i <= NR; i++) if (!times[i] && said[i] != "") first = first (first == "" ? "" : "\n\n") said[i]
+      split(first, line, "\n")
+      out = (first == "" ? "." : (fence_after(line[1], "") == "" ? ": " : ":\n") first)
+      for (i = 1; i <= NR; i++) for (k = 1; k <= times[i]; k++) out = out "\n\nLook again by: " time[i, k] (said[i] == "" ? "" : "\nWhat is left: " said[i])
+      # The real release marker is appended after this text and must not end up inside an unclosed example.
+      n = split(out, line, "\n"); fenced = ""
+      for (i = 1; i <= n; i++) fenced = fence_after(line[i], fenced)
+      printf "%s%s", out, (fenced == "" ? "" : "\n" fenced)
     }'
 }
 

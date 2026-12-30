@@ -19,11 +19,14 @@ import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
+import { MARKER as OWN_TESTS_MARKER } from "../rearm-merges/own-tests.mjs";
+import { comparePath, hasNewVersion, versionsQuery } from "../rearm-merges/new-workflow.mjs";
 
 const RULE = "https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md#a-fix-for-the-queue-or-a-red-main-goes-first";
 const KEEPER = "ouro-merge-keeper";
 export const FRESH_MS = 3 * 60 * 1000;
 const LOOK_EVERY_MS = 20 * 1000;
+const OWN_TESTS_MS = 5 * 60 * 1000;
 const QUEUE_LABEL = "fixes-the-queue";
 // How long the other fixes wait for one labelled for the queue at each step on its way in. From auto-merge to joining, such
 // fixes took 29 to 87 minutes in ouroboros on 28 and 29 December 2026, and ouro-ui#7483 took 161.
@@ -82,12 +85,19 @@ const isHeld = (pr) => standingWaits(pr).length > 0 || pr.comments.totalCount >=
 const marker = (pr) => `<!-- queue-fixes-first: ${pr.headRefOid} -->`;
 const moveNotes = (pr) => pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes(marker(pr)));
 
-const buildFailed = (event) => ["failed_checks", "checks_timed_out"].includes(event?.reason);
+// In ouroboros the merge keeper takes an entry out once its build and two on top fail on the same thing, before GitHub would, so
+// GitHub calls that removal "manual". The keeper's comment just before, with no other queue event between, tells it apart from
+// every other removal (../rearm-merges/own-tests.mjs).
+const failedOwnTests = (pr, event) => event?.__typename === "RemovedFromMergeQueueEvent" && event.actor?.login === KEEPER
+  && pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(OWN_TESTS_MARKER)
+    && c.createdAt <= event.createdAt && Date.parse(event.createdAt) - Date.parse(c.createdAt) < OWN_TESTS_MS
+    && !pr.timelineItems.nodes.some((e) => e !== event && e.createdAt > c.createdAt && e.createdAt < event.createdAt));
+const buildFailed = (pr, event) => ["failed_checks", "checks_timed_out"].includes(event?.reason) || failedOwnTests(pr, event);
 
 // The queue's events since the move: this job took it out and put it back, its build in the queue failed, and it was queued
 // again. The failure can be somebody else's flaky test, so that earns a second go. If this job isn't the one that put it
 // back, GitHub may refuse to let it, as it does for a workflow file (#994), so it isn't taken out again.
-const failedOnce = ([out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER && buildFailed(failed);
+const failedOnce = (pr, [out, back, failed]) => out?.actor?.login === KEEPER && back?.actor?.login === KEEPER && buildFailed(pr, failed);
 
 // This commit may still be moved: this job never tried to, or it hasn't left the queue since the last try, or it earned a
 // second go. A try GitHub refused outright counts as one, so then there is no second go. Without a limit, a broken pull
@@ -95,7 +105,7 @@ const failedOnce = ([out, back, failed]) => out?.actor?.login === KEEPER && back
 function hasGo(pr) {
   const notes = moveNotes(pr);
   const since = pr.timelineItems.nodes.filter((e) => e.createdAt >= notes.at(-1)?.createdAt);
-  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(since));
+  return !since.some((e) => e.__typename === "RemovedFromMergeQueueEvent") || (notes.length === 1 && failedOnce(pr, since));
 }
 
 const isBehind = (pr) => Boolean(pr.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1) && hasGo(pr);
@@ -134,7 +144,7 @@ function isLeading(pr, now) {
   if (!fixesQueue(pr)) return false;
   if (pr.mergeQueueEntry?.position === 1) return !pr.mergeQueueEntry.jump;
   const last = pr.timelineItems.nodes.at(-1);
-  const dropped = !pr.isInMergeQueue && buildFailed(last) && canRequeue(pr) && canGoOn(pr) && hasGo(pr);
+  const dropped = !pr.isInMergeQueue && buildFailed(pr, last) && canRequeue(pr) && canGoOn(pr) && hasGo(pr);
   return (dropped || canSoonGoFirst(pr) || canGoFirst(pr)) && now - Date.parse(pr.autoMergeRequest?.enabledAt ?? last?.createdAt) < LEAD_MS;
 }
 
@@ -145,7 +155,10 @@ export function leftOut(pr) {
   const note = moveNotes(pr).at(-1);
   const events = pr.timelineItems.nodes;
   const out = events.at(-1);
-  return Boolean(note && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
+  // A comment from before the move is left over from a removal that never happened, so it doesn't explain this one.
+  const tookOut = failedOwnTests(pr, out) && pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(OWN_TESTS_MARKER)
+    && c.createdAt >= note?.createdAt && c.createdAt <= out.createdAt);
+  return Boolean(note && !tookOut && out?.__typename === "RemovedFromMergeQueueEvent" && out.actor?.login === KEEPER && out.createdAt >= note.createdAt
     && !events.some((e) => e.__typename === "AddedToMergeQueueEvent" && e.createdAt > note.createdAt));
 }
 
@@ -172,10 +185,8 @@ const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and
 const staysMarker = (pr) => `<!-- queue-fixes-first-stays: ${pr.headRefOid} -->`;
 const wasToldItStays = (pr) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(staysMarker(pr)));
 
-// This job may not write workflow files, so GitHub refuses to queue a pull request for it when merging it makes a version of
-// one that no branch has yet (#1093, tried on a merge, a rebase and a squash queue). It makes none while the base still has the
-// file as it was where the branch started, because the merged file is then the branch's own. A rebase queue replays each
-// commit, so with the base merged into the branch, the versions in between may be new: that counts as new too.
+// This job may not write workflow files, so GitHub refuses to queue a pull request for it when merging it makes a new version of
+// one (../rearm-merges/new-workflow.mjs). A rebase queue replays each commit, so with the base merged into the branch, the versions in between may be new: that counts as new too.
 // Asking GitHub instead means trying to queue it, which could undo somebody's removal, and is wrong while it's being built.
 async function makesNewWorkflow(pr, { gql, readCompare }) {
   const paths = workflowsOf(pr);
@@ -184,13 +195,8 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
   if (commits.length !== total) throw new Error(`GitHub listed ${commits.length} of its ${total} commits`);
   if (commits.some((commit) => commit.parents.length > 1)) return true;
   const at = { base: base.sha, start: start.sha, head: pr.headRefOid };
-  const object = (name, expression) => `${name}:object(expression:${JSON.stringify(expression)}){oid}`;
-  const { repository: found } = await gql(`query{repository(owner:"${pr.repository.owner.login}",name:"${pr.repository.name}"){${Object.entries(at)
-    .flatMap(([name, sha]) => [object(name, sha), ...paths.map((path, i) => object(`${name}${i}`, `${sha}:${path}`))]).join(" ")}}}`, {});
-  // A commit GitHub can't find would look like one without the file.
-  if (Object.keys(at).some((name) => !found[name])) throw new Error("GitHub doesn't have one of its commits");
-  const oid = (name) => found[name]?.oid;
-  return paths.some((_, i) => oid(`base${i}`) !== oid(`start${i}`) && oid(`base${i}`) !== oid(`head${i}`));
+  const { repository: found } = await gql(versionsQuery(`${pr.repository.owner.login}/${pr.repository.name}`, at, paths), {});
+  return hasNewVersion(found, paths);
 }
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
@@ -407,7 +413,7 @@ function rest(args) {
 }
 
 const realFiles = (pr) => rest([`repos/${slug(pr)}/pulls/${pr.number}/files?per_page=100`, "--paginate", "--slurp"]).flat();
-const realCompare = (pr) => rest([`repos/${slug(pr)}/compare/${encodeURIComponent(pr.baseRefName)}...${pr.headRefOid}?per_page=100`]);
+const realCompare = (pr) => rest([comparePath(slug(pr), pr.baseRefName, pr.headRefOid)]);
 
 // Looks until no fix waits or the time is up, and returns whether one still waits. A read GitHub couldn't answer is
 // tried again at the next look.
