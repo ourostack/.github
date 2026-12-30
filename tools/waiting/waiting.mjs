@@ -70,15 +70,17 @@ async function skippedTheWork(names, before, at, jobsOf) {
 }
 
 /**
- * Whether a run was replaced at once by its twin: GitHub can start a workflow many times in a second for one trigger, and
- * a concurrency group then cancels all but one. The twin answers for both. GitHub doesn't say what replaced a run, so
- * the twin is one made for the same commit within 2 seconds. One replaced later, or cancelled at work, had its own reason.
+ * Whether a workflow lets a run be replaced only by another for the same trigger: its concurrency group names the run that
+ * started it. GitHub can start such a workflow many times in a second for one trigger, and all but one are then cancelled.
  */
-const hasTwin = (run, kept, at) => outcome(run, at) === "no answer" && lasted(run, at) <= 60_000 &&
-  kept.some((twin) => twin.event === run.event && twin.head_sha === run.head_sha && twin.display_title === run.display_title && Math.abs(Date.parse(twin.created_at) - Date.parse(run.created_at)) <= 2000);
+export const replacesItsTwins = (file) => /\$\{\{\s*github\.event\.workflow_run\.id\s*\}\}/.test(file.match(/^concurrency:.*(?:\n(?:[ \t].*|#.*)?)*/m)?.[0].replace(/(^|\s)#.*/gm, "") ?? "");
 
-/** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs. */
-export async function unanswered(runs, at, jobsOf) {
+/** Whether another run was made beside this one and went on. The runs of one trigger come within 2 seconds, on one commit. */
+const hasTwin = (run, kept, at) => run.event === "workflow_run" && outcome(run, at) === "no answer" &&
+  kept.some((twin) => twin.event === run.event && twin.head_sha === run.head_sha && Math.abs(Date.parse(twin.created_at) - Date.parse(run.created_at)) <= 2000);
+
+/** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs, and `fileOf` the workflow's file as a run had it. */
+export async function unanswered(runs, at, jobsOf, fileOf = async () => "") {
   const waiting = []; // newest first, as they come
   const kept = []; // runs that weren't cancelled
   const doubtful = []; // passes that ran one job, and how many waiting runs are newer than each
@@ -108,7 +110,11 @@ export async function unanswered(runs, at, jobsOf) {
   for (const { names, newer } of doubtful) {
     if (newer < waiting.length && !(await skippedTheWork(names, waiting.slice(newer), at, jobsOf))) { waiting.length = newer; ended = true; }
   }
-  const alone = waiting.filter((run) => !hasTwin(run, kept, at));
+  // The twin that went on answers for one replaced before it had a job, or waits itself.
+  const twins = new Set(waiting.filter((run) => hasTwin(run, kept, at)));
+  const alone = [];
+  if (twins.size && replacesItsTwins(await fileOf([...twins][0]))) { for (const run of waiting) if (!twins.has(run) || (await jobsOf(run)).length) alone.push(run); }
+  else alone.push(...waiting);
   // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
   if (alone.length && !ended && idle) {
@@ -241,7 +247,8 @@ export async function lookAt({ full_name: repo, default_branch: branch }, at, re
   for (const [id, { path }] of suspects) {
     if (!path.startsWith(".github/")) continue; // GitHub's own, such as Pages
     const late = (runs) => runs.length && minutesBetween(runs[0].created_at, at) >= LATE_MIN;
-    let waiting = await (WATCHERS.has(`${repo}/${path}`) ? unwatched : unanswered)(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
+    const fileOf = async ({ head_sha }) => Buffer.from((await read(`/repos/${repo}/contents/${path}?ref=${head_sha}`)).content ?? "", "base64").toString();
+    let waiting = await (WATCHERS.has(`${repo}/${path}`) ? unwatched : unanswered)(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf, fileOf);
     if (late(waiting)) waiting = await heed(waiting, at, jobsOf, ({ id }) => read(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!late(waiting)) continue;
     // One that was deleted or switched off will never answer.
