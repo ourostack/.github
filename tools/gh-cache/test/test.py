@@ -407,7 +407,8 @@ class Cache(unittest.TestCase):
             with self.subTest(env=env): self.assertEqual((self.gh("auth", "status", **env), self.err, self.code), ("said on output\n", "The token is invalid.\n", int(env.get("FAKE_EXIT", 1))))
         self.assertEqual((self.gh("auth", "status", "--json", "hosts", "--no-refresh", FAKE_SIGN_IN=self.sign_in()), self.err), (self.sign_in() + "\n", ""))
         p = subprocess.Popen(["gh", "auth", "status"], executable=self.cache_gh, env={**self.env, "FAKE_SIGN_IN": self.sign_in(), "FAKE_HOLD": "30"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertEqual(p.stdout.readline(), "said on output\n"); p.send_signal(signal.SIGTERM); self.assertEqual(p.communicate(timeout=20), ("got 15\n", "The token is invalid.\n")); self.assertEqual(p.returncode, -signal.SIGTERM)
+        self.assertEqual((p.stdout.readline(), p.stderr.readline()), ("said on output\n", "The token is invalid.\n")) # it has said everything, so the signal can't come first
+        p.send_signal(signal.SIGTERM); self.assertEqual(p.communicate(timeout=20), ("got 15\n", "")); self.assertEqual(p.returncode, -signal.SIGTERM)
 
     def test_a_refused_call_says_so_once_and_changes_nothing_else(self):
         out = self.gh("api", "/ended", FAKE_FIRST="/ended", FAKE_EXIT="1"); self.assertIn("answer 401 None None 15 Bad credentials", out); self.assertEqual((self.code, self.err.count("GitHub refused this sign-in (401).")), (1, 1))
