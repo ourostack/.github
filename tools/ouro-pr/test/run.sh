@@ -2662,6 +2662,7 @@ case "$*" in
   *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || { sleep 60 & echo $! >"$FAKE_ASKED.pid"; wait; }; cat "$FAKE_QUEUE" ;;
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json comments"*) [ -n "${FAKE_OPEN:-}" ] || exit 1 ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
   "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
   "pr view "*) exit 1 ;;
