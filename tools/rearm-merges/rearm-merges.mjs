@@ -119,10 +119,10 @@ function withTurnChecks(pr, now, log) {
   }
 }
 
-// Whether another PR lands before this one. One that changes a workflow file is always tried: GitHub refuses this app that
-// update, and the refusal is what tells its owner to do it.
+// Whether another PR lands before this one. One that changes a workflow file waits too: GitHub lets this app update some of
+// those, which restarts their checks like any other's.
 function waitsForTurn(pr, turn, now) {
-  if (pr.mergeQueue !== null || !turn || changesWorkflows(pr)) return false;
+  if (pr.mergeQueue !== null || !turn) return false;
   return !isUrgent(pr) || isStopped(pr, now) || isUrgent(turn);
 }
 

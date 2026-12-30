@@ -4,7 +4,9 @@
 // can still be writing to the old one. Each run was also downloading this repository's 686 MB of art to use 2 MB of scripts.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const dir = new URL("../../.github/workflows/", import.meta.url);
 const files = readdirSync(dir).filter((f) => f.endsWith(".yml"));
@@ -81,6 +83,80 @@ for (const file of runsTests) {
     assert.equal(trigger(file, "push"), `    branches: [main]\n${trigger(file, "pull_request")}`);
   });
 }
+
+// #1096 broke in tools/ouro-pr, but its suite also runs scripts of tools/internal-names, and a change there started nothing.
+// So a filter names every file its tests reach: the tool's own folder, however its suite is started, and the repository files
+// its code and scripts name, by a relative path or from the root, and what those name in turn.
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
+const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*\/|\*\*|\*/g, (m) => ({ "**/": "(?:.*/)?", "**": ".*" })[m] ?? "[^/]*")}$`);
+const tools = readdirSync(join(root, "tools"), { recursive: true }).map((f) => `tools/${f}`).filter(isFile);
+function reached(text) {
+  const seen = new Set();
+  const own = [...text.split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
+    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").replace(/\$\{?GITHUB_WORKSPACE\}?"?\//g, "").matchAll(/(?<![\w-]\/?)tools\/[\w.*-]+\//g)].map(([folder]) => matcher(`${folder}**`)));
+  const next = tools.filter((f) => own.some((folder) => folder.test(f)));
+  while (next.length) {
+    const path = next.pop();
+    if (seen.has(path)) continue;
+    seen.add(path);
+    if (!/\.(mjs|js|sh|py)$|\/[\w-]+$/.test(path)) continue;
+    const code = readFileSync(join(root, path), "utf8").replace(/^\s*(\/\/|#).*$/gm, "");
+    const named = [
+      ...[...code.matchAll(/["'`](\.{1,2}\/[\w./-]+)|((?:\.\.\/)+[\w./-]+)/g)].map((m) => join(path, "..", m[1] ?? m[2])),
+      ...[...code.matchAll(/\b(?:tools|agents|\.github)\/[\w./-]+|\.github\/[\w./-]+/g)].map((m) => m[0]),
+    ];
+    next.push(...named.filter(isFile));
+  }
+  return [...seen];
+}
+
+// Every way YAML writes the list. Undefined where the trigger has no filter.
+const filter = (text) => /^ {4}paths:(.*(?:\n {5,}.*)*)/m.exec(/^  pull_request:.*\n((?: {4}.*\n)*)/m.exec(text.replace(/^\s*(#.*)?\n/gm, ""))?.[1] ?? "")?.[1].replace(/ #.*$/gm, "").replace(/^\s*\[|\]\s*$/g, "").split(/[\s,]+/).map((g) => g.replace(/^(["'])(.*)\1$/, "$2")).filter((g) => g && g !== "-");
+// The last pattern that matches a file decides, as on GitHub.
+const starts = (globs, path) => globs.reduce((on, g) => (matcher(g.replace(/^!/, "")).test(path) ? !g.startsWith("!") : on), false);
+function unwatched(text) {
+  const files = reached(text);
+  assert.ok(files.length, "found nothing this suite reads, so its filter can't be checked");
+  const globs = filter(text);
+  for (const g of globs) assert.match(g, /^!?[\w./*-]+$/, "a pattern this can't read");
+  return files.filter((f) => !starts(globs, f));
+}
+
+for (const file of runsTests) {
+  if (file === "art-prompts.yml") continue; // its suite is in brand/, which this checkout leaves out
+  if (!filter(source(file))) {
+    test(`${file}: has no filter`, () => assert.doesNotMatch(triggers(file), /paths/, "a filter this can't read"));
+    continue;
+  }
+  test(`${file}: its tests run when any file they read changes`, () => assert.deepEqual(unwatched(source(file)), []));
+}
+test("the files a suite reads outside its own folder are found", () => {
+  const found = reached(source("ouro-pr-test.yml"));
+  for (const f of ["tools/ouro-pr/watch.sh", "tools/ouro-pr/test/watch.sh", "tools/internal-names/check.mjs", "tools/no-ai-trailer/ruleset-queue-push.json"]) assert.ok(found.includes(f), f);
+});
+test("a file missing from a filter is found however the filter and the command are written", () => {
+  const other = "tools/branch-prune/quota-retry.mjs";
+  const made = (paths, command = "bash tools/cache-prune/test/run.sh") => `on:\n  pull_request:\n    paths:${paths}\njobs:\n  test:\n    steps:\n      - run: ${command}\n`;
+  const own = "tools/cache-prune/**";
+  for (const write of [(l) => ` [${l.map((g) => `"${g}"`).join(", ")}]`, (l) => ` ['${l.join("', '")}']`, (l) => ` [${l.join(", ")}]`, (l) => l.map((g) => `\n      - ${g} # why`).join("")]) {
+    assert.deepEqual(unwatched(made(write([own]))), [other]);
+    assert.deepEqual(unwatched(made(write([own, other]))), []);
+  }
+  assert.deepEqual(unwatched(made(` ["${own}", "${other}", "!tools/branch-prune/**"]`)), [other], "left out again");
+  assert.deepEqual(unwatched(made(` ["${own}", "${other}", "!**/tools/branch-prune/**"]`)), [other], "** matches at the root too");
+  for (const gap of ["", "    # why"]) {
+    const list = `\n      - "${own}"\n${gap}\n      - "${other}"`;
+    assert.deepEqual(unwatched(made(list)), []);
+    assert.deepEqual(unwatched(made(`${list}\n${gap}\n      - "!tools/branch-prune/**"`)), [other]);
+  }
+  for (const odd of ["!tools/branch-prune/quota-[a-z]etry.mjs", "!tools/branch-prune/quota-retry.mjsx?"])
+    assert.throws(() => unwatched(made(` ["${own}", "${other}", "${odd}"]`)), /can't read/);
+  assert.deepEqual(unwatched(made(` ["${own}", "!tools/branch-prune/**", "${other}"]`)), [], "and put back");
+  for (const path of ["tools/cache-prune/x", "./tools/cache-prune/x", '"$GITHUB_WORKSPACE/tools/cache-prune/x"', '"$GITHUB_WORKSPACE"/tools/cache-prune/x', "${{ github.workspace }}/tools/cache-prune/x"])
+    assert.ok(unwatched(made(' ["tools/canary/**"]', `node --test tools/canary/canary.test.mjs ${path}`)).includes(other), path);
+  assert.throws(() => unwatched(made(' ["brand/**"]', "node --test brand/tools/cache-prune/x")), /found nothing/);
+});
 
 // A scheduled run that shares a push run's group cancels it while it waits, and an outage in the live work would be blamed on
 // the merge. So a push run of a workflow that also works on a schedule has a group of its own and runs only the tests.
