@@ -91,38 +91,61 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
 const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*|\*/g, (m) => (m === "**" ? ".*" : "[^/]*"))}$`);
 const tools = readdirSync(join(root, "tools"), { recursive: true }).map((f) => `tools/${f}`).filter(isFile);
-function reached(file) {
+function reached(text) {
   const seen = new Set();
-  const own = [...source(file).split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
-    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").matchAll(/(?<![\w/])tools\/[\w.*-]+\//g)].map(([folder]) => matcher(`${folder}**`)));
+  const own = [...text.split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
+    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").replace(/\$\{?GITHUB_WORKSPACE\}?"?\//g, "").matchAll(/(?<![\w-]\/?)tools\/[\w.*-]+\//g)].map(([folder]) => matcher(`${folder}**`)));
   const next = tools.filter((f) => own.some((folder) => folder.test(f)));
   while (next.length) {
     const path = next.pop();
     if (seen.has(path)) continue;
     seen.add(path);
     if (!/\.(mjs|js|sh|py)$|\/[\w-]+$/.test(path)) continue;
-    const text = readFileSync(join(root, path), "utf8").replace(/^\s*(\/\/|#).*$/gm, "");
+    const code = readFileSync(join(root, path), "utf8").replace(/^\s*(\/\/|#).*$/gm, "");
     const named = [
-      ...[...text.matchAll(/["'`](\.{1,2}\/[\w./-]+)|((?:\.\.\/)+[\w./-]+)/g)].map((m) => join(path, "..", m[1] ?? m[2])),
-      ...[...text.matchAll(/\b(?:tools|agents|\.github)\/[\w./-]+|\.github\/[\w./-]+/g)].map((m) => m[0]),
+      ...[...code.matchAll(/["'`](\.{1,2}\/[\w./-]+)|((?:\.\.\/)+[\w./-]+)/g)].map((m) => join(path, "..", m[1] ?? m[2])),
+      ...[...code.matchAll(/\b(?:tools|agents|\.github)\/[\w./-]+|\.github\/[\w./-]+/g)].map((m) => m[0]),
     ];
     next.push(...named.filter(isFile));
   }
   return [...seen];
 }
 
+// Every way YAML writes the list. Undefined where the trigger has no filter.
+const filter = (text) => /^ {4}paths:(.*(?:\n {5,}.*)*)/m.exec(/^  pull_request:.*\n((?: {4}.*\n)*)/m.exec(text)?.[1] ?? "")?.[1].replace(/ #.*$/gm, "").split(/[\s,[\]]+/).map((g) => g.replace(/^(["'])(.*)\1$/, "$2")).filter((g) => g && g !== "-");
+// The last pattern that matches a file decides, as on GitHub.
+const starts = (globs, path) => globs.reduce((on, g) => (matcher(g.replace(/^!/, "")).test(path) ? !g.startsWith("!") : on), false);
+function unwatched(text) {
+  const files = reached(text);
+  assert.ok(files.length, "found nothing this suite reads, so its filter can't be checked");
+  return files.filter((f) => !starts(filter(text), f));
+}
+
 for (const file of runsTests) {
-  const filters = [...trigger(file, "pull_request").matchAll(/"([^"]+)"|^ +- ([^\s"]+)$/gm)].map((m) => m[1] ?? m[2]);
-  if (!filters.length || file === "art-prompts.yml") continue; // its suite is in brand/, which this checkout leaves out
-  test(`${file}: its tests run when any file they read changes`, () => {
-    assert.ok(reached(file).length, "found nothing this suite reads, so its filter can't be checked");
-    assert.deepEqual(reached(file).filter((f) => !filters.some((g) => matcher(g).test(f))), []);
-  });
+  if (file === "art-prompts.yml") continue; // its suite is in brand/, which this checkout leaves out
+  if (!filter(source(file))) {
+    test(`${file}: has no filter`, () => assert.doesNotMatch(triggers(file), /paths/, "a filter this can't read"));
+    continue;
+  }
+  test(`${file}: its tests run when any file they read changes`, () => assert.deepEqual(unwatched(source(file)), []));
 }
 test("the files a suite reads outside its own folder are found", () => {
-  assert.ok(reached("cache-prune-test.yml").includes("tools/branch-prune/quota-retry.mjs"), "through the shell script that starts it");
-  const found = reached("ouro-pr-test.yml");
+  const found = reached(source("ouro-pr-test.yml"));
   for (const f of ["tools/ouro-pr/watch.sh", "tools/ouro-pr/test/watch.sh", "tools/internal-names/check.mjs", "tools/no-ai-trailer/ruleset-queue-push.json"]) assert.ok(found.includes(f), f);
+});
+test("a file missing from a filter is found however the filter and the command are written", () => {
+  const other = "tools/branch-prune/quota-retry.mjs";
+  const made = (paths, command = "bash tools/cache-prune/test/run.sh") => `on:\n  pull_request:\n    paths:${paths}\njobs:\n  test:\n    steps:\n      - run: ${command}\n`;
+  const own = "tools/cache-prune/**";
+  for (const write of [(l) => ` [${l.map((g) => `"${g}"`).join(", ")}]`, (l) => ` ['${l.join("', '")}']`, (l) => ` [${l.join(", ")}]`, (l) => l.map((g) => `\n      - ${g} # why`).join("")]) {
+    assert.deepEqual(unwatched(made(write([own]))), [other]);
+    assert.deepEqual(unwatched(made(write([own, other]))), []);
+  }
+  assert.deepEqual(unwatched(made(` ["${own}", "${other}", "!tools/branch-prune/**"]`)), [other], "left out again");
+  assert.deepEqual(unwatched(made(` ["${own}", "!tools/branch-prune/**", "${other}"]`)), [], "and put back");
+  for (const path of ["tools/cache-prune/x", "./tools/cache-prune/x", '"$GITHUB_WORKSPACE/tools/cache-prune/x"', '"$GITHUB_WORKSPACE"/tools/cache-prune/x', "${{ github.workspace }}/tools/cache-prune/x"])
+    assert.ok(unwatched(made(' ["tools/canary/**"]', `node --test tools/canary/canary.test.mjs ${path}`)).includes(other), path);
+  assert.throws(() => unwatched(made(' ["brand/**"]', "node --test brand/tools/cache-prune/x")), /found nothing/);
 });
 
 // A scheduled run that shares a push run's group cancels it while it waits, and an outage in the live work would be blamed on
