@@ -852,6 +852,9 @@ test("a message notice says where the credit is when the command wouldn't remove
   };
   assert.match(told({ body: `- ${CREDIT}` }), /Take the credit out of its description, then run/);
   assert.match(told({ title: CREDIT, body: `- ${CREDIT}` }), /Take the credit out of its title and description, then run/);
+  lane.versions = aboutWorkflow({ baseChanged: true });
+  assert.match(told({ body: `- ${CREDIT}`, author: { login: "dependabot" } }), /out of its description, then run/, "the command keeps Dependabot's description too");
+  lane.versions = aboutWorkflow();
   assert.equal(told({ body: CREDIT }), undefined, "the keeper removes a line of its own itself");
   assert.match(told({ messages: { nodes: [{ commit: { message: CREDIT } }] } }, "REBASE"), /because a rebase lands its commits' own messages\. Run `gh ouro-pr merge/);
 });

@@ -505,7 +505,7 @@ function sayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   const marker = ownerMarker("workflow-message", key);
   if (ownerComments(pr).some((c) => c.body?.includes(marker))) return;
   // The command builds the message from these two, and removes only a credit that's a line of its own.
-  const places = rejected(messageFor(pr)).map((part) => (part === "headline" ? "title" : "description"));
+  const places = rejected({ title: pr.title, description: cleanBody(pr.body) });
   const run = places.length ? `Take the credit out of its ${places.join(" and ")}, then run` : "Run";
   if (!dryRun) gql(COMMENT, { id: pr.id, b: `This PR can't merge: its auto-merge message would break the organization's rule about AI credit, or lacks the credit line Copilot's cloud requires. The merge keeper can't fix it, because ${workflowNeedsMessage(pr)}. ${run} \`gh ouro-pr merge ${pr.url}\` with a token that can update workflows. That sets a clean message and turns auto-merge on again.\n\n${marker}` });
   log(`${dryRun ? "would tell" : "told"} ${label(pr)} to fix its auto-merge message`);
