@@ -85,21 +85,22 @@ for (const file of runsTests) {
 }
 
 // #1096 broke in tools/ouro-pr, but its suite also runs scripts of tools/internal-names, and a change there started nothing.
-// So a filter names every file its tests reach: what they import, and the repository files their code and scripts name.
+// So a filter names every file its tests reach: the tool's own folder, however its suite is started, and the repository files
+// its code and scripts name, by a relative path or from the root, and what those name in turn.
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const isFile = (path) => existsSync(join(root, path)) && statSync(join(root, path)).isFile();
 const matcher = (glob) => new RegExp(`^${glob.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*\*|\*/g, (m) => (m === "**" ? ".*" : "[^/]*"))}$`);
 const tools = readdirSync(join(root, "tools"), { recursive: true }).map((f) => `tools/${f}`).filter(isFile);
 function reached(file) {
   const seen = new Set();
-  const next = [...source(file).split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
-    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").matchAll(/tools\/[\w./*-]+/g)])
-    .flatMap(([glob]) => tools.filter((f) => matcher(glob).test(f)));
+  const own = [...source(file).split(/^jobs:\n/m)[1].matchAll(/^ +(?:- )?run: (.*tools\/.*)$|^ {10,}(.*tools\/.*)$/gm)]
+    .flatMap((m) => [...(m[1] ?? m[2]).replace(/\$\{\{.*?\}\}/g, "*").matchAll(/(?<![\w/])tools\/[\w.*-]+\//g)].map(([folder]) => matcher(`${folder}**`)));
+  const next = tools.filter((f) => own.some((folder) => folder.test(f)));
   while (next.length) {
     const path = next.pop();
     if (seen.has(path)) continue;
     seen.add(path);
-    if (!/\.(mjs|js|sh|py)$/.test(path)) continue;
+    if (!/\.(mjs|js|sh|py)$|\/[\w-]+$/.test(path)) continue;
     const text = readFileSync(join(root, path), "utf8").replace(/^\s*(\/\/|#).*$/gm, "");
     const named = [
       ...[...text.matchAll(/["'`](\.{1,2}\/[\w./-]+)|((?:\.\.\/)+[\w./-]+)/g)].map((m) => join(path, "..", m[1] ?? m[2])),
@@ -112,12 +113,14 @@ function reached(file) {
 
 for (const file of runsTests) {
   const filters = [...trigger(file, "pull_request").matchAll(/"([^"]+)"|^ +- ([^\s"]+)$/gm)].map((m) => m[1] ?? m[2]);
-  if (!filters.length) continue;
+  if (!filters.length || file === "art-prompts.yml") continue; // its suite is in brand/, which this checkout leaves out
   test(`${file}: its tests run when any file they read changes`, () => {
+    assert.ok(reached(file).length, "found nothing this suite reads, so its filter can't be checked");
     assert.deepEqual(reached(file).filter((f) => !filters.some((g) => matcher(g).test(f))), []);
   });
 }
 test("the files a suite reads outside its own folder are found", () => {
+  assert.ok(reached("cache-prune-test.yml").includes("tools/branch-prune/quota-retry.mjs"), "through the shell script that starts it");
   const found = reached("ouro-pr-test.yml");
   for (const f of ["tools/ouro-pr/watch.sh", "tools/ouro-pr/test/watch.sh", "tools/internal-names/check.mjs", "tools/no-ai-trailer/ruleset-queue-push.json"]) assert.ok(found.includes(f), f);
 });
