@@ -114,6 +114,63 @@ class Cache(unittest.TestCase):
         self.assertIn("answer 403", self.gh("api", "/refused")); self.assertIn("answer 302", self.gh("api", "/moved")); self.assertEqual(self.notes(), ["refused", "charged"])
         lines_ = [l.rstrip("\n").split("\t")[5:] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]; self.assertEqual(lines_, [["core", "1798369093"], []])
 
+    def test_api_error_bodies_with_and_without_filters(self):
+        filters = ((), ("--jq", ".state"), ("--jq=.state",), ("-q.state",), ("--template", "{{.state}}"), ("-t{{.state}}",))
+        for status, message in ((404, "Not Found"), (403, "API rate limit exceeded")):
+            body = json.dumps({"message": message, "status": str(status)})
+            env = dict(FAKE_API_RESULT=body, FAKE_API_ERROR="gh: %s (HTTP %s)\n" % (message, status), FAKE_EXIT="1")
+            for off in ("", "1"):
+                for args in filters:
+                    with self.subTest(status=status, off=off, args=args):
+                        out = self.gh("api", "/thing", *args, GH_CACHE_OFF=off, **env)
+                        self.assertEqual(out, "" if args else body)
+                        self.assertEqual((self.code, self.err), (1, env["FAKE_API_ERROR"]))
+                        if args:
+                            self.assertEqual(self.gh("api", "/thing", "-i", *args, GH_CACHE_OFF=off, **env), body)
+                            self.assertEqual((self.code, self.err), (1, env["FAKE_API_ERROR"]))
+
+    def test_filtered_api_success_and_flags_that_are_values(self):
+        env = dict(FAKE_API_RESULT="answer\n")
+        for args in (("--jq", ".state"), ("--template={{.state}}",), ("-iq", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, **env), "answer\n")
+            self.assertEqual((self.code, self.err), (0, ""))
+        for args in (("--header", "--jq"), ("--input", "-q"), ("--", "--jq")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "answer\n")
+            self.assertEqual(self.code, 7)
+        for args in (("-iq", ".state"), ("--include", "--jq", ".state"), ("--include=1", "-q", ".state"), ("--verbose", "-q", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "answer\n")
+            self.assertEqual(self.code, 7)
+        for args in (("--include=false", "-q", ".state"), ("-i=false", "-q", ".state"), ("--include=F", "-q", ".state"), ("--verbose=f", "-q", ".state"), ("--verbose=false", "-q", ".state")):
+            self.assertEqual(self.gh("api", "/thing", *args, FAKE_EXIT="7", **env), "")
+            self.assertEqual(self.code, 7)
+
+    def test_filtered_api_passes_signals_to_gh(self):
+        env = {**self.env, "FAKE_API_RESULT": "partial", "FAKE_API_ERROR": "ready\n", "FAKE_API_SLEEP": "30"}
+        p = subprocess.Popen([self.cache_gh, "api", "/thing", "--jq", "."], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.assertEqual(p.stderr.readline(), "ready\n"); p.send_signal(signal.SIGTERM)
+        out, err = p.communicate(timeout=5)
+        self.assertEqual((p.returncode, out, err), (-signal.SIGTERM, "", ""))
+
+    def test_real_gh_api_errors_through_the_cache(self):
+        real = shutil.which("gh")
+        if not real: self.skipTest("gh is not installed")
+        os.unlink(self.home + "/real/gh"); os.symlink(real, self.home + "/real/gh")
+        open(self.home + "/.config/gh/hosts.yml", "w").write("{}\n")
+        for status, message in ((404, "Not Found"), (403, "API rate limit exceeded")):
+            body = {"message": message, "status": str(status)}
+            scripted["/repos/o/r/missing"] = [(status, {"Content-Type": "application/json", "X-RateLimit-Remaining": "0"}, body)]
+            for args in ((), ("--jq", ".state"), ("--template", "{{.state}}"), ("-i", "--jq", ".state")):
+                plain = self.gh("api", "repos/o/r/missing", *args, GH_TOKEN="test", GH_CACHE_FILTERING="1")
+                code, err = self.code, self.err
+                self.assertEqual(code, 1); self.assertIn(message, err)
+                out = self.gh("api", "repos/o/r/missing", *args, GH_TOKEN="test")
+                self.assertEqual((self.code, self.err), (code, err))
+                if args and args[0] == "-i":
+                    out = "\n".join(line for line in out.split("\n") if not line.startswith("Date:"))
+                    plain = "\n".join(line for line in plain.split("\n") if not line.startswith("Date:"))
+                self.assertEqual(out, "" if args and args[0] != "-i" else plain)
+                if not args: self.assertEqual(json.loads(out), body)
+
     def test_large_and_chunked_answers_arrive_whole(self):
         self.assertIn(" 5 first", self.gh("api", "/chunked")); thing["size"] = 9 << 20
         for path in ("/thing", "/chunked"): self.assertIn(" %d first" % ((9 << 20) + 5), self.gh("api", path))
@@ -711,6 +768,59 @@ class Cache(unittest.TestCase):
             r = subprocess.run([sys.executable, "-c", limited, script, "-o", out], input="a\nb\nc", env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=60)
             self.assertEqual(r.returncode, 1, r.stderr); self.assertIn("couldn't be written", r.stderr); self.assertEqual([len(json.loads(l)["answer"]) for l in open(out)], [size])
             self.read(["a", "b", "c"], "-o", out); self.assertEqual((self.code, sorted(json.loads(l)["address"] for l in open(out))), (0, ["a", "b", "c"]))
+
+    def test_no_connection_waits_for_the_disk(self):
+        good = {"ETag": '"1"', "Content-Type": "application/json"}; every = ["r/%d" % n for n in range(24)]; out = self.home + "/answers"; script = self.home + "/.local/share/gh-cache/current/read.py"
+        for a in every: scripted["/" + a] = [(200, good, 1)]
+        # nothing is written until all have been asked for
+        slow = """import os, sys, threading
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import gh_cache, read
+asked, all_asked, late = [], threading.Event(), []
+def held(do):
+    def then(*args, **named):
+        if not all_asked.wait(20): late.append(do.__name__)
+        return do(*args, **named)
+    return then
+def fetch(*args, do=read.Reader.fetch):
+    got = do(*args); asked.append(1)
+    if len(asked) == 24: all_asked.set()
+    return got
+gh_cache.note, gh_cache.keep, read.Answers.saw, read.Reader.fetch = held(gh_cache.note), held(gh_cache.keep), held(read.Answers.saw), fetch
+code = read.main(sys.argv[2:])
+print(sorted(set(late))); sys.stdout.flush(); os._exit(code)"""
+        r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="\n".join(every), env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
+        self.assertEqual((r.returncode, r.stdout), (0, "[]\n"), r.stderr); self.assertEqual(len(open(out).readlines()), 24)
+        asked.clear(); self.read(every); self.assertIn("24 were unchanged and free", self.err)  # all were kept by the time it ended
+
+    def test_a_stop_asks_for_nothing_more_and_loses_nothing(self):
+        good = {"ETag": '"1"', "Content-Type": "application/json"}; every = ["r/%d" % n for n in range(400)]; out = self.home + "/answers"; script = self.home + "/.local/share/gh-cache/current/read.py"
+        for a in every: scripted["/" + a] = [(200, good, 1)]
+        slow = """import os, signal, sys, threading, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import gh_cache, read
+asked = []
+def held(do, seconds):
+    def then(*args, **named):
+        time.sleep(seconds); return do(*args, **named)
+    return then
+def fetch(*args, do=read.Reader.fetch):
+    got = do(*args); asked.append(1)
+    if len(asked) == 40:
+        os.kill(os.getpid(), signal.SIGTERM); threading.Timer(.1, os.kill, (os.getpid(), signal.SIGTERM)).start()  # one stop can arrive twice
+    return got
+def finish(*args, do=read.Behind.finish):
+    if len(asked) < 40: os.kill(os.getpid(), signal.SIGTERM)
+    do(*args)
+gh_cache.note, gh_cache.keep, read.Answers.saw, read.Reader.fetch, read.Behind.finish = held(gh_cache.note, .02), held(gh_cache.keep, .1), held(read.Answers.saw, .02), fetch, finish
+os._exit(read.main(sys.argv[2:]))"""
+        r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="\n".join(every), env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
+        self.assertEqual(r.returncode, 130, r.stderr); served = [a[1] for a in asked if a[1].startswith("/r/")]; self.assertLess(len(served), 100)
+        self.assertEqual(sorted("/" + json.loads(l)["address"] for l in open(out)), sorted(served)); self.assertIn("GitHub counted %d calls" % len(served), r.stderr)
+        self.read(every); self.assertIn("%d were unchanged and free" % len(served), self.err)
+        scripted["/gone"] = [(200, {"Content-Type": "application/json"}, b"\0")]; os.unlink(out)  # and a stop while the last writes finish
+        r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="r/1\nr/2\ngone", env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
+        self.assertEqual(r.returncode, 130, r.stderr); self.assertIn("read 2 of 3", r.stderr); self.assertIn("To go on:", r.stderr); self.assertNotIn("Traceback", r.stderr)
 
     def test_what_is_down_is_found_out_once_and_the_rest_is_read(self):
         good = (200, {"Content-Type": "application/json"}, 1); others = ["things/%d" % n for n in range(20)]

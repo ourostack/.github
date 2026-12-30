@@ -1,8 +1,11 @@
 name: Lockfile check tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/lockfiles/**", "tools/sign-up/**", "tools/red-main/**", ".github/workflows/lockfiles*.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/lockfiles/**", ".github/workflows/lockfiles*.yml"]
+    paths: ["tools/lockfiles/**", "tools/sign-up/**", "tools/red-main/**", ".github/workflows/lockfiles*.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read

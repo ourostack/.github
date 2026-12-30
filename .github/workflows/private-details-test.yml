@@ -1,6 +1,9 @@
 name: Private details tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/private-details/**", ".github/workflows/private-details*.yml"]
   pull_request:
     paths: ["tools/private-details/**", ".github/workflows/private-details*.yml"]
 
@@ -17,7 +20,9 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            tools
+            .github/workflows
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
         run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
@@ -25,5 +30,7 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            tools
+            .github/workflows
       - run: bash tools/private-details/test/run.sh

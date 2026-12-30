@@ -1,0 +1,16 @@
+{
+  "repositories": [
+    "ouroboros",
+    "desk",
+    "shepherd",
+    "housesitter",
+    "friends",
+    "ouro-ui-windows",
+    "ouroboros-website",
+    "ouro-ui-android",
+    "ouro-work-substrate",
+    "ouro-ui-core",
+    "ouro-ui-apple",
+    ".github"
+  ]
+}

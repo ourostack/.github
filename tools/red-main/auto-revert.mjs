@@ -804,9 +804,11 @@ export const PARSE_VERSION = 4;
 export async function parseLog(lines) {
   const tests = [];
   const tail = [];
+  const python = pythonSpots();
   let cur = null;
   for await (const raw of lines) {
     const line = String(raw).replace(STAMP, "").replace(ANSI, "").replace(/\r$/, "");
+    python.read(line);
     if (cur) {
       if (cur.indent === null && /^\s*---\s*$/.test(line)) {
         cur.indent = /^\s*/.exec(line)[0];
@@ -843,14 +845,43 @@ export async function parseLog(lines) {
       tests.push({ name: (listed[3] ?? listed[2]).trim(), location: listed[2], text: `${listed[1]}: ${listed[4]}`.slice(0, 1000) });
       continue;
     }
-    if (/##\[error\]|\berror\b|\bfail(ed|ure)?\b|✖|AssertionError/i.test(line)) {
+    if (/##\[error\]|\berror\b|\bfail(ed|ure)?\b|✖|✘|AssertionError/i.test(line)) {
       tail.push(line.slice(0, 1000));
       if (tail.length > 200) tail.shift();
     }
   }
   if (cur && !cur.skip) tests.push(cur);
   // A subtest's failure fails its parent too: keep the innermost (the parent has the same location or none).
-  return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail };
+  const spots = python.spots();
+  return { tests: tests.map(({ name, location, text }) => ({ name, location, text })), errors: tail, ...(spots.length ? { spots } : {}) };
+}
+
+// Where Python's unittest says each failed test failed, as "<path>:<line>": the frames of the traceback under its heading. Any
+// other traceback in the log may be one the code handled. In the file with the test's own frame only that frame counts, since a
+// helper it called there says less. None when a test it lists has no frame: that one could be anywhere. Only the last step
+// that failed counts, since one before it may be allowed to fail.
+function pythonSpots() {
+  let found = [], failed = [];
+  let cur = null, ruled = false;
+  return {
+    read(line) {
+      if (line.startsWith("##[group]Run ")) found = [];
+      else if (line.startsWith("##[error]Process completed with exit code")) failed = found;
+      const head = ruled ? /^(?:FAIL|ERROR|UNEXPECTED SUCCESS): (\S+)/.exec(line) : null;
+      ruled = /^={10,}$/.test(line);
+      if (head) found.push((cur = { test: head[1], frames: [] }));
+      else if (ruled || /^Ran \d+ tests? in /.test(line)) cur = null;
+      const at = cur && /^\s+File "(.+?)", line (\d+), in (.+)$/.exec(line);
+      if (at) cur.frames.push({ path: at[1], line: at[2], own: at[3] === cur.test });
+    },
+    spots() {
+      if (failed.some((f) => !f.frames.length)) return [];
+      return [...new Set(failed.flatMap(({ frames }) => {
+        const its = new Set(frames.filter((x) => x.own).map((x) => x.path));
+        return frames.filter((x) => x.own || !its.has(x.path)).map((x) => `${x.path}:${x.line}`);
+      }))];
+    },
+  };
 }
 
 // --- Failures, from a job's annotations, before its log -----------------------------------------------------------------
@@ -1344,7 +1375,16 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // GatefoldTests/RecoveredWordTests.swift line 62, its log only "Expectation failed: ... (text withheld)"). The
     // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
     const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    // Where in those files it says it failed ("<path>:<line>"), and then the files it names itself, without what its step runs.
+    // Swift Testing gives a file's name without its folder: every file of that name is meant. Neither that nor a Python
+    // traceback clears what the step runs: a test another file inherits fails at a line of the file that declares it.
+    // When another line names a Swift file that isn't found here, as a crash does by its module, the bare names may not be the
+    // failure. A known issue isn't one.
+    const said = [...parsed.errors.filter((l) => !/ recorded a known issue /.test(l)).join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]);
+    const lost = said.some(([p]) => /\/.*\.swift$/.test(p) && !mentions(p, files).length);
+    const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? (lost ? [] : [...files]).filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
+    const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -1356,6 +1396,9 @@ function dedupe(fs) {
     else {
       had.jobs = [...new Set([...had.jobs, f.job])];
       had.roots = [...new Set([...had.roots, ...f.roots])];
+      // One that doesn't say where it failed can have failed in anything its step runs.
+      had.spots = had.spots && f.spots ? [...new Set([...had.spots, ...f.spots])] : undefined;
+      if (had.names) had.names = f.names ? [...new Set([...had.names, ...f.names])] : null;
       if (f.setup) had.setup = [...new Set([...(had.setup ?? []), ...f.setup])];
     }
   }
@@ -1838,7 +1881,7 @@ export async function analyse(repo, v, { a, src, cache = null, maxWalk = 8, asOf
     const verified = !unrun && (again || ((check.covers ? check.covers(f) : check.state === "done") && (await passedInVerify(check, f))));
     const flake = !confirmed && verified;
     if (again && check.run) failedIn.push(check.run.id);
-    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, failedIn, ...(rerunning ? { rerunning } : {}), ...(unrun ? { outside: true } : {}) };
+    const r = { failure: f, first: first.run, base, runs, confirmed, flake, passedVerify: verified && !again, verify: check.run ?? null, failedIn, failedAt: from.run.head_sha, ...(rerunning ? { rerunning } : {}), ...(unrun ? { outside: true } : {}) };
     if (!base) {
       results.push({ ...r, blame: null, why: "where it began is beyond the runs read" });
       continue;
@@ -2849,12 +2892,150 @@ export async function passedInAll(lines, fs) {
 // Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
 // names (changedLater, first-parent commits after the red run with their files). A consuming app, 2026-11-20: two reverts of #4243
 // were opened over a test #4252 had already fixed. A later run that passed it settles nothing on its own: a flaky
-// regression passes now and then, so that starts a cause check (causeCheck) instead.
-export function settledBy(f, { changedLater = [] } = {}) {
+// regression passes now and then, so that starts a cause check (causeCheck) instead. `spared`: what otherTestsOnly found.
+export function settledBy(f, { changedLater = [], spared = new Set() } = {}) {
   const named = new Set(f.roots ?? (f.file ? [f.file] : []));
-  const changed = named.size ? changedLater.find((c) => c.files?.some((x) => named.has(x))) : null;
-  if (changed) return `${changed.pr ? `#${changed.pr}` : short(changed.sha)} (${short(changed.sha)}) changed ${changed.files.find((x) => named.has(x))} on main since`;
+  const touched = (c) => c.files?.find((x) => named.has(x) && !spared.has(`${c.sha} ${x}`));
+  const changed = named.size ? changedLater.find(touched) : null;
+  if (changed) return `${changed.pr ? `#${changed.pr}` : short(changed.sha)} (${short(changed.sha)}) changed ${touched(changed)} on main since`;
   return null;
+}
+
+// A title with an escape or a placeholder in it isn't the name a log gives.
+const TEST_DECLARED = [/^\s*(?:test|it)(?:\.\w+)*\(\s*(["'`])((?:(?!\1)[^\\$])*)\1/, /^\s*(?:[\w@]+\s+)*(?:func|def)\s+(?<name>test\w*)/, /@Test\b.*\bfunc\s+(?<name>\w+)/];
+// A test that runs once for each row of a table: its title fills in from the row, and can stand lines below its start.
+const TEST_TABLE = /^\s*(?:test|it)(?:\.\w+)*\.each\b/;
+const TABLE_TITLE = /[)`]\s*\(\s*(["'`])((?:(?!\1)[^\\])*)\1/;
+// A group of tests: a describe block, or a class.
+const GROUP_DECLARED = [/^\s*(?:describe|suite)(?:\.\w+)*(?:\(\s*["'`]|\.each\b)/, /^\s*(?:@\w+(?:\((?:[^()]|\([^()]*\))*\))?\s+|\w+\s+)*(?:class|struct|actor|enum)\s+(?<name>\w+)/];
+// What can stand above a test and belong to it: a comment, an attribute or a decorator, unless it declares something itself.
+const ABOVE_TEST = /^\s*(?:\/\/|\/\*|\*[\s/]|\*$|#\s|@\w(?!.*\b(?:func|var|let|init|class|struct|actor|enum)\b))/;
+const indent = (l) => l.match(/^\s*/)[0].length;
+// Where what stands above the declaration at `from` begins, an attribute or a decorator over several lines included.
+function topOf(lines, from) {
+  let top = from;
+  while (top > 0) {
+    if (ABOVE_TEST.test(lines[top - 1])) {
+      top--;
+      continue;
+    }
+    if (!/^\s*[)\]]+\s*$/.test(lines[top - 1]) || indent(lines[top - 1]) !== indent(lines[from])) break;
+    let i = top - 2;
+    while (i >= 0 && (!lines[i].trim() || indent(lines[i]) > indent(lines[from]))) i--;
+    if (i < 0 || indent(lines[i]) !== indent(lines[from]) || !/^\s*@[\w.]+\(/.test(lines[i]) || !ABOVE_TEST.test(lines[i])) break;
+    top = i;
+  }
+  return top;
+}
+// The last line of what is declared at `from`, by the indentation.
+function endOf(lines, from) {
+  let to = from;
+  for (let i = from + 1; i < lines.length; i++) {
+    if (!lines[i].trim()) continue;
+    if (indent(lines[i]) > indent(lines[from])) {
+      to = i;
+      continue;
+    }
+    const closes = indent(lines[i]) === indent(lines[from]) && /^\s*[)\]}`]/.test(lines[i]);
+    if (closes) to = i;
+    // A signature over several lines closes before its body opens.
+    if (!closes || !/[:{]\s*$/.test(lines[i])) break;
+  }
+  return to;
+}
+// The tests a source file declares: each one's name and first and last line, and `top`, where what stands above it begins.
+export function testBlocks(lines) {
+  return lines.flatMap((l, from) => {
+    const top = topOf(lines, from);
+    const block = (name, more = {}) => [{ name, called: false, top, from, to: endOf(lines, from), ...more }];
+    if (TEST_TABLE.test(l)) {
+      const title = TABLE_TITLE.exec(lines.slice(from, endOf(lines, from) + 1).join("\n"))?.[2];
+      return title ? block(title, { table: true }) : [];
+    }
+    const marked = lines.slice(top, from).some((x) => /^\s*@Test\b/.test(x)) ? /^\s*(?:\w+\s+)*func\s+(?<name>\w+)/.exec(l) : null;
+    const m = marked ?? TEST_DECLARED.map((re) => re.exec(l)).find(Boolean);
+    return m ? block(m.groups?.name ?? m[2], { called: Boolean(m.groups?.name) }) : [];
+  });
+}
+// What a line that opens a describe block or a class calls it.
+function groupName(l) {
+  const m = GROUP_DECLARED.map((re) => re.exec(l)).find(Boolean);
+  return m ? m.groups?.name ?? l.trim() : null;
+}
+// The groups of tests that aren't in `before`, as testBlocks gives tests. A class with no test in it is a helper.
+function newGroups(lines, tests, before) {
+  const had = new Set(before.split("\n").map(groupName));
+  return lines.flatMap((l, from) => {
+    const name = groupName(l);
+    if (!name || had.has(name)) return [];
+    const to = endOf(lines, from);
+    if (!tests.some((t) => t.from > from && t.from <= to)) return [];
+    return [{ name, called: name !== l.trim(), top: topOf(lines, from), from, to }];
+  });
+}
+// Whether block `b` is the test a log calls `name`: "it" when its name says so, a table's title standing for each of its rows'
+// names; "maybe" when it only could be, which doesn't tell which test failed: a table titled with nothing but placeholders,
+// which any name fits, or one whose name is the end of this one, which may begin with its group's.
+function declares(b, name) {
+  if (!b.table) return b.name === name ? "it" : name.endsWith(b.name) && !/\w/.test(name.at(-b.name.length - 1) ?? "x") ? "maybe" : null;
+  const parts = b.name.split(/%[\w#%$]|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const fits = (from) => new RegExp(`${from}${parts.join("[^]*")}$`).test(name);
+  if (parts.some((x) => /\w/.test(x)) && fits("^")) return "it";
+  return fits("(?:^|\\W)") ? "maybe" : null;
+}
+// A test file without its other tests and the groups of them that `before` didn't have, or null when it doesn't declare the
+// failing one (`own`), whose lines all stay, as do those of each test in `before` that may be it. Blank lines don't count. A function named like a test that the file also uses is a
+// helper, and stays, and so does a class of tests that anything else there names. The setup of a group that was there already
+// stays too: it can run around a failing test the group inherits, or leave something behind for one that runs after it.
+function withoutOthers(text, own, before = text) {
+  const lines = text.split("\n");
+  const blocks = testBlocks(lines);
+  const had = new Set(testBlocks(before.split("\n")).map((b) => b.name));
+  const its = blocks.filter((b) => own(b) === "it" || (own(b) && had.has(b.name)));
+  if (!its.some((b) => own(b) === "it")) return null;
+  const inside = (b, i) => i >= b.from && i <= b.to;
+  const used = (b) => b.called && lines.some((l, i) => (i < b.top || i > b.to) && !blocks.some((o) => o.from === i && o.name === b.name) && new RegExp(`\\b${b.name}\\b`).test(l));
+  const others = [...blocks, ...newGroups(lines, blocks, before)].filter((b) => !its.some((o) => inside(b, o.from) || inside(o, b.from)) && !used(b));
+  return lines.filter((l, i) => its.some((o) => inside(o, i)) || (l.trim() && !others.some((b) => i >= b.top && i <= b.to))).join("\n");
+}
+// Which of `changedLater` changed the file failure `f` is in only in its other tests, as "<sha> <file>": they fixed nothing here
+// (#1086: a pull request that added two tests to a file silenced a third there that had failed twice and still did). The
+// failing test is known by its name, or by the line it failed at in the red commit. When it can't be found, nothing is spared.
+// When every line it gives is in a test, a file its step only runs is spared too, unless the culprit is blamed for it (`blamed`).
+export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
+  const spared = new Set();
+  const read = async (at, path) => (at ? await Promise.resolve(src.read(at, path)).catch(() => null) : null);
+  // The name of the test each line it gives in `file` is in.
+  const at = async (file) => {
+    const spots = (f.spots ?? []).filter((s) => s.replace(/:\d+$/, "") === file).map((s) => Number(s.slice(file.length + 1)) - 1);
+    const blocks = spots.length ? testBlocks(((await read(red, file)) ?? "").split("\n")) : [];
+    return spots.map((n) => blocks.find((b) => n >= b.top && n <= b.to)?.name);
+  };
+  const ran = f.names ? (f.roots ?? []).filter((x) => !f.names.includes(x) && !blamed.includes(x)) : [];
+  const later = changedLater.flatMap((c) => ran.filter((x) => c.files?.includes(x)).map((x) => `${c.sha} ${x}`));
+  if (later.length) {
+    const tests = [];
+    for (const file of new Set(f.spots.map((s) => s.replace(/:\d+$/, "")))) tests.push(...(await at(file)));
+    if (tests.every(Boolean)) for (const x of later) spared.add(x);
+  }
+  for (const file of new Set(f.names ?? f.roots ?? (f.file ? [f.file] : []))) {
+    const changes = changedLater.filter((c) => c.files?.includes(file));
+    if (!changes.length) continue;
+    // A failure of a whole file is named by its path, and could be any of its tests'.
+    let own = f.test && f.test !== f.file && file === f.file ? (b) => declares(b, f.test) : null;
+    if (!own) {
+      const names = await at(file);
+      if (names.length && names.every(Boolean)) own = (b) => names.includes(b.name) && "it";
+    }
+    if (!own) continue;
+    for (const c of changes) {
+      const [before, after] = [await read(c.parent, file), await read(c.sha, file)];
+      if (typeof before !== "string" || typeof after !== "string" || before === after) continue;
+      const rest = withoutOthers(before, own);
+      if (rest !== null && rest === withoutOthers(after, own, before)) spared.add(`${c.sha} ${file}`);
+    }
+  }
+  return spared;
 }
 
 const FLAKE_REASON = "passed when its workflow was dispatched at the same commit: a flake";
@@ -2906,7 +3087,7 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   if (landed) return { action: "skip", reason: `${short(landed.sha)} on main since names #${c.pr} or a run only it failed: ${landed.subject}` };
   // A failure blamed on the job's setup, or on a file its message names, is settled by a later change to that setup or file too.
   const also = (x) => (x.blame?.setup ? x.failure.setup ?? [] : x.blame?.message ? (x.blame.ties ?? [x.blame]).map((t) => t.file) : []);
-  const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater }));
+  const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater, spared: x.spared }));
   if (settled.length && settled.every(Boolean)) return { action: "skip", reason: settled.join("; ") };
   const open = fixPrOpen(openPrs, { number: c.pr }, c.sha) ?? fixForFailure(openPrs, (c.failures ?? []).map((x) => x.failure).filter(Boolean));
   if (open) return { action: "skip", reason: `a fix PR is already open (#${open.number})` };
@@ -4889,6 +5070,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
         for (const whole of cs.slice(0, 5)) {
           const { c, openPrs: others, held: fixing } = unfixed(whole, openPrs);
+          for (const x of changedLater.length ? c.failures : []) x.spared = await otherTestsOnly(s, x.failure, changedLater, x.failedAt ?? r.newest.head_sha, [x.blame, ...(x.blame?.ties ?? [])].map((b) => b?.file).concat(x.blame?.setup ? x.failure.setup ?? [] : []));
           for (const { x, fix } of fixing) log(`  not judging #${c.pr} for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
           try {
             const untried = c.confirmed ? null : c.failures.find((x) => x.untried)?.untried ?? null;

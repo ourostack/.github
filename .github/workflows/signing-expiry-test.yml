@@ -1,6 +1,9 @@
 name: Signing certificate expiry tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/signing-expiry/**", ".github/workflows/signing-expiry*.yml"]
   pull_request:
     paths: ["tools/signing-expiry/**", ".github/workflows/signing-expiry*.yml"]
 

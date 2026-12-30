@@ -128,15 +128,16 @@ def fresh_enough(key):
         return False
 
 
-def note(charged, method, path, *counter):
+def note(charged, method, path, *counter, at=None):
     """One line a call: when, whether GitHub counted it, what it was, and the folder gh ran in. A refused one also has the
     counter that ran out and when it's full again. Readings, not a limit."""
     try:
-        log = os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", time.gmtime()))
+        at = time.gmtime(at)
+        log = os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", at))
         if os.path.exists(log) and not os.path.isfile(log):
             return  # writing to a pipe could wait for ever
         with open(log, "a", encoding="utf-8", errors="replace") as f:
-            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), charged, method, path[:400], os.getcwd(), *counter]) + "\n")
+            f.write("\t".join([time.strftime("%Y-%m-%dT%H:%M:%SZ", at), charged, method, path[:400], os.getcwd(), *counter]) + "\n")
     except Exception:
         pass  # a reading is never worth an answer
 

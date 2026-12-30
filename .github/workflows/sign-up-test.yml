@@ -1,8 +1,11 @@
 name: Sign-up check tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/sign-up/**", "tools/red-main/**", ".github/workflows/sign-up*.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/sign-up/**", ".github/workflows/sign-up*.yml"]
+    paths: ["tools/sign-up/**", "tools/red-main/**", ".github/workflows/sign-up*.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read

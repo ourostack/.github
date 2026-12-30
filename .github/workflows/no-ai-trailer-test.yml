@@ -1,8 +1,11 @@
 name: No AI trailer tests
 
 on:
+  push:
+    branches: [main]
+    paths: ["tools/no-ai-trailer/**", "tools/github-browser/**", ".github/workflows/no-ai-trailer*.yml"]
   pull_request:
-    paths: ["tools/no-ai-trailer/**", ".github/workflows/no-ai-trailer*.yml"]
+    paths: ["tools/no-ai-trailer/**", "tools/github-browser/**", ".github/workflows/no-ai-trailer*.yml"]
 
 permissions:
   contents: read

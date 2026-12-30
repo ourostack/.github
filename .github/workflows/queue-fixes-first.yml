@@ -4,7 +4,8 @@ name: Fixes for the queue or a red main go first
 # something a person is hitting now behind everything else (#998).
 # Every 10 minutes this finds queued pull requests that are such a fix. While one waits it looks every 20 seconds
 # for the queue to restart, as it does when an entry at the front fails, and moves the fix to the front then:
-# once, and once more if its build then fails there and it's queued again.
+# once, and once more if its build then fails there and it's queued again. A fix that has been queued for two hours goes
+# without a restart (#1144).
 # One labelled `fixes-the-queue` goes in front of the others, which wait while it's on its way in (#1025).
 # GitHub starts scheduled runs up to half an hour late, and a restart lasts 3 minutes, so a run that ends while a fix
 # still waits starts the next one itself (#888). A run that fails doesn't, or it would fail again every 10 minutes.
@@ -16,17 +17,17 @@ on:
   schedule:
     - cron: "4-59/10 * * * *"
   workflow_dispatch:
-  push:
+  push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/queue-fixes-first/**", ".github/workflows/queue-fixes-first.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/red-owner.mjs", ".github/workflows/queue-fixes-first.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: queue-fixes-first-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: queue-fixes-first-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -55,7 +56,7 @@ jobs:
         run: node --test tools/queue-fixes-first/queue-fixes-first.test.mjs
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -66,7 +67,7 @@ jobs:
           permission-issues: write
       - name: Move each waiting fix once its queue restarts
         id: move
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
         shell: bash
