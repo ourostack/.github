@@ -40,7 +40,8 @@ export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
-// A comment on the issue can link that run too, but then the issue or the comment has to name a test that failed in it: comments also link runs that failed on something else (#1172).
+// A comment on the issue can link that run too, but then the issue or the comment has to name a test that failed in it: comments also link runs that failed on
+// something else (#1172). A comment that points at another issue is about that one, so there only the name in this issue counts.
 // For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
 // somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
@@ -51,13 +52,13 @@ const FIXES = `query{
   filed:search(query:"${OPEN} is:issue label:fixes-main",type:ISSUE,first:50){nodes{${ISSUE}}}
   hit:search(query:"${OPEN} is:issue label:priority",type:ISSUE,first:50){nodes{${ISSUE}}}
   queued:search(query:"${OPEN} is:pr is:queued linked:issue",type:ISSUE,first:100){nodes{... on PullRequest{
-    id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id title body updatedAt repository{nameWithOwner}}}}}}}`;
+    id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{id number title body updatedAt repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id bodyHTML repository{nameWithOwner}}}}}`;
-const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state title body updatedAt repository{nameWithOwner}}}`).join(" ")}}`;
-const remarks = (ids) => `query{comments:nodes(ids:${JSON.stringify(ids)}){... on Issue{id comments(last:100){nodes{body}}}}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id number state title body updatedAt repository{nameWithOwner}}}`).join(" ")}}`;
+const remarks = (ids) => `query{comments:nodes(ids:${JSON.stringify(ids)}){... on Issue{id comments(last:100){nodes{body bodyHTML}}}}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
-const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT", "detailsUrl")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
+const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT", "detailsUrl")} ${jobs("stopped", "CANCELLED", "detailsUrl annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
 const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullRequest{
   id number headRefOid baseRefName isInMergeQueue changedFiles repository{owner{login} name} labels(first:20){nodes{name}}
@@ -299,12 +300,33 @@ function hasFailed(suite) {
 }
 
 // Whether a text names a test, given what its job's log calls it. People often leave out the path or suite in front, so the last
-// part is enough, unless it's a single word such as `works`, which any text may hold.
+// part is enough, unless it's a single word such as `works`, which any text may hold: that needs the part before it too. What
+// does stand in front has to agree, because `stops::it_works` isn't `socket::it_works`.
 export function namesTest(text, test) {
-  const last = test.split(/::| > /).at(-1).trim();
-  return [test, ...(/[\s_]/.test(last) ? [last] : [])]
-    .some((name) => new RegExp(`(?<!\\w)${name.replace(/[^\w\s]/g, "\\$&")}(?!\\w)`).test(text));
+  const parts = test.split(/::| > /).map((part) => part.trim());
+  const last = parts.pop();
+  for (let at = text.indexOf(last); at >= 0; at = text.indexOf(last, at + 1)) {
+    if (/^\w/.test(text.slice(at + last.length))) continue;
+    let before = text.slice(0, at);
+    let agreed = 0;
+    for (let sep; (sep = /(?:::|\s+>\s+)$/.exec(before)); agreed++) {
+      const part = parts.at(-1 - agreed);
+      before = before.slice(0, sep.index);
+      if (!part || !before.endsWith(part)) {
+        agreed = -1;
+        break;
+      }
+      before = before.slice(0, -part.length);
+    }
+    if (agreed >= 0 && !/\w$/.test(before) && (agreed || /[\s_]/.test(last))) return true;
+  }
+  return false;
 }
+
+// Whether a comment points at another issue in the repository, as one does that says a run failed on something else. It reads the
+// comment as GitHub shows it, because only there does a number say whether it's an issue or a pull request.
+const pointsElsewhere = (html, issue) => [...html.matchAll(/\shref="https:\/\/github\.com\/([^"\/]+\/[^"\/]+)\/issues\/(\d+)/g)]
+  .some(([, repo, number]) => repo.toLowerCase() === issue.repository.nameWithOwner.toLowerCase() && Number(number) !== issue.number);
 
 // `known` keeps what was read, because reading it again at every look would use up the API allowance: for each run that has
 // ended, whether it failed in the queue, with its failed jobs; what each of those jobs says failed; and each issue's comments.
@@ -317,7 +339,7 @@ async function readRuns(links, gql, known) {
     const found = await gql(runs(some), {});
     some.forEach((url, j) => {
       const run = found[`r${j}`];
-      if (run?.checkSuite?.conclusion) known.runs.set(url, { failed: run.event === "merge_group" && hasFailed(run.checkSuite), jobs: run.checkSuite.failed?.nodes ?? [] });
+      if (run?.checkSuite?.conclusion) known.runs.set(url, { failed: run.event === "merge_group" && hasFailed(run.checkSuite), jobs: [...run.checkSuite.failed?.nodes ?? [], ...(run.checkSuite.stopped?.nodes ?? []).filter(ranOutOfTime)] });
     });
   }
 }
@@ -327,13 +349,15 @@ async function readComments(issues, gql, known) {
   const updated = new Map(issues.map((issue) => [issue.id, issue.updatedAt]));
   for (let i = 0; i < ids.length; i += 50) {
     for (const issue of (await gql(remarks(ids.slice(i, i + 50)), {})).comments.filter(Boolean)) {
-      known.comments.set(issue.id, { updatedAt: updated.get(issue.id), bodies: issue.comments.nodes.map((c) => c.body) });
+      known.comments.set(issue.id, { updatedAt: updated.get(issue.id), comments: issue.comments.nodes });
     }
   }
 }
 
-// What the logs of a run's failed jobs name. One that can't be read names nothing, and is tried again at the next look only
-// if that may help.
+// GitHub answered that the log is gone or refused, or it's too big to read, so another try wouldn't help.
+const isFinal = (err, why) => Boolean(err.code) || (/HTTP 4(?!29)\d\d/.test(why) && !QUOTA_OUT.test(why));
+
+// What the logs of a run's failed jobs name. One that can't be read names nothing. `known.unread` says that another look may read it.
 async function testsFailedIn(url, { readLog, log, known }) {
   const all = [];
   for (const { detailsUrl } of known.runs.get(url).jobs) {
@@ -343,7 +367,8 @@ async function testsFailedIn(url, { readLog, log, known }) {
       } catch (err) {
         const why = String(err.stderr || err.message).trim();
         log(`${detailsUrl}: its log could not be read, so a comment that links it moves nothing: ${why.split("\n")[0]}`);
-        if (!mayPass({ message: why })) known.failures.set(detailsUrl, []);
+        if (isFinal(err, why)) known.failures.set(detailsUrl, []);
+        else known.unread = true;
       }
     }
     all.push(...known.failures.get(detailsUrl) ?? []);
@@ -352,19 +377,22 @@ async function testsFailedIn(url, { readLog, log, known }) {
 }
 
 async function failedInQueue(prs, { gql, readLog, log, known }) {
+  known.unread = false;
   const failed = (url) => known.runs.get(url)?.failed;
   await readRuns(prs.flatMap(runLinks), gql, known);
   const byDescription = prs.filter((pr) => runLinks(pr).some(failed));
   const others = prs.filter((pr) => !byDescription.includes(pr));
   await readComments(others.flatMap(ownIssues), gql, known);
-  const linking = (issue) => (known.comments.get(issue.id)?.bodies ?? []).map((body) => ({ body, urls: linksIn(body, issue.repository.nameWithOwner) }));
+  const linking = (issue) => (known.comments.get(issue.id)?.comments ?? [])
+    .map(({ body, bodyHTML }) => ({ body, about: !pointsElsewhere(bodyHTML, issue), urls: linksIn(body, issue.repository.nameWithOwner) }));
   await readRuns(others.flatMap(ownIssues).flatMap(linking).flatMap((comment) => comment.urls), gql, known);
   const isReported = async (pr) => {
     for (const issue of ownIssues(pr)) {
-      for (const { body, urls } of linking(issue)) {
+      for (const { body, about, urls } of linking(issue)) {
+        const texts = [issue.title, issue.body, ...(about ? [body] : [])];
         for (const url of new Set(urls.filter(failed))) {
           const tests = await testsFailedIn(url, { readLog, log, known });
-          if (tests.some((test) => [issue.title, issue.body, body].some((text) => namesTest(text, test)))) return true;
+          if (tests.some((test) => texts.some((text) => namesTest(text, test)))) return true;
         }
       }
     }
@@ -399,7 +427,7 @@ async function findFixes({ gql, readFiles, readCompare, readLog, log, known }) {
 // try a run.
 export async function look({ gql, readFiles = realFiles, readCompare = realCompare, readLog = jobLog, sleep, log, now, failed = [], tried = new Set(), known = nothingKnown(), dryRun = false }) {
   const found = await findFixes({ gql, readFiles, readCompare, readLog, log, known });
-  let again = false;
+  let again = known.unread ? "waiting" : false;
   const act = async (what, change) => {
     if (tried.has(what)) return;
     tried.add(what);

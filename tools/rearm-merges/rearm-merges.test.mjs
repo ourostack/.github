@@ -1551,6 +1551,7 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
     "error: test failed, to rerun pass `-p sense-voice --test sense-voice`",
     "##[error]Process completed with exit code 101.",
   ))], ["media_actuator::a_probe_says_so"]);
+  assert.deepEqual([...whatFailed(log("test vault::a_bad_key_panics - should panic ... FAILED"))], ["vault::a_bad_key_panics"]);
   const compile = (slash) => [...whatFailed(log(
     "\u001b[1m\u001b[91merror[E0061]\u001b[0m\u001b[1m: this function takes 9 arguments but 8 arguments were supplied\u001b[0m",
     `   \u001b[1m\u001b[94m--> \u001b[0mcrates${slash}ouro-daemon${slash}src${slash}inner.rs:861:13`,

@@ -29,12 +29,12 @@ const redMain = (numbers, extra = {}) => ({ title: "main is red: CI", labels: { 
 
 // A queued pull request that closes an issue with this text.
 const closes = (number, body, issueRepo = "ourostack/app", extra = {}) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
-  closingIssuesReferences: { nodes: [{ id: `I_${number}`, title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: issueRepo }, ...extra }] } });
+  closingIssuesReferences: { nodes: [{ id: `I_${number}`, number: 50, title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: issueRepo }, ...extra }] } });
 // A queued pull request with this description, as GitHub shows it: `#n` becomes a link to an issue, and `!n` one to a pull request.
 const shown = (path, text) => `<a class="issue-link js-issue-link" data-id="1" data-url="https://github.com/ourostack/${path}" href="https://github.com/ourostack/${path}">${text}</a>`;
 const says = (number, html) => ({ id: `pr${number}`, repository: { nameWithOwner: "ourostack/app" },
   bodyHTML: html.replace(/other#(\d+)/g, (_, n) => shown(`other/issues/${n}`, `ourostack/other&#35;${n}`)).replace(/(?<!&)#(\d+)/g, (all, n) => shown(`app/issues/${n}`, all)).replace(/!(\d+)/g, (_, n) => shown(`app/pull/${n}`, `#${n}`)) });
-const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: "ourostack/app" }, ...extra });
+const issue = (body, extra = {}) => ({ id: "I_1", number: 1, state: "OPEN", title: "", body, updatedAt: ago(HOUR), repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 const CI = ".github/workflows/ci.yml";
@@ -72,8 +72,10 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
       readLog: (url) => {
         seen.logs.push(url);
-        if (jobLogs[url] instanceof Error) throw jobLogs[url];
-        return jobLogs[url] ?? "";
+        const said = [jobLogs[url]].flat();
+        const now = said[Math.min(seen.logs.filter((one) => one === url).length, said.length) - 1] ?? "";
+        if (now instanceof Error) throw now;
+        return now;
       },
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
@@ -96,7 +98,7 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
         if (kind === "comments") {
           seen.comments++;
-          return { comments: Object.entries(comments).filter(([id]) => query.includes(`"${id}"`)).map(([id, bodies]) => ({ id, comments: { nodes: bodies.map((body) => ({ body })) } })) };
+          return { comments: Object.entries(comments).filter(([id]) => query.includes(`"${id}"`)).map(([id, bodies]) => ({ id, comments: { nodes: bodies.map((body) => ({ body, bodyHTML: says(0, body).bodyHTML })) } })) };
         }
         if (kind === "blobs") return { repository: Object.fromEntries([...query.matchAll(/(\w+):object\(expression:"([^":]+):?([^"]*)"/g)].map(([, as, commit, path]) =>
           [as, !repo[commit] ? null : !path ? { oid: commit } : repo[commit][path] ? { oid: repo[commit][path] } : null])) };
@@ -311,14 +313,22 @@ const failedRun = (n, event = "merge_group") => ({ event, checkSuite: { conclusi
 const failedTest = (name) => `2026-12-30T02:11:09.1234567Z test ${name} ... FAILED\n`;
 
 test("a failed queue run linked in a comment counts when the issue or that comment names a test that failed in it", async () => {
-  const ran = { [`${RUN}1`]: failedRun(1), [`${RUN}2`]: failedRun(2), [`${RUN}3`]: failedRun(3, "pull_request"), [`${RUN}4`]: failedRun(4) };
+  const ran = { [`${RUN}1`]: failedRun(1), [`${RUN}2`]: failedRun(2), [`${RUN}3`]: failedRun(3, "pull_request"), [`${RUN}4`]: failedRun(4), [`${RUN}5`]: failedRun(5),
+    [`${RUN}6`]: { event: "merge_group", checkSuite: { conclusion: "CANCELLED", failed: { nodes: [] }, stopped: { nodes: [{ completedAt: ago(HOUR), detailsUrl: `${RUN}6/job/6`, annotations: { nodes: [{ message: "The job has exceeded the maximum execution time of 45m0s" }] } }] } } } };
   const jobLogs = { [`${RUN}1/job/1`]: failedTest("stops::a_panic_ends_it"), [`${RUN}2/job/2`]: failedTest("socket::a_port_is_taken"),
-    [`${RUN}3/job/3`]: failedTest("stops::a_panic_ends_it"), [`${RUN}4/job/4`]: new Error("HTTP 410: Gone") };
+    [`${RUN}3/job/3`]: failedTest("stops::a_panic_ends_it"), [`${RUN}4/job/4`]: new Error("HTTP 410: Gone"),
+    [`${RUN}5/job/5`]: failedTest("socket::a_port_is_taken") + failedTest("stops::a_panic_ends_it"), [`${RUN}6/job/6`]: failedTest("stops::a_panic_ends_it") };
   const moved = ["out pr7", "front pr7"];
   for (const [what, [issue, comments, calls]] of Object.entries({
     "the description names it": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}1`], moved],
     "the title names it": [{ title: "Flaky: a_panic_ends_it" }, [`Again: ${RUN}1`], moved],
     "the comment names it": [{ body: "Some tests are too strict." }, ["Mine.", `\`stops::a_panic_ends_it\` stopped the queue: ${RUN}1/job/1`], moved],
+    "the comment names another test that failed for the same reason (ouroboros#4821)": [{ body: "`a_panic_ends_it` can fail." }, [`The same cause failed a_port_is_taken in the build of !8: ${RUN}2`], moved],
+    "the comment says it's another issue's test": [{ body: "`a_panic_ends_it` can fail." }, [`Not this one: a_port_is_taken failed, see #21. ${RUN}2`], []],
+    "the comment links its own issue": [{ body: "Some tests are too strict." }, [`a_panic_ends_it, as #50 says: ${RUN}1`], moved],
+    "the issue's test failed beside another issue's": [{ body: "`a_panic_ends_it` can fail." }, [`This and #21: ${RUN}5`], moved],
+    "a test of the same name elsewhere failed": [{ body: "`stops::a_port_is_taken` can fail." }, [`Again: ${RUN}2`], []],
+    "a job hung until its time limit": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}6`], moved],
     "the run failed on another test": [{ body: "`a_panic_ends_it` can fail." }, [`The queue failed on something else: ${RUN}2`], []],
     "nobody names a test": [{ body: "Some tests are too strict." }, [`Again: ${RUN}1`], []],
     "another comment names it": [{ body: "Some tests are too strict." }, ["a_panic_ends_it is slow.", `Unrelated: ${RUN}1`], []],
@@ -350,7 +360,27 @@ test("comments and logs are read once while a fix waits, and comments again when
   assert.deepEqual(g.seen.logs, [`${RUN}1/job/1`]);
 });
 
-test("a test is named by its whole name or by its last part, unless that is a single plain word", () => {
+test("a log GitHub couldn't give just now is read again, and one that's gone isn't", async () => {
+  const pr = closes(7, "", "ourostack/app", { title: "Flaky: a_panic_ends_it" });
+  for (const [error, reads, calls, waits] of [
+    ["gh: HTTP 503", 2, ["out pr7", "front pr7"], false],
+    ["read: connection reset by peer", 2, ["out pr7", "front pr7"], false],
+    ["gh: Gone (HTTP 410)", 1, [], false],
+  ]) {
+    const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], queued: [pr], ran: { [`${RUN}1`]: failedRun(1) },
+      jobLogs: { [`${RUN}1/job/1`]: [new Error(error), failedTest("stops::a_panic_ends_it")] }, comments: { I_7: [`Again: ${RUN}1`] } });
+    assert.equal(await main(nine, g.deps), waits, error);
+    assert.deepEqual(g.calls, calls, error);
+    assert.equal(g.seen.logs.length, reads, error);
+  }
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], queued: [pr], ran: { [`${RUN}1`]: failedRun(1) },
+    jobLogs: { [`${RUN}1/job/1`]: new Error("gh: HTTP 503") }, comments: { I_7: [`Again: ${RUN}1`] } });
+  const asked = [];
+  assert.equal(await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } }), true, "a fix may still wait");
+  assert.match(asked.find((query) => query.includes("resource(url:")), /conclusions:\[CANCELLED\]\}\)\{nodes\{completedAt detailsUrl/, "a job that hung has a log to read too");
+});
+
+test("a test is named by its whole name by its last part unless that is a single plain word, and never with another path in front", () => {
   for (const [text, name, expected] of [
     ["`a_panic_ends_it` failed", "stops::a_panic_ends_it", true],
     ["It is a_panic_ends_it.", "stops::a_panic_ends_it", true],
@@ -358,6 +388,12 @@ test("a test is named by its whole name or by its last part, unless that is a si
     ["It works now", "stops::works", false],
     ["stops::works failed", "stops::works", true],
     ["'shows the (new) card' failed", "src/card.test.ts > card > shows the (new) card", true],
+    ["stops::tests::it_works", "socket::tests::it_works", false],
+    ["stops::tests::it_works", "tests::it_works", false],
+    ["tests::it_works", "stops::tests::it_works", true],
+    ["a.test.ts > card > renders nothing", "b.test.ts > list > renders nothing", false],
+    ["card > renders nothing", "src/a.test.ts > card > renders nothing", true],
+    ["other::it_works and it_works", "stops::it_works", true],
     ["the card", "src/card.test.ts > card > shows the (new) card", false],
   ]) assert.equal(namesTest(text, name), expected, `${text} / ${name}`);
 });
