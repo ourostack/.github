@@ -246,8 +246,9 @@ replay_conflict() {
 # Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
 fetch_briefly() {
   local ssh pid watcher status=0
-  ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || echo ssh)}
-  GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="$ssh -o BatchMode=yes" git fetch -q --no-tags "$1" "$2" >/dev/null 2>&1 </dev/null &
+  ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || true)}
+  [ -n "$ssh$(printenv GIT_SSH || true)" ] || ssh=ssh # Git prefers a command to GIT_SSH's program
+  GIT_TERMINAL_PROMPT=0 env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git fetch -q --no-tags "$1" "$2" >/dev/null 2>&1 </dev/null &
   pid=$!
   (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
   watcher=$!
@@ -267,7 +268,8 @@ replay_conflict_of() {
   [ -n "$remote" ] || return 1
   fetch_briefly "$remote" "refs/heads/$4" || return 1
   base=$(git rev-parse FETCH_HEAD) || return 1
-  git cat-file -e "$3^{commit}" 2>/dev/null || fetch_briefly "$remote" "refs/pull/$2/head" || return 1
+  # Asking a partial clone whether it has the head would make Git fetch the whole history for it, with no time limit.
+  fetch_briefly "$remote" "refs/pull/$2/head" || return 1
   replay_conflict "$base" "$3"
 }
 
