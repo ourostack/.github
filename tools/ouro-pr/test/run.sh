@@ -585,8 +585,8 @@ for note in \
   $'First paragraph.\n\n```\n<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n\f<!-- ouro-claim: session-c -->' \
   $'First paragraph.\n\n````\n```\n<!-- ouro-claim: session-c -->\n````'; do
-  body=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
-  kinds=$(jq -n --arg body "$body" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
+  released=$(printf 'Released by session-b%s\n\n<!-- ouro-claim-release: session-b -->' "$(words "$note")")
+  kinds=$(jq -n --arg body "$released" '[{body:$body,created_at:"2027-01-15T05:00:00Z",html_url:"u",author_association:"MEMBER",user:{login:"alice"}}]' |
     events_of | cut -d'|' -f1 | tr '\n' ' ')
   same "fenced release text exposes only its real release marker: $note" "release-info release " "$kinds"
 done
