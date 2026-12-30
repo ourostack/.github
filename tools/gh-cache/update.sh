@@ -28,6 +28,15 @@ fail() {
   exit 1
 }
 
+# Whether gh can check certificates itself, asked each time because this Mac or its network may have changed. launchd's PATH leaves out
+# where gh usually is. The Pythons are gh's own list.
+for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
+  [ -x "$python" ] && [ -f "$root/current/certificates.py" ] || continue
+  [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
+  PATH="$PATH:/opt/homebrew/bin:/usr/local/bin" "$python" -I -S "$root/current/certificates.py" "$state/certificates" /etc/ssl/cert.pem
+  break
+done
+
 remote=${GH_CACHE_REMOTE:-https://github.com/ourostack/.github.git}
 git=${GH_CACHE_GIT:-git}
 repo=$tmp/repo
@@ -51,7 +60,7 @@ target=$(cat "$tmp/commit")
 [[ "$target" =~ ^[0-9a-f]{40,64}$ ]] || fail "the fetched main reference was not a commit"
 "$git" -C "$repo" cat-file -e "$target^{commit}" 2>"$tmp/error" || fail "the fetched commit is incomplete"
 "$git" -C "$repo" ls-tree -r --name-only "$target" -- tools/gh-cache >"$tmp/expected" 2>"$tmp/error" || fail "could not inspect the fetched file set"
-for required in tools/gh-cache/gh tools/gh-cache/gh_cache.py tools/gh-cache/api_filter.py tools/gh-cache/closest.py tools/gh-cache/rerun.py tools/gh-cache/last_failure.py tools/gh-cache/signin.py tools/gh-cache/read.py tools/gh-cache/install.sh tools/gh-cache/update.sh tools/gh-cache/status.sh; do
+for required in tools/gh-cache/gh tools/gh-cache/gh_cache.py tools/gh-cache/api_filter.py tools/gh-cache/closest.py tools/gh-cache/rerun.py tools/gh-cache/last_failure.py tools/gh-cache/signin.py tools/gh-cache/certificates.py tools/gh-cache/read.py tools/gh-cache/install.sh tools/gh-cache/update.sh tools/gh-cache/status.sh; do
   grep -Fqx "$required" "$tmp/expected" || fail "the fetched commit is missing $required"
 done
 if ! "$git" -C "$repo" checkout --force "$target" -- tools/gh-cache 2>"$tmp/error"; then

@@ -26,7 +26,7 @@ To take it out, run the same installer with `--uninstall` (`... | bash -s -- --u
 
 ## What it does
 
-- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched.
+- **It covers `gh run view`, `list` and `watch`, `gh workflow view` and `list`, and `gh api`** apart from GraphQL. It also shows the closest open issues [when you file one](#filing-an-issue-shows-the-closest-open-ones) and [when you rerun a failed run](#a-rerun-shows-what-failed-and-where-to-report-it), and [what's safe to know when GitHub refuses your sign-in](#a-refused-sign-in-says-whats-safe-to-know). Every other command is the real `gh`, untouched except for [how it checks certificates on a Mac](#on-a-full-mac-gh-no-longer-waits-for-macos).
 - **GitHub is asked every time.** When it says "unchanged", you get the answer from last time. Answers that hold a short-lived link or token, such as a private file's `download_url`, aren't kept, because GitHub says "unchanged" after those have stopped working.
 - **One exception:** for an agent, `gh run view --json` also asks which pull request a run belongs to, to print a tip about it. That answer is used again for 10 minutes.
 - **It never stops you.** It has no limit or budget, and the only waits are up to 15 seconds for the list when you file an issue, up to 20 after a rerun has started, and up to 15 after `gh auth status` has failed. If it can't start, plain `gh` runs instead.
@@ -93,6 +93,15 @@ someone, the one gh uses now
 - **It goes to the error stream.** `gh`'s output, exit code and signals stay as they were, and nothing is stopped: `gh auth login`, `refresh` and `logout` work as before. A failed `gh auth status` ends up to 15 seconds later, which counts towards a time limit of your own.
 - **It says nothing** when the sign-in works, when GitHub can't be reached, or for `gh auth status --json`. After `gh pr`, `gh issue` and `gh api graphql` there's only `gh`'s own error. For nothing on one command: `GH_CACHE_OFF=1 gh auth status`.
 - **It can't help an agent that opens the file in the same command as its first `gh auth status`.** Only the file itself could.
+
+## On a full Mac, gh no longer waits for macOS
+
+On a Mac, `gh` asks macOS to check GitHub's certificate and gives up after 10 seconds. On a full Mac that isn't enough: on 30 December 2026, with a load of about 620, 9 of 20 reads failed with `net/http: TLS handshake timeout`. So `gh-cache` sets `SSL_CERT_FILE=/etc/ssl/cert.pem` for the real `gh`, which then checks the certificate itself, against the list macOS ships. In the same minutes, 0 of 20 failed that way.
+
+- **Only where that list is all `gh` needs.** Every 15 minutes the updater checks whether this Mac trusts or distrusts any certificate besides Apple's own, as one does whose company inspects traffic, and whether the real `gh` reaches GitHub with the list alone. If either says no, `gh` leaves the check to macOS as before. Without a network, the last answer stays.
+- **A setting of yours stays.** If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, `gh-cache` changes nothing, so `SSL_CERT_FILE= gh ...` leaves the check to macOS for one command. `GH_CACHE_OFF=1` does too.
+- **What `gh` starts gets it as well,** such as `git`, an extension or a hook. A program that doesn't know the setting ignores it.
+- **To see what this Mac does:** `cat ~/.local/share/gh-cache/state/certificates` prints the list's name when `gh` checks for itself. If there's no such file, macOS does it.
 
 ## What it saved
 

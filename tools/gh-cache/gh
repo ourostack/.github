@@ -1,7 +1,8 @@
 #!/bin/bash
 # Installed ahead of the real gh, in ~/.local/share/gh-cache/bin. Reads that GitHub answers "unchanged" for free go through gh_cache.py,
 # filing an issue shows the closest open ones first (closest.py), and a refused sign-in says what's safe to know about it (signin.py).
-# Everything else, and anything that goes wrong here, is the real gh untouched. README.md says why, and how to turn it off.
+# Everything else, and anything that goes wrong here, is the real gh untouched, except that on a Mac it may be told where to find
+# certificates (certificates.py). README.md says why, and how to turn it off.
 # One line for a command that doesn't go through the cache: when, its first two words, a GraphQL query's name and the folder. Words it
 # doesn't know are written as "other", so nothing anyone typed as a value can end up there. Never call it from another function: with
 # FUNCNEST=1 in the environment, Bash would drop the whole command, the call to gh included.
@@ -89,6 +90,11 @@ unset GH_CACHE_PASSED
 case $kind in "#!"*) export GH_CACHE_PASSED="$((turns + 1)):$$:$real$passed" ;; esac
 [ -n "$real" ] || { echo "gh: only the cache in front of it is installed ($0), not gh itself" >&2; exit 127; }
 case $0 in */*) helper=${0%/*} ;; *) helper=. ;; esac # without dirname, so that note_command's date is no extra process
+# macOS can take longer to check GitHub's certificate than gh waits, so gh checks it itself where the updater found that it can.
+# What gh starts gets the setting too. A setting the caller made stays, and an empty one leaves the check to macOS.
+if [ -z "${GH_CACHE_OFF:-}${SSL_CERT_FILE+x}${SSL_CERT_DIR+x}" ] && { read -r certificates; } 2>/dev/null <"$helper/../state/certificates" && [ -f "$certificates" ]; then
+  export SSL_CERT_FILE=$certificates
+fi
 helper=$helper/../current/gh_cache.py
 filtered=${GH_CACHE_FILTERING:-}; unset GH_CACHE_FILTERING
 if [ "${1:-}" = api ] && [ -z "$filtered" ]; then
