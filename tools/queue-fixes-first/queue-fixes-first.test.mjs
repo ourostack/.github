@@ -32,7 +32,7 @@ const closes = (number, body, issueRepo = "ourostack/app") => ({ id: `pr${number
   closingIssuesReferences: { nodes: [{ body, repository: { nameWithOwner: issueRepo } }] } });
 // A queued pull request with this description.
 const says = (number, body) => ({ id: `pr${number}`, body, repository: { nameWithOwner: "ourostack/app" } });
-const issue = (body, extra = {}) => ({ state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
+const issue = (body, extra = {}) => ({ id: "I_1", state: "OPEN", body, repository: { nameWithOwner: "ourostack/app" }, ...extra });
 const RUN = "https://github.com/ourostack/app/actions/runs/";
 
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
@@ -227,7 +227,7 @@ test("a fix whose issue links a run that failed in the queue goes first without 
 
 test("a fix that only relates to an open issue about a failed queue run goes first without a label", async () => {
   const ran = { [`${RUN}1`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE" } }, [`${RUN}2`]: { event: "pull_request", checkSuite: { conclusion: "FAILURE" } } };
-  const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }) };
+  const open = { 1: issue(`${RUN}1`), 2: issue(`${RUN}2`), 3: issue(`${RUN}1`, { state: "CLOSED" }), 4: issue(`${RUN}1`, { repository: { nameWithOwner: "ourostack/moved" } }), 5: issue(`${RUN}1`, { id: "PR_5" }) };
   const moved = ["out pr7", "front pr7"];
   for (const [what, [body, calls]] of Object.entries({
     "an issue about a failed queue run": ["Gives it time.\r\n\r\nRelates to #1. It stays open until it's tried.", moved],
@@ -235,7 +235,10 @@ test("a fix that only relates to an open issue about a failed queue run goes fir
     "an issue whose run wasn't the queue's": ["Relates to #2", []],
     "a closed issue": ["Relates to #3", []],
     "an issue that moved to another repository": ["Relates to #4", []],
-    "a number that isn't an issue": ["Relates to #9", []],
+    "a number nobody has": ["Relates to #9", []],
+    "a pull request": ["Relates to #5", []],
+    "a pull request and an issue": ["Relates to #5 and #1", moved],
+    "an issue named after the pull request it replaces": ["Replaces #8. Relates to #1.", moved],
     "a mention": ["The same machine as in #1.", []],
   })) {
     const g = github({ fixes: [fix(7, 56)], labelled: [], relating: [[], [says(7, body)]], open, ran, builds: [build(1, 0)] });
@@ -244,7 +247,7 @@ test("a fix that only relates to an open issue about a failed queue run goes fir
   }
 });
 
-test("only a line that starts with `Relates to` says what a pull request is for", () => {
+test("only a sentence that starts with `Relates to` says what a pull request is for", () => {
   const numbers = (body) => relatesTo(says(7, body)).map((url) => url.replace("https://github.com/ourostack/app/issues/", ""));
   for (const [body, expected] of [
     ["relates to: #1", ["1"]],
@@ -253,7 +256,15 @@ test("only a line that starts with `Relates to` says what a pull request is for"
     ["Relates to #1\nRelates to #2\nRelates to #1", ["1", "2"]],
     ["```\nRelates to #1\n```\nRelates to #2", ["2"]],
     ["<!-- Write\nRelates to #1\n-->\nRelates to #2", ["2"]],
+    ["```make``` is the command.\n\nRelates to #1", ["1"]],
+    ["It strips `<!--` markers.\n\nRelates to #1", ["1"]],
+    ["<!--\n```\n-->\nRelates to #1", ["1"]],
+    ["- ```\n  Relates to #1\n  ```", []],
+    ["~~~\n```\nRelates to #1\n~~~", []],
+    ["<!-- never closed\nRelates to #1", []],
     ["> Relates to #1", []],
+    ["> Replaces #2. Relates to #1", []],
+    ["It says `Done. Relates to #1`.", []],
     ["    Relates to #1", []],
     ["`Relates to #1` is what it said.", []],
     ["This no longer relates to #1", []],

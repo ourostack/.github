@@ -30,7 +30,7 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
-// For that last one, a line that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
+// For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
 // somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
 const ISSUE = "... on Issue{title labels(first:20){nodes{name}} repository{nameWithOwner} closedByPullRequestsReferences(first:5){nodes{id repository{nameWithOwner}}}}";
@@ -43,7 +43,7 @@ const FIXES = `query{
     id repository{nameWithOwner} closingIssuesReferences(first:5){nodes{body repository{nameWithOwner}}}}}}}`;
 const RELATING = `query($after:String){relating:search(query:"${OPEN} is:pr is:queued in:body \\"relates to\\"",type:ISSUE,first:100,after:$after){
   pageInfo{hasNextPage endCursor} nodes{... on PullRequest{id body repository{nameWithOwner}}}}}`;
-const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{state body repository{nameWithOwner}}}`).join(" ")}}`;
+const related = (urls) => `query{${urls.map((url, i) => `i${i}:resource(url:"${url}"){... on Issue{id state body repository{nameWithOwner}}}`).join(" ")}}`;
 const jobs = (name, how, more = "") => `${name}:checkRuns(first:100,filterBy:{checkType:LATEST,conclusions:[${how}]}){nodes{completedAt ${more}}}`;
 const runs = (urls) => `query{${urls.map((url, i) => `r${i}:resource(url:"${url}"){... on WorkflowRun{event checkSuite{conclusion ${jobs("failed", "FAILURE,TIMED_OUT")} ${jobs("stopped", "CANCELLED", "annotations(first:10){nodes{message}}")}}}}`).join(" ")}}`;
 // Events alternate, so with five read, a longer history can't look like the one `failedOnce` wants; with four it could.
@@ -175,15 +175,26 @@ export async function moveToFront(pr, { gql, sleep, log }) {
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
 }
 
-// The issues in its own repository that a pull request says it relates to, at the start of a line. Anywhere else in the text,
+// The issues in its own repository that a pull request says it relates to, at the start of a line or sentence. Anywhere else,
 // or in a quote, code or a comment, it only mentions them.
+const HIDDEN = new RegExp([
+  "^[ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)*(`{3,}(?=[^`\\n]*$)|~{3,})[^]*?(?:^[ \\t]*\\1|$(?![^]))", // a block of code
+  "(?<!`)(`+)(?!`)[^\\n]*?(?<!`)\\2(?!`)", // code within a line
+  "<!--[^]*?-->|^ {0,3}<!--[^]*",
+].join("|"), "gm");
 export function relatesTo({ body, repository: { nameWithOwner: repo } }) {
-  const text = body.replace(/\r/g, "").replace(/^ {0,3}(```+|~~~+)[^]*?(?:^ {0,3}\1|$(?![^]))/gm, "").replace(/<!--[^]*?(?:-->|$)/g, "");
-  const issue = `(?:(?:${repo.replaceAll(".", "\\.")})?#|https://github\\.com/${repo.replaceAll(".", "\\.")}/issues/)\\d+\\b`;
-  const lines = text.match(new RegExp(`^ {0,3}(?:[-*+] +)?relates[ \\t]+to(?::[ \\t]*|[ \\t]+)${issue}(?:(?:,| and|, and)[ \\t]+${issue})*`, "gim")) ?? [];
-  const numbers = lines.flatMap((line) => line.match(new RegExp(issue, "gi")).map((ref) => ref.match(/\d+$/)[0]));
+  const name = repo.replaceAll(".", "\\.");
+  const issue = `(?:(?:${name})?#|https://github\\.com/${name}/issues/)\\d+\\b`;
+  const said = `[Rr]elates[ \\t]+to(?::[ \\t]*|[ \\t]+)${issue}(?:(?:,| and|, and)[ \\t]+${issue})*`;
+  const starts = new RegExp(`^ *(?:(?:[-*+]|\\d+[.)]) +)?${said}|[.!?]["')\\]*_]* +R${said.slice("[Rr]".length)}`, "g");
+  const text = body.replace(/\r/g, "").replace(HIDDEN, (found) => (found.trimStart().startsWith("<!--") ? "" : "`"));
+  const numbers = text.split("\n").filter((line) => !/^(?: {4}|\t| *>)/.test(line)).flatMap((line) => line.match(starts) ?? [])
+    .flatMap((words) => words.match(new RegExp(issue, "g")).map((ref) => ref.match(/\d+$/)[0]));
   return [...new Set(numbers)].slice(0, 5).map((number) => `https://github.com/${repo}/issues/${number}`);
 }
+
+// GitHub answers a pull request's number as an open Issue too; only its id tells them apart.
+const isOpenIssue = (issue) => issue?.state === "OPEN" && !issue.id.startsWith("PR_");
 
 async function findRelating(gql) {
   const prs = [];
@@ -200,7 +211,7 @@ async function findRelating(gql) {
     const found = await gql(related(some), {});
     some.forEach((url, j) => { issues[url] = found[`i${j}`]; });
   }
-  return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter((issue) => issue?.state === "OPEN") }));
+  return prs.map((pr) => ({ ...pr, issues: pr.urls.map((url) => issues[url]).filter(isOpenIssue) }));
 }
 
 const runLinks = (pr) => pr.issues.filter((issue) => issue.repository.nameWithOwner === pr.repository.nameWithOwner)
