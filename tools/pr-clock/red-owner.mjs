@@ -50,6 +50,23 @@ function claimsIn({ body, createdAt, updatedAt }) {
     at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
 }
 
+// The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh). CLAIM_COMMITS asks for them
+// in a query about the repository, and keptClaims makes comments of the answer (its newest 100, like the comments), with every earlier text as an edit. `ref(qualifiedName:)` can't see these refs.
+export const CLAIM_COMMITS = (issue) => `object(expression:${issue}){... on Commit{history(first:100){nodes{oid message committedDate author{name user{login}}}}}}`;
+
+export function keptClaims(commit) {
+  let kept = [];
+  for (const { oid, message, committedDate, author } of (commit?.history?.nodes ?? []).toReversed()) {
+    const [, does, on, text = ""] = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/.exec(message) ?? [];
+    if (does === "withdraws") kept = kept.filter((c) => c.oid !== on);
+    else if (does) kept = kept.map((c) => (c.oid === on ? { ...c, body: text, updatedAt: committedDate, userContentEdits: { nodes: [...c.userContentEdits.nodes, { diff: c.body }] } } : c));
+    else kept.push({ oid, body: message, createdAt: committedDate, updatedAt: committedDate, authorAssociation: "MEMBER", author: { login: author?.user?.login ?? author?.name }, userContentEdits: { nodes: [] } });
+  }
+  return kept;
+}
+
+export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
 // session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
 export function claimOn(comments) {
@@ -126,9 +143,10 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
       const issues = [];
       const pushes = new Map();
       for (const number of numbers) {
-        const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
+        const got = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}} kept:${CLAIM_COMMITS(`"refs/ouro-claims/${number}"`)}}}`))?.repository;
+        const issue = got?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
-        issues.push(issue);
+        issues.push({ ...issue, comments: { nodes: inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(got.kept)]) } });
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");

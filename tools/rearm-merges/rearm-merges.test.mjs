@@ -791,13 +791,14 @@ const offeredBy = (at, login = "ouro-merge-keeper") => ({
 const boxClaim = (at) => writer("Claimed by devbox-r-8-r1: building this now.\n\n<!-- ouro-claim: devbox-r-8-r1 -->", at);
 const offerNote = keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T03:05:01Z");
 // What offerDropped wrote, as [operation, variables]. issue: what #5 has. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], mentions = [], labelId = "L", ...opts } = {}) {
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], kept = [], mentions = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
+    assert.equal(vars.claims, "refs/ouro-claims/5");
     if (issue instanceof Error) throw issue;
-    return { repository: { issue: { comments: { nodes: issue } } } };
+    return { repository: { issue: { comments: { nodes: issue } }, kept: kept.length ? { history: { nodes: kept } } : null } };
   });
   offerDropped([].concat(prs), { now: Date.parse(now), log: () => {}, repos: ["o/r"], ...opts });
   return writes;
@@ -846,6 +847,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its writer said something", and(writer("Settling this now on another branch.", "2026-12-29T02:10:00Z"))],
     ["a repository boxes don't take", {}, { repos: ["o/other"] }],
     ["a repository without the label", {}, { labelId: null }],
+    ["its issue has a live claim that is kept as a commit", {}, { kept: [{ oid: "c", message: claim("a"), committedDate: "2026-12-29T01:30:00Z", author: { name: "somebody" } }] }],
     ["its issue has a live claim", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z")] }],
     ["its issue's claim was just handed on", {}, { issue: [{ ...writer(`Claimed by b: building this now.\n\nHanded on by a at 2026-12-29T02:40:00Z: one worker has both\n\n<!-- ouro-claim: b -->`, "2026-12-28T12:00:00Z"), updatedAt: "2026-12-29T02:40:00Z" }] }],
     ["an open PR replaces it", {}, { mentions: [{ body: "Replaces #8, on current main." }] }],

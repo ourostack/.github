@@ -21,7 +21,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { aboutRedMain, claimOn, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
+import { CLAIM_COMMITS, aboutRedMain, claimOn, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
@@ -921,13 +921,14 @@ function lies(pr, now) {
   return !said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
 }
 
-const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
+const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!,$claims:String!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}} kept:${CLAIM_COMMITS("$claims")}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
 
 function issueComments(repo, n) {
   const [owner, name] = repo.split("/");
   try {
-    return gql(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
+    const got = gql(ISSUE_COMMENTS, { owner, name, n, claims: `refs/ouro-claims/${n}` }).repository;
+    return inOrder([...(got?.issue?.comments?.nodes ?? []), ...keptClaims(got?.kept)]);
   } catch (err) {
     if (/Could not resolve to an? /i.test(errorText(err))) return []; // no such issue, or it's a pull request
     throw err;
