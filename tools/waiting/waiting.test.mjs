@@ -202,6 +202,27 @@ test("a run with no twin that went on still waits", async () => {
   assert.deepEqual(await left([burst[0], { ...burst[1], head_sha: "0ther" }, rerun]), [burst[1].id], "another commit");
 });
 
+test("a run that waited hours for its turn and was then stopped still waits, though another started beside it", async () => {
+  const beside = (hour) => [born(hour * 10 + 1, "skipped", `2026-12-30T0${hour}:00:01Z`, `2026-12-30T0${hour}:00:02Z`), born(hour * 10, "cancelled", `2026-12-30T0${hour}:00:00Z`, `2026-12-30T1${hour}:00:00Z`)];
+  assert.deepEqual(await left([...beside(9), ...beside(6), ...beside(3), rerun]), [30, 60, 90]);
+});
+
+test("each run goes by the group its own commit had", async () => {
+  const runs = [
+    born(5, "skipped", "2026-12-30T10:00:01Z", "2026-12-30T10:00:02Z", "new"), born(4, "cancelled", "2026-12-30T10:00:00Z", "2026-12-30T10:00:02Z", "new"),
+    born(3, "skipped", "2026-12-30T05:00:01Z", "2026-12-30T05:00:02Z", "old"), born(2, "cancelled", "2026-12-30T05:00:00Z", "2026-12-30T05:00:02Z", "old"), rerun,
+  ];
+  const by = async (files) => (await unanswered(runs, "2026-12-30T21:00:00Z", async () => [], async ({ head_sha }) => files[head_sha])).map(({ id }) => id);
+  assert.deepEqual(await by({ old: "concurrency: deploy\n", new: guardFile }), [2]);
+  assert.deepEqual(await by({ old: guardFile, new: "concurrency: deploy\n" }), [4]);
+});
+
+test("a skipped job doesn't show that a workflow ever had work", async () => {
+  const runs = [born(4, "skipped", "2026-12-30T09:00:00Z", "2026-12-30T09:00:01Z"), born(3, "cancelled", "2026-12-30T08:00:00Z", "2026-12-30T08:00:40Z"), born(2, "cancelled", "2026-12-30T05:00:00Z", "2026-12-30T05:00:40Z")];
+  assert.deepEqual(await left(runs, { jobs: { 3: [work("skipped")] } }), []);
+  assert.deepEqual(await left(runs, { jobs: { 3: [work("cancelled")] } }), [2, 3]);
+});
+
 test("only a group that names the run that started it keeps triggers apart", () => {
   const group = (text) => replacesItsTwins(`name: A\nconcurrency:${text}\njobs:\n  a:\n    env: { ID: "\${{ github.event.workflow_run.id }}" }\n`);
   assert.equal(group(" guard-${{ github.event.workflow_run.id }}"), true);

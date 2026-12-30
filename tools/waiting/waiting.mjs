@@ -75,8 +75,12 @@ async function skippedTheWork(names, before, at, jobsOf) {
  */
 export const replacesItsTwins = (file) => /\$\{\{\s*github\.event\.workflow_run\.id\s*\}\}/.test(file.match(/^concurrency:.*(?:\n(?:[ \t].*|#.*)?)*/m)?.[0].replace(/(^|\s)#.*/gm, "") ?? "");
 
-/** Whether another run was made beside this one and went on. The runs of one trigger come within 2 seconds, on one commit. */
+/**
+ * Whether another run was made beside this one and went on. The runs of one trigger come within 2 seconds, on one commit, and
+ * the one that goes on replaces the others within seconds (11 at most in 70 seen). One stopped later was stopped by something else.
+ */
 const hasTwin = (run, kept, at) => run.event === "workflow_run" && outcome(run, at) === "no answer" &&
+  Date.parse(run.updated_at) - Date.parse(run.created_at) <= 60_000 &&
   kept.some((twin) => twin.event === run.event && twin.head_sha === run.head_sha && Math.abs(Date.parse(twin.created_at) - Date.parse(run.created_at)) <= 2000);
 
 /** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs, and `fileOf` the workflow's file as a run had it. */
@@ -112,14 +116,19 @@ export async function unanswered(runs, at, jobsOf, fileOf = async () => "") {
   }
   // The twin that went on answers for one replaced before it had a job, or waits itself.
   const twins = new Set(waiting.filter((run) => hasTwin(run, kept, at)));
+  const groups = new Map(); // by commit, because the group can change
+  const replaced = async (run) => {
+    if (!twins.has(run)) return false;
+    if (!groups.has(run.head_sha)) groups.set(run.head_sha, replacesItsTwins(await fileOf(run)));
+    return groups.get(run.head_sha) && !(await jobsOf(run)).length;
+  };
   const alone = [];
-  if (twins.size && replacesItsTwins(await fileOf([...twins][0]))) { for (const run of waiting) if (!twins.has(run) || (await jobsOf(run)).length) alone.push(run); }
-  else alone.push(...waiting);
-  // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
+  for (const run of waiting) if (!(await replaced(run))) alone.push(run);
+  // A run replaced while it waited its turn needs another that had the turn. If none ever had a job it didn't skip, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
   if (alone.length && !ended && idle) {
     let worked = false;
-    for (const run of longestFirst(alone, at)) if ((await jobsOf(run)).length) { worked = true; break; }
+    for (const run of longestFirst(alone, at)) if ((await jobsOf(run)).some(({ conclusion }) => conclusion !== "skipped")) { worked = true; break; }
     if (!worked) return [];
   }
   return alone.reverse();
