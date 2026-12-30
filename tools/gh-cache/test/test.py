@@ -1,4 +1,4 @@
-import glob, gzip, json, os, plistlib, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
+import faulthandler, glob, gzip, json, os, plistlib, shutil, signal, ssl, subprocess, sys, tempfile, threading, time, unittest
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOL = os.path.dirname(HERE)
@@ -1020,22 +1020,33 @@ os._exit(read.main(sys.argv[2:]))"""
         self.assertNotEqual(os.readlink(root + "/current"), before, f"remote {new_commit}, installed {open(root + '/state/installed').read().strip()}")
 
 
+# Each test runs in a process of its own, so one that stalls is named and stopped, and the others still run. What it says goes to
+# a file, because a pipe stays open for as long as anything the test left behind holds it.
+running = set()
+def stop(p):
+    try: os.killpg(p.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError): pass # it has ended: a Mac says the second when only that is left of the group
 def alone(name):
-    """Runs one test in a process of its own. One that stalls is stopped, with what it had said."""
     began = time.time()
-    p = subprocess.Popen([sys.executable, __file__, "Cache." + name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
-    try: said = p.communicate(timeout=LIMIT)[0]; ended = "ok" if p.returncode == 0 else "FAIL"
-    except subprocess.TimeoutExpired:
-        os.killpg(p.pid, signal.SIGKILL); ended = "STALLED"
-        try: said = p.communicate(timeout=5)[0]
-        except subprocess.TimeoutExpired as e: said = (e.stdout or b"").decode(errors="replace") # a helper in a session of its own still holds the pipe
-    print(f"{ended:7} {time.time() - began:5.1f}s {name}" + ("" if ended == "ok" else "\n" + said), flush=True)
-    return ended == "ok"
+    with tempfile.TemporaryFile() as out:
+        p = subprocess.Popen([sys.executable, os.path.abspath(__file__), "-v", "Cache." + name], stdin=subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True); running.add(p)
+        try: ended = "ok" if p.wait(LIMIT) == 0 else "FAIL"
+        except subprocess.TimeoutExpired:
+            ended = "STALLED"; p.send_signal(signal.SIGUSR1); time.sleep(2) # it says where it is stuck
+            stop(p); p.wait()
+        running.discard(p); out.seek(0); said = out.read().decode(errors="replace").strip()
+    if ended == "ok" and "\nOK (skipped=" in said: ended = "skipped"
+    print("%-7s %5.1fs %s%s" % (ended, time.time() - began, name, "" if ended == "ok" else "\n" + said), flush=True)
+    return ended
 
-
-LIMIT = 120 # seconds for one test, well inside the job's own limit
+LIMIT = 240 # seconds for one test: above every limit inside one, which says more when it fires, and within the job's own
 if len(sys.argv) == 1: # many of these wait, so eight run at a time
-    with ThreadPoolExecutor(8) as pool: passed = list(pool.map(alone, unittest.TestLoader().getTestCaseNames(Cache)))
-    print(f"{sum(passed)} of {len(passed)} passed"); sys.exit(not all(passed))
+    pool = ThreadPoolExecutor(8)
+    try: ends = list(pool.map(alone, unittest.TestLoader().getTestCaseNames(Cache)))
+    except KeyboardInterrupt:
+        for p in list(running): stop(p)
+        os._exit(130)
+    print("%d of %d passed%s" % (ends.count("ok"), len(ends), ", %d skipped" % ends.count("skipped") if "skipped" in ends else "")); sys.exit(not set(ends) <= {"ok", "skipped"})
+faulthandler.register(signal.SIGUSR1)
 server = ThreadingHTTPServer(("127.0.0.1", 0), GitHub); threading.Thread(target=server.serve_forever, daemon=True).start()
 unittest.main(warnings="ignore")
