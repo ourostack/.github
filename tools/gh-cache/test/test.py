@@ -514,9 +514,12 @@ class Cache(unittest.TestCase):
         self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
 
     def test_a_sandbox_that_may_not_load_it_leaves_that_to_a_gh_outside(self):
-        state = self.updater('[ "$1" = bootstrap ] || exit 113; [ -z "$SANDBOXED" ] || exit 1'); self.env["SANDBOXED"] = "1"
-        self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print", "bootstrap"]); self.assertFalse(os.path.exists(state + "/stopped"))
-        del self.env["SANDBOXED"]; self.gh("pr", "list"); self.assertEqual(self.launchctl(4), ["print", "bootstrap"] * 2)
+        # 5 and 71 are what macOS 15 answers in one.
+        state = self.updater('[ "$1" = bootstrap ] || exit 113; [ -z "$SANDBOXED" ] || exit 5'); self.env["SANDBOXED"] = "1"
+        open(self.home + "/stubs/sandbox-exec", "w").write('#!/bin/bash\necho sandbox-exec >>"$HOME/launchctl.log"\nexit 71\n'); os.chmod(self.home + "/stubs/sandbox-exec", 0o755)
+        self.gh("pr", "list"); tried = ["print", "bootstrap", "print", "sandbox-exec"]
+        self.assertEqual(self.launchctl(4), tried); self.assertEqual(self.launchctl(), tried); self.assertFalse(os.path.exists(state + "/stopped"))
+        del self.env["SANDBOXED"]; self.gh("pr", "list"); self.assertEqual(self.launchctl(6), tried + ["print", "bootstrap"])
 
     def test_uninstalling_leaves_a_gh_running_just_then_nothing_to_load(self):
         self.updater('[ "$1" != bootout ] || ! [ -e "$HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist" ] || echo "still there" >>"$HOME/launchctl.log"')

@@ -105,12 +105,16 @@ if [ "$passed" = : ] && [ -z "${GH_CACHE_OFF:-}" ] && [ -O "$plist" ] && command
     [ -z "$(/usr/bin/find "$state/checked" -mmin -10)" ] || exit 0 # looked just now, so not every command does
     domain=gui/$(/usr/bin/id -u)
     job=$domain/bot.ouro.gh-cache.update
-    launchctl print "$job" || launchctl bootstrap "$domain" "$plist"
-    result=$?
-    [ "$result" != 1 ] || exit 0 # not permitted, as in a sandbox: that's left to a gh outside it
-    echo >"$state/checked"
     # The second look is for when another gh loaded it in between.
-    if [ "$result" = 0 ] || launchctl print "$job"; then rm -f "$state/stopped"; else echo >"$state/stopped"; fi
+    if launchctl print "$job" || launchctl bootstrap "$domain" "$plist" || launchctl print "$job"; then rm -f "$state/stopped"
+    else
+      # A sandbox may not load it, and launchctl gives every failure the same number. But a sandbox may not start another one either,
+      # which gives 71. Then nothing is written down, so that the next gh outside loads it.
+      sandbox-exec -p '(version 1)(allow default)' /usr/bin/true
+      [ "$?" != 71 ] || exit 0
+      echo >"$state/stopped"
+    fi
+    echo >"$state/checked"
   ) </dev/null >/dev/null 2>&1 &
 fi
 after="" # what says something once gh has ended
