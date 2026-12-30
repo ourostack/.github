@@ -314,10 +314,11 @@ const failedTest = (name) => `2026-12-30T02:11:09.1234567Z test ${name} ... FAIL
 
 test("a failed queue run linked in a comment counts when the issue or that comment names a test that failed in it", async () => {
   const ran = { [`${RUN}1`]: failedRun(1), [`${RUN}2`]: failedRun(2), [`${RUN}3`]: failedRun(3, "pull_request"), [`${RUN}4`]: failedRun(4), [`${RUN}5`]: failedRun(5),
+    [`${RUN}7`]: { event: "merge_group", checkSuite: { conclusion: "FAILURE", failed: { nodes: [{ completedAt: ago(HOUR), detailsUrl: "https://github.com/ourostack/app/runs/1" }, { completedAt: ago(HOUR), detailsUrl: `${RUN}7/job/7` }] }, stopped: { nodes: [] } } },
     [`${RUN}6`]: { event: "merge_group", checkSuite: { conclusion: "CANCELLED", failed: { nodes: [] }, stopped: { nodes: [{ completedAt: ago(HOUR), detailsUrl: `${RUN}6/job/6`, annotations: { nodes: [{ message: "The job has exceeded the maximum execution time of 45m0s" }] } }] } } } };
   const jobLogs = { [`${RUN}1/job/1`]: failedTest("stops::a_panic_ends_it"), [`${RUN}2/job/2`]: failedTest("socket::a_port_is_taken"),
     [`${RUN}3/job/3`]: failedTest("stops::a_panic_ends_it"), [`${RUN}4/job/4`]: new Error("HTTP 410: Gone"),
-    [`${RUN}5/job/5`]: failedTest("socket::a_port_is_taken") + failedTest("stops::a_panic_ends_it"), [`${RUN}6/job/6`]: failedTest("stops::a_panic_ends_it") };
+    [`${RUN}5/job/5`]: failedTest("socket::a_port_is_taken") + failedTest("stops::a_panic_ends_it"), [`${RUN}6/job/6`]: failedTest("stops::a_panic_ends_it"), [`${RUN}7/job/7`]: failedTest("stops::a_panic_ends_it") };
   const moved = ["out pr7", "front pr7"];
   for (const [what, [issue, comments, calls]] of Object.entries({
     "the description names it": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}1`], moved],
@@ -325,6 +326,10 @@ test("a failed queue run linked in a comment counts when the issue or that comme
     "the comment names it": [{ body: "Some tests are too strict." }, ["Mine.", `\`stops::a_panic_ends_it\` stopped the queue: ${RUN}1/job/1`], moved],
     "the comment names another test that failed for the same reason (ouroboros#4821)": [{ body: "`a_panic_ends_it` can fail." }, [`The same cause failed a_port_is_taken in the build of !8: ${RUN}2`], moved],
     "the comment says it's another issue's test": [{ body: "`a_panic_ends_it` can fail." }, [`Not this one: a_port_is_taken failed, see #21. ${RUN}2`], []],
+    "the comment says it's an issue's in another repository": [{ body: "`a_panic_ends_it` can fail." }, [`Not this one: a_port_is_taken failed, see other#21. ${RUN}2`], []],
+    "the comment mentions another issue in passing": [{ body: "Some tests are too strict." }, [`stops::a_panic_ends_it again: ${RUN}1. This holds up #30.`], []],
+    "that mention is in a comment of its own": [{ body: "Some tests are too strict." }, [`stops::a_panic_ends_it again: ${RUN}1.`, "This holds up #30."], moved],
+    "a check with no log failed beside the test": [{ body: "`a_panic_ends_it` can fail." }, [`Again: ${RUN}7`], moved],
     "the comment links its own issue": [{ body: "Some tests are too strict." }, [`a_panic_ends_it, as #50 says: ${RUN}1`], moved],
     "the issue's test failed beside another issue's": [{ body: "`a_panic_ends_it` can fail." }, [`This and #21: ${RUN}5`], moved],
     "a test of the same name elsewhere failed": [{ body: "`stops::a_port_is_taken` can fail." }, [`Again: ${RUN}2`], []],
@@ -365,6 +370,8 @@ test("a log GitHub couldn't give just now is read again, and one that's gone isn
   for (const [error, reads, calls, waits] of [
     ["gh: HTTP 503", 2, ["out pr7", "front pr7"], false],
     ["read: connection reset by peer", 2, ["out pr7", "front pr7"], false],
+    ["gh: You have exceeded a secondary rate limit. (HTTP 403)", 2, ["out pr7", "front pr7"], false],
+    ["gh: Resource not accessible by integration (HTTP 403)", 1, [], false],
     ["gh: Gone (HTTP 410)", 1, [], false],
   ]) {
     const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], labelled: [], queued: [pr], ran: { [`${RUN}1`]: failedRun(1) },
@@ -393,6 +400,18 @@ test("a test is named by its whole name by its last part unless that is a single
     ["tests::it_works", "stops::tests::it_works", true],
     ["a.test.ts > card > renders nothing", "b.test.ts > list > renders nothing", false],
     ["card > renders nothing", "src/a.test.ts > card > renders nothing", true],
+    ["Again:\n> stops::it_works failed", "stops::it_works", true],
+    ["Again:\r\n> > it_works failed", "stops::it_works", true],
+    ["Again:\n> socket::it_works failed", "stops::it_works", false],
+    ["Again:\n> > renders nothing", "a.test.ts > card > renders nothing", true],
+    ["Again:\n> list > renders nothing", "a.test.ts > card > renders nothing", false],
+    ["some text", "src/a.test.ts > parses std::", false],
+    ["src/a.test.ts > parses std::", "src/a.test.ts > parses std::", true],
+    ["some text", "stops::", false],
+    ["`card.test.ts > card > renders nothing`", "src/card.test.ts > card > renders nothing", true],
+    ["src/card.test.ts > card > renders nothing", "|unit| src/card.test.ts > card > renders nothing", true],
+    ["list.test.ts > card > renders nothing", "src/card.test.ts > card > renders nothing", false],
+    ["mycard.test.ts > card > renders nothing", "src/card.test.ts > card > renders nothing", false],
     ["other::it_works and it_works", "stops::it_works", true],
     ["the card", "src/card.test.ts > card > shows the (new) card", false],
   ]) assert.equal(namesTest(text, name), expected, `${text} / ${name}`);

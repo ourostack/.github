@@ -41,7 +41,7 @@ export const RESTART_MS = 2 * 60 * 60 * 1000;
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
 // A comment on the issue can link that run too, but then the issue or the comment has to name a test that failed in it: comments also link runs that failed on
-// something else (#1172). A comment that points at another issue is about that one, so there only the name in this issue counts.
+// something else (#1172). A comment that links another issue may be about that one, so there only the name in this issue counts.
 // For that last one, a sentence that starts with `Relates to #n` counts as well: a fix says so when its issue stays open until
 // somebody has tried it (#1105).
 const OPEN = "org:ourostack is:public is:open";
@@ -299,34 +299,41 @@ function hasFailed(suite) {
   return first([...suite.failed.nodes, ...suite.stopped.nodes.filter(ranOutOfTime)]) < first(suite.stopped.nodes.filter((job) => !ranOutOfTime(job)));
 }
 
-// Whether a text names a test, given what its job's log calls it. People often leave out the path or suite in front, so the last
-// part is enough, unless it's a single word such as `works`, which any text may hold: that needs the part before it too. What
-// does stand in front has to agree, because `stops::it_works` isn't `socket::it_works`.
-export function namesTest(text, test) {
-  const parts = test.split(/::| > /).map((part) => part.trim());
+// Whether a text names a test, given what its job's log calls it: `suite::test` from Rust, `file > suite > test` from Vitest.
+// People often leave out the path or suite in front, so the last part is enough, unless it's a single word such as `works`,
+// which any text may hold: that needs the part before it too. What does stand in front has to agree, because `stops::it_works`
+// isn't `socket::it_works`. A file may be written without its folders.
+export function namesTest(said, test) {
+  const vitest = test.includes(" > ");
+  const parts = test.split(vitest ? " > " : "::").map((part) => part.trim());
+  const file = vitest ? `/${parts[0].split(/\s/).at(-1)}` : "";
   const last = parts.pop();
+  if (!last) return said.includes(test.trim());
+  const text = said.replace(/^(?:[ \t]*(?:[-*+>]|\d+\.)(?=\s))+/gm, ""); // The marks of a quote or a list aren't part of a name.
   for (let at = text.indexOf(last); at >= 0; at = text.indexOf(last, at + 1)) {
-    if (/^\w/.test(text.slice(at + last.length))) continue;
+    if (/\w$/.test(last) && /^\w/.test(text.slice(at + last.length))) continue;
     let before = text.slice(0, at);
     let agreed = 0;
-    for (let sep; (sep = /(?:::|\s+>\s+)$/.exec(before)); agreed++) {
-      const part = parts.at(-1 - agreed);
+    for (let sep; (sep = (vitest ? /[ \t]+>[ \t]+$/ : /::$/).exec(before)); agreed++) {
       before = before.slice(0, sep.index);
-      if (!part || !before.endsWith(part)) {
+      const part = parts.at(-1 - agreed);
+      const path = agreed === parts.length - 1 && /[^\s`'"(\[]+$/.exec(before)?.[0];
+      const written = part && before.endsWith(part) ? part : path && file.endsWith(`/${path}`) ? path : "";
+      if (!written) {
         agreed = -1;
         break;
       }
-      before = before.slice(0, -part.length);
+      before = before.slice(0, before.length - written.length);
     }
     if (agreed >= 0 && !/\w$/.test(before) && (agreed || /[\s_]/.test(last))) return true;
   }
   return false;
 }
 
-// Whether a comment points at another issue in the repository, as one does that says a run failed on something else. It reads the
-// comment as GitHub shows it, because only there does a number say whether it's an issue or a pull request.
+// Whether a comment links another issue, as one does that says a run failed on something else. It reads the comment as GitHub
+// shows it, because only there does a number say whether it's an issue or a pull request.
 const pointsElsewhere = (html, issue) => [...html.matchAll(/\shref="https:\/\/github\.com\/([^"\/]+\/[^"\/]+)\/issues\/(\d+)/g)]
-  .some(([, repo, number]) => repo.toLowerCase() === issue.repository.nameWithOwner.toLowerCase() && Number(number) !== issue.number);
+  .some(([, repo, number]) => repo.toLowerCase() !== issue.repository.nameWithOwner.toLowerCase() || Number(number) !== issue.number);
 
 // `known` keeps what was read, because reading it again at every look would use up the API allowance: for each run that has
 // ended, whether it failed in the queue, with its failed jobs; what each of those jobs says failed; and each issue's comments.
@@ -355,12 +362,13 @@ async function readComments(issues, gql, known) {
 }
 
 // GitHub answered that the log is gone or refused, or it's too big to read, so another try wouldn't help.
-const isFinal = (err, why) => Boolean(err.code) || (/HTTP 4(?!29)\d\d/.test(why) && !QUOTA_OUT.test(why));
+const isFinal = (err, why) => (err.code && err.code !== "ETIMEDOUT") || (/HTTP 4(?!29)\d\d/.test(why) && !/rate limit|abuse detection/i.test(why));
 
 // What the logs of a run's failed jobs name. One that can't be read names nothing. `known.unread` says that another look may read it.
 async function testsFailedIn(url, { readLog, log, known }) {
   const all = [];
   for (const { detailsUrl } of known.runs.get(url).jobs) {
+    if (!/\/actions\/runs\/\d+\/job\/\d+/.test(detailsUrl)) continue; // An app can add a check that has no log.
     if (!known.failures.has(detailsUrl)) {
       try {
         known.failures.set(detailsUrl, [...whatFailed(await readLog(detailsUrl))]);
