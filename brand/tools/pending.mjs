@@ -65,7 +65,8 @@ export const NEW_REPO_WINDOW_HOURS = 24;
 // A repository missing from brand/surfaces.json is a fact about the organization, not about any one pull request, so a pull
 // request's audit must not go red for one it does not touch: it is "unregistered-pending" (listed, counted, exit 0), and once
 // it is older than NEW_REPO_WINDOW_HOURS the post-merge audit (brand/tools/converge.mjs) files the one issue for it. A pull request that changes how the repository is
-// registered (its entries or its exclusion differ from the base it was built on) still fails on its own mistake.
+// registered (its entries or its exclusion differ from the base it was built on) still fails on its own mistake,
+// once the repository is that old.
 // pr: true only for a pull request's audit (BRAND_REF set, no --origin). main: the PR's base registry (audit.mjs reads it at BRAND_BASE), or null when unreadable (then it fails).
 // createdAt: when the repository was created (a Date or ISO string); on main (and when main is unreadable) a repository younger than NEW_REPO_WINDOW_HOURS is pending.
 export function unregisteredFor({ pr, registry, main, name, createdAt, now = new Date() }) {
