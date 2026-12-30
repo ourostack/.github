@@ -8,7 +8,7 @@ on:
     # Monday morning, off the hour.
     - cron: "23 6 * * 1"
   workflow_dispatch:
-  push:
+  push: # Only the tests: the schedule does the rest.
     branches: [main]
     paths: ["tools/escape-rollup/**", ".github/workflows/escape-rollup.yml"]
   pull_request:
@@ -43,6 +43,7 @@ jobs:
           cache: ""
       - run: bash tools/escape-rollup/test/run.sh
       - name: Count escapes by stage and week
+        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: node tools/escape-rollup/rollup.mjs --org ourostack --weeks 12 | tee -a "$GITHUB_STEP_SUMMARY"

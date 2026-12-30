@@ -82,6 +82,22 @@ for (const file of runsTests) {
   });
 }
 
+// A scheduled run that shares a push run's group cancels it while it waits, and an outage in the live work would be blamed on
+// the merge. So a push run of a workflow that also works on a schedule has a group of its own and runs only the tests.
+const live = runsTests.filter((f) => trigger(f, "schedule") !== undefined && f !== "brand-audit.yml"); // its jobs pick their own events
+for (const file of live) {
+  test(`${file}: a push to main runs its tests, whatever else is running, and nothing after them`, () => {
+    const group = /^concurrency:\n {2}group: (.*)$/m.exec(source(file))?.[1];
+    if (group) assert.match(group, /github\.event_name == 'push' && github\.sha \|\|/);
+    const all = jobs(file).flatMap(steps);
+    const at = all.findIndex((s) => /run: (node --test |bash tools\/\S+\/test\/)/.test(s));
+    assert.ok(at >= 0, "it has a step that runs its tests");
+    assert.doesNotMatch(line(all[at], "if") ?? "", /push/);
+    for (const s of all.slice(at + 1)) assert.match(line(s, "if") ?? "", /github\.event_name != 'push'|^github\.event_name == 'pull_request'$|^steps\.\w+\.outputs\.\w+ == /, s);
+  });
+}
+test("the workflows that also work on a schedule are found", () => assert.ok(live.length >= 7, live.join(", ")));
+
 test("the report on this repository's main starts from every workflow that runs on a push to main", () => {
   const onMain = files.filter((f) => /branches: \[main\]/.test(trigger(f, "push") ?? "")).map((f) => /^name: (.*)$/m.exec(source(f))[1]);
   const named = [...trigger("auto-revert-own.yml", "workflow_run").matchAll(/^ {6}- (.*)$/gm)].map((m) => m[1]);
