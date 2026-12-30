@@ -109,10 +109,10 @@ export function whatFailed(log) {
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+export const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
-function jobLog(url) {
+export function jobLog(url) {
   const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
   const env = { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) };
   return execFileSync("gh", ["api", `repos/${repo}/actions/jobs/${id}/logs`, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
