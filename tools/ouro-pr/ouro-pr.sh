@@ -1978,7 +1978,7 @@ no_workflows_for_pr() (
     ARGV.each_with_index do |name, i|
       event = "unknown"
       begin
-      doc = Psych.safe_load_file(name, aliases: false)
+      doc = Psych.safe_load(File.read(name), aliases: false)
       raise "invalid workflow" unless doc.is_a?(Hash)
       events = doc.fetch("on") { doc.fetch(true) }
       events = {events => nil} if events.is_a?(String)
