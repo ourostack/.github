@@ -275,14 +275,23 @@ expect 0 "status of a fresh claim with a linked branch" ouro "$work/c1/clone" ""
 check "the line is the same as ever" grep -qx "claimed session-a since $RECENT_ISO comment https://example.test/c1 last-activity $RECENT_ISO" "$work/out"
 check "and it says the time may be too early" outputs "may have been active on #7 after $RECENT_ISO"
 check "with no more requests" lacks "/activity"
-stub ""; link_fresh "$tree/lane/a"
+for link in lane/a 'lane/a, tests next' "lane/a's tests" lane%2Fa lane/a/docs; do
+  stub ""; link_fresh "$tree/$link"
+  pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO"
+  expect 0 "status of a fresh claim that links only its pull request's branch, as $link" ouro "$work/c1/clone" "" status 7
+  check "its time is exact, because those pushes were read" lacks_out "may have been active"
+  same "with one request, for the pull request" 1 "$(grep -c '/activity' "$work/stub/log")"
+done
+stub ""; link_fresh "$tree/lane/b"
 pushes $'https://github.com/ourostack/example/pull/4\tourostack/example\tlane/a'; pushed_at "$RECENT|$RECENT_ISO"
-expect 0 "status of a fresh claim that links only its pull request's branch" ouro "$work/c1/clone" "" status 7
-check "its time is exact, because those pushes were read" lacks_out "may have been active"
-same "with one request, for the pull request" 1 "$(grep -c '/activity' "$work/stub/log")"
+expect 0 "status of a fresh claim that links another branch than its pull request's" ouro "$work/c1/clone" "" status 7
+check "it says that one wasn't looked up" outputs "after $RECENT_ISO: not every linked branch was looked up."
+stub ""; link_note "$tree/lane/x and $tree/lane/a"; pushed_at "$RECENT|$RECENT_ISO"; refuse 'refs/heads/lane/x -F'
+expect 0 "status of an old claim with one linked branch that can't be read and one being pushed to" ouro "$work/c1/clone" "" status 7
+check "it says only that a read failed" outputs "after $RECENT_ISO: a read failed."
 stub ""; link_fresh "$tree/main/docs"
 expect 0 "status of a fresh claim that links the default branch" ouro "$work/c1/clone" "" status 7
-check "what it says is true of that link too" outputs "a branch linked there wasn't looked up, or a read failed"
+check "what it says is true of that link too" outputs "not every linked branch was looked up"
 check "and it costs no request" lacks "default_branch"
 stub ""; link_fresh "Tests next."
 expect 0 "status of a fresh claim with no linked branch" ouro "$work/c1/clone" "" status 7
@@ -816,7 +825,7 @@ done
 rm -rf "$work/r1"; new_repo "$work/r1"
 stub "$({ claim7 session-a; ev branch lane/a ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
 expect 0 "a pull request opens while the claim's linked branch is unread" ouro "$work/r1/clone" session-b --body-file "$work/claimed.md"
-check "the time it gives may be too early, and it says so" outputs "last active 2027-01-15T07:50:00Z or later (a linked branch wasn't looked up, or a read failed). Publishing anyway"
+check "the time it gives may be too early, and it says so" outputs "last active 2027-01-15T07:50:00Z or later (not every linked branch was looked up). Publishing anyway"
 new_repo "$work/r2"
 stub "$(claim7 session-a)"
 expect 0 "it opens without a session name too" ouro "$work/r2/clone" "" --body-file "$body"

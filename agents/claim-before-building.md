@@ -30,7 +30,7 @@ Before it pushes anything, `gh ouro-pr` reads the issues the pull request is for
 ouro-pr: #<issue> is claimed by <session> since <claimed at> (<comment url>), last active <time>. Publishing anyway; they hear of it on the issue.
 ```
 
-`last active <time> or later (a linked branch wasn't looked up, or a read failed)` means the claim is live anyway, so nothing more was read. They may have been active since.
+`last active <time> or later (<why>)` means they may have been active since. The reason is `not every linked branch was looked up`, because the claim is live without them, or `a read failed`, or both.
 
 Once the pull request is open, it comments on the issue with the link, so the other session finds out. Their claim stands. If it's the same work, agree on the issue which of you goes on. If you already know their open pull request does the same job, don't open a second one: push your branch, link it on the issue and agree there. `gh ouro-pr` doesn't check that for you. If GitHub refuses the comment, `gh ouro-pr` prints the command that posts it.
 

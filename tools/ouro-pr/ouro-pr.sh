@@ -504,6 +504,14 @@ open_pr_pushes() {
   done <<<"$refs"
 }
 
+# The branch a link calls $1, with its escapes read. Fails when Git allows no such name.
+branch_called() {
+  local ref
+  [[ ! "$1" =~ %([^[:xdigit:]]|$|[[:xdigit:]]([^[:xdigit:]]|$)) && ! "$1" =~ %([01][[:xdigit:]]|7[fF]) ]] || return 1
+  ref=$(printf '%b' "${1//%/\\x}")
+  git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 && printf '%s' "$ref" | iconv -f UTF-8 -t UTF-8 2>/dev/null
+}
+
 # What bears on an issue's claim, oldest first: its comments, then the pushes to open PRs that reference it. A failed
 # read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line. When the
 # claim would otherwise look lapsed, the pushes to this repository's branches linked since its holder took the issue come last, renewals
@@ -520,24 +528,29 @@ issue_events() {
   [ -z "$pushes" ] || printf '%s\n' "$pushes"
   now=$(now_epoch)
   held=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" held)
-  # An open pull request's branch exists, so no folder of its name is a branch, and its own pushes were just read.
-  known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { do print $2; while (sub(/\/[^\/]*$/, "", $2)) }' <<<"$pushes")
-  links=$(awk -F'|' -v repo="$name" -v held="$held" 'NR == FNR { known[$0]; next }
-    $1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2]++ {
-      count = split($2, names, " "); for (i = 1; i <= count; i++) if (!(names[i] in known)) { print $2; next } }' <(printf '%s\n' "$known") <(printf '%s\n' "$events"))
+  links=$(awk -F'|' -v repo="$name" -v held="$held" '$1 == "branch" && tolower($3) == tolower(repo) && $4 >= held && !had[$2]++ { print $2 }' <<<"$events")
   [ -n "$held" ] && [ -n "$links" ] || return 0
   status=$(printf '%s\n%s\n' "$events" "$pushes" | claim_status "$now" "$claim_lapse_seconds")
-  case "$status" in "live|"*) printf 'linked|||0||\n'; return 0 ;; esac
+  # The branches of open pull requests here, whose pushes were just read.
+  known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { print $2 }' <<<"$pushes")
+  case "$status" in "live|"*)
+    while IFS= read -r names; do
+      for raw in $names; do
+        ref=$(branch_called "$raw") && grep -qxF -- "$ref" <<<"$known" && continue 2
+      done
+      printf 'linked|||0||\n'; return 0
+    done <<<"$links"
+    return 0 ;;
+  esac
   main=$(gh api "repos/$name" --jq .default_branch 2>/dev/null) && [ -n "$main" ] || { printf 'unread|||0||\n'; return 0; }
-  # The names already looked up: "live" for one with a push recent enough, and "old" for any other.
-  seen=$'\n'$(sed 's/^/old /' <<<"$known")$'\n'
+  # The names already looked up: "live" for one with a push recent enough, and "old" for any other. An open pull request's
+  # branch exists, so no folder of its name is a branch.
+  seen=$'\n'$(awk '{ do print "old " $0; while (sub(/\/[^\/]*$/, "")) }' <<<"$known")$'\n'
   while IFS= read -r names; do
     # The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant: that branch
     # may be gone, and a shorter name may be the branch now. A name Git refuses, or with no activity, is no branch.
     for raw in $names; do
-      [[ ! "$raw" =~ %([^[:xdigit:]]|$|[[:xdigit:]]([^[:xdigit:]]|$)) && ! "$raw" =~ %([01][[:xdigit:]]|7[fF]) ]] || continue
-      ref=$(printf '%b' "${raw//%/\\x}")
-      [ "$ref" != "$main" ] && git check-ref-format "refs/heads/$ref" >/dev/null 2>&1 && printf '%s' "$ref" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1 || continue
+      ref=$(branch_called "$raw") && [ "$ref" != "$main" ] || continue
       case "$seen" in
         *$'\n'"live $ref"$'\n'*) break ;;
         *$'\n'"old $ref"$'\n'*) continue ;;
@@ -553,9 +566,15 @@ issue_events() {
   done <<<"$links"
 }
 
-# Whether the last sign of life claim_status gives for these issue_events lines may be too early: the claim was live without
-# looking up every branch linked on the issue, or a read failed.
-may_be_later() { grep -E '^(linked|unread)\|' <<<"$1" >/dev/null; }
+# Why the last sign of life claim_status gives for these issue_events lines may be too early. Fails when it's exact.
+may_be_later() {
+  case $'\n'"$1" in
+    *$'\nlinked|'*$'\nunread|'* | *$'\nunread|'*$'\nlinked|'*) printf "not every linked branch was looked up, and a read failed" ;;
+    *$'\nlinked|'*) printf "not every linked branch was looked up" ;;
+    *$'\nunread|'*) printf "a read failed" ;;
+    *) return 1 ;;
+  esac
+}
 
 # The claim that stands on an issue, from issue_events on stdin, given "now" and the lapse in epoch seconds. The first
 # claim stands until a release from its own session, a takeover that names it, or a claim made more than the lapse after
@@ -604,7 +623,7 @@ claim_status() {
 # A single machine-readable line on stdout. A failed read that could change the answer is an error, never a free issue. Pushes
 # that can't be read matter only to a claim that looks lapsed: they never free an issue, and a fresh claim stands without them.
 issue_status() {
-  local name=$1 n=$2 state=$3 events status kind who since url last
+  local name=$1 n=$2 state=$3 events status kind who since url last later
   if [ "$state" = closed ]; then printf 'closed %s#%s\n' "$name" "$n"; return 0; fi
   if ! events=$(issue_events "$name" "$n"); then
     say "could not read #$n's comments."; return 1
@@ -615,7 +634,7 @@ issue_status() {
     live|lapsed)
       [ "$kind" != live ] || kind=claimed
       printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last"
-      if may_be_later "$events"; then say "$who may have been active on #$n after $last: the claim is live anyway, so a branch linked there wasn't looked up, or a read failed."; fi ;;
+      if later=$(may_be_later "$events"); then say "$who may have been active on #$n after $last: $later."; fi ;;
     free)
       if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"
       else printf 'free no-release\n'; fi ;;
@@ -1202,7 +1221,7 @@ check_claims() {
       continue
     fi
     later=""
-    if may_be_later "$events"; then later=" or later (a linked branch wasn't looked up, or a read failed)"; fi
+    if later=$(may_be_later "$events"); then later=" or later ($later)"; fi
     if [ "$claim_state" = unknown ]; then
       say "$who claimed #$n at $since and may still be on it ($url). Publishing anyway; they hear of it on the issue."
     else
