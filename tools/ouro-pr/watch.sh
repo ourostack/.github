@@ -42,7 +42,7 @@ gh ouro-pr watch <pull request or run>... [--all] [--for <minutes>] [--checks] [
   --skip leaves out what one app writes, by its name (queue-status for queue-status[bot]), when all it posts is a status on a
   timer, or one comment by its link, such as your own answer; a review's link covers its line comments. Name each with a --skip of its own.
   --hear <pull request> only listens to that one: its words and approvals end the wait, and nothing is said of its checks. It doesn't
-  hold up the others: the wait is over when those have merged or passed, or when somebody writes on one of them, as with --comments. By
+  hold up the others: the wait is over when the first of those has merged or passed, or with --all every one, or when somebody writes on one of them, as with --comments. By
   itself it lasts until the pull request merges or closes.
   Use it for one that has already ended a wait, that waits for somebody else, or whose job you're waiting for:
     gh ouro-pr watch https://github.com/<owner>/<repo>/actions/runs/345 --hear 12
@@ -64,6 +64,8 @@ sure_every=20 # looks between two judgements of a pull request that needs one an
 say() { printf '%s %s\n' "$(date -u +%H:%MZ)" "$*"; }
 
 items=() minutes="" only_checks="" merge_checks="" any=1 heard_until="" from_now="" skips="" skipped='""' to_hear=" "
+# Until December 2026 a wait on several was for every one, and one from then that this goes on with says neither --any nor --all.
+[ -z "${OURO_WATCH_SO_FAR:-}" ] || any=""
 a_time='^20[0-9]{2}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$'
 while [ $# -gt 0 ]; do
   case $1 in
@@ -930,7 +932,7 @@ go_on() {
   [ -n "$any" ] || flags+=" --all"
   [ -z "$only_checks" ] || flags+=" --checks"
   [ -z "$minutes" ] || flags+=" --for $minutes"
-  if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens${only_checks:+ --checks}${minutes:+ --for $minutes}$since"
+  if [ "${1:-}" = all ]; then say "nothing is left to wait for. To only listen for more words: gh ouro-pr watch$listens$flags$since"
   else say "to go on waiting: gh ouro-pr watch$links$listens$flags$since"; fi
   [ -z "$listens" ] || say "--hear only listens, and says nothing of the checks there: once you've changed one that has --hear, name it without that, and its checks count again"
   [ -z "$told_of" ] || say "if you answer first, add --skip <the link of your answer>, one for each, or it ends the wait"
@@ -951,7 +953,7 @@ resumed() {
     fi
   done
   [ -z "$minutes" ] || again+=(--for "$minutes")
-  [ -n "$any" ] || again+=(--all)
+  if [ -n "$any" ]; then again+=(--any); else again+=(--all); fi
   # shellcheck disable=SC2086,SC2206 # flags and words that --skip has checked, without spaces or patterns
   [ -z "$heard_until" ] || again+=(--since "$heard_until" $skips)
   if [ -n "$merge_checks" ]; then again+=(--merge-checks); elif [ -n "$only_checks" ]; then again+=(--checks); fi

@@ -841,6 +841,9 @@ answer issues/1/comments 1 '[]'; answer issues/1/comments 3 "[$(remark robin "$n
 run o/r#1 o/r#2 --all --checks --since "$since"
 is "one that passed --checks is still heard" 1 "pull/1 robin wrote"
 is "and stays in the next command" 1 "gh ouro-pr watch https://github.com/o/r/pull/2 --hear https://github.com/o/r/pull/1 --all --checks --since 20"
+fresh; for n in 1 2; do pull $n 1 open false blocked; judged $n CLEAN "" false "$good"; answer issues/$n/comments 1 '[]'; done; checks aaa 1 "$passing"
+run o/r#1 o/r#2 --all --checks --since "$since"
+is "listening on after --all is for every one too" 0 "--hear https://github.com/o/r/pull/2 --all --checks --since 20"
 # Runs have no comments.
 long; answer actions/runs/5 1 '{"status":"completed","conclusion":"failure","run_attempt":1}'; run o/r#1 https://github.com/o/r/actions/runs/5 --since "$since"
 is "a run that failed ends it" 1 "actions/runs/5 failure"
@@ -1228,8 +1231,13 @@ not "and says how long it has waited" "after nothing"
 as_text --all --checks o/r#1 --since 2026-01-01T00:00:00Z
 is "and with its other flags" 7 "got https://github.com/o/r/pull/1 --all --since 20"
 is "all of them" 7 "Z --checks after "
+as_text o/r#1 o/r#3
+is "and that the first one ends it, unless told --all" 7 "pull/3 --any after "
 OURO_WATCH_AGENT="12 claude" as_text o/r#1
 is "and it still knows which agent started it" 7 " for 12 claude"
+fresh; pull 1 1 closed true unknown; pull 2 1 open false blocked bbb; pull 2 3 closed true unknown bbb; checks bbb 1 "$running"
+OURO_WATCH_SO_FAR=60 run o/r#1 o/r#2
+is "a wait from when several meant every one still waits for every one" 0 "pull/2 merged"
 start; echo "$text # changed" >"$STUB_DIR/main"; shared 4 "$(is_told MERGED UNKNOWN "" aaa SUCCESS:4)"
 as_text o/r#1
 is "the real one carries on" 0 "merged"
@@ -1245,7 +1253,7 @@ is "answers from GraphQL alone are enough to go on as a newer one" 7 "newer "
 for main in "" "$text # changed"; do
   fresh; pull 1 1 open false blocked; checks aaa 1 "$passing"; pull 2 1 open false blocked bbb; pull 2 9 closed true unknown bbb; checks bbb 1 "$running"; judged 1 CLEAN "" false "$good"
   answer pulls/1/reviews 1 "[$(remark ann "$new" "" APPROVED)]"; [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
-  as_text o/r#1 o/r#2 --checks --since "$since"
+  as_text o/r#1 o/r#2 --all --checks --since "$since"
   is "an approval of one that passed doesn't end the wait${main:+, renewed}" 0 "pull/2 merged"
   not "nor is it told" "ann wrote"
   as_text --hear o/r#1 o/r#2 --checks --since "$since"
@@ -1259,7 +1267,7 @@ for then in closed merged "written on after its merge"; do
     if [ "$then" = closed ]; then pull 1 3 closed false unknown; else pull 1 3 closed true unknown; fi
     answer issues/1/comments 1 '[]'; [ "$then" = closed ] || [ "$then" = merged ] || answer issues/1/comments 5 "[$(remark robin "$new" "One more thing")]"
     [ -z "$main" ] || echo "$main" >"$STUB_DIR/main"
-    as_text o/r#1 o/r#2 --checks --since "$since"
+    as_text o/r#1 o/r#2 --all --checks --since "$since"
     now="$code $(sed -E 's/^[0-9:]+Z //; s/--since [^ ]+/--since then/' <<<"$out")"
     if [ -z "$main" ]; then told=$now; elif [ "$now" = "$told" ]; then echo "ok   one that passed and is then $then: the same with a renewal"; else echo "FAIL one that passed and is then $then: without a renewal $told, and with one $now"; fails=1; fi
   done
