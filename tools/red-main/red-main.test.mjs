@@ -129,20 +129,27 @@ test("a product red wakes its owner with the run link and not the tooling coordi
 
 test("repos the tooling coordinator owns wake it once; unknown repos fall back to it", () => {
   const w = route({ "ourostack/desk": red(), "ourostack/hackamore": red(), "ourostack/new-thing": red() }, { now: at(5) });
-  assert.deepEqual(w.map((x) => x.session), ["4deb13bb", "4deb13bb", "4deb13bb"]);
+  assert.deepEqual(w.map((x) => x.session), ["watchdog", "watchdog", "watchdog"]);
   assert.ok(w.every((x) => x.reason === "owner"));
+});
+
+test("every row names a role the watchdog can fill, or the first eight characters of a session id", () => {
+  const rows = Object.values(OWNERS.repos).flatMap((row) => [row, ...(row.fixers ?? [])]);
+  for (const row of rows) assert.match(row.session, /^(?:watchdog|drain|[0-9a-f]{8})$/, row.name);
+  // These two belong to no repository, so no drain can be looked up for them.
+  for (const row of [OWNERS.tooling, OWNERS.fallback]) assert.match(row.session, /^(?:watchdog|[0-9a-f]{8})$/, row.name);
 });
 
 test("a red past the threshold escalates to the tooling coordinator, once, and only before it", () => {
   assert.equal(route({ "ourostack/ouroboros": red() }, { now: at(59) }).length, 1);
   const w = route({ "ourostack/ouroboros": red() }, { now: at(60) });
-  assert.deepEqual(w.map((x) => [x.session, x.reason]), [["9603c7f8", "owner"], ["4deb13bb", "escalation"]]);
+  assert.deepEqual(w.map((x) => [x.session, x.reason]), [["drain", "owner"], ["watchdog", "escalation"]]);
   assert.equal(route({ "ourostack/desk": red() }, { now: at(600) }).length, 1);
 });
 
 test("a repository's fixer, its drain, hears a red main first, told to clear it before other work, and its owner still hears", () => {
   const w = route({ "ourostack/ouro-ui": red() }, { now: at(5) });
-  assert.deepEqual(w.map((x) => [x.session, x.reason]), [["a0b4f193", "fixer"], ["4471fd53", "owner"]]);
+  assert.deepEqual(w.map((x) => [x.session, x.reason]), [["drain", "fixer"], ["4471fd53", "owner"]]);
   assert.match(w[0].message, /before other work/);
   const none = route({ "o/r": red() }, { now: at(5), owners: { tooling: { session: "t", name: "t" }, fallback: { session: "f", name: "f" }, repos: { "o/r": { session: "o", name: "o" } } } });
   assert.deepEqual(none.map((x) => x.reason), ["owner"]);

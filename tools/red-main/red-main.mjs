@@ -15,6 +15,7 @@
 // Route: owners.json maps each repo to the coordinator session that owns its flow, CI and gates. A red main wakes
 // that owner with the failing run link; the tooling coordinator hears about it only for repos it owns, or as an
 // escalation once a red main has lasted past ESCALATE_MIN.
+// A `session` can be a role, "watchdog" or "drain" (README.md); the watchdog fills it in before it wakes anyone.
 //
 // Infrastructure: a failed job that emits `::error title=infra::<reason>` (README.md), or a run whose only failures
 // are GitHub 5xx or ETIMEDOUT errors in the job log, is infrastructure. It is counted apart from code red, opens no
