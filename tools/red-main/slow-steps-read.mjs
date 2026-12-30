@@ -92,6 +92,10 @@ function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
   return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion, completed_at: job.completed_at, steps }, attempt };
 }
 
+// A Copilot agent's run lasts as long as the task it was given, so its usual time says nothing about CI (#1134). GitHub runs these
+// from a path of its own; the other `dynamic/` paths, such as Pages, are ordinary CI.
+const agentRun = (run) => run.path?.startsWith("dynamic/copilot-");
+
 // The runs to read. A day that ended over a day ago is listed once and kept: a busy repository has thousands of runs a day,
 // and only a rerun started later than that is missed.
 async function chosenRuns(repo, now, get, cache, onCache) {
@@ -108,7 +112,7 @@ async function chosenRuns(repo, now, get, cache, onCache) {
     }
   }
   for (const key of Object.keys(kept)) if (!days[key]) delete kept[key];
-  return Object.values(days).flat().filter((run) => Date.parse(run.created_at) >= from);
+  return Object.values(days).flat().filter((run) => Date.parse(run.created_at) >= from && !agentRun(run)); // here, so the kept days are filtered too
 }
 
 export async function readRecords(repo, now, get, cache = {}, onCache = () => {}, lanes = 6) {
