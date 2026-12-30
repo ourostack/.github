@@ -354,8 +354,8 @@ async function readRuns(links, gql, known) {
 async function readComments(issues, gql, known) {
   const ids = [...new Set(issues.filter((issue) => known.comments.get(issue.id)?.updatedAt !== issue.updatedAt).map((issue) => issue.id))];
   const updated = new Map(issues.map((issue) => [issue.id, issue.updatedAt]));
-  for (let i = 0; i < ids.length; i += 50) {
-    for (const issue of (await gql(remarks(ids.slice(i, i + 50)), {})).comments.filter(Boolean)) {
+  for (let i = 0; i < ids.length; i += 20) { // 50 at once came to 1.4 MB.
+    for (const issue of (await gql(remarks(ids.slice(i, i + 20)), {})).comments.filter(Boolean)) {
       known.comments.set(issue.id, { updatedAt: updated.get(issue.id), comments: issue.comments.nodes });
     }
   }
