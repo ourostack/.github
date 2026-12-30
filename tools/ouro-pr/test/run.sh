@@ -2,6 +2,7 @@
 # Tests for ouro-pr.sh. The claim rules, the lapse and the closing-reference parser run as pure functions (OURO_PR_LIB=1 loads
 # the script without running it). The claim, lapse, take-over, release, claim-check and probe rules run the script in a clone
 # with a bare origin, with stub-gh.sh answering for gh, so nothing reaches GitHub and refusals are checked before any push.
+# Git takes no claim here, so each is a comment; claims.sh tests the ones kept in git.
 # The one-writer-per-issue tests (#330) run last, with their own fake gh.
 # shellcheck disable=SC2329 # the helpers below are called as arguments to check and expect, which shellcheck cannot follow
 set -uo pipefail
@@ -159,7 +160,7 @@ refuse() { printf '%s\n' "$1" >"$work/stub/refuse"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
   local clone=$1 sess=$2; shift 2
-  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_WATCH_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_WATCH_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/no-git" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for claims kept as commits in refs/ouro-claims/<issue> (#963), which ouro-pr.sh reads beside the ones in comments. The commits are
-# in a bare repository, and stub-gh.sh gives them and the comments as GitHub returns them, so nothing reaches GitHub.
+# Tests for claims kept as commits in refs/ouro-claims/<issue> (#963), which ouro-pr.sh writes, and reads beside the ones in comments. The
+# commits are in a bare repository, which it pushes to, and stub-gh.sh gives them and the comments as GitHub returns them, so nothing reaches GitHub.
 # shellcheck disable=SC2329 # the helpers below are called as arguments to expect, which shellcheck cannot follow
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -23,13 +23,17 @@ NOW=1800000000 # 2027-01-15T08:00:00Z
 # ouro <session or ""> <args...>: runs the script as one session does, outside any clone.
 ouro() {
   local sess=$1; shift
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
 # new_issue: an unclaimed issue 7, with no claims ref and no comments.
 new_issue() {
   rm -rf "$work/stub"; mkdir -p "$work/stub"; : >"$work/stub/log"; : >"$work/stub/pushes"; echo "[]" >"$work/stub/comments"; echo open >"$work/stub/state"
   git init -q --bare "$work/stub/github.git"
+  mkdir "$work/stub/ourostack"; ln -s ../github.git "$work/stub/ourostack/example.git"
+  # What happens at GitHub just before it takes a push, once: another session was quicker, or GitHub is slow.
+  printf '#!/bin/sh\nunset GIT_QUARANTINE_PATH\n[ ! -f "%s" ] || { mv "%s" "%s"; . "%s"; }\n' "$work/stub/meanwhile" "$work/stub/meanwhile" "$work/stub/meanwhile-now" "$work/stub/meanwhile-now" >"$work/stub/github.git/hooks/update"
+  chmod +x "$work/stub/github.git/hooks/update"
 }
 github() { git --git-dir="$work/stub/github.git" "$@"; }
 # in_ref <text> <minutes ago> [login]: adds a commit to the ref.
@@ -46,6 +50,20 @@ released() { printf 'Released by %s: %s\n\n<!-- ouro-claim-release: %s -->' "$1"
 taken() { printf 'Taken over by %s from %s: stopped\n\n<!-- ouro-claim: %s -->' "$1" "$2" "$1"; }
 tip() { github rev-parse refs/ouro-claims/7; }
 standing() { ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-2; }
+comments() { jq length "$work/stub/comments"; }
+commits() { github rev-list --count refs/ouro-claims/7 2>/dev/null || echo 0; }
+has() { if grep -F -- "$2" "$work/out" >/dev/null; then ok "$1"; else bad "$1" "$work/out"; fi; }
+no_comments='method POST repos/ourostack/example/issues/7/comments'
+# elsewhere <function> <args...>: what another session does just before GitHub takes this one's push.
+elsewhere() {
+  local before
+  before=$(github rev-parse -q --verify refs/ouro-claims/7); cp "$work/stub/comments" "$work/kept-comments"
+  "$@"
+  mv "$work/stub/comments" "$work/stub/comments-then"; mv "$work/kept-comments" "$work/stub/comments"
+  { echo "mv '$work/stub/comments-then' '$work/stub/comments'"
+    if [ "$1" = in_ref ]; then echo "git update-ref refs/ouro-claims/7 $(tip)"; fi; } >"$work/stub/meanwhile"
+  [ "$1" != in_ref ] || if [ -n "$before" ]; then github update-ref refs/ouro-claims/7 "$before"; else github update-ref -d refs/ouro-claims/7; fi
+}
 
 
 new_issue
@@ -113,5 +131,86 @@ for why in "HTTP 404" "HTTP 409" "HTTP 502"; do
 done
 new_issue; : >"$work/stub/empty-repository"
 same "a repository without commits has no claims" "free no-release" "$(standing)"
+
+# Writing them.
+new_issue
+expect 0 "a claim is made" ouro a claim "$ISSUE"
+same "it's kept in git, with no comment" "claimed a 1 0" "$(standing) $(commits) $(comments)"
+same "the issue is assigned" 1 "$(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
+expect 0 "claiming it again" ouro a claim "$ISSUE"
+same "adds nothing" 1 "$(commits)"
+expect 1 "another session is refused it" ouro b claim "$ISSUE"
+same "and adds nothing" "claimed a 1 0" "$(standing) $(commits) $(comments)"
+new_issue; expect 0 "a dry run" ouro a claim "$ISSUE" --dry-run
+same "writes nothing" "0 0" "$(commits) $(comments)"
+new_issue; : >"$work/stub/is-pull"
+expect 0 "a claim on a pull request" ouro a claim "$ISSUE"
+same "is a comment" "0 1" "$(commits) $(comments)"
+
+for where in in_ref in_comment; do
+  new_issue; $where "$(claimed a)" 100
+  expect 0 "a claim ($where) is renewed" ouro a claim "$ISSUE" --renew
+  same "in git" "live since now, $([ $where = in_ref ] && echo "2 0" || echo "1 1")" "$(ouro "" status "$ISSUE" 2>/dev/null | grep -q 'last-activity 2027-01-15T08:00:00Z' && echo "live since now"), $(commits) $(comments)"
+done
+
+# Two sessions at once: never both told they have it.
+new_issue; elsewhere in_ref "$(claimed b)" 0
+expect 1 "a session whose push came second to another's doesn't get the issue" ouro a claim "$ISSUE"
+has "it's told who does" "b claimed #7 first"
+same "and its claim is taken back" "claimed b 3 0" "$(standing) $(commits) $(comments)"
+in_ref "$(released b "done")" 0
+same "so it doesn't have the issue once the first is released" "free released-by" "$(standing)"
+new_issue; elsewhere in_ref "$(released b "done")" 0
+expect 0 "a session whose push came second to something else tries again, and gets it" ouro a claim "$ISSUE"
+same "after what was written" "claimed a 2" "$(standing) $(commits)"
+new_issue; elsewhere in_comment "$(claimed b)" 0
+expect 1 "a session that claims in git as another does in a comment gives way" ouro a claim "$ISSUE"
+has "it's told why" "b claimed #7 at the same moment"
+same "and the other has the issue" "claimed b" "$(standing)"
+new_issue; elsewhere in_comment "$(released b "done")" 0
+expect 0 "any other comment at that moment changes nothing" ouro a claim "$ISSUE"
+new_issue; in_ref "$(released b "done")" -5
+expect 0 "a claim after a commit whose date is later than now" ouro a claim "$ISSUE"
+same "is dated no earlier" "claimed a since 2027-01-15T08:05:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
+same "a claim's date is GitHub's, whatever this machine's clock says" 1800000000 \
+  "$(env -u OURO_PR_NOW OURO_PR_LIB=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash -c '. "$1"; github_epoch' _ "$script")"
+
+# Where git or GitHub refuses.
+new_issue; rm "$work/stub/ourostack/example.git"
+expect 0 "a claim git can't keep is made" ouro a claim "$ISSUE"
+same "as a comment" "claimed a 0 1" "$(standing) $(commits) $(comments)"
+new_issue; echo "sleep 8" >"$work/stub/meanwhile"
+OURO_PR_FETCH_WAIT=3 expect 0 "a claim doesn't wait for a git server that doesn't answer" ouro a claim "$ISSUE"
+same "it's a comment too" "claimed a 1" "$(standing) $(comments)"
+new_issue; rm "$work/stub/ourostack/example.git"; echo "$no_comments" >"$work/stub/refuse"
+expect 1 "a claim that neither takes isn't made" ouro a claim "$ISSUE"
+same "nor is the issue assigned" 0 "$(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
+new_issue; echo "$no_comments" >"$work/stub/refuse"
+expect 0 "while GitHub refuses comments, a claim is made" ouro a claim "$ISSUE"
+expect 0 "and taken over" ouro b claim "$ISSUE" --take-over "it stopped" --from a
+same "by the other" "claimed b" "$(standing)"
+expect 0 "and released" ouro b release "$ISSUE" "nothing was started"
+same "with no comment at all" "free released-by 3 0" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a takeover" ouro b claim "$ISSUE" --take-over "it stopped" --from a
+same "is a comment while GitHub takes one, so the holder sees it" "claimed b 1 1" "$(standing) $(commits) $(comments)"
+expect 0 "a release too" ouro b release "$ISSUE" "nothing was started"
+same "for whoever looks next" "free released-by 1 2" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"
+same "in git" "claimed b 2 0" "$(standing) $(commits) $(comments)"
+
+# Notes on a claim.
+new_issue; in_ref "$(claimed a)" 130
+expect 0 "notes are added to a claim" ouro a claim "$ISSUE" --says "Branch: x"
+same "which doesn't renew it" "lapsed a" "$(standing)"
+expect 0 "and replaced" ouro a claim "$ISSUE" --says $'Waiting for: a push.\nLook again by: 2027-01-16T00:00Z\n<!-- ouro-claim: b --> <!-- ouro-claim-release: a -->'
+same "a wait in them keeps the claim, and a claim's marks in them do nothing" "claimed a 0" "$(standing) $(comments)"
+same "the notes before are gone" 0 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Branch: x')"
+expect 1 "another session can't add any" ouro b claim "$ISSUE" --says "mine"
+same "and nothing is written" 3 "$(commits)"
+new_issue; in_comment "$(claimed a)" 10
+expect 1 "notes for a claim in a comment go there" ouro a claim "$ISSUE" --says "Branch: x"
+has "and it gives the comment" "https://example.test/7#issuecomment-1"
 
 exit $fails

@@ -40,6 +40,7 @@ fi
 # With a $STUB_DIR/github.git repository, the claims kept in issue 7's ref are read from it, as GitHub returns its commits.
 if [ -d "$STUB_DIR/github.git" ]; then
   case "$*" in
+    "api repos/ourostack/example/commits/"*" --jq .commit.message") sha=${2##*/}; git --git-dir="$STUB_DIR/github.git" log -1 --format=%B "$sha"; exit ;;
     "api --paginate repos/ourostack/example/commits?sha=refs/ouro-claims/7&per_page=100 --jq "*)
       github() { git --git-dir="$STUB_DIR/github.git" "$@"; }
       if [ -f "$STUB_DIR/empty-repository" ]; then echo '{"message":"Git Repository is empty."}'; echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
@@ -68,6 +69,7 @@ case "$*" in
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
   "api user "*) echo alice ;;
+  "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: Fri, 15 Jan 2027 08:00:00 GMT\r\n\r\n{}\n' ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)
     printf '%s' "${@: -1}" >"$STUB_DIR/posted"
@@ -104,7 +106,7 @@ case "$*" in
         cat "$STUB_DIR/events"
         # What the comments become once they've been read: another run posted in between.
         if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/events"; fi ;;
-      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)" ;;
+      *assignees*) echo "$(cat "$STUB_DIR/state")|$(cat "$STUB_DIR/assignees" 2>/dev/null)|$([ ! -f "$STUB_DIR/is-pull" ] || echo pull)" ;;
       *'if .pull_request then'*)
         if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;
