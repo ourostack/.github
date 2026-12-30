@@ -81,8 +81,8 @@ test("#4921's Mac failure reaches #4821 as not known, with what else was in the 
 
 test("a failed run that no later build could show passing is not read", () => {
   const data = macData();
-  // Without #4874's build, nothing shows #4942's holds the failed commit.
-  data.runs = data.runs.filter((r) => r.id !== mac.later[1].id);
+  // Without the intermediate builds, nothing shows #4942's holds the failed commit.
+  data.runs = [data.runs[0], data.runs.at(-1)];
   const api = github(data);
   const get = api.get.bind(api);
   const asked = [];
@@ -90,6 +90,21 @@ test("a failed run that no later build could show passing is not read", () => {
   assert.deepEqual([...look(api)], []);
   assert.deepEqual(asked.filter((path) => !path.includes("/actions/runs?")), []);
 });
+
+test("a required check failure is recorded even if the workflow was later cancelled", () => {
+  const data = macData();
+  data.runs[0].conclusion = "cancelled";
+  assert.deepEqual(look(github(data)).map((d) => [d.issue, d.verdict]), [[4821, "not known"]]);
+});
+
+for (const conclusion of ["failure", "cancelled"]) {
+  test(`a recovered job counts even when the later workflow ends in ${conclusion}`, () => {
+    const data = macData();
+    data.runs.at(-1).conclusion = conclusion;
+    for (const run of [data.runs[0], data.runs.at(-1)]) run.head_commit = { tree_id: "t" };
+    assert.deepEqual(look(github(data)).map((d) => [d.issue, d.verdict]), [[4821, "chance"]]);
+  });
+}
 
 test("looking again writes nothing, and reads no recorded job's log", () => {
   const api = github(macData());

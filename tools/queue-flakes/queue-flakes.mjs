@@ -112,7 +112,7 @@ function ownChange(compare) {
 
 const names = (compare) => (compare.files ?? []).map((f) => f.filename);
 
-// The later builds that could show a failure passing: green ones of the same workflow and queue that have the failed commit
+// The later builds that could show a failure passing: ones of the same workflow and queue that have the failed commit
 // in them, or its tree, or the same pull request. A group is built on the group ahead, and its branch's name ends with that
 // commit, so the list of runs answers what each build holds without asking GitHub. `builds` are all the queue's runs.
 export function laterBuilds(builds) {
@@ -121,11 +121,12 @@ export function laterBuilds(builds) {
     for (let at = under.get(head), i = 0; at && i < under.size; at = under.get(at), i++) if (at === commit) return true;
     return false;
   };
-  const green = builds.filter((r) => r.conclusion === "success");
+  // Prefer a fully passing build so unrelated failed or cancelled builds need no job reads when it proves recovery.
+  const preferred = [...builds].sort((a, b) => (a.conclusion !== "success") - (b.conclusion !== "success"));
   return (run) => {
     const [, branch, pr] = QUEUE_BRANCH.exec(run.head_branch);
     const tree = run.head_commit?.tree_id;
-    return green.filter((r) => r.id !== run.id && r.workflow_id === run.workflow_id && r.created_at >= run.created_at).flatMap((build) => {
+    return preferred.filter((r) => r.id !== run.id && r.workflow_id === run.workflow_id && r.created_at >= run.created_at).flatMap((build) => {
       const [, laterBranch, laterPr, base] = QUEUE_BRANCH.exec(build.head_branch);
       const found = { build, base, pullRequest: Number(laterPr), samePr: laterPr === pr,
         sameTree: Boolean(tree) && build.head_commit?.tree_id === tree, holds: holds(build.head_sha, run.head_sha) };
@@ -239,9 +240,9 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
   const read = reader(api, repo);
   const done = [];
   let issues, written;
-  // A cancelled run's required check never failed: the queue built something else instead. A failed run with no rerun and no
-  // later build that could count is left unread, which keeps this within the token's hourly allowance.
-  const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.run_attempt > 1)
+  // A cancelled run can already have failed a required check. The jobs, not the workflow's overall conclusion, decide
+  // whether it failed or recovered. A run with no rerun or related later build is left unread to save the hourly allowance.
+  const worth = runs.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled" || r.run_attempt > 1)
     .map((run) => ({ run, later: passedLater(run) })).filter((w) => w.run.run_attempt > 1 || w.later.length);
   log(`${repo}: ${runs.length} queue runs, ${worth.length} that may have failed and later passed`);
   for (const { run, later } of worth) {
