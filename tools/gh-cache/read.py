@@ -21,6 +21,7 @@ order GitHub gives them. An answer that isn't JSON, such as a job's log, is a st
 
 It ends with 0 when every address was read, and with 1 when some weren't, and says which."""
 CONNECTIONS = 8
+STOPPED = "it was stopped first"
 TRIES = 3
 PAUSES = 10  # this many in a row, with no answer between them, and GitHub isn't going to answer
 AWAY = 15  # seconds a network can be gone before the rest is left for another time
@@ -84,7 +85,7 @@ class Behind:
     """Writes files on threads of its own. On a busy Mac a small file can take longer to write than GitHub takes to answer, and a
     connection shouldn't wait for that."""
     def __init__(self):
-        self.work = queue.Queue(64)  # when this is full the connections do wait, so that answers don't pile up in memory
+        self.work = queue.SimpleQueue()  # handing work to a Queue can cost as long as the writing on a busy Mac
         self.threads = [threading.Thread(target=self.run, daemon=True) for _ in range(CONNECTIONS)]
         for thread in self.threads:
             thread.start()
@@ -97,7 +98,15 @@ class Behind:
                 pass  # what's kept or written down is never worth an answer
 
     def do(self, do, *args, **named):
+        while self.work.qsize() > 256:
+            time.sleep(.05)  # so that they don't pile up in memory
         self.work.put((do, args, named))
+
+    def keep(self, key, status, headers, body):
+        if len(body) > 100000:
+            gh_cache.keep(key, status, headers, body)  # large ones right here, for the same reason
+        else:
+            self.do(gh_cache.keep, key, status, headers, body)
 
     def finish(self):
         for _ in self.threads:
@@ -130,14 +139,17 @@ class Reader:
         self.over = None  # why nothing more can be read, whatever the address
         self.count = {"charged": 0, "free": 0, "kept": 0}
         self.behind = Behind()
+        self.stopped = False
 
     def tell(self, text):
         print("gh-cache read: " + text, file=sys.stderr, flush=True)
 
     def next(self):
-        """The next address, and what is down that it's to try, if any."""
+        """The next address, and what is down that it's to try, if any. None once it was stopped."""
         with self.lock:
             while True:
+                if self.stopped:
+                    return None, None
                 for what in self.down.values():
                     if what.aside and (self.over or not what.trying and time.time() >= what.due):
                         what.trying = True
@@ -152,6 +164,13 @@ class Reader:
                 if self.last and not any(what.aside or what.trying for what in self.down.values()):
                     return self.last.popleft(), None
                 self.lock.wait(.5)
+
+    def stop(self, threads):
+        """Ask for nothing more. What's under way gets a few seconds, because GitHub may have counted it."""
+        self.stopped, self.over = True, self.over or STOPPED
+        until = time.time() + 3
+        for thread in threads:
+            thread.join(max(0, until - time.time()))
 
     def put_aside(self, address, where, what):
         with self.lock:
@@ -296,7 +315,7 @@ class Reader:
             if old and log:
                 self.note("kept", path, key)
                 for name in filter(None, before):
-                    self.behind.do(gh_cache.keep, name, *old)
+                    self.behind.keep(name, *old)
                 return old[0], {k.lower(): v for k, v in old[1]}, gzip.decompress(old[2])
             while time.time() < self.quiet_until and not self.over:
                 time.sleep(min(1, max(0, self.quiet_until - time.time())))
@@ -352,7 +371,7 @@ class Reader:
                     raise Unread("it leads from one address to the next without end")
                 return self.follow(got["location"], (*before, log))
             if answer.status == 200 and "etag" in got and len(body) <= gh_cache.BIGGEST and gh_cache.worth_keeping(body, got.get("content-encoding"), None):
-                self.behind.do(gh_cache.keep, key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
+                self.behind.keep(key, 200, [(k, v) for k, v in answer.getheaders() if k.lower() not in gh_cache.PER_HOP], body)
             return answer.status, got, text
 
     def follow(self, to, names):
@@ -367,7 +386,7 @@ class Reader:
         if names[-1] and answer.status == 200:
             small = gzip.compress(text, 6)
             for name in filter(None, names if len(small) <= gh_cache.BIGGEST else ()):
-                self.behind.do(gh_cache.keep, name, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
+                self.behind.keep(name, 200, [("Content-Type", got.get("content-type", "text/plain"))], small)
         return answer.status, got, text
 
     def text(self, body, headers):
@@ -531,18 +550,19 @@ class Answers:
                 self.lock.release()
         return address in self.good
 
-    def add(self, address, good, line):
+    def add(self, answers):
         with self.lock, self.opened() as f:
-            if address in self.good:
-                return
-            try:
-                rest = memoryview(line)  # with no buffer between, or what didn't fit would be written after all when the file is closed
-                while rest:
-                    rest = rest[os.write(f.fileno(), rest):]
-            except OSError:
-                os.ftruncate(f.fileno(), self.end)
-                raise
-            self.saw(address, good, len(line))
+            for address, good, line in answers:
+                if address in self.good:
+                    continue
+                try:
+                    rest = memoryview(line)  # with no buffer between, or what didn't fit would be written after all when the file is closed
+                    while rest:
+                        rest = rest[os.write(f.fileno(), rest):]
+                except OSError:
+                    os.ftruncate(f.fileno(), self.end)
+                    raise
+                self.saw(address, good, len(line))
 
     def tidy(self):
         """One line for each address, its newest."""
@@ -629,7 +649,11 @@ def main(args):
 
     def work():
         while True:
+            while answers.qsize() > 64 and not reader.stopped:
+                time.sleep(.05)  # for the answers file, or whoever reads the output, to catch up
             address, what = reader.next()
+            if not address:
+                return
             again = address in reader.once
             reader.mine.trying, reader.mine.tries = bool(what), 1 if what or again else TRIES
             try:
@@ -653,45 +677,63 @@ def main(args):
                     reader.tried(what)
 
     def stop(*_):
+        for name in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(name, lambda *_: os._exit(130))  # asked twice, it doesn't tidy up first
         raise KeyboardInterrupt
-    signal.signal(signal.SIGTERM, stop)
-    unread = dict.fromkeys(to_do, "it was stopped first")
-    status, odd = 0, {}
-    try:
-        for _ in range(min(CONNECTIONS, len(to_do))):
-            threading.Thread(target=work, daemon=True).start()
-        told = time.time()
-        for n in range(len(to_do)):
-            address, said, why = answers.get()
+    signal.signal(signal.SIGTERM, stop); signal.signal(signal.SIGINT, stop)
+    unread = dict.fromkeys(to_do, STOPPED)
+    status, odd, some = 0, {}, []
+    threads = [threading.Thread(target=work, daemon=True) for _ in range(min(CONNECTIONS, len(to_do)))]
+
+    def take():
+        """Write out some answers. All there are at once, because opening the file can take longer than writing to it."""
+        if file:
+            file.add([(address, said[0] == 200 and not said[1], said[2]) for address, said, _ in some if said])
+        while some:
+            address, said, why = some[0]
+            if said and not file:
+                sys.stdout.buffer.write(said[2]); sys.stdout.buffer.flush()
+            if said and said[0] != 200:
+                odd[said[0]] = odd.get(said[0], 0) + 1
             if why:
                 unread[address] = why
             else:
-                if said:
-                    code, part, line = said
-                    if file:
-                        file.add(address, code == 200 and not part, line)
-                    else:
-                        sys.stdout.buffer.write(line); sys.stdout.buffer.flush()
-                    if code != 200:
-                        odd[code] = odd.get(code, 0) + 1
-                del unread[address]
+                unread.pop(address, None)
+            some.pop(0)
+
+    try:
+        for thread in threads:
+            thread.start()
+        told, n = time.time(), 0
+        while n < len(to_do):
+            some.append(answers.get())
+            while not answers.empty():
+                some.append(answers.get())
+            n += len(some)
+            take()
             if time.time() - told > 60:
                 told = time.time()
-                reader.tell("%d of %d so far" % (n + 1, len(to_do)))
+                reader.tell("%d of %d so far" % (n, len(to_do)))
     except KeyboardInterrupt:
         status = 130
+        reader.stop([t for t in threads if t.ident])
+        while not answers.empty():
+            some.append(answers.get())
+        if file:  # whoever reads the output may be gone or stuck, and what's kept is free to read again
+            try:
+                take()
+            except (OSError, ValueError):
+                pass
     except (OSError, ValueError) as e:
-        unread = {a: "the answers couldn't be written: %s" % e if w == "it was stopped first" else w for a, w in unread.items()}
+        reader.stop(threads)
+        unread = {a: "the answers couldn't be written: %s" % e if w == STOPPED else w for a, w in unread.items()}
     if file:
         try:
             file.tidy()
             unread = {a: w for a, w in unread.items() if a not in file.good}
         except (OSError, ValueError) as e:
             reader.tell("%s couldn't be tidied: %s" % (out, e))
-    try:
-        reader.behind.finish()
-    except KeyboardInterrupt:
-        status = 130
+    reader.behind.finish()
     c = reader.count
     reader.tell("read %d of %d in %d seconds. GitHub counted %d calls; %d were unchanged and free, and %d were kept here%s" % (
         len(to_do) - len(unread), len(to_do), time.time() - began, c["charged"], c["free"], c["kept"],

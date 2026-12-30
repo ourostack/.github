@@ -610,6 +610,28 @@ print(sorted(set(late))); sys.stdout.flush(); os._exit(code)"""
         self.assertEqual((r.returncode, r.stdout), (0, "[]\n"), r.stderr); self.assertEqual(len(open(out).readlines()), 24)
         asked.clear(); self.read(every); self.assertIn("24 were unchanged and free", self.err)  # all were kept by the time it ended
 
+    def test_a_stop_asks_for_nothing_more_and_loses_nothing(self):
+        good = {"ETag": '"1"', "Content-Type": "application/json"}; every = ["r/%d" % n for n in range(400)]; out = self.home + "/answers"; script = self.home + "/.local/share/gh-cache/current/read.py"
+        for a in every: scripted["/" + a] = [(200, good, 1)]
+        slow = """import os, signal, sys, time
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import gh_cache, read
+asked = []
+def held(do, seconds):
+    def then(*args, **named):
+        time.sleep(seconds); return do(*args, **named)
+    return then
+def fetch(*args, do=read.Reader.fetch):
+    got = do(*args); asked.append(1)
+    if len(asked) == 40: os.kill(os.getpid(), signal.SIGTERM)
+    return got
+gh_cache.note, gh_cache.keep, read.Answers.saw, read.Reader.fetch = held(gh_cache.note, .02), held(gh_cache.keep, .1), held(read.Answers.saw, .02), fetch
+os._exit(read.main(sys.argv[2:]))"""
+        r = subprocess.run([sys.executable, "-c", slow, script, "-o", out], input="\n".join(every), env={**self.env, "PYTHONDONTWRITEBYTECODE": "1"}, capture_output=True, text=True, timeout=150)
+        self.assertEqual(r.returncode, 130, r.stderr); served = [a[1] for a in asked if a[1].startswith("/r/")]; self.assertLess(len(served), 100)
+        self.assertEqual(sorted("/" + json.loads(l)["address"] for l in open(out)), sorted(served)); self.assertIn("GitHub counted %d calls" % len(served), r.stderr)
+        self.read(every); self.assertIn("%d were unchanged and free" % len(served), self.err)
+
     def test_what_is_down_is_found_out_once_and_the_rest_is_read(self):
         good = (200, {"Content-Type": "application/json"}, 1); others = ["things/%d" % n for n in range(20)]
         for a in others: scripted["/" + a] = [good]
