@@ -181,13 +181,14 @@ export async function moveToFront(pr, { gql, sleep, log }) {
 // it takes a capital.
 const NAMED = "(?:\u0001\\d+|\u0002)"; // An issue in the same repository, or anything else on GitHub with a number.
 const ISSUES = `${NAMED}(?:(?:,| and|, and)\\s+${NAMED})*`;
-// A quotation opens before a word and closes after one, so an inch mark or an apostrophe is neither, nor is the one in '90s.
-const QUOTED = [/(?<!\w)["“](?=\S)([^]*?)["”](?!\w)/g, /(?<!\w)['‘](?!\d|em\b|til\b|tis\b|twas\b|cause\b|n\b)(?=\S)([^]*?)['’](?!\w)/g];
+// A quotation opens before a word and closes after one, so an inch mark or an apostrophe is neither. Nor is the one in '90s,
+// or one right after code, a link or a quotation, as in `make`'s.
+const QUOTED = [/(?<![\w`\u0002])["“](?=\S)([^]*?)["”](?!\w)/g, /(?<![\w`\u0002])['‘](?!(?:\d\ds|em|til|tis|twas|cause|n)\b)(?=\S)([^]*?)['’](?!\w)/gi];
 const unquoted = (text) => QUOTED.reduce((rest, quoted) => rest.replace(quoted, (_, said) => `\`${/[.!?]\s*$/.test(said) ? "." : ""}`), text);
-const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo](?::\\s*|\\s+)(${ISSUES})`, "g");
+const SAID = new RegExp(`(?:^\\s*[Rr](?:elates|ELATES)|(?:\\n ?|[.!?]["”')\\]]*\\s+)R(?:elates|ELATES))\\s+[Tt][Oo]\\b[:,]?(?: and)?\\s*(${ISSUES})`, "g");
 export function relatesTo({ bodyHTML, repository: { nameWithOwner: repo } }) {
   let html = bodyHTML.replace(/<pre\b[^]*?<\/pre>/g, "<p>").replace(/<code\b[^]*?<\/code>/g, "`")
-    .replace(/<(del|s|strike)\b[^>]*>\s*<a\b[^>]*>[^<]*<\/a>\s*<\/\1>/g, "\u0002").replace(/<(del|s|strike)\b[^>]*>[^]*?<\/\1>/g, "");
+    .replace(/<(del|s|strike)\b[^>]*>[^]*?<\/\1>/g, "\u0003").replace(/(?:, and|,| and)? ?\u0003(?=,| and\b)/g, "").replaceAll("\u0003", "");
   for (let before; before !== html;) {
     before = html;
     html = html.replace(/<blockquote\b(?:(?!<blockquote\b)[^])*?<\/blockquote>/g, "<p>");
