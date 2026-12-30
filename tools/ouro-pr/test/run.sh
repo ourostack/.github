@@ -886,6 +886,7 @@ replay_tests() (
   head=$(git rev-parse HEAD)
   git merge-tree --write-tree release/stable HEAD >/dev/null
   git update-ref refs/remotes/origin/apart HEAD
+  git push -q "$work/replay/origin.git" HEAD:refs/pull/9/head 2>"$work/setup-push"
   fixture REBASE
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
   outputs "$first (Choose mine): choice" && outputs "Warning: the REBASE queue replays each commit" && outputs "one commit" || exit 1
@@ -919,6 +920,7 @@ replay_tests() (
   git checkout -qb stepwise release/stable
   echo one >steps && git add steps && git commit -qm one && echo two >steps && git commit -qam two
   head=$(git rev-parse HEAD)
+  git push -qf "$work/replay/origin.git" HEAD:refs/pull/9/head 2>"$work/setup-push"
   fixture REBASE
   for from in "--base release/stable --dry-run --body-file $body" "merge 9"; do
     # shellcheck disable=SC2086
