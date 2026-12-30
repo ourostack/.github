@@ -486,9 +486,9 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const base = `/repos/${repo}/actions/workflows/${id}/runs`;
       const kept = () => (asOf ? null : cache?.lists?.[`${base}?branch=main&event=push&per_page=${perPage}`]);
       if (turns >= HIDDEN_READS) {
-        // Not when it lacks a run this tick knows of: a verdict from it would be an old one.
+        // Not when it lacks a run this tick knows of, or has one from before it finished: a verdict from it would be an old one.
         const list = kept(), known = [failure, ...(seen.get(id) ?? [])].filter(Boolean);
-        if (list?.judged && now - list.at < HIDDEN_KEPT_MS && known.every((r) => list.runs.some((k) => k.id === r.id && k.run_attempt === r.run_attempt))) add(list.runs.concat(list.pass ?? []).filter((r) => !ignored(r, ignore)));
+        if (list?.judged && now - list.at < HIDDEN_KEPT_MS && known.every((r) => list.runs.some((k) => k.id === r.id && k.run_attempt === r.run_attempt && (k.conclusion ?? null) === (r.conclusion ?? null)))) add(list.runs.concat(list.pass ?? []).filter((r) => !ignored(r, ignore)));
         else untold++;
         continue;
       }
@@ -503,6 +503,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
           continue;
         }
         if (state !== "active") {
+          if (kept()) kept().judged = false;
           untold++;
           continue;
         }
@@ -548,7 +549,8 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   all.probing = probing;
   all.rawByWf = rawByWf;
   all.unread = unread;
-  // Called once the pass's reports are closed: a workflow settled before that is read no more, and its report stays open.
+  // Called once the pass's reports are closed: a workflow settled before that is read no more, and its
+  // report stays open. A tick without --apply closes none, so it settles none.
   all.settle = () => settling.forEach((f) => f());
   return all;
 }
@@ -4693,7 +4695,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
       closed = false;
       return held(e, "closing an issue of unknown cause") || log(`  could not close an issue of unknown cause: ${e.message}`);
     });
-    if (closed) runs.settle();
+    if (closed && apply) runs.settle();
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
     await filePassed().catch((e) => {

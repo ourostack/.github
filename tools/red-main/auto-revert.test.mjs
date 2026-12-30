@@ -423,11 +423,16 @@ test("readHistory: a list kept for a workflow's next turn stands in at a 30 minu
   const kept = JSON.stringify(cache);
   const again = deploy({ workflow_id: last, name: `w${last - 10}`, run_number: 60, created_at: at(2000), updated_at: at(2000) });
   const turn = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === last ? NOW : 0]));
-  const passOver = (c) => ((cache = JSON.parse(c)), (cache.hiddenRead["o/r"] = turn));
+  const passOver = (c) => ((cache = JSON.parse(c)), (cache.hiddenRead["o/r"] = { ...turn }));
   passOver(kept);
   const got = await tick(3, [again, ...reds]);
   assert.equal(got.unread, 1);
   assert.ok(!got.some((r) => r.workflow_id === last), "its old failure isn't judged as the newest");
+  // Or whose newer run was still going when its list was read, and has failed since.
+  const going = JSON.parse(kept);
+  Object.values(going.lists).find((l) => l.runs[0]?.workflow_id === last).runs.unshift({ ...again, status: "in_progress", conclusion: null });
+  passOver(JSON.stringify(going));
+  assert.equal((await tick(3, [again, ...reds])).unread, 1);
   passOver(kept);
   assert.ok(!(await tick(3, reds, ["nightly"])).some((r) => r.name === "nightly"));
   assert.ok(HIDDEN_KEPT_MS > 2 * 30 * 60000);
@@ -437,16 +442,17 @@ test("check: a hidden pass is read again until its report is closed (#1129)", as
   const red = deploy({ run_number: 1, created_at: at(300), updated_at: at(290) });
   const green = deploy({ run_number: 2, conclusion: "success", created_at: at(200), updated_at: at(190) });
   const cache = {};
-  const reads = async (refused) => {
+  const reads = async (refused, apply = true) => {
     const gh = fakeGitHub([], {});
     const listed = lists([...busy(320), green, red]);
     const get = async (p) => {
       if (/\/repos\/o\/r\/issues\?/.test(p) && refused) throw new Error("HTTP 502");
       return /\/actions\/(workflows[/?]|runs\?)|\/contents\/\.github\/workflows$/.test(p) && !p.includes("event=workflow_dispatch") ? listed.get(p) : gh.get(p);
     };
-    await check("o/r", {}, { a: { ...gh, get }, now: NOW, apply: true, cache, log: () => {}, source: async () => src() });
+    await check("o/r", {}, { a: { ...gh, get }, now: NOW, apply, cache, log: () => {}, source: async () => src() });
     return listed.calls.filter((p) => p.includes("/actions/workflows/2/runs")).length;
   };
+  assert.equal(await reads(false, false), 1, "a dry run closes nothing");
   assert.equal(await reads(true), 1);
   assert.equal(await reads(false), 1, "the refused close is tried again");
   assert.equal(await reads(false), 0);
@@ -494,6 +500,20 @@ test("readHistory: a hidden red whose workflow's state GitHub doesn't tell is no
     assert.equal(verdictOf(await readHistory("o/r", lists([...busy(320), red]).get, { cache, now: NOW }), "deploy").state, "red", "judged once it is told");
   }
   await assert.rejects(readHistory("o/r", lists([...busy(320), red], { state: () => { throw new Error("API rate limit exceeded"); } }).get, { now: NOW }), /rate limit/);
+});
+
+test("readHistory: a kept list isn't judged again once a read of its workflow's state failed (#1129)", async () => {
+  const reds = [...Array(HIDDEN_READS + 1)].map((_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, run_number: 50 - i, created_at: at(3000 + i), updated_at: at(3000 + i) }));
+  const cache = {};
+  const tick = async (i, state) => (await readHistory("o/r", lists([...busy(320), ...reds], { state }).get, { cache, now: NOW + i * 60000 })).unread;
+  assert.equal(await tick(0), 1);
+  assert.equal(await tick(1), 0);
+  assert.equal(await tick(2, () => null), HIDDEN_READS);
+  // The one passed over next was read on the last tick, untold.
+  const order = Object.entries(cache.hiddenRead["o/r"]).sort(([, x], [, y]) => y - x);
+  cache.hiddenRead["o/r"] = Object.fromEntries(reds.map((r) => [r.workflow_id, r.workflow_id === Number(order[0][0]) ? NOW : 0]));
+  assert.equal(await tick(3), 1);
+  assert.equal(await tick(4), 0);
 });
 
 test("check: verify branches are pruned only once every workflow that may be red is read (#1129)", async () => {
