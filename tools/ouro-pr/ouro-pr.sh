@@ -1300,11 +1300,11 @@ find_left_work() {
   elif [ -n "$branch" ] && [ "$branch" != "${base#origin/}" ]; then left_note="$place has no commits or changes of its own."; fi
 }
 
-# A release's words on standard input, as its comment gives them: on one line, so nothing in them reads as a marker or a "Ready for
-# review:" line. A time to look again comes after it, with its "Look again by:" at the start of a line, because programs read the
-# time only there, and what the wait is for only from the words after it (#903). Those words are the rest of the time's paragraph,
-# behind a label for the same reason as the one line; each of several times gets them all. A time with no words takes the paragraph
-# before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
+# A release's words on standard input, as its comment gives them: paragraphs and lines stay separate, except lines that could read
+# as a claim marker or a "Ready for review:" line are quoted. A time to look again comes after it, with its "Look again by:" at the
+# start of a line, because programs read the time only there, and what the wait is for only from the words after it (#903). Those
+# words are the rest of the time's paragraph, behind a label; each of several times gets them all. A time with no words takes the
+# paragraph before it, or else the one after it. Of two times on one line the last counts, as for a wait. One in quotes or a code fence is none.
 release_words() {
   tr '\r' ' ' | sed 's/[[:space:]]*$//' | awk '
     function add(more) { gsub(/^[ \t]+|[ \t]+$/, "", more); if (more != "") said[NR] = said[NR] (said[NR] == "" ? "" : "\n") more }
