@@ -5,8 +5,8 @@
 // Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
 // somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails. That may never happen, so after RESTART_MS it goes anyway
-// (#1144). One labelled `fixes-the-queue` goes in front of the others, because without it their builds can fail on the very
-// problem it fixes (#1025).
+// (#1144), as long as this job's last move in that queue is as long ago. One labelled `fixes-the-queue` goes in front of the
+// others, because without it their builds can fail on the very problem it fixes (#1025).
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
 //
 //   node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9   # look every 20 seconds while a fix waits
@@ -35,8 +35,9 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 // How long a queued fix waits for the queue to restart by itself. In ouroboros, on 28 to 30 December 2026, it did so about every
 // 100 minutes, then not at all for over an hour once a failed build no longer stopped the ones behind it. After a restart it
 // took a median of 77 minutes to merge anything, so with a much shorter wait the pull requests that aren't fixes might never
-// merge. All the fixes that are ready go together, so one that waits this long was queued after the last move, which keeps the
-// restarts this job makes about this far apart. One whose optional checks ended late can still make one sooner (#1144).
+// merge (#1144). All the fixes that are ready go together, and this job's last move in the queue has to be this long ago too. The
+// fix's own wait isn't enough: one that is queued for longer and only then gets a label is due at once, and on 30 December four of
+// those helped restart the queue six times in 78 minutes, with nothing merged.
 export const RESTART_MS = 2 * 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
@@ -69,6 +70,11 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){mergeQueue(branch:$branch){
   entries(first:50){nodes{position jump pullRequest{number} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+// The pull requests that changed last, with what shows that this job moved them.
+const HISTORY = `query($owner:String!,$name:String!,$branch:String!,$after:String){repository(owner:$owner,name:$name){
+  pullRequests(baseRefName:$branch,orderBy:{field:UPDATED_AT,direction:DESC},first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{updatedAt
+    comments(last:50){nodes{body createdAt author{login}}}
+    timelineItems(last:${EVENTS},itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt actor{login}}}}}}}}`;
 const OUT = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
 const FRONT = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head,jump:true}){mergeQueueEntry{position}}}";
 const BACK = "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
@@ -219,6 +225,25 @@ const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.m
   && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
   && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
+// When this job last moved a pull request in this queue, or 0 if that is longer ago than RESTART_MS. It asks every pull request
+// that changed since, because one that was moved may have merged or left. GitHub's search missed notes that were
+// up to two hours old. A note with no removal by this app just after it is a move GitHub refused, which restarted nothing. One that
+// GitHub took out and then wouldn't put first does count, because taking it out can restart builds too.
+const MOVE_MS = 60 * 1000;
+async function readLastMove({ owner, name, branch }, gql, now) {
+  let last = 0;
+  for (let after = null; ;) {
+    const { nodes, pageInfo } = (await gql(HISTORY, { owner, name, branch, ...(after && { after }) })).repository.pullRequests;
+    for (const pr of nodes) {
+      const outs = pr.timelineItems.nodes.filter((e) => e.actor?.login === KEEPER).map((e) => Date.parse(e.createdAt));
+      const notes = pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes("<!-- queue-fixes-first: ")).map((c) => Date.parse(c.createdAt));
+      last = Math.max(last, ...notes.filter((at) => outs.some((out) => out >= at && out - at < MOVE_MS)));
+    }
+    if (!pageInfo.hasNextPage || now - Date.parse(nodes.at(-1).updatedAt) >= RESTART_MS) return now - last < RESTART_MS ? last : 0;
+    after = pageInfo.endCursor;
+  }
+}
+
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
 const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge https://github.com/${slug(pr)}/pull/${pr.number}\``;
@@ -242,8 +267,8 @@ async function makesNewWorkflow(pr, { gql, readCompare }) {
 
 // GitHub refuses to jump an entry that is already queued, so it comes out first and must then go back in: at the front
 // or, if GitHub keeps refusing, at the end. A call GitHub answers with an error may still have worked, so a later look
-// reads what happened.
-export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted" }) {
+// reads what happened. `onOut` runs once it's out, or may be.
+export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, log, why = "The queue just restarted", onOut = () => {} }) {
   if (!canRequeue(pr)) return;
   if (await makesNewWorkflow(pr, { gql, readCompare })) {
     log(`${label(pr)} stays where it is, because GitHub wouldn't let this job put it back`);
@@ -256,6 +281,7 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
     if (!mayPass(err)) throw err;
     log(`${label(pr)}: GitHub answered the removal with an error: ${err.message}`);
   }
+  onOut();
   let refused;
   for (const wait of [0, 3000, 10000, 30000]) {
     await sleep(wait);
@@ -381,8 +407,8 @@ async function findFixes(gql, readFiles, readCompare, log, ended) {
 
 // One look. Returns whether to look again: "moved" when something changed that the next look has to settle. A pull
 // request GitHub refuses doesn't stop the others: `failed` collects what it said, and `tried` keeps each step to one
-// try a run.
-export async function look({ gql, readFiles = realFiles, readCompare = realCompare, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), dryRun = false }) {
+// try a run. `moves` keeps when each queue was last moved in: only one run at a time moves anything, so it's read once.
+export async function look({ gql, readFiles = realFiles, readCompare = realCompare, sleep, log, now, failed = [], tried = new Set(), ended = new Map(), moves = new Map(), dryRun = false }) {
   const found = await findFixes(gql, readFiles, readCompare, log, ended);
   let again = false;
   // The search for "Relates to" finds only what is queued. With the label it's still found once it's out of the queue, by this
@@ -455,11 +481,25 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
       log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until it has been queued for ${RESTART_MS / 3600000} hours`);
       continue;
     }
+    if (!restarted) {
+      try {
+        if (!moves.has(queue)) moves.set(queue, await readLastMove({ owner: owner.login, name, branch }, gql, now()));
+      } catch (err) {
+        if (!mayPass(err)) failed.push(err.message);
+        log(`${slug(prs[0])}: when a fix last moved there could not be read, so nothing moves before the next look: ${err.message}`);
+        continue;
+      }
+      const next = moves.get(queue) + RESTART_MS;
+      if (now() < next) {
+        log(`${slug(prs[0])}: ${prs.map((p) => `#${p.number}`).join(", ")} waits until the queue restarts, or until ${new Date(next).toISOString().slice(11, 16)} UTC, ${RESTART_MS / 3600000} hours after the last move there`);
+        continue;
+      }
+    }
     const why = restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
     // GitHub puts each jump behind the earlier ones, so this is the order they get. A build holds everything ahead of it,
     // so the others, which go at a later look, are built with the fixes for the queue.
     prs.sort((a, b) => fixesQueue(b) - fixesQueue(a) || a.mergeQueueEntry.position - b.mergeQueueEntry.position);
-    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why }));
+    for (const pr of prs) await act(`${label(pr)}: moves to the front of the queue`, () => moveToFront(pr, { gql, readCompare, sleep, log, why, onOut: () => moves.set(queue, now()) }));
   }
   return again;
 }
@@ -492,11 +532,12 @@ export async function main(argv, { gql = realGql, readFiles = realFiles, readCom
   const failed = [];
   const tried = new Set();
   const ended = new Map();
+  const moves = new Map();
   let again;
   for (;;) {
     again = "waiting";
     try {
-      again = await look({ gql, readFiles, readCompare, sleep, log, now, failed, tried, ended, dryRun });
+      again = await look({ gql, readFiles, readCompare, sleep, log, now, failed, tried, ended, moves, dryRun });
     } catch (err) {
       if (!mayPass(err)) throw err;
       log(`GitHub didn't answer: ${err.message.split("\n")[0]}`);
