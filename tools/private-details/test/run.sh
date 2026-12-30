@@ -50,6 +50,45 @@ grep -q "file=new file.txt,line=2" "$tmp/out" && echo "ok   names the file and l
 git rm -q "new file.txt"; git commit -qm "Take it out"; clean=$(git rev-parse HEAD)
 git commit -q --allow-empty -m "Subject" -m "Text $A-$B-$C"
 expect 1 "a number in a commit message fails" node "$check" "$clean...HEAD"
+
+# The queue may merge everything ahead on the last pull request's pass, so the workflow's own step checks each one that isn't on the branch yet.
+sed -n '/name: Added lines and commit messages/,$ { /^        run: |$/,$ s/^          //p; }' "$here/../../../.github/workflows/private-details-pr.yml" > "$tmp/step.sh"
+mkdir -p "$tmp/guard-tools/tools" "$tmp/bin"; ln -s "$here/.." "$tmp/guard-tools/tools/private-details"
+printf '#!/bin/sh\nshift; exec "$@"\n' > "$tmp/bin/timeout"; chmod +x "$tmp/bin/timeout"
+step() { env PATH="$tmp/bin:$PATH" BASE="$1" QUEUE_REF="$2" HEAD="$(git rev-parse HEAD)" bash -e "$tmp/step.sh"; }
+queue=refs/remotes/origin/gh-readonly-queue/release/next
+entry() { # entry <number>: end a queued pull request here, as GitHub does
+  local head; head=$(git rev-parse HEAD); git update-ref "$queue/pr-$1-$before" "$head"; from=$before; before=$head
+}
+start() { # start: an empty queue on a branch that holds one clean file
+  git for-each-ref --format='delete %(refname)' "$queue" | git update-ref --stdin
+  git checkout -qf --detach "$clean"; git update-ref refs/remotes/origin/release/next "$clean"; before=$clean
+}
+number() { echo "phone $A$B$C" > queued.txt; git add .; git commit -qm "Add a file"; }
+inqueue() { step "$from" refs/heads/release/next; }
+
+start; git commit -q --allow-empty -m "Subject" -m "Text $A-$B-$C"; entry 1
+git commit -q --allow-empty -m "Next"; entry 2
+expect 1 "in the queue, a number in the message of a pull request ahead fails" inqueue
+expect 0 "on a pull request, only its own commits count" step "$from" ""
+git update-ref refs/remotes/origin/release/next "$from"
+expect 0 "in the queue, what is already on the branch passes" inqueue
+
+for how in "git rm -q queued.txt" "echo clean > queued.txt" "git mv queued.txt queued.svg" "true"; do
+  for branch in kept gone; do
+    start; number; entry 1; first="$queue/pr-1-$from"
+    eval "$how"
+    git add -A; git commit -q --allow-empty -m "Next"; entry 2
+    git commit -q --allow-empty -m "Last"; entry 3
+    [ $branch = kept ] || git update-ref -d "$first"
+    expect 1 "in the queue, a number ahead fails when the next one runs '$how' (queue branch $branch)" inqueue
+  done
+done
+start; git commit -q --allow-empty -m "Clean"; entry 1; number; git rm -q queued.txt; git commit -qm "Take it out"; entry 2
+expect 0 "in the queue, a pull request may take out what it added itself" inqueue
+git commit -q --allow-empty -m "Last"; entry 3
+expect 0 "in the queue, so may one ahead" inqueue
+expect 1 "in the queue, a commit that isn't here fails" env PATH="$tmp/bin:$PATH" BASE="$from" QUEUE_REF=refs/heads/release/next HEAD=0123456789012345678901234567890123456789 bash -e "$tmp/step.sh"
 cd "$here"
 expect 2 "no mode is a usage error" node "$check"
 expect 1 "an unreadable range fails rather than passing" node "$check" "nope...HEAD"
