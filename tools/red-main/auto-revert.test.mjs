@@ -8223,6 +8223,8 @@ ${rest}`;
     ["the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table("[1, 3]")), true],
     ["a test beside the table the failing test is a row of", { ...x, test: "adds 1 to 2" }, js("ok()", table()), js("ok()", table() + group), false],
     ["a table whose title could be the failing test's", x, js("ok()", table().replace("adds %i to %i", "%s works")), js("ok()", table("[5, 6]").replace("adds %i to %i", "%s works")), true],
+    ["another test, when only a table of nothing but placeholders fits the name", { ...x, test: "disk > y works" }, js("ok()", table().replace("adds %i to %i", "%s") + group), js("ok()", table().replace("adds %i to %i", "%s") + group.replace("ok()", "fine()")), true],
+    ["any test, when the whole file failed", { ...x, test: "t" }, js("ok()"), js("ok()", group), true],
     ["a new Python class", px, py("ok()"), py("ok()", pyGroup()), false],
     ["the failing Python test, beside a new class", px, py("ok()"), py("fixed()", pyGroup()), true],
     ["the class the failing one extends", px, py("ok()"), py("ok()", pyGroup(), "wait()"), true],
@@ -8300,6 +8302,9 @@ class T(unittest.TestCase):
   assert.ok(s.roots.includes(SW), JSON.stringify(s));
   assert.equal(await settles(s, SW, swift, swift.replace(/}\n$/, "\n    @Test func moves() {\n        ok()\n    }\n}\n")), false, "only another Swift test");
   assert.equal(await settles(s, SW, swift, swift.replace("ok()", "fixed()")), true, "the failing Swift test");
+  const known = "✘ Test looks() recorded a known issue at FeelTests.swift:3:9: Expectation failed: 1 == 2";
+  assert.equal((await failed([known, "error: Exited with unexpected signal code 5"], SW)).spots, undefined, "a known issue isn't the failure");
+  assert.equal((await failed([known.replace("a known", "an"), "FeelTests/FeelTests.swift:9: Fatal error: Unexpectedly found nil"], SW)).spots, undefined, "a crash whose file isn't found may be the failure");
 });
 
 test("a red is reported when a later commit only added tests beside the one that failed (#1086)", async () => {

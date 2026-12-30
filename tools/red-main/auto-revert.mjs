@@ -1378,8 +1378,11 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // Where in those files it says it failed ("<path>:<line>"), and then the files it names itself, without what its step runs.
     // Swift Testing gives a file's name without its folder: every file of that name is meant. Neither that nor a Python
     // traceback clears what the step runs: a test another file inherits fails at a line of the file that declares it.
-    const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? [...files].filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
-    const said = [...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]);
+    // When another line names a Swift file that isn't found here, as a crash does by its module, the bare names may not be the
+    // failure. A known issue isn't one.
+    const said = [...parsed.errors.filter((l) => !/ recorded a known issue /.test(l)).join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].map((m) => [m[1], m[2]]);
+    const lost = said.some(([p]) => /\/.*\.swift$/.test(p) && !mentions(p, files).length);
+    const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? (lost ? [] : [...files]).filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
     const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
     out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
@@ -2970,11 +2973,12 @@ function newGroups(lines, tests, before) {
     return [{ name, called: name !== l.trim(), top: topOf(lines, from), from, to }];
   });
 }
-// Whether block `b` declares the test a log calls `name`: a table's title stands for each of its rows' names.
+// Whether block `b` declares the test a log calls `name`: a table's title stands for each of its rows' names, unless it's all
+// placeholders, which any name fits.
 function declares(b, name) {
   if (!b.table) return b.name === name;
   const parts = b.name.split(/%\w|\$\{[^}]*\}|\$[\w.#]+/).map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  return new RegExp(`^${parts.join("[^]*")}$`).test(name);
+  return parts.some((x) => /\w/.test(x)) && new RegExp(`^${parts.join("[^]*")}$`).test(name);
 }
 // A test file without its other tests and the groups of them that `before` didn't have, or null when it doesn't declare the
 // failing one (`own`), whose lines all stay. Blank lines don't count. A function named like a test that the file also uses is a
@@ -3013,7 +3017,8 @@ export async function otherTestsOnly(src, f, changedLater, red, blamed = []) {
   for (const file of new Set(f.names ?? f.roots ?? (f.file ? [f.file] : []))) {
     const changes = changedLater.filter((c) => c.files?.includes(file));
     if (!changes.length) continue;
-    let own = f.test && file === f.file ? (b) => declares(b, f.test) : null;
+    // A failure of a whole file is named by its path, and could be any of its tests'.
+    let own = f.test && f.test !== f.file && file === f.file ? (b) => declares(b, f.test) : null;
     if (!own) {
       const names = await at(file);
       if (names.length && names.every(Boolean)) own = (b) => names.includes(b.name);
