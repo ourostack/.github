@@ -117,6 +117,7 @@ test("one GitHub might not let this job put back keeps its place, is told once w
   for (const [file, repo] of [
     [{ filename: CI }, changed],
     [{ filename: "archived/ci.yml", previous_filename: CI, status: "renamed" }, { ...changed, head7: {} }],
+    [{ filename: CI, previous_filename: "old/ci.yml", status: "renamed" }, { ...same, main: { "old/ci.yml": "v2" }, start: { "old/ci.yml": "v1" } }],
     [{ filename: CI }, { ...same, compare: { total_commits: 2, commits: [{ parents: [{}] }, { parents: [{}, {}] }] } }],
   ]) {
     const pr = fix(7, 56, { files: [file], ...forQueue });
@@ -125,7 +126,7 @@ test("one GitHub might not let this job put back keeps its place, is told once w
     assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
     assert.equal(pr.mergeQueueEntry.position, 56);
     assert.equal(pr.comments.nodes.length, 1);
-    assert.match(pr.comments.nodes[0].body, /rebase its branch on `main`/);
+    assert.match(pr.comments.nodes[0].body, /rebase its branch on `main`.*pull\/7`/);
     const next = github({ fixes: [pr], repo, builds: [build(1, 0)] });
     await main(nine, next.deps);
     assert.equal(pr.comments.nodes.length, 1);

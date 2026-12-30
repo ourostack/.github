@@ -88,7 +88,9 @@ function hasGo(pr) {
 
 const isBehind = (pr) => Boolean(pr.isInMergeQueue && pr.mergeQueueEntry && !pr.mergeQueueEntry.jump && pr.mergeQueueEntry.position > 1) && hasGo(pr);
 
-const workflowsOf = (pr) => [...new Set(pr.files.flatMap((file) => [file.filename, file.previous_filename]))].filter((name) => name?.startsWith(".github/workflows/"));
+// With both names of a renamed file, because a merge carries what the base changed under the old name into the new one.
+const workflowsOf = (pr) => [...new Set(pr.files.map((file) => [file.filename, file.previous_filename].filter(Boolean))
+  .filter((names) => names.some((name) => name.startsWith(".github/workflows/"))).flat())];
 
 const hasAllFiles = (pr) => Array.isArray(pr.files) && pr.files.length > 0 && pr.files.length === pr.changedFiles
   && pr.files.every((file) => typeof file.filename === "string");
@@ -144,7 +146,7 @@ export function justRestarted(entries, now) {
 
 const isIn = (err) => /already in the queue/i.test(err.message);
 const isWorkflowRefusal = (err) => /refusing to allow .* workflow/i.test(err.message);
-const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge ${pr.number}\``;
+const toGoFirst = (pr) => `rebase its branch on \`${pr.baseRefName}\`, push, and run \`gh ouro-pr merge https://github.com/${slug(pr)}/pull/${pr.number}\``;
 
 const staysMarker = (pr) => `<!-- queue-fixes-first-stays: ${pr.headRefOid} -->`;
 const wasToldItStays = (pr) => pr.comments.nodes.some((c) => c.author?.login === KEEPER && c.body.includes(staysMarker(pr)));
@@ -198,7 +200,7 @@ export async function moveToFront(pr, { gql, readCompare = realCompare, sleep, l
     }
   }
   await gql(BACK, { id: pr.id, head: pr.headRefOid }).catch(async (err) => {
-    if (isWorkflowRefusal(err)) await gql(NOTE, { id: pr.id, body: `This fix is out of the queue, and GitHub won't let this job put it back, because \`${pr.baseRefName}\` changed a workflow file it changes too just as it was moved. To queue it again, ${toGoFirst(pr)}.` }).catch((e) => log(e.message));
+    if (!isIn(err) && isWorkflowRefusal(err)) await gql(NOTE, { id: pr.id, body: `This fix is out of the queue, and GitHub won't let this job put it back, because this job may not write workflow files. Most likely \`${pr.baseRefName}\` has just changed one that this changes too. To queue it again, ${toGoFirst(pr)}.` }).catch((e) => log(e.message));
     if (!isIn(err)) throw new Error(`${label(pr)} is OUT of the queue until the next look puts it back. GitHub refused the front (${refused}) and the end (${err.message})`);
   });
   throw new Error(`${label(pr)} is at the end of the queue, because GitHub refused the front: ${refused}`);
@@ -275,7 +277,7 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
   for (const pr of found.filter((p) => p.newWorkflow && isBehind(p) && !isHeld(p) && !wasToldItStays(p))) {
     log(`${label(pr)} keeps its place, because GitHub wouldn't let this job put it back`);
     if (dryRun) continue;
-    await gql(NOTE, { id: pr.id, body: `This fix can't go to the front of the queue as it is. It changes a workflow file, and either \`${pr.baseRefName}\` has changed that file since this branch started or \`${pr.baseRefName}\` was merged into this branch. This job may not write workflow files, so GitHub might not let it put this back in the queue. It keeps its place, so if that's soon enough, there's nothing to do.\n\nTo let it go first, ${toGoFirst(pr)}. That takes it out of the queue until its checks pass again. Then it can go to the front ([the rule](${RULE})).\n${staysMarker(pr)}` })
+    await gql(NOTE, { id: pr.id, body: `This fix can't go to the front of the queue as it is. It changes a workflow file, and either \`${pr.baseRefName}\` has changed that file since this branch started or this branch has a merge commit. This job may not write workflow files, so GitHub might not let it put this back in the queue. It keeps its place, so if that's soon enough, there's nothing to do.\n\nTo give it a chance to go first, ${toGoFirst(pr)}. That takes it out of the queue until its checks pass again. Then it can go to the front ([the rule](${RULE})).\n${staysMarker(pr)}` })
       .catch((err) => log(`${label(pr)}: it couldn't be told why: ${err.message}`));
   }
   const coming = found.filter(canSoonGoFirst);
