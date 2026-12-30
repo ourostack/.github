@@ -49,7 +49,7 @@ Only `daily-limit`, `old-builds` and `real-app` can be `not-needed`, and `nobody
 
 Don't write it again. [app-services](https://github.com/ourostack/app-services) has it all, for a Cloudflare Worker and for iPhone and Mac.
 
-- **A new app** starts from [its template](https://github.com/ourostack/app-services/tree/main/template), which has every protection and the check before you change a line: `npx giget gh:ourostack/app-services/template my-app`.
+- **A new app** starts from [its template](https://github.com/ourostack/app-services/tree/main/template), which has every protection and the check before you change a line: `npx giget gh:ourostack/app-services/template my-app`. See also [the new app stack defaults](new-app-stack.md).
 - **An app you have** [installs it](https://github.com/ourostack/app-services#add-it-to-a-worker-you-have) and calls it where it makes accounts.
 - **An app on something else** (another server, Android) meets the same list its own way. Its `.github/sign-up.json` says how.
 

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
-  CONFIG, REPORT_MARKER, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
+  CONFIG, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
   KNOWN_MARKER, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
@@ -81,7 +81,7 @@ const TAP = (name, file, extra = "") => [
 // annotations[jobId]: a job's check-run annotations (none: no annotations).
 // A run with no log (a green) is whole unless a fixture says otherwise: it lists its test job passed, and that job's log
 // passes every test the fixture fails elsewhere, so it bounds them (ranThere). A log a fixture gives is read as given.
-function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [], annotations = {} } = {}) {
+function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsOf = {}, comments = [], issues = [], closedIssues = [], prRuns = [], closed = [], graphql = () => ({}), head = null, atHead = [], annotations = {} } = {}) {
   const calls = [];
   const tested = [...new Set(Object.values(logs).flatMap((l) => (Array.isArray(l) ? l : [])).map((l) => /\bnot ok \d+ - (.+?)(\s+#\s.*)?$/.exec(String(l))?.[1]).filter(Boolean))];
   const whole = tested.map((t, i) => `ok ${900 + i} - ${t}`);
@@ -113,6 +113,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
       if (p.includes("/annotations")) return annotations[/check-runs\/(\d+)\/annotations/.exec(p)?.[1]] ?? [];
       if (/\/issues\/\d+\/comments/.test(p)) return comments;
       if (/\/issues\?state=open/.test(p)) return issues;
+      if (/\/issues\?state=closed/.test(p)) return closedIssues;
       if (p.includes("/pulls?state=open")) return open;
       if (p.includes("/pulls?state=closed")) return closed;
       const cr = /\/commits\/(\w+)\/check-runs/.exec(p);
@@ -868,11 +869,13 @@ const fileSelectedTick = async (row, seed = null) => {
 };
 
 // #636's review, end to end: a file-selected bisection whose row (1|0|1) may be alpha's skip, then two reds, opened an issue
-// on #31 and commented on it. Through main() and the real transport, nothing is reported; a clean row still reports #31.
+// on #31 and commented on it. Through main() and the real transport, #31 is never named: the red, over two hours old, gets the
+// issue of unknown cause (#1086). A clean row still reports #31.
+const NAMELESS = [unknownTitle("ci")];
 test("main: a file-selected bisect run's 1|0|1 row before two reds reports no culprit; a clean row reports #31", async () => {
   const tick = fileSelectedTick;
   const skipped = await tick("| test/alpha.test.ts | 1 | 0 | 1 | 12 |");
-  assert.deepEqual(skipped.reported, [], skipped.t.lines.join("\n"));
+  assert.deepEqual(skipped.reported, NAMELESS, skipped.t.lines.join("\n"));
   assert.ok(skipped.t.lines.some((l) => /no culprit to report/.test(l)), skipped.t.lines.join("\n"));
   const clean = await tick("| test/alpha.test.ts | 1 | 0 | 0 | 12 |");
   assert.deepEqual(clean.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], clean.t.lines.join("\n"));
@@ -881,11 +884,11 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
   // kept under the old rule. A clean row under the header, by name, and a TAP `ok` still report #31.
   const reordered = ["| File | Seconds | Passed | Failed |  |", "| test/alpha.test.ts | 9 | 0 | 0 | 1 |"];
   const blind = await tick(reordered);
-  assert.deepEqual(blind.reported, [], blind.t.lines.join("\n"));
+  assert.deepEqual(blind.reported, NAMELESS, blind.t.lines.join("\n"));
   const oldRule = Object.fromEntries(Object.entries(clean.cache.passes).map(([k, v]) => [k.replace(/\/rule \d+: /, "/rule 3: "), v]));
   assert.ok(Object.values(oldRule).some(Boolean), "the clean row's pass was kept");
   const stale = await tick(reordered, { passes: oldRule });
-  assert.deepEqual(stale.reported, [], `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
+  assert.deepEqual(stale.reported, NAMELESS, `a pass kept under rule 3 is read again\n${stale.t.lines.join("\n")}`);
   for (const [why, log] of [["a clean row by its header's names", ["| File | Seconds | Passed | Failed | Skipped |  |", "| test/alpha.test.ts | 9 | 1 | 0 | 0 | 0 |"]], ["a TAP ok", CASE_PROOF.proven["a TAP pass of alpha"]]]) {
     const ok = await tick(log);
     assert.deepEqual(ok.reported, ["Main red: #31 broke main's ci", "/issues/31/comments"], `${why}\n${ok.t.lines.join("\n")}`);
@@ -893,7 +896,7 @@ test("main: a file-selected bisect run's 1|0|1 row before two reds reports no cu
 });
 
 // #653, end to end: the bisect run's log has a clean row for alpha's file (beta passed) and the reporter's bullet that alpha
-// was listed but didn't run. Through main(), nothing is reported, nor over a pass of that log kept under rule 4. A bullet for
+// was listed but didn't run. Through main(), #31 is never named, nor over a pass of that log kept under rule 4. A bullet for
 // beta or for another file's alpha, a clean row alone and a TAP `ok` still report #31.
 test("main: a bisect run's clean row beside a bullet that alpha didn't run reports no culprit; a sibling's bullet still reports #31", async () => {
   const tick = fileSelectedTick;
@@ -905,7 +908,7 @@ test("main: a bisect run's clean row beside a bullet that alpha didn't run repor
     const log = [...CASE_PROOF.H, DIDNT_RUN.clean, ...bullet];
     for (const [kept, seed] of [["", null], [", over a pass kept under rule 4", { passes: rule4 }]]) {
       const x = await tick(log, seed);
-      assert.deepEqual(x.reported, [], `${why}${kept}\n${x.t.lines.join("\n")}`);
+      assert.deepEqual(x.reported, NAMELESS, `${why}${kept}\n${x.t.lines.join("\n")}`);
       assert.ok(x.t.lines.some((l) => /no culprit to report/.test(l)), `${why}${kept}\n${x.t.lines.join("\n")}`);
     }
   }
@@ -2494,12 +2497,14 @@ test("check: Tandem, #5252: a failure main had on a run in the 24 hours before t
   assert.ok(lines.some((l) => /culprit #11 .*not reporting: it failed the same way on main before #11: https:\/\/x\/run\/\d+ \(eeeeeeeee/.test(l)), lines.join("\n"));
   assert.ok(!gh.calls.some((c) => isReport(c)), "no report");
   const posted = gh.calls.filter((c) => c[0] === "post");
-  assert.equal(posted.length, 1);
+  // Nobody is blamed, and the red still gets its issue (#1086).
+  assert.deepEqual(posted.map((c) => c[2].title ?? c[1]), ["/repos/o/r/issues/11/comments", unknownTitle("ci")]);
+  assert.match(posted[1][2].body, /No pull request is named because it failed the same way on main before #11/);
   assert.equal(posted[0][1], "/repos/o/r/issues/11/comments");
   assert.ok(posted[0][2].body.startsWith(KNOWN_MARKER) && /`x works` \(test\/x\.test\.ts\): it failed the same way on main before #11/.test(posted[0][2].body), posted[0][2].body);
   const again = fakeGitHub([n, b, g, e, old], logs, { comments: [{ body: `${KNOWN_MARKER} ...` }] });
   await check("o/r", cfg, { a: again, now: NOW, apply: true, log() {}, source: async () => src() });
-  assert.ok(!again.calls.some((c) => c[0] === "post"), "the evidence is posted once per pull request");
+  assert.ok(!again.calls.some((c) => c[0] === "post" && /comments$/.test(c[1])), "the evidence is posted once per pull request");
   // #11 also broke another test, which an open fix names: a comment that none of its failures is #11's would be untrue.
   const two = () => [TAP("x works", "test/x.test.ts"), TAP("y works", "test/y.test.ts")].flat();
   const fixing = fakeGitHub([n, b, g, e, old], { ...logs, [b.id]: two(), [n.id]: two() }, { open: [{ number: 71, title: "y opens again", body: "test/y.test.ts", head: { ref: "lane/y" }, labels: [{ name: "fixes-main" }] }] });
@@ -2713,7 +2718,7 @@ test("check: #5252: the range's one pull request, a test's types only, isn't rep
   assert.ok(lines.some((l) => /culprit #5241 .*not reporting: #5241 was blamed only as the range's one pull request/.test(l)), lines.join("\n"));
   assert.ok(!gh.calls.some((c) => isReport(c)), "no report");
   const posted = gh.calls.filter((c) => c[0] === "post");
-  assert.deepEqual(posted.map((c) => c[1]), ["/repos/o/r/issues/5241/comments"]);
+  assert.deepEqual(posted.map((c) => c[2].title ?? c[1]), ["/repos/o/r/issues/5241/comments", unknownTitle("ci")]);
   assert.match(posted[0][2].body, /none of its failures is #5241's/);
   const added = fakeGitHub([n, b, g], logs);
   lines.length = 0;
@@ -3391,15 +3396,15 @@ function scanCase({ bisect = [], open = [], inflight = [] } = {}) {
   });
   return Object.assign(fakeGitHub([red, g], logs, { dispatched: [verify, ...runs, ...inflight], open, jobsOf }), { red });
 }
-const scanTick = async (gh) => {
+const scanTick = async (gh, cfg = {}) => {
   const lines = [];
-  await check("o/r", SCAN_CFG, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
+  await check("o/r", { ...SCAN_CFG, ...cfg }, { a: gh, now: NOW, apply: true, log: (l) => lines.push(l), source: async () => scanSrc() });
   return lines;
 };
 
 test("scan: a reproduced failure nothing in its range of several reaches runs its workflow once at each commit inside the range", async () => {
   const gh = scanCase();
-  const lines = await scanTick(gh);
+  const lines = await scanTick(gh, { minRedMinutes: 60 });
   assert.ok(lines.some((l) => /"chats open in the real window": failing since n{9} .*unattributed: no pull request in the range touches what it reaches/.test(l)), lines.join("\n"));
   assert.ok(lines.some((l) => /dispatch ci\.yml once at each of 5 commits from #1 to #5, to find where it began/.test(l)), lines.join("\n"));
   assert.deepEqual(writes(gh).filter((c) => /dispatches$/.test(c[1])).map((c) => c[2].ref), ["b", "d", "k", "e", "s"].map((c) => `auto-revert/bisect-${c.repeat(12)}`));
@@ -7674,4 +7679,411 @@ test("a release whose newest run on main failed is re-run once, only if its repo
   assert.deepEqual(dry.sent, []);
   assert.match(dry.said, /would re-run its failed jobs once/);
   assert.match((await tick([failed], { refuse: true })).said, /could not re-run run/);
+});
+
+// A red whose range holds two pull requests, neither reaching the failing test, so none is named (#1086). `tries`: how each
+// attempt of the red run ended, oldest first (null: going). `later`: a newer commit's run, and how the test job in it ended.
+const NOBODY = [
+  { sha: sha("n"), parent: sha("u"), subject: "Newest (#13)", pr: 13, files: ["README.md"] },
+  { sha: sha("u"), parent: sha("g"), subject: "Unrelated (#12)", pr: 12, files: ["src/z.ts"] },
+];
+const nobodyCase = ({ tries = ["failure", "failure"], minutes = 1, later = null, ranAgain = true, extra = [], ...lists } = {}) => {
+  const link = (r) => Object.assign(r, { html_url: `https://github.com/o/r/actions/runs/${r.id}` });
+  const job = (r, i, conclusion, started) => ({ id: r.id * 100 + i, name: "tests", status: conclusion ? "completed" : "in_progress", conclusion, runner_id: 1, started_at: at(started), steps: [{ name: "npm test", conclusion }] });
+  const g = link(run({ conclusion: "success", head_sha: sha("g"), created_at: at(300), updated_at: at(290) }));
+  const last = tries.at(-1);
+  const red = link(run({ head_sha: sha("n"), status: last ? "completed" : "in_progress", conclusion: last, run_attempt: tries.length, created_at: at(minutes + 120), run_started_at: at(minutes + 50), updated_at: at(minutes) }));
+  const fail = [...TAP("x works", "test/x.test.ts"), ...extra];
+  const jobsOf = { [g.id]: [job(g, 0, "success", 299)] };
+  const logs = { [red.id]: fail, [`job:${g.id * 100}`]: ["ok 1 - x works", "ok 2 - z works"] };
+  tries.forEach((c, i) => {
+    const jobs = [job(red, i + 1, c, ranAgain ? minutes + 110 - i * 50 : minutes + 110)];
+    jobsOf[`${red.id}/${i + 1}`] = jobs;
+    if (i === tries.length - 1) jobsOf[red.id] = jobs;
+    logs[`job:${red.id * 100 + i + 1}`] = c === "failure" ? fail : ["ok 1 - x works", "ok 2 - z works"];
+  });
+  const runs = [red, g];
+  if (later) {
+    const l = link(run({ conclusion: "success", head_sha: sha("w"), created_at: at(0.5), updated_at: at(0.1) }));
+    jobsOf[l.id] = [job(l, 0, later, 0.4)];
+    logs[`job:${l.id * 100}`] = ["ok 1 - x works", "ok 2 - z works"];
+    runs.unshift(l);
+  }
+  const gh = fakeGitHub(runs, logs, { jobsOf, head: later ? sha("w") : sha("n"), ...lists });
+  return { gh, red, g, later: runs[0] };
+};
+const nobodyTick = async (c, { cfg = {}, cache = {}, over = {} } = {}) => {
+  const before = c.gh.calls.length;
+  const lines = [];
+  await check("o/r", { minRedMinutes: 60, workflows: ["ci"], ...cfg }, { a: c.gh, now: NOW, apply: true, cache, log: (l) => lines.push(l), source: async () => src({ commits: async () => NOBODY, order: async () => new Map([sha("g"), sha("u"), sha("n"), sha("w")].map((s, i) => [s, i])), ...over }) });
+  const calls = c.gh.calls.slice(before);
+  const opened = calls.filter((x) => x[0] === "post" && x[1] === "/repos/o/r/issues").map((x) => x[2]);
+  const said = calls.filter((x) => x[0] === "post" && /\/issues\/\d+\/comments$/.test(x[1]));
+  return { opened, said, closed: calls.filter((x) => x[0] === "patch"), lines: lines.join("\n") };
+};
+const filedIssue = (body, over = {}) => ({ number: 501, html_url: "https://github.com/o/r/issues/501", state: "open", labels: [{ name: "fixes-main" }], created_at: at(1), ...body, ...over });
+
+test("a red that failed again with no culprit opens one fixes-main issue at once, and again adds nothing (#1086)", async () => {
+  const c = nobodyCase();
+  const { opened, lines } = await nobodyTick(c);
+  assert.equal(opened.length, 1, lines);
+  assert.equal(opened[0].title, unknownTitle("ci"));
+  assert.deepEqual(opened[0].labels, ["fixes-main"]);
+  assert.match(opened[0].body, /nobody knows why yet/);
+  assert.match(opened[0].body, /test\/x\.test\.ts.*failed again when its jobs were re-run.*No pull request is named because/);
+  assert.ok(opened[0].body.includes(c.red.html_url));
+  // The next run of this tool, with no cache kept.
+  const again = await nobodyTick(nobodyCase({ issues: [filedIssue(opened[0])] }));
+  assert.deepEqual([again.opened, again.said], [[], []], again.lines);
+  // Its third try going, the case it was found in: the two before it decide.
+  const third = await nobodyTick(nobodyCase({ tries: ["failure", "failure", null] }));
+  assert.equal(third.opened.length, 1, third.lines);
+});
+
+test("a red of unknown cause that hasn't failed again opens no issue (#1086)", async () => {
+  for (const [why, how] of Object.entries({
+    "failed once": { tries: ["failure"], minutes: 90 },
+    "its re-run going": { tries: ["failure", null] },
+    "its re-run passed": { tries: ["failure", "success"] },
+    "its job didn't run again": { ranAgain: false },
+  })) {
+    const { opened, lines } = await nobodyTick(nobodyCase(how), { cfg: { rerun: false } });
+    assert.deepEqual(opened, [], `${why}\n${lines}`);
+  }
+});
+
+test("a new failure of unknown cause is added to the workflow's open issue (#1086)", async () => {
+  const first = await nobodyTick(nobodyCase());
+  const { opened, said, lines } = await nobodyTick(nobodyCase({ extra: TAP("z works", "test/z.test.ts"), issues: [filedIssue(first.opened[0])] }));
+  assert.deepEqual(opened, [], lines);
+  assert.equal(said.length, 1, lines);
+  assert.match(said[0][1], /\/issues\/501\/comments$/);
+  assert.match(said[0][2].body, /z works/);
+  assert.doesNotMatch(said[0][2].body, /`x works`/);
+});
+
+test("a red of unknown cause somebody has opens no second issue (#1086)", async () => {
+  const by = (c, over = {}) => ({ number: 77, title: "Main is red", body: `See ${c.red.html_url}`, labels: [{ name: "fixes-main" }], created_at: at(1), ...over });
+  const held = {
+    "a person's open issue": (c) => ({ issues: [by(c)] }),
+    "an issue closed since": (c) => ({ closedIssues: [by(c, { state: "closed", closed_at: at(0.2) })] }),
+    "an open fix": (c) => ({ open: [{ number: 71, title: "Fix x", body: `Fixes ${c.red.html_url}`, head: { ref: "lane/x", sha: sha("f") }, labels: [{ name: "fixes-main" }] }] }),
+  };
+  for (const [why, given] of Object.entries(held)) {
+    const c = nobodyCase();
+    const lists = given(c);
+    const get = c.gh.get;
+    c.gh.get = async (p) => (/\/issues\?state=open/.test(p) && lists.issues) || (/\/issues\?state=closed/.test(p) && lists.closedIssues) || (p.includes("/pulls?state=open") && lists.open) || get(p);
+    const { opened, lines } = await nobodyTick(c);
+    assert.deepEqual(opened, [], `${why}\n${lines}`);
+  }
+  // Without the label it's anybody's mention, not a claim to be fixing main.
+  const c = nobodyCase();
+  const get = c.gh.get;
+  c.gh.get = async (p) => (/\/issues\?state=open/.test(p) ? [by(c, { labels: [] })] : get(p));
+  assert.equal((await nobodyTick(c)).opened.length, 1);
+});
+
+test("an issue of unknown cause closes when a newer commit's run ran and passed what it lists, not before (#1086)", async () => {
+  const judged = async (how, tries = ["failure", "failure"]) => {
+    const c = nobodyCase({ tries, later: how });
+    // The issue as this red run's own second try opened it.
+    const { opened } = await nobodyTick({ gh: { ...c.gh, get: async (p) => {
+      const x = await c.gh.get(p);
+      if (x?.workflow_runs) return { workflow_runs: x.workflow_runs.filter((r) => r !== c.later || !how).map((r) => (r === c.red ? { ...r, status: "completed", conclusion: "failure", run_attempt: 2 } : r)) };
+      if (new RegExp(`/runs/${c.red.id}/jobs`).test(p)) return c.gh.get(`/repos/o/r/actions/runs/${c.red.id}/attempts/2/jobs`);
+      return x;
+    } } });
+    assert.equal(opened.length, 1);
+    const get = c.gh.get;
+    c.gh.get = async (p) => (/\/issues\?state=open/.test(p) ? [filedIssue(opened[0])] : get(p));
+    return nobodyTick(c);
+  };
+  const passed = await judged("success");
+  assert.equal(passed.closed.length, 1, passed.lines);
+  assert.deepEqual(passed.closed[0].slice(1), ["/repos/o/r/issues/501", { state: "closed", state_reason: "completed" }]);
+  const skipped = await judged("skipped");
+  assert.deepEqual(skipped.closed, [], skipped.lines);
+  assert.match(skipped.lines, /stays open: no newer run has passed/);
+  // The same commit passed on a third try: it comes and goes, and only its fix ends that.
+  for (const later of [null, "success"]) {
+    const flaky = await judged(later, ["failure", "failure", "success"]);
+    assert.deepEqual(flaky.closed, [], flaky.lines);
+    assert.match(flaky.lines, /stays open/);
+  }
+});
+
+test("a culprit found later comments on its pull request and uses the issue of unknown cause, not a second one (#1086)", async () => {
+  const c = nobodyCase();
+  const issue = filedIssue((await nobodyTick(c)).opened[0]);
+  const found = async (test) => {
+    const { gh, red, g } = nobodyCase({ issues: [issue] });
+    const failure = { key: `test/x.test.ts :: ${test}`, test, file: "test/x.test.ts", job: "tests", jobs: ["tests"] };
+    await report("o/r", { pr: 12, sha: sha("u"), subject: "Unrelated (#12)", confirmed: true, failures: [{ failure, first: red, base: g, prs: 2, confirmed: true }] }, { run: red, minutes: 90, apply: true, a: gh, cache: {}, log() {}, src: src() });
+    return writes(gh).filter((x) => x[0] === "post");
+  };
+  const posts = await found("x works");
+  assert.deepEqual(posts.map((p) => p[1]), ["/repos/o/r/issues/12/comments"]);
+  assert.match(posts[0][2].body, /Fixes #501/);
+  // One it doesn't list still gets a report of its own.
+  assert.ok((await found("another")).some((p) => p[1] === "/repos/o/r/issues"));
+});
+
+// Jobs' logs by id over a case's own.
+const withLogs = (c, by) => {
+  const { lines } = c.gh;
+  c.gh.lines = (p) => {
+    const id = Number(/jobs\/(\d+)\//.exec(p)[1]);
+    return id in by ? (async function* () { yield* by[id]; })() : lines(p);
+  };
+  return c;
+};
+const withGet = (c, answer) => {
+  const { get } = c.gh;
+  c.gh.get = async (p) => answer(p, get) ?? get(p);
+  return c;
+};
+const openNow = (c, ...issues) => withGet(c, (p) => (/\/issues\?state=open/.test(p) ? issues : null));
+const verifyRun = (over = {}) => run({ event: "workflow_dispatch", head_branch: verifyBranch(sha("n")), head_sha: sha("n"), conclusion: "success", created_at: at(0.8), run_started_at: at(0.8), updated_at: at(0.7), ...over });
+
+test("a red that failed again on something else, or on infrastructure, opens one issue (#1086)", async () => {
+  const c = nobodyCase({ minutes: 90 });
+  const other = await nobodyTick(withLogs(c, { [c.red.id * 100 + 1]: [...TAP("z works", "test/z.test.ts"), "ok 1 - x works"] }), { cfg: { startsRuns: false } });
+  assert.equal(other.opened.length, 1, other.lines);
+  assert.match(other.opened[0].body, /`x works`.*failed when its jobs were re-run, after something else failed/);
+  const lost = ["##[error]connect ECONNRESET 10.0.0.1:443"];
+  const infra = (tries, minutes) => {
+    const i = nobodyCase({ tries, minutes });
+    return nobodyTick(withLogs(i, { [i.red.id * 100 + 1]: lost, [i.red.id * 100 + 2]: lost }));
+  };
+  const twice = await infra(["failure", "failure"], 90);
+  assert.equal(twice.opened.length, 1, twice.lines);
+  assert.match(twice.opened[0].body, /- job `tests`, step "npm test": failed again when its jobs were re-run\. Nothing in it points at the code/);
+  assert.deepEqual((await infra(["failure", "failure"], 5)).opened, []);
+  assert.deepEqual((await infra(["failure"], 90)).opened, []);
+});
+
+test("a run that failed twice and passed its third try before a tick saw it opens one issue (#1086)", async () => {
+  const cache = {};
+  const c = nobodyCase({ tries: ["failure", "failure", "success"] });
+  const { opened, lines } = await nobodyTick(c, { cache });
+  assert.equal(opened.length, 1, lines);
+  assert.match(opened[0].body, /It passed when it ran once more at the same commit/);
+  assert.deepEqual((await nobodyTick(c, { cache })).opened, []);
+  assert.deepEqual((await nobodyTick(openNow(nobodyCase({ tries: ["failure", "failure", "success"] }), filedIssue(opened[0])))).opened, []);
+  assert.deepEqual((await nobodyTick(nobodyCase({ tries: ["failure", "success", "success"] }))).opened, []);
+});
+
+test("an issue of unknown cause stays open once any commit since has both failed and passed what it lists (#1086)", async () => {
+  const issue = filedIssue((await nobodyTick(nobodyCase())).opened[0]);
+  const record = (c) => ({ ...issue, body: issue.body.replace(/"id":\d+/, `"id":${c.red.id}`) });
+  const plain = nobodyCase({ later: "success" });
+  const closed = await nobodyTick(openNow(plain, record(plain)));
+  assert.equal(closed.closed.length, 1, closed.lines);
+  assert.match(closed.said[0][2].body, /has since run and passed: .*\/actions\/runs\//);
+
+  // A verify run at the red commit passed it, or a cause check's did.
+  for (const head_branch of [verifyBranch(sha("n")), causeBranch(sha("n"), 12, 1, "ci")]) {
+    const v = verifyRun({ head_branch });
+    const verified = nobodyCase({ later: "success", dispatched: [v] });
+    const green = { id: v.id * 100, name: "tests", status: "completed", conclusion: "success", runner_id: 1, started_at: at(0.8), steps: [{ name: "npm test", conclusion: "success" }] };
+    withLogs(withGet(verified, (p) => (p.includes(`/runs/${v.id}/`) ? { jobs: [green] } : null)), { [green.id]: ["ok 1 - x works"] });
+    const one = await nobodyTick(openNow(verified, record(verified)));
+    assert.deepEqual(one.closed, [], one.lines);
+    assert.match(one.lines, /at a commit that also failed it/);
+    assert.match(one.said[0][2].body, /both failed and passed at/);
+    // Said once: the next green reads it there, though the runs that showed it are gone.
+    const next = nobodyCase({ later: "success", comments: [{ body: one.said[0][2].body }] });
+    const two = await nobodyTick(openNow(next, record(next)));
+    assert.deepEqual([two.closed, two.said], [[], []], two.lines);
+  }
+});
+
+test("a newer commit's first try holds the issue open only for the failure it lists, however many runs pass after it (#1086)", async () => {
+  const tick = async (step, { job = true, clean = 0 } = {}) => {
+    const c = nobodyCase({ later: "success" });
+    c.later.run_attempt = 2;
+    const id = c.later.id * 100 + 9;
+    const first = { id, name: "tests", status: "completed", conclusion: "failure", runner_id: 1, started_at: at(0.45), steps: [{ name: step, conclusion: "failure" }] };
+    const more = Array.from({ length: clean }, (_, k) => run({ conclusion: "success", head_sha: sha("w"), created_at: at(0.4 - k / 100), updated_at: at(0.05) }));
+    withGet(c, async (p, get) => {
+      if (p.includes(`/runs/${c.later.id}/attempts/1/jobs`)) return { jobs: [first] };
+      const its = more.find((m) => p.includes(`/runs/${m.id}/`));
+      if (its) return { jobs: [{ id: its.id * 100, name: "tests", status: "completed", conclusion: "success", runner_id: 1, started_at: at(0.1), steps: [{ name: "npm test", conclusion: "success" }] }] };
+      const x = await get(p);
+      return x?.workflow_runs && !p.includes("workflow_dispatch") ? { workflow_runs: [...more].reverse().concat(x.workflow_runs) } : x;
+    });
+    const logs = Object.fromEntries(more.map((m) => [m.id * 100, ["ok 1 - x works"]]));
+    withLogs(c, { ...logs, [id]: job ? ["##[error]Process completed with exit code 1."] : TAP("x works", "test/x.test.ts") });
+    const failure = job ? { key: "job tests :: npm test", test: null, file: null, job: "tests", jobs: ["tests"], step: "npm test" } : { key: "test/x.test.ts :: x works", test: "x works", file: "test/x.test.ts", job: "tests", jobs: ["tests"] };
+    const made = fakeGitHub([], {});
+    await unknownIssue("o/r", [{ failure, first: c.red, twice: "same", unnamed: "nobody" }], { run: c.red, apply: true, a: made, cache: {}, log() {} });
+    const issue = filedIssue(writes(made)[0][2]);
+    return nobodyTick(withGet(c, (p) => (/\/issues\?state=open/.test(p) ? [issue] : null)));
+  };
+  const other = await tick("Upload coverage");
+  assert.equal(other.closed.length, 1, other.lines);
+  assert.deepEqual((await tick("npm test")).closed, []);
+  const long = await tick("npm test", { job: false, clean: 25 });
+  assert.deepEqual(long.closed, [], long.lines);
+  assert.match(long.lines, /at a commit that also failed it/);
+});
+
+test("a run that passed its third try opens nothing for what was reported, fixed or failed once (#1086)", async () => {
+  const tries = ["failure", "failure", "success"];
+  const told = async (title, bodyOf, labels, state) => {
+    const c = nobodyCase({ tries });
+    const issue = { number: 600, title, state, closed_at: state === "closed" ? at(0.1) : null, created_at: at(1), labels, body: bodyOf(c.red) };
+    return nobodyTick(withGet(c, (p) => (!p.includes(`/issues?state=${state}`) ? null : /labels=/.test(p) && !labels.length ? [] : [issue])));
+  };
+  const reportOf = (red) => `Main's \`ci\` is red.\n\n- \`x works\` in \`test/x.test.ts\`, job \`tests\`: failed again. ${red.html_url}\n\n${REPORT_MARKER}`;
+  const suspectOf = (red) => `Main's \`ci\` is red (${red.html_url}).\n\n- \`x works\` (test/x.test.ts): first failed in ${red.html_url}\n\n${SUSPECT_MARKER}`;
+  const broke = "Main red: #12 broke main's ci";
+  const suspect = "Main red: #12 is one suspect of several for main's ci";
+  for (const [title, body, labels, state] of [[broke, reportOf, [{ name: "fixes-main" }], "closed"], [broke, reportOf, [], "closed"], [suspect, suspectOf, [], "closed"], [suspect, suspectOf, [], "open"]]) {
+    const { opened, lines } = await told(title, body, labels, state);
+    assert.deepEqual(opened, [], `${title} ${state}\n${lines}`);
+  }
+  assert.equal((await told(suspect, (red) => suspectOf(red).replaceAll("x works", "z works"), [], "closed")).opened.length, 1);
+
+  const fixed = nobodyCase({ tries });
+  const landed = await nobodyTick(fixed, { over: { later: async () => [{ sha: sha("w"), subject: "Fix x (#13)", body: `Fixes the red in ${fixed.red.html_url}` }] } });
+  assert.deepEqual(landed.opened, [], landed.lines);
+  const half = nobodyCase({ tries, extra: TAP("z works", "test/z.test.ts") });
+  const rest = await nobodyTick(half, { over: { later: async () => [{ sha: sha("w"), subject: "Fix z works (#14)", body: half.red.html_url }] } });
+  assert.equal(rest.opened.length, 1, rest.lines);
+  assert.match(rest.opened[0].body, /- `x works`/);
+  assert.doesNotMatch(rest.opened[0].body, /- `z works`/);
+
+  const lost = ["##[error]connect ECONNRESET 10.0.0.1:443"];
+  const beside = (t) => {
+    const c = nobodyCase({ tries: t });
+    return nobodyTick(withLogs(c, { [c.red.id * 100 + 1]: lost }));
+  };
+  assert.deepEqual((await beside(tries)).opened, []);
+  assert.equal((await beside(["failure", "failure"])).opened.length, 1);
+});
+
+test("an issue this tool closed for an older commit's pass doesn't hold back a newer commit's red (#1086)", async () => {
+  const issue = filedIssue((await nobodyTick(nobodyCase())).opened[0], { state: "closed", closed_at: at(0.2) });
+  const passed = (at) => [{ body: `Everything listed here has since run and passed.\n\n<!-- red-main passed: ${JSON.stringify({ id: 1, head_sha: sha(at), run_number: 1, created_at: NOW })} -->` }];
+  const tick = (comments) => nobodyTick(nobodyCase({ closedIssues: [issue], comments }));
+  const newer = await tick(passed("u"));
+  assert.equal(newer.opened.length, 1, newer.lines);
+  assert.deepEqual((await tick(passed("w"))).opened, []);
+  assert.deepEqual((await tick([])).opened, []);
+});
+
+test("only what names a red of unknown cause holds its issue back (#1086)", async () => {
+  const failed = ["##[error]Process completed with exit code 1.", "something failed"];
+  const fix = async (body) => {
+    const c = nobodyCase({ open: [{ number: 71, title: "Fix the deploy", body, head: { ref: "lane/d", sha: sha("f") }, labels: [{ name: "fixes-main" }] }] });
+    return nobodyTick(withLogs(c, { [c.red.id * 100 + 1]: failed, [c.red.id * 100 + 2]: failed }));
+  };
+  assert.equal((await fix("Repairs the deploy. All unit tests pass.")).opened.length, 1);
+  assert.deepEqual((await fix("Repairs the `tests` job.")).opened, []);
+
+  const beside = async (title, body) => {
+    const c = nobodyCase({ extra: TAP("z works", "test/z.test.ts") });
+    return nobodyTick(openNow(c, { number: 77, title, body: `${body} ${c.red.html_url}`, labels: [{ name: "fixes-main" }], created_at: at(1) }));
+  };
+  const { opened, lines } = await beside("`z works` is flaky", "Job tests,");
+  assert.equal(opened.length, 1, lines);
+  assert.match(opened[0].body, /- `x works`/);
+  assert.doesNotMatch(opened[0].body, /- `z works`/);
+  assert.deepEqual((await beside("The tests job is red", "See")).opened, []);
+  const longer = nobodyCase({ extra: TAP("x works offline", "test/x.test.ts") });
+  const its = await nobodyTick(openNow(longer, { number: 77, title: "`x works offline` is flaky", body: longer.red.html_url, labels: [{ name: "fixes-main" }], created_at: at(1) }));
+  assert.equal(its.opened.length, 1, its.lines);
+  assert.match(its.opened[0].body, /- `x works` in/);
+  assert.doesNotMatch(its.opened[0].body, /- `x works offline`/);
+  // The longer name isn't one of this run's failures.
+  const only = async (title) => {
+    const c = nobodyCase();
+    return (await nobodyTick(openNow(c, { number: 77, title, body: c.red.html_url, labels: [{ name: "fixes-main" }], created_at: at(1) }))).opened.length;
+  };
+  assert.equal(await only("`x works offline` is flaky"), 1);
+  assert.equal(await only("`suite > x works` is flaky"), 0);
+});
+
+test("a culprit found for part of an issue of unknown cause adds the rest to it (#1086)", async () => {
+  const issue = filedIssue((await nobodyTick(nobodyCase())).opened[0]);
+  const { gh, red, g } = nobodyCase({ issues: [issue] });
+  const failures = ["x", "z"].map((n) => ({ failure: { key: `test/${n}.test.ts :: ${n} works`, test: `${n} works`, file: `test/${n}.test.ts`, job: "tests", jobs: ["tests"] }, first: red, base: g, prs: 2, confirmed: true }));
+  await report("o/r", { pr: 12, sha: sha("u"), subject: "Unrelated (#12)", confirmed: true, failures }, { run: red, minutes: 90, apply: true, a: gh, cache: {}, log() {}, src: src() });
+  const posts = writes(gh).filter((x) => x[0] === "post");
+  assert.deepEqual(posts.map((p) => p[1]), ["/repos/o/r/issues/501/comments", "/repos/o/r/issues/12/comments"]);
+  assert.match(posts[0][2].body, /`z works`/);
+  assert.doesNotMatch(posts[0][2].body, /`x works`/);
+  // Recorded, so its issue isn't closed while only `x works` passes.
+  assert.match(posts[0][2].body, /red-main failures: .*z works/);
+});
+
+test("a failed-again red whose culprit's cause check can never start opens one issue (#1086)", async () => {
+  const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(900), updated_at: at(890) });
+  const b = run({ head_sha: sha("b"), created_at: at(800), updated_at: at(790) });
+  const n = run({ head_sha: sha("n"), run_attempt: 2, created_at: at(700), updated_at: at(600) });
+  const red = TAP("x works", "test/x.test.ts");
+  const gh = fakeGitHub([n, b, g], { [b.id]: red, [n.id]: red }, { dispatched: [verifyRun({ created_at: at(500), updated_at: at(490) })], head: sha("n") });
+  const cache = {};
+  const tick = () => nobodyTick({ gh }, { cfg: { startsRuns: false }, cache, over: { commits: src().commits } });
+  const { opened, lines } = await tick();
+  assert.equal(opened.length, 1, lines);
+  assert.equal(opened[0].title, unknownTitle("ci"));
+  assert.match(opened[0].body, /only the likeliest cause, and no run could be started to check it/);
+  assert.deepEqual((await tick()).opened, []);
+});
+
+test("a flake left out of a culprit's report that failed again goes to the issue of unknown cause (#1086)", async () => {
+  const c = nobodyCase({ minutes: 90, extra: TAP("w works", "test/x.test.ts") });
+  const both = ["ok 1 - x works", "ok 7 - w works"];
+  const x = [...TAP("x works", "test/x.test.ts"), "ok 7 - w works"];
+  const went = { created_at: at(80), run_started_at: at(80), updated_at: at(70) };
+  // Its verify run, then its cause check: the parent passes both tests, #12 fails one.
+  const ran = [[verifyRun({ ...went, conclusion: "failure" }), x], ...[["g", "success", both], ["u", "failure", x]].map(([at, conclusion, log]) => [verifyRun({ ...went, conclusion, head_sha: sha(at), head_branch: causeBranch(sha(at), 12, 1, "ci") }), log])];
+  const jobOf = (r) => ({ id: r.id * 100, name: "tests", status: "completed", conclusion: r.conclusion, runner_id: 1, started_at: at(79), steps: [{ name: "npm test", conclusion: r.conclusion }] });
+  withGet(c, (p) => {
+    if (p.includes("event=workflow_dispatch")) return { total_count: ran.length, workflow_runs: ran.map(([r]) => r) };
+    const its = ran.find(([r]) => p.includes(`/runs/${r.id}/`));
+    return its && { jobs: [jobOf(its[0])] };
+  });
+  withLogs(c, { [c.g.id * 100]: both, ...Object.fromEntries(ran.map(([r, log]) => [r.id * 100, log])) });
+  const { opened, lines } = await nobodyTick(c, { cfg: { causeRuns: 1 }, over: { commits: async () => [{ ...NOBODY[1], files: ["src/y.ts"] }, NOBODY[0]] } });
+  const mine = opened.find((o) => o.title === unknownTitle("ci"));
+  const its = opened.find((o) => o !== mine);
+  assert.equal(opened.length, 2, lines);
+  assert.match(its.body, /x works/);
+  assert.doesNotMatch(its.body, /w works/);
+  assert.match(mine.body, /- `w works`/);
+  assert.doesNotMatch(mine.body, /- `x works`/);
+});
+
+test("a red of unknown cause that only two commits' runs confirm waits its hour, and a listed flake opens nothing (#1086)", async () => {
+  const two = (minutes, cfg = {}) => {
+    const g = run({ conclusion: "success", head_sha: sha("g"), created_at: at(300), updated_at: at(290) });
+    const b = run({ head_sha: sha("u"), created_at: at(minutes + 10), updated_at: at(minutes) });
+    const n = run({ head_sha: sha("n"), created_at: at(4), updated_at: at(1) });
+    const red = TAP("x works", "test/x.test.ts");
+    const gh = fakeGitHub([n, b, g], { [b.id]: red, [n.id]: red }, { head: sha("n") });
+    const read = async (_, p) => (p === "docs/flakes.md" ? "## Open known flakes\n- `test/x.test.ts`: the runner stalls (#40)\n" : SRC[p] ?? null);
+    return nobodyTick({ gh }, { cfg: { rerun: false, ...cfg }, over: { read } });
+  };
+  const old = await two(90);
+  assert.equal(old.opened.filter((o) => o.title === unknownTitle("ci")).length, 1, old.lines);
+  assert.deepEqual((await two(30)).opened, []);
+  assert.deepEqual((await two(90, { knownFlakes: "docs/flakes.md" })).opened, []);
+});
+
+test("an issue closed before this red's run began doesn't hold it back (#1086)", async () => {
+  const issue = filedIssue((await nobodyTick(nobodyCase())).opened[0], { state: "closed", closed_at: at(200) });
+  const { opened, lines } = await nobodyTick(nobodyCase({ closedIssues: [issue] }));
+  assert.equal(opened.length, 1, lines);
+});
+
+test("two filings in one tick use one issue, though GitHub's list doesn't have it yet (#1086)", async () => {
+  const { gh, red } = nobodyCase();
+  gh.post = async (p, b) => (gh.calls.push(["post", p, b]), { number: 501 });
+  const lists = new Map();
+  for (const n of ["x", "z"]) await unknownIssue("o/r", [{ failure: { key: n, test: `${n} works`, file: `test/${n}.test.ts`, job: "tests" }, first: red, twice: "same", unnamed: "nobody" }], { run: red, apply: true, a: gh, lists, cache: {}, log() {} });
+  assert.deepEqual(writes(gh).map((w) => w[1]), ["/repos/o/r/issues", "/repos/o/r/issues/501/comments"]);
 });

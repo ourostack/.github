@@ -6,6 +6,8 @@
 
 This repository holds the [organization profile](profile/README.md) and shared GitHub brand images.
 
+**Starting an app?** Read [what a new app starts with](agents/new-app-stack.md) first, wherever the app will live: it names the languages and kits to use.
+
 **To change something here, take a small copy.** A normal clone downloads 3.3 GB of art. This takes seconds and about 6 MB ([more in AGENTS.md](AGENTS.md#get-a-small-copy-of-this-repository)):
 
 ```sh

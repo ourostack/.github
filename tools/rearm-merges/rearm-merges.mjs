@@ -7,6 +7,7 @@
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
+// Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
 //   node tools/rearm-merges/rearm-merges.mjs --dry-run   # only say what it would do
@@ -18,6 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 
@@ -66,6 +68,62 @@ export function needsRearm(pr) {
 // The queue method decides whether the keeper can do that safely.
 export function needsUpdate(pr) {
   return Boolean(pr.autoMergeRequest) && pr.mergeStateStatus === "BEHIND";
+}
+
+// Every merge puts all the other PRs behind, and only one of them can land next. Updating them all restarted every one's
+// checks after each merge, and all but one of those runs were thrown away (ourostack/ouro-md#433). So one PR at a time
+// has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
+// A PR whose checks take longer than this loses its turn.
+export const TURN_MS = 3 * 60 * 60 * 1000;
+const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
+const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
+const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
+// The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
+// GitHub gives null for a linked issue this app may not read.
+const isUrgent = (pr) => labelled(pr, URGENT)
+  || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
+const headCommit = (pr) => pr.commits?.nodes?.[0]?.commit;
+const isOverdue = (pr, now) => now - Date.parse(headCommit(pr)?.committedDate) >= TURN_MS;
+// It won't land by itself: a required check failed or never ends, or somebody has to answer a review first.
+function isStopped(pr, now) {
+  return failedChecks(pr).length > 0
+    || (isOverdue(pr, now) && hasUnfinishedChecks(pr))
+    || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
+    || (pr.reviewThreads?.nodes ?? []).some((thread) => thread && !thread.isResolved);
+}
+
+// It's up to date, and merges as soon as the checks that are running pass. One whose checks have all ended would have
+// merged by now: it waits for a check that never started.
+export function isLanding(pr, now = Date.now()) {
+  const commit = headCommit(pr);
+  const contexts = commit?.statusCheckRollup?.contexts?.nodes;
+  if (contexts && !contexts.some(isUnfinished)) return false;
+  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now)
+    && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
+}
+
+// Who gets the turn first: one that is stopped only when nobody else is waiting, then an urgent fix, then the oldest.
+export const byTurn = (now) => (a, b) => isStopped(a, now) - isStopped(b, now) || isUrgent(b) - isUrgent(a) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
+
+// Which of its failed or overdue checks are required, for the PRs whose turn that decides. An optional one costs nobody a
+// turn: a fix for a red main would wait behind PRs that can't pass before it lands.
+function withTurnChecks(pr, now, log) {
+  const state = headCommit(pr)?.statusCheckRollup?.state;
+  if (pr.mergeQueue !== null || !pr.autoMergeRequest || !state || state === "SUCCESS") return pr;
+  if (!["FAILURE", "ERROR"].includes(state) && !isOverdue(pr, now)) return pr;
+  try {
+    return withRequiredContexts(pr);
+  } catch (err) {
+    log(`couldn't read which checks of ${label(pr)} are required (${errorText(err).trim().split("\n")[0]}), so all of them count`);
+    return pr;
+  }
+}
+
+// Whether another PR lands before this one. One that changes a workflow file is always tried: GitHub refuses this app that
+// update, and the refusal is what tells its owner to do it.
+function waitsForTurn(pr, turn, now) {
+  if (pr.mergeQueue !== null || !turn || changesWorkflows(pr)) return false;
+  return !isUrgent(pr) || isStopped(pr, now) || isUrgent(turn);
 }
 
 // Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
@@ -176,9 +234,11 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
+  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}}
     repository{nameWithOwner}
+    closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
+    reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path}}
     comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
@@ -405,13 +465,17 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
   return true;
 }
 
-export function processPrs(prs, args, opts = {}) {
+export function processPrs(open, args, opts = {}) {
   const log = opts.log ?? console.log;
   let acted = 0;
   let failed = 0;
   const unmergeable = [];
   const skipped = [];
-  for (const pr of prs) {
+  const now = opts.now ?? Date.now();
+  const prs = open.map((pr) => withTurnChecks(pr, now, log));
+  const turns = new Map();
+  for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, now)) turns.set(lane(pr), pr);
+  for (const pr of [...prs].sort(byTurn(now))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
@@ -425,10 +489,18 @@ export function processPrs(prs, args, opts = {}) {
       } else if (blocker && pr.isInMergeQueue) {
         // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
         continue;
+      } else if (needsUpdate(pr) && waitsForTurn(pr, turns.get(lane(pr)), now)) {
+        log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} behind until its turn: ${label(turns.get(lane(pr)))} lands first`);
+        if (needsRearm(pr)) {
+          acted++;
+          rearm(pr, opts);
+        }
       } else if (needsUpdate(pr)) {
         acted++;
         if (opts.dryRun) log(`would update the branch of ${label(pr)}`);
         else if (updateBranch(pr, log)) log(`updated the branch of ${label(pr)} so its checks run on the current main`);
+        // Only now: one GitHub refuses to update, such as a PR that changes a workflow file, doesn't use up the turn.
+        turns.set(lane(pr), pr);
         if (needsRearm(pr)) rearm(pr, opts);
       } else if (needsChecksRestart(pr, opts.now) && restartChecks(pr, opts)) {
         acted++;
@@ -495,7 +567,6 @@ const REQUIRED_QUERY = `query($id:ID!,$n:Int!,$after:String){node(id:$id){... on
     ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
 
 function withRequiredContexts(pr) {
-  if (!["FAILURE", "ERROR"].includes(pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state)) return pr;
   const nodes = [];
   let after = null;
   let rollup;
@@ -506,7 +577,7 @@ function withRequiredContexts(pr) {
     if (!rollup.contexts.pageInfo?.hasNextPage) break;
     after = rollup.contexts.pageInfo.endCursor;
   }
-  return { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { state: rollup.state, contexts: { nodes } } } }] } };
+  return { ...pr, commits: { nodes: [{ commit: { ...headCommit(pr), statusCheckRollup: { state: rollup.state, contexts: { totalCount: nodes.length, nodes } } } }] } };
 }
 
 export function queueEntries() {
@@ -519,7 +590,7 @@ export function queueEntries() {
       while (page) {
         for (const e of page.nodes ?? []) {
           out.push({
-            ...e, pullRequest: e.pullRequest && withRequiredContexts(e.pullRequest),
+            ...e, pullRequest: e.pullRequest && (failedChecks(e.pullRequest).length ? withRequiredContexts(e.pullRequest) : e.pullRequest),
             repo: repo.nameWithOwner, base: repo.defaultBranchRef?.name ?? "main",
             baseOid: repo.defaultBranchRef?.target?.oid,
             queueMethod: repo.mergeQueue.configuration?.mergeMethod,
@@ -543,17 +614,29 @@ export function failedChecks(pr) {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   const contexts = rollup?.contexts?.nodes;
   if (!contexts) return ["FAILURE", "ERROR"].includes(rollup?.state) ? ["required checks"] : [];
-  // Only the newest run of each check counts, as it does for the merge: a run cancelled by concurrency stays on the
-  // head beside the replacement that passed, and counting it dequeued green PRs (ourostack/.github#512).
+  return newestRequired(contexts).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state)).map(([name]) => name);
+}
+
+const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
+// Whether a required check has yet to finish. Without per-check detail, the rollup's state stands in.
+function hasUnfinishedChecks(pr) {
+  const rollup = headCommit(pr)?.statusCheckRollup;
+  if (!rollup?.contexts?.nodes) return ["PENDING", "EXPECTED"].includes(rollup?.state);
+  return newestRequired(rollup.contexts.nodes).some(([, { c }]) => isUnfinished(c));
+}
+
+// Only the newest run of each check counts, as it does for the merge: a run cancelled by concurrency stays on the
+// head beside the replacement that passed, and counting it dequeued green PRs (ourostack/.github#512).
+function newestRequired(contexts) {
   const newest = new Map();
   for (const c of contexts) {
-    if (!c.isRequired) continue;
+    if (!c?.isRequired) continue; // null for a check this app may not read
     const name = c.name ?? c.context;
     const at = Date.parse(c.startedAt ?? c.createdAt ?? "") || 0;
     const seen = newest.get(name);
     if (!seen || at >= seen.at) newest.set(name, { at, c });
   }
-  return [...newest].filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state)).map(([name]) => name);
+  return [...newest];
 }
 
 // Why an entry has to leave the queue, or null. Failed checks count after the entry has sat 10 minutes, so a rerun gets its chance.
