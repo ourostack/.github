@@ -8,6 +8,7 @@
     "ouro-ui-windows",
     "ouroboros-website",
     "ouro-ui-android",
-    "ouro-work-substrate"
+    "ouro-work-substrate",
+    "ouro-ui-core"
   ]
 }
