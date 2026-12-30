@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
   push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
+    paths: ["tools/waiting/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/waiting.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/waiting/**", "tools/pr-clock/pr-clock.mjs", ".github/workflows/waiting.yml"]
+    paths: ["tools/waiting/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/waiting.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read

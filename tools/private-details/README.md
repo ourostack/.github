@@ -4,7 +4,7 @@ Fails a pull request that holds what looks like a real phone number or a real pl
 
 **Use made-up values in tests, examples and descriptions, always, whether or not the check would notice.** For phone numbers, use 555 as the area code or exchange. For places, use a pair from [`made-up.txt`](made-up.txt), or add one there that is nobody's.
 
-It checks the title, description, added lines and commit messages, and runs again when the title or description is edited. In a merge queue it checks the queued commits. It names the file and line, never the value. If it can't finish, it fails.
+It checks the title, description, added lines and commit messages, and runs again when the title or description is edited. In a merge queue it also checks each pull request ahead that isn't on the branch yet, one by one, so a later one can't hide what an earlier one adds. It names the file and line, never the value. If it can't finish, it fails.
 
 ## A pass does not mean there is no private detail
 
