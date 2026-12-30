@@ -7,6 +7,7 @@
 // It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
+// One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
 // Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
@@ -17,9 +18,10 @@
 // explicit message, with the cloud's line where a commit has it, is left alone.
 
 import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { aboutRedMain } from "../pr-clock/red-owner.mjs";
+import { aboutRedMain, claimOn, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
@@ -252,17 +254,18 @@ export function needsChecksRestart(pr, now = Date.now()) {
 
 const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
   pageInfo{hasNextPage endCursor}
-  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
-    author{login} labels(first:20){nodes{name}}
+  nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision headRefName
+    author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
     repository{nameWithOwner}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
     reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path changeType}}
-    comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt}}
+    comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt updatedAt}}
     messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
     commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
@@ -875,6 +878,174 @@ function comment(pr, text, log) {
   gql(COMMENT, { id: pr.id, b: `${text}\n\n${MARKER}` });
 }
 
+// ---- A PR dropped over a conflict: by then its writer has mostly gone, so somebody else is asked to finish it (#1155). ----
+
+// Its writer is told first. Of the drops nobody had touched after half an hour, a third were taken up in the next hour, and after an
+// hour a fifth were (337 drops in ouroboros, 28 to 30 December 2026).
+export const OFFER_AFTER_MS = 60 * 60 * 1000;
+// A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
+const SIGN_MS = 2 * 60 * 60 * 1000;
+// How many wait for a box at once. A box takes pull requests before issues, so offering all of a backlog would hold up every issue.
+// One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
+const OFFERS_OUT = 5;
+const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
+const BOX_LABEL = "dev-box";
+const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
+const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
+// Notes that scripts leave on a PR. They say what is wrong, not that anybody is on it.
+const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status)/;
+const boxRepos = () => JSON.parse(readFileSync(new URL("../dev-box/repositories.json", import.meta.url), "utf8")).repositories.map((name) => `${ORG}/${name}`);
+
+const BOX_LABEL_ID = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){label(name:"${BOX_LABEL}"){id}}}`;
+const LABEL = `mutation($id:ID!,$l:ID!){addLabelsToLabelable(input:{labelableId:$id,labelIds:[$l]}){clientMutationId}}`;
+const UNLABEL = `mutation($id:ID!,$l:ID!){removeLabelsFromLabelable(input:{labelableId:$id,labelIds:[$l]}){clientMutationId}}`;
+
+// The issues in its own repository that a PR says it's for.
+function issuesOf(pr) {
+  const repo = pr.repository.nameWithOwner.replace(/[.]/g, "\\.");
+  const found = String(pr.body ?? "").matchAll(new RegExp(`\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|refs?|relates to|part of|(?<=^|[.!?]\\s)for):?\\s+(?:https://github\\.com/${repo}/issues/|${repo}#|#)(\\d{1,9})\\b`, "gim"));
+  return [...new Set([...found].map(([, number]) => Number(number)))].slice(0, 5);
+}
+
+// Dropped by the keeper over a conflict that still stands, long enough ago, and nothing on the PR itself says somebody has it.
+function lies(pr, now) {
+  if (pr.mergeable !== "CONFLICTING" || pr.isCrossRepository || pr.comments?.totalCount > 100 || !leftToKeeper(pr, now)) return false;
+  if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
+  const out = Date.parse(pr.lastMove.nodes[0].createdAt);
+  if (now - out < OFFER_AFTER_MS || Date.parse(headCommit(pr)?.committedDate) > out) return false;
+  if (keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > out)) return false;
+  const said = (pr.comments?.nodes ?? []).filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
+  // A box takes no PR that has an assignee or a claim nobody released, however old.
+  if (pr.assignees?.totalCount || claimOn(said)) return false;
+  if (said.some((c) => Date.parse(waitOn([c])?.until) > now)) return false;
+  return !said.some((c) => Date.parse(c.createdAt) > out && now - Date.parse(c.createdAt) < SIGN_MS && !SCRIPT_NOTE.test(c.body));
+}
+
+const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
+const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
+
+function issueComments(repo, n) {
+  const [owner, name] = repo.split("/");
+  try {
+    return gql(ISSUE_COMMENTS, { owner, name, n }).repository?.issue?.comments?.nodes ?? [];
+  } catch (err) {
+    if (/Could not resolve to an? /i.test(errorText(err))) return []; // no such issue, or it's a pull request
+    throw err;
+  }
+}
+
+// "Replaces #8", "Supersedes PR https://...": the reference has to follow, or "replaces the lock that #8 adds" counts too.
+function saysItReplaces({ title, body }, repo, number) {
+  const words = "(?:the|an?|both|and|of|for|old|older|earlier|previous|closed|conflicting|draft|pull|requests?|prs?|#\\d+,?)";
+  const ref = `(?:https://github\\.com/${repo.replace(/[.]/g, "\\.")}/pull/|(?:${repo.replace(/[.]/g, "\\.")})?#)${number}\\b`;
+  return new RegExp(`(?<!\\b(?:not|never|n['’]t)\\s+(?:an?\\s+)?)\\b(?:replac|supersed)(?:es?|ing|ements?)\\b:?(?:\\s+${words}){0,6}\\s+\\[?${ref}`, "i").test(`${title}\n${body}`);
+}
+
+// Whether its issue has a live claim, or another PR replaces it: neither shows on the PR.
+function takenElsewhere(pr, now) {
+  const repo = pr.repository.nameWithOwner;
+  for (const n of issuesOf(pr)) {
+    const claim = claimOn(issueComments(repo, n).filter(mayDecide));
+    if (claim && now - claim.at < SIGN_MS) return `#${n} has a live claim`;
+  }
+  const by = (gql(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
+    .find((s) => s?.number && s.state !== "CLOSED" && s.repository?.nameWithOwner === repo && saysItReplaces(s, repo, pr.number));
+  return by ? `#${by.number} replaces it` : null;
+}
+
+function offerText(pr) {
+  const oid = headCommit(pr).oid;
+  const method = pr.mergeQueue?.configuration?.mergeMethod;
+  const settle = method === "REBASE"
+    ? `This queue skips merge commits, so rebase the branch on \`${pr.baseRefName ?? "main"}\` and push it with \`--force-with-lease=${pr.headRefName}:${oid}\`. If that's refused, somebody has pushed since: read their commits first.`
+    : `Merge \`${pr.baseRefName ?? "main"}\` into the branch and push.`;
+  const why = whyNotKeeper(pr, method);
+  const after = why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on after that, which queues it once green.";
+  return [
+    `**Nobody has taken this up since it left the merge queue, so it's offered to a Dev Box,** which carries on on this branch.`,
+    `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
+    `**If you're the one who takes it:** check first that it's still needed: no newer pull request does the same, and \`${pr.baseRefName ?? "main"}\` doesn't already. ${settle} Keep what this change does and what \`${pr.baseRefName ?? "main"}\` changed since. ${after}`,
+  ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
+}
+
+export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos() } = {}) {
+  let offered = 0;
+  let failed = 0;
+  let spent = false;
+  const ids = new Map();
+  const labelId = (repo) => {
+    if (!ids.has(repo)) {
+      const [owner, name] = repo.split("/");
+      ids.set(repo, gql(BOX_LABEL_ID, { owner, name }).repository?.label?.id);
+    }
+    return ids.get(repo);
+  };
+  const tryOn = (pr, act) => {
+    if (spent) return;
+    try {
+      return act();
+    } catch (err) {
+      const msg = errorText(err).trim().split("\n")[0];
+      if (QUOTA_OUT.test(msg)) {
+        log(`::warning::GitHub's API rate limit is exhausted; no more is offered this tick, the next one tries again.`);
+        spent = true;
+      } else if (TRANSIENT.test(msg)) {
+        // Each try has already waited out its retries, and the job has 8 minutes.
+        log(`::warning title=infra::offering ${label(pr)}: ${msg}; the next tick tries again`);
+        spent = true;
+      } else {
+        log(`failed on offering ${label(pr)}: ${msg}`);
+        failed++;
+      }
+    }
+  };
+  // When the keeper put the label on that is there now. One somebody else put on is theirs to take off.
+  const offeredAt = (pr) => {
+    const last = (pr.labelled?.nodes ?? []).filter((e) => e?.label?.name === BOX_LABEL).at(-1);
+    return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
+  };
+  const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
+  const isClaimed = (pr) => (pr.comments?.nodes ?? []).some((c) => Date.parse(c.createdAt) > offeredAt(pr) && mayDecide(c) && /<!-- ouro-claim: /.test(c.body ?? ""));
+  // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
+  // claimed it may stop before the checks pass, and then the next one needs the label.
+  const isOver = (pr) => pr.isInMergeQueue || (pr.mergeable === "MERGEABLE" && !isClaimed(pr));
+  for (const pr of offers.filter(isOver)) {
+    tryOn(pr, () => {
+      if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
+      log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: its conflict is settled`);
+    });
+  }
+  const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
+  const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS).length;
+  if (unclaimed.length > waiting) log(`${unclaimed.length - waiting} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
+  // The newest drop first: least has changed under it, and it's the likeliest still to be wanted. Older ones go when no new one waits.
+  const since = (pr) => Date.parse(pr.lastMove.nodes[0].createdAt);
+  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && lies(pr, now)).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
+  for (const pr of lying) {
+    if (spent || waiting + offered >= OFFERS_OUT) break;
+    tryOn(pr, () => {
+      const why = takenElsewhere(pr, now);
+      if (why) return log(`didn't offer ${label(pr)}: ${why}`);
+      const id = labelId(pr.repository.nameWithOwner);
+      if (!id) return log(`can't offer ${label(pr)}: its repository has no ${BOX_LABEL} label`);
+      // The label first: a comment without it would say the PR is offered when it isn't, and stop the next try.
+      if (!dryRun) {
+        gql(LABEL, { id: pr.id, l: id });
+        try {
+          gql(COMMENT, { id: pr.id, b: offerText(pr) });
+        } catch (err) {
+          gql(UNLABEL, { id: pr.id, l: id });
+          throw err;
+        }
+      }
+      offered++;
+      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: out of the queue since ${new Date(since(pr)).toISOString()}, and nobody is on it`);
+    });
+  }
+  if (lying.length) log(`${lying.length} dropped PR(s) show nobody on them; ${waiting + offered} wait for a box.`);
+  return { offered, failed };
+}
+
 export function main(work = run, log = console.log) {
   try {
     work();
@@ -918,6 +1089,7 @@ function run() {
   if (failed > 0) process.exitCode = 1;
   console.log(`${prs.length} open PRs checked, ${acted} needed action.`);
   printSkipped(skipped);
+  if (offerDropped(prs, opts).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
     for (const pr of unmergeable) {

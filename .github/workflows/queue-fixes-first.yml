@@ -19,9 +19,9 @@ on:
   workflow_dispatch:
   push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/queue-fixes-first/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/queue-fixes-first.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read

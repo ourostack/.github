@@ -7,6 +7,8 @@ Both sides read this one file, so adding a repository takes one change:
 - whatever puts the `dev-box` label on, so nothing is offered that no box will take
 - the pickup that starts a worker on a box, so a stray label anywhere else does nothing
 
+**A pull request the merge queue drops over a conflict gets the label by itself.** The merge keeper ([`rearm-merges`](../rearm-merges/rearm-merges.mjs)) adds it once the pull request has been out for an hour and nobody shows a sign of being on it, with a comment for whoever takes it. At most five wait for a box at once, urgent ones first, then the newest drop; one no box has claimed in two hours stays offered but no longer counts. The keeper takes its label off again once the pull request is back in the queue, or its conflict is settled before a box claimed it. To keep one yourself, claim it: `gh ouro-pr claim https://github.com/<owner>/<repo>/issues/<number>`. If you take the label off, the keeper leaves it off until the queue drops the pull request again.
+
 **Add a repository once a worker on a box can get through its checks:** run them there, or push and read them on GitHub. Say in the pull request what you saw. To stop boxes working in a repository, take its name out; workers already running finish.
 
 The list holds names only, in small letters, each once, 50 at most. If it can't be read, the pickup keeps using the last good copy.
