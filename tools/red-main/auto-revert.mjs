@@ -1344,7 +1344,9 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     // GatefoldTests/RecoveredWordTests.swift line 62, its log only "Expectation failed: ... (text withheld)"). The
     // workflow's own annotations (".github", "Process completed with exit code 65") are the step's, not a file it reached.
     const annotated = (notes.paths ?? []).filter((p) => !/^\.github(\/|$)/.test(p)).flatMap((p) => mentions(p, files));
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    // Where in those files it says it failed: "<path>:<line>".
+    const spots = [...new Set([...parsed.errors.join("\n").matchAll(/([^\s:]+\.\w+):(\d+)/g)].flatMap((m) => mentions(m[1], files).map((p) => `${p}:${m[2]}`)))];
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -1356,6 +1358,7 @@ function dedupe(fs) {
     else {
       had.jobs = [...new Set([...had.jobs, f.job])];
       had.roots = [...new Set([...had.roots, ...f.roots])];
+      if (f.spots) had.spots = [...new Set([...(had.spots ?? []), ...f.spots])];
       if (f.setup) had.setup = [...new Set([...(had.setup ?? []), ...f.setup])];
     }
   }
@@ -2849,12 +2852,72 @@ export async function passedInAll(lines, fs) {
 // Why a failure no longer needs its culprit reported, or null: a commit on main since changed the test or a file its failure
 // names (changedLater, first-parent commits after the red run with their files). A consuming app, 2026-11-20: two reverts of #4243
 // were opened over a test #4252 had already fixed. A later run that passed it settles nothing on its own: a flaky
-// regression passes now and then, so that starts a cause check (causeCheck) instead.
-export function settledBy(f, { changedLater = [] } = {}) {
+// regression passes now and then, so that starts a cause check (causeCheck) instead. `spared`: what otherTestsOnly found.
+export function settledBy(f, { changedLater = [], spared = new Set() } = {}) {
   const named = new Set(f.roots ?? (f.file ? [f.file] : []));
-  const changed = named.size ? changedLater.find((c) => c.files?.some((x) => named.has(x))) : null;
-  if (changed) return `${changed.pr ? `#${changed.pr}` : short(changed.sha)} (${short(changed.sha)}) changed ${changed.files.find((x) => named.has(x))} on main since`;
+  const touched = (c) => c.files?.find((x) => named.has(x) && !spared.has(`${c.sha} ${x}`));
+  const changed = named.size ? changedLater.find(touched) : null;
+  if (changed) return `${changed.pr ? `#${changed.pr}` : short(changed.sha)} (${short(changed.sha)}) changed ${touched(changed)} on main since`;
   return null;
+}
+
+const TEST_DECLARED = [/^\s*(?:test|it)(?:\.\w+)*\(\s*(["'`])(.*?)\1/, /^\s*(?:[\w@]+\s+)*(?:func|def|fn|function)\s+(?<name>test\w*)/, /@Test\b.*\bfunc\s+(?<name>\w+)/];
+// The tests a source file declares: each one's name and first and last line, ended by the indentation.
+export function testBlocks(lines) {
+  const indent = (l) => l.match(/^\s*/)[0].length;
+  return lines.flatMap((l, from) => {
+    const m = TEST_DECLARED.map((re) => re.exec(l)).find(Boolean);
+    if (!m) return [];
+    let to = from;
+    for (let i = from + 1; i < lines.length; i++) {
+      if (!lines[i].trim()) continue;
+      if (indent(lines[i]) > indent(l)) {
+        to = i;
+        continue;
+      }
+      const closes = indent(lines[i]) === indent(l) && /^\s*[)\]}]/.test(lines[i]);
+      if (closes) to = i;
+      // A signature over several lines closes before its body opens.
+      if (!closes || !/[:{]\s*$/.test(lines[i])) break;
+    }
+    return [{ name: m.groups?.name ?? m[2], from, to }];
+  });
+}
+// A test file without its other tests, comments and blank lines, or null when it doesn't declare the failing one (`own`).
+function withoutOthers(text, own) {
+  const lines = text.split("\n");
+  const blocks = testBlocks(lines);
+  const its = blocks.filter(own);
+  if (!its.length) return null;
+  const body = its.map((b) => lines.slice(b.from + 1, b.to + 1).join("\n")).join("\n");
+  const others = blocks.filter((b) => !its.some((o) => o.from >= b.from && o.from <= b.to) && !body.includes(`${b.name}(`));
+  return lines.filter((l, i) => l.trim() && !/^\s*(?:\/\/|\/\*|\*[\s/]|\*$|#\s)/.test(l) && !others.some((b) => i >= b.from && i <= b.to)).join("\n");
+}
+// Which of `changedLater` changed the file failure `f` is in only in its other tests, as "<sha> <file>": they fixed nothing here
+// (#1086: a pull request that added two tests to a file silenced a third there that had failed twice and still did). The
+// failing test is known by its name, or by the line it failed at in the red commit. When it can't be found, nothing is spared.
+export async function otherTestsOnly(src, f, changedLater, red) {
+  const spared = new Set();
+  const read = async (at, path) => (at ? await Promise.resolve(src.read(at, path)).catch(() => null) : null);
+  for (const file of new Set(f.roots ?? (f.file ? [f.file] : []))) {
+    const changes = changedLater.filter((c) => c.files?.includes(file));
+    if (!changes.length) continue;
+    let own = f.test && file === f.file ? (b) => f.test.includes(b.name) : null;
+    const spots = (f.spots ?? []).filter((s) => s.startsWith(`${file}:`)).map((s) => Number(s.slice(file.length + 1)) - 1);
+    if (!own && spots.length) {
+      const blocks = testBlocks(((await read(red, file)) ?? "").split("\n"));
+      const names = spots.map((n) => blocks.find((b) => n >= b.from && n <= b.to)?.name);
+      if (names.every(Boolean)) own = (b) => names.includes(b.name);
+    }
+    if (!own) continue;
+    for (const c of changes) {
+      const [before, after] = [await read(c.parent, file), await read(c.sha, file)];
+      if (typeof before !== "string" || typeof after !== "string" || before === after) continue;
+      const rest = withoutOthers(before, own);
+      if (rest !== null && rest === withoutOthers(after, own)) spared.add(`${c.sha} ${file}`);
+    }
+  }
+  return spared;
 }
 
 const FLAKE_REASON = "passed when its workflow was dispatched at the same commit: a flake";
@@ -2906,7 +2969,7 @@ export function decide(c, { later = [], openPrs = [], minutes, minRedMinutes, ch
   if (landed) return { action: "skip", reason: `${short(landed.sha)} on main since names #${c.pr} or a run only it failed: ${landed.subject}` };
   // A failure blamed on the job's setup, or on a file its message names, is settled by a later change to that setup or file too.
   const also = (x) => (x.blame?.setup ? x.failure.setup ?? [] : x.blame?.message ? (x.blame.ties ?? [x.blame]).map((t) => t.file) : []);
-  const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater }));
+  const settled = (c.failures ?? []).map((x) => settledBy(also(x).length ? { ...x.failure, roots: [...(x.failure.roots ?? []), ...also(x)] } : x.failure, { changedLater, spared: x.spared }));
   if (settled.length && settled.every(Boolean)) return { action: "skip", reason: settled.join("; ") };
   const open = fixPrOpen(openPrs, { number: c.pr }, c.sha) ?? fixForFailure(openPrs, (c.failures ?? []).map((x) => x.failure).filter(Boolean));
   if (open) return { action: "skip", reason: `a fix PR is already open (#${open.number})` };
@@ -4889,6 +4952,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
         for (const whole of cs.slice(0, 5)) {
           const { c, openPrs: others, held: fixing } = unfixed(whole, openPrs);
+          for (const x of changedLater.length ? c.failures : []) x.spared = await otherTestsOnly(s, x.failure, changedLater, r.newest.head_sha);
           for (const { x, fix } of fixing) log(`  not judging #${c.pr} for ${x.failure.key}: a fix PR is already open (#${fix.number})`);
           try {
             const untried = c.confirmed ? null : c.failures.find((x) => x.untried)?.untried ?? null;
