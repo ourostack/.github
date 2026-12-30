@@ -4,6 +4,9 @@ A reformed merge queue leaves the old groups' `merge_group` runs going, and they
 for. `.github/workflows/orphan-runs-reusable.yml` cancels the calling repository's runs whose group commit is not a
 current queue entry, with that repository's own `GITHUB_TOKEN` (`actions: write`), so no personal token is needed.
 
+It force-cancels them. After an ordinary cancel, a job with `if: always()` still waits for a machine: in one ouroboros run it
+waited 26 minutes and then ran for 3 seconds. Nobody reads what a dropped group's last job reports.
+
 Cleanup jobs run side by side. A concurrency group would let a newer one replace a waiting one, which leaves a red cross
 on that group's commit once it lands on `main`. Two that cancel the same run do no harm.
 

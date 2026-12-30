@@ -21,9 +21,24 @@ export function gh(args) {
 
 const refusal = (err) => String(err.stderr ?? err.message).trim().split("\n")[0];
 const spent = (err) => /rate limit/i.test(refusal(err));
+const finished = (err) => /run that is completed/.test(refusal(err));
 
+// A cancelled run still runs its `if: always()` jobs, so it waits for a machine to run them on. Force-cancel skips those.
+// Where GitHub refuses to force it, the ordinary cancel does what it can.
+function stop(path, { force, call }) {
+  if (force) {
+    try {
+      return call(["api", "-X", "POST", `${path}/force-cancel`]);
+    } catch (err) {
+      if (spent(err) || finished(err)) throw err;
+    }
+  }
+  return call(["api", "-X", "POST", `${path}/cancel`]);
+}
+
+// force: nobody needs what these runs' last jobs would report.
 // runsAgain: a later run does whatever this one leaves, so a spent API allowance ends it instead of failing each cancel.
-export function cancelRuns(runs, { repo, why, dryRun, call, log, runsAgain = false }) {
+export function cancelRuns(runs, { repo, why, dryRun, call, log, force = false, runsAgain = false }) {
   let cancelled = 0;
   let failed = 0;
   for (const r of runs) {
@@ -33,14 +48,14 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log, runsAgain = fal
       continue;
     }
     try {
-      call(["api", "-X", "POST", `repos/${repo}/actions/runs/${r.id}/cancel`]);
+      stop(`repos/${repo}/actions/runs/${r.id}`, { force, call });
       cancelled++;
       log(`cancelled ${what}: ${why}`);
     } catch (err) {
       if (runsAgain && spent(err)) throw err;
       const reason = refusal(err);
       // It finished after it was listed, or another cleanup is already cancelling it, so there is nothing left to cancel.
-      if (/run that is completed/.test(reason)) {
+      if (finished(err)) {
         log(`${what} had already finished`);
         continue;
       }
@@ -55,16 +70,25 @@ export function cancelRuns(runs, { repo, why, dryRun, call, log, runsAgain = fal
   return { cancelled, failed };
 }
 
+// GitHub lists the newest first and a run can move to the next page while they are read, so one can turn up twice.
+function mergeGroupRuns(status, { repo, call }) {
+  const found = new Map();
+  for (let page = 1; ; page++) {
+    const answer = JSON.parse(call(["api", `repos/${repo}/actions/runs?event=merge_group&status=${status}&per_page=100&page=${page}`]));
+    const runs = answer.workflow_runs ?? [];
+    for (const r of runs) found.set(r.id, r);
+    if (runs.length === 0 || page * 100 >= (answer.total_count ?? 0)) return [...found.values()];
+  }
+}
+
 export function run({ repo, dryRun = false, call = gh, log = console.log }) {
   const [owner, name] = repo.split("/");
   // Runs first, queue second: read the other way round, an entry that joins in between has a run but no place in the queue.
-  const runs = ["queued", "in_progress"].flatMap(
-    (s) => JSON.parse(call(["api", `repos/${repo}/actions/runs?event=merge_group&status=${s}&per_page=100`])).workflow_runs ?? [],
-  );
+  const runs = ["queued", "in_progress"].flatMap((s) => mergeGroupRuns(s, { repo, call }));
   const q = JSON.parse(call(["api", "graphql", "-f", `query=${QUERY}`, "-f", `o=${owner}`, "-f", `n=${name}`]));
   const nodes = q.data?.repository?.mergeQueue?.entries?.nodes ?? [];
   const live = nodes.map((n) => n.headCommit?.oid);
-  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log, runsAgain: true });
+  const { cancelled, failed } = cancelRuns(orphanRuns(runs, live), { repo, why: "its merge group is gone", dryRun, call, log, force: true, runsAgain: true });
   log(`${cancelled} orphaned merge-group run${cancelled === 1 ? "" : "s"} cancelled.`);
   return { cancelled, failed };
 }

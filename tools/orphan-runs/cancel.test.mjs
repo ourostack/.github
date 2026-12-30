@@ -28,7 +28,36 @@ test("run cancels only the orphans, and a dry run cancels nothing", () => {
   assert.deepEqual(run({ repo: "o/r", call, log: (m) => logs.push(m), dryRun: true }), { cancelled: 0, failed: 0 });
   assert.equal(posts.length, 0);
   assert.deepEqual(run({ repo: "o/r", call, log() {} }), { cancelled: 2, failed: 0 });
-  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/cancel", "repos/o/r/actions/runs/3/cancel"]);
+  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/force-cancel", "repos/o/r/actions/runs/3/force-cancel"]);
+});
+
+test("a dropped group's run is found however many newer runs are waiting", () => {
+  const waiting = [...Array.from({ length: 199 }, (_, i) => mk(1000 - i, "live")), mk(8, "gone"), mk(7, "gone")];
+  const posts = [];
+  const call = (args) => {
+    if (args[1] === "graphql") return q("live");
+    if (args.includes("POST")) return posts.push(args.at(-1)), "{}";
+    const asked = new URL(args[1], "https://api.github.com/").searchParams;
+    // A new run joins between two pages, so each page starts with the last run of the one before.
+    const from = (Number(asked.get("page") ?? 1) - 1) * 99;
+    const all = asked.get("status") === "queued" ? waiting : [];
+    return JSON.stringify({ total_count: all.length, workflow_runs: all.slice(from, from + 100) });
+  };
+  run({ repo: "o/r", call, log() {} });
+  assert.deepEqual(posts, ["repos/o/r/actions/runs/8/force-cancel", "repos/o/r/actions/runs/7/force-cancel"]);
+});
+
+test("a run GitHub won't force is cancelled the ordinary way", () => {
+  const posts = [];
+  const call = (args) => {
+    if (args[1] === "graphql") return q("live");
+    if (!args.includes("POST")) return JSON.stringify({ workflow_runs: args[1].includes("status=queued") ? [mk(2, "gone")] : [] });
+    posts.push(args.at(-1));
+    if (args.at(-1).endsWith("/force-cancel")) throw Object.assign(new Error("x"), { stderr: "gh: Conflict (HTTP 409)" });
+    return "{}";
+  };
+  assert.deepEqual(run({ repo: "o/r", call, log() {} }), { cancelled: 1, failed: 0 });
+  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/force-cancel", "repos/o/r/actions/runs/2/cancel"]);
 });
 
 test("an entry that joins the queue between the two reads keeps its run", () => {
@@ -85,7 +114,7 @@ test("overlapping cleanups can cancel the same orphan without failing or touchin
   };
   assert.deepEqual(run({ repo: "o/r", call, log() {} }), { cancelled: 0, failed: 0 });
   assert.deepEqual(other, { cancelled: 1, failed: 0 });
-  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/cancel", "repos/o/r/actions/runs/2/cancel"]);
+  assert.deepEqual(posts, ["repos/o/r/actions/runs/2/force-cancel", "repos/o/r/actions/runs/2/force-cancel"]);
 });
 
 test("a spent API allowance skips the run with a warning, whichever call it refuses, and any other refusal to list still fails it", () => {
