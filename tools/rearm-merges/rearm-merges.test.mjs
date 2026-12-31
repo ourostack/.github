@@ -4,6 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
@@ -1873,6 +1874,39 @@ test("a rerun counts over the run it replaces, even before it starts (#954)", ()
   assert.equal(failsItsOwnTests(repository, /^sim$/), null);
 });
 
+test("a test an open issue shows failing by chance blames nobody, and the next failure is still judged (#954)", () => {
+  // #5150 and #5337 lost their places to a flaky Mac test that #5420 had already reported.
+  const flaky = "hands::messages::tests::an_update_cut_short", own = "one_me::a_line_stays_told";
+  const by = (__typename, body) => ({ author: { __typename }, body });
+  const issue = (body, { bot, title = "Something else", comments = [] } = {}) => ({ number: 5420, title, ...by(bot ? "Bot" : "User", body), comments: { nodes: comments } });
+  const record = (kind, test = flaky) => recordText("o/r", { id: 1, head_branch: `gh-readonly-queue/main/pr-9-${"a".repeat(40)}` }, { id: 7, name: "sim", html_url: "https://example.test/j" }, test, 1, { kind, url: "https://example.test/ok", pullRequest: 8, changed: ["a.rs"] });
+  const run = "https://github.com/o/r/actions/runs/1";
+  const judge = (issues, log = [flaky]) => {
+    const said = [];
+    removeOwnFailures((query) => {
+      if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      if (!query.includes("states:OPEN")) return { repository: queueOf(pass, [2, fail], [3, fail], [4, fail]) };
+      if (!issues) throw new Error("HTTP 403");
+      return { repository: { issues: { nodes: issues, pageInfo: { hasNextPage: false } } } };
+    }, { dryRun: true, log: (m) => said.push(m), readLog: () => log.map((t) => (t.startsWith("error") ? t : `test ${t} ... FAILED`)).join("\n"), queues: { "o/r": /^sim$/ } });
+    return said.join("\n");
+  };
+  const stays = /no queued PR/, goes = /would dequeue o\/r#2/;
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })]), /open issue #5420 shows it fails by chance[^]*no queued PR/);
+  assert.match(judge([issue(`\`${flaky}\` failed once: ${run}`)]), stays, "a person reported it");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })], [flaky, own]), /would dequeue o\/r#2: .*one_me::a_line_stays_told/);
+  assert.match(judge(null), /::warning[^\n]*HTTP 403[^]*no queued PR/, "it can't tell, so it takes out nobody");
+
+  assert.match(judge([]), goes);
+  assert.match(judge([issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}` })]), goes, "the culprit's own break leaves this record too");
+  assert.match(judge([issue("", { comments: [by("User", record("chance"))] })]), goes, "only the recorder's own words count");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance", own))] })]), goes, "another test's record");
+  assert.match(judge([issue(`Failing tests first: \`${flaky}\``)]), goes, "an issue that only plans the test");
+  assert.match(judge([issue(`\`${flaky}_twice\` and \`other::${flaky}\` failed: ${run}`)]), goes, "other tests with longer names");
+  const compile = "error[E0061]: this function takes 9 arguments\n   --> crates/a/src/b.rs:1:2";
+  assert.match(judge([issue(`error[E0061] in crates/a/src/b.rs ${run}`)], [compile]), goes, "a compile error is never chance");
+});
+
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
   let left = true, late = false, answer = () => ({});
   // Main's pass is on its second page of checks.
@@ -1881,6 +1915,7 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   const gql = (query, vars) => {
     if (query.includes("{isInMergeQueue}")) return { node: { isInMergeQueue: !left } };
     if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+    if (query.includes("states:OPEN")) return { repository: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } };
     if (query.includes("object(oid")) return { repository: { object: { statusCheckRollup: { contexts: { nodes: main.nodes, pageInfo: { hasNextPage: false } } } } } };
     if (!query.startsWith("mutation")) {
       const repository = queueOf({}, [2, fail], [3, fail], [4, fail]);

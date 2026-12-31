@@ -15,9 +15,8 @@
 // Needs GH_TOKEN. READ_TOKEN, when set, does the reading, since the app that writes issues may not read job logs.
 
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
-import { jobLog, plain, whatFailed } from "../rearm-merges/own-tests.mjs";
+import { CHANCE, RECORD, isTest, jobLog, mentions, plain, testId, whatFailed } from "../rearm-merges/own-tests.mjs";
 import { TRANSIENT_TEXT } from "../infra/infra.mjs";
 
 const OWNER = "ourostack";
@@ -32,17 +31,13 @@ const FILES_SHOWN = 15;
 const BARE_NAME = 25;
 const FAILED = new Set(["failure", "timed_out"]);
 const QUEUE_BRANCH = /^gh-readonly-queue\/(.+)\/pr-(\d+)-([0-9a-f]{40})$/;
-// whatFailed also names compile and lint errors, which aren't tests and don't fail by chance.
-const NOT_A_TEST = /^error(\[\w+\])?[:\s]|^error TS\d+ in | in \/\S+\.[cm]?[jt]sx?$/;
 const said = (error) => plain(String(error.stderr || error.message).trim());
 // GitHub's own trouble, and an allowance that's used up: the next run does the same work.
 const passing = (error) => TRANSIENT_TEXT.test(error.message) || /rate limit/i.test(error.message);
-const RECORD = /<!-- ourostack:queue-flakes job=(\d+) test=([0-9a-f]+) of=(\d+) -->/g;
 
 const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
-export const testsIn = (log) => [...whatFailed(log)].filter((name) => !NOT_A_TEST.test(name));
-const hash = (test) => createHash("sha256").update(test).digest("hex").slice(0, 12);
-const marker = (job, test, of) => `<!-- ourostack:queue-flakes job=${job} test=${hash(test)} of=${of} -->`;
+export const testsIn = (log) => [...whatFailed(log)].filter(isTest);
+const marker = (job, test, of) => `<!-- ourostack:queue-flakes job=${job} test=${testId(test)} of=${of} -->`;
 
 // Repositories of ours that anyone can read and that have a merge queue. The issues are public, so private ones are left out.
 export function queueRepos(api) {
@@ -214,8 +209,6 @@ export function recorded(issues) {
   return done;
 }
 
-const mentions = (text, name) => new RegExp(`(?<![\\w:])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w:])`).test(text ?? "");
-
 // The issue about a test: an open one, or one closed after the failure, since that fix came too late to have been for
 // another. Its own earlier record counts most, then the whole name, then a long last part written alone, as people do.
 export function issueFor(issues, test, failedAt) {
@@ -224,7 +217,7 @@ export function issueFor(issues, test, failedAt) {
   const rank = (issue) => {
     const own = `${issue.title}\n${issue.body}`;
     const comments = issue.comments.nodes.map((c) => c.body).join("\n");
-    if ([issue, ...issue.comments.nodes].some((t) => t.author?.__typename === "Bot" && [...(t.body ?? "").matchAll(RECORD)].some((m) => m[2] === hash(test)))) return 0;
+    if ([issue, ...issue.comments.nodes].some((t) => t.author?.__typename === "Bot" && [...(t.body ?? "").matchAll(RECORD)].some((m) => m[2] === testId(test)))) return 0;
     for (const [i, name] of names.entries()) {
       if (mentions(own, name)) return 1 + 2 * i;
       if (mentions(comments, name)) return 2 + 2 * i;
@@ -239,7 +232,7 @@ export function issueFor(issues, test, failedAt) {
 export function recordText(repo, run, job, test, of, found) {
   const [, , pr] = QUEUE_BRANCH.exec(run.head_branch);
   const why = found.kind === "chance"
-    ? `**chance**: the same code [passed this job](${found.url}).`
+    ? `${CHANCE}: the same code [passed this job](${found.url}).`
     : `**not known**: it passed in [a later build](${found.url}) (#${found.pullRequest}), which has other changes too, and one of them could have repaired it: ${
       found.changed.slice(0, FILES_SHOWN).map((f) => `\`${plain(f)}\``).join(", ")}${found.changed.length > FILES_SHOWN ? `, and ${found.changed.length - FILES_SHOWN} more` : ""}.`;
   return `**A required check failed in the merge queue and passed later**
@@ -285,7 +278,7 @@ export function lookAt(api, repo, { since, now, dryRun = false, log = console.lo
         const tests = testsIn(text);
         if (!tests.length) log(`${repo}: ${job.name} failed and later passed, with no test named in its log: ${job.html_url}`);
         for (const test of tests) {
-          if (before?.tests.has(hash(test))) continue;
+          if (before?.tests.has(testId(test))) continue;
           const body = recordText(repo, run, job, test, tests.length, found);
           let issue = issueFor(issues, test, job.completed_at);
           const where = issue ? `#${issue.number}` : "a new issue";
