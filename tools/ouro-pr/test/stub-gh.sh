@@ -9,18 +9,27 @@
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
+# A $STUB_DIR/clock file holds the time, for a test in which it moves.
+[ ! -f "$STUB_DIR/clock" ] || export OURO_PR_NOW="$(cat "$STUB_DIR/clock")"
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # $STUB_DIR/racing file is a comment another run posts just before an edit, a
 # "slow" file the seconds an edit takes, with a
 # "lost-answer" file its answer fails, with a "lost-comment" file a new comment's does, and an "edits-left" file says how many more it makes.
+# An "on-list" file is run before each list of them, and can set list to an older one.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
   case "$*" in
-    "api --paginate repos/ourostack/example/issues/7/comments --jq "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
-    "api repos/ourostack/example/issues/comments/"*) jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
+    "api --paginate repos/ourostack/example/issues/7/comments --jq "*)
+      list=$STUB_DIR/comments
+      # shellcheck disable=SC1091 # a test writes it
+      [ ! -f "$STUB_DIR/on-list" ] || . "$STUB_DIR/on-list"
+      jq -r "${@: -1}" "$list"; exit ;;
+    "api repos/ourostack/example/issues/comments/"*)
+      jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
       if [ -f "$STUB_DIR/edits-left" ]; then
         left=$(cat "$STUB_DIR/edits-left"); [ "$left" -gt 0 ] || { echo "HTTP 403" >&2; exit 1; }
@@ -33,11 +42,15 @@ if [ -f "$STUB_DIR/comments" ]; then
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
-      save --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
+      # Like GitHub, it never gives a deleted comment's number again.
+      deleted=$(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0)
+      save --argjson deleted "$deleted" --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + $deleted + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
       if [ -f "$STUB_DIR/lost-comment" ]; then echo "HTTP 502" >&2; exit 1; fi
-      echo "https://example.test/7#issuecomment-$(jq length "$STUB_DIR/comments")"; exit ;;
+      echo "https://example.test/7#issuecomment-$(($(jq length "$STUB_DIR/comments") + deleted))"; exit ;;
     "api --method GET repos/ourostack/example/issues/7/comments "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
-    "api --method DELETE repos/ourostack/example/issues/comments/"*) save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
+    "api --method DELETE repos/ourostack/example/issues/comments/"*)
+      echo $(($(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/deleted"
+      save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
   esac
 fi
 # With a $STUB_DIR/github.git repository, the claims kept in issue 7's ref are read from it, as GitHub returns its commits.
@@ -48,8 +61,12 @@ if [ -d "$STUB_DIR/github.git" ]; then
       github() { git --git-dir="$STUB_DIR/github.git" "$@"; }
       if [ -f "$STUB_DIR/empty-repository" ]; then echo '{"message":"Git Repository is empty."}'; echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
       github rev-parse -q --verify refs/ouro-claims/7 >/dev/null || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+      # An old-tip file makes the next list end at the commit it names, or have none when it's empty.
+      tip=refs/ouro-claims/7
+      if [ -f "$STUB_DIR/old-tip" ]; then tip=$(cat "$STUB_DIR/old-tip"); rm "$STUB_DIR/old-tip"; fi
+      [ -n "$tip" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
       # A $STUB_DIR/page-2 file holds how the second page of 100 fails, and an empty-repository file makes the first one fail.
-      pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' refs/ouro-claims/7 | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
+      pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' "$tip" | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
       # An old-list file makes GitHub slow to list what was taken back.
       [ ! -f "$STUB_DIR/old-list" ] || pages=$(jq 'map(select(.commit.message | startswith("ouro-claim withdraws") | not))' <<<"$pages")
       if [ -f "$STUB_DIR/page-2" ]; then
@@ -74,7 +91,7 @@ case "$*" in
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
   "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
   "api user "*) echo alice ;;
-  "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: Fri, 15 Jan 2027 08:00:00 GMT\r\n\r\n{}\n' ;;
+  "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
   "api --method GET repos/ourostack/example/issues/"*"/comments "*) ;;
   "api --method POST repos/ourostack/example/issues/"*"/comments "*"<!-- ouro-claim: "*)

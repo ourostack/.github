@@ -9,6 +9,7 @@ work="$here/.scratch-$$"
 rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
+printf '#!/bin/sh\nif [ "$*" = +%%s ] && [ -f "$STUB_DIR/clock" ]; then cat "$STUB_DIR/clock"; else exec /bin/date "$@"; fi\n' >"$work/bin/date"; chmod +x "$work/bin/date"
 fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; if [ -n "${2:-}" ]; then sed 's/^/     /' "$2"; fi; fails=1; }
@@ -20,10 +21,12 @@ expect() { # expect <exit> <name> <command...>: the command's output lands in $w
 same() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$3', wanted '$2'"; fi; }
 
 NOW=1800000000 # 2027-01-15T08:00:00Z
-# ouro <session or ""> <args...>: runs the script as one session does, outside any clone.
+# ouro <session or ""> <args...>: runs the script as one session does, outside any clone. A clock file in the stub's folder has the time instead of NOW.
 ouro() {
   local sess=$1; shift
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  local now=$NOW
+  [ ! -f "$work/stub/clock" ] || now=""
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
 # new_issue: an unclaimed issue 7, with no claims ref and no comments.
@@ -189,6 +192,52 @@ new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; e
 expect 1 "a takeover gives way to one that stays" ouro a claim "$ISSUE" --take-over "it stopped" --from b
 has "and is told whose it is" "c claimed #7 at the same moment"
 same "which has the issue" "claimed c" "$(standing)"
+new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; echo "$NOW" >"$work/stub/clock"
+cp "$work/stub/comments" "$work/stub/before"; in_comment "$(taken b a)" -1; mv "$work/stub/comments" "$work/stub/answer"; mv "$work/stub/before" "$work/stub/comments"
+# b answers a minute after the takeover, just before a looks again.
+cat >"$work/stub/on-list" <<END
+if [ -f "$work/stub/answer" ] && [ "\$(git --git-dir="$work/stub/github.git" rev-list --count refs/ouro-claims/7)" = 2 ]; then
+  mv "$work/stub/answer" "$work/stub/comments"; echo $((NOW + 60)) >"$work/stub/clock"
+fi
+END
+expect 1 "a takeover that its holder answers stops" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+has "and is told who has the issue" "b still has #7"
+same "which is the holder, and it's taken over once" "claimed b 1" "$(standing) $(github log --format=%B refs/ouro-claims/7 | grep -c '^Taken over by a from b')"
+
+# Two sessions that both give way, each reading a list from before the other did: b sees no claim, comments and deletes its comment while a claims in git.
+new_issue
+cat >"$work/stub/on-list" <<END
+cd "$work/stub"
+until_there() { local i; for ((i = 0; i < 600; i++)); do [ ! -f "\$1" ] || return 0; sleep 0.1; done; }
+if [ "\${OURO_SESSION:-}" = a ] && [ ! -f b-began ] && first=\$(git --git-dir=github.git rev-parse -q --verify refs/ouro-claims/7); then
+  : >b-began; echo "\$first" >first
+  (OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) OURO_PR_CLAIMS_GIT="$work/nowhere" bash "$script" claim "$ISSUE" >b-out 2>&1 </dev/null; echo \$? >b-code; mv b-code b-exit) &
+  until_there b-gave-way
+elif [ "\${OURO_SESSION:-}" = b ] && [ "\$(jq length comments)" = 1 ] && [ ! -f with-b ]; then cp comments with-b
+elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f with-b ]; then : >old-tip
+elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f b-gave-way ]; then
+  : >b-gave-way; until_there a-exit; cp first old-tip
+fi
+if [ "\${OURO_SESSION:-}" = a ] && [ -f with-b ]; then list=with-b; fi
+END
+ouro a claim "$ISSUE" >"$work/out" 2>&1; echo $? >"$work/a-exit"; mv "$work/a-exit" "$work/stub/a-exit"
+for ((i = 0; i < 600; i++)); do [ ! -f "$work/stub/b-exit" ] || break; sleep 0.1; done
+cat "$work/stub/b-out" >>"$work/out"
+same "when two sessions give way and GitHub still lists both claims, one of them gets the issue" "0 1 claimed a" "$(cat "$work/stub/a-exit" "$work/stub/b-exit" | tr '\n' ' ')$(standing)"
+has "and the other is told which" "a claimed #7 first"
+has "after giving way" "deleted your claim on #7"
+# The other way round: b, whose claim is a comment, gives way last, and its next list doesn't show yet that a withdrew.
+new_issue; in_ref "$(claimed a)" 1; first=$(tip); in_ref "ouro-claim withdraws $first" 0; second=$(tip); github update-ref -d refs/ouro-claims/7
+cat >"$work/stub/on-list" <<END
+at=\$(git --git-dir="$work/stub/github.git" rev-parse -q --verify refs/ouro-claims/7)
+case "\$(jq length "$work/stub/comments") \$at" in
+  "1 ") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $first ;;
+  "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second; echo $first >"$work/stub/old-tip" ;;
+esac
+END
+nowhere() { env -u GH_REPO OURO_SESSION=b OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/nowhere" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@"; }
+expect 0 "a session that gives way to a claim already withdrawn looks again, and gets the issue" nowhere claim "$ISSUE"
+same "so somebody has it" "claimed b" "$(standing)"
 new_issue; elsewhere in_comment "$(claimed b)" -1; : >"$work/stub/old-list"
 expect 1 "a claim that was taken back isn't called made while GitHub still lists it" ouro a claim "$ISSUE"
 has "it's told whose the issue is" "b claimed #7 at the same moment"
@@ -270,6 +319,26 @@ expect 1 "which refuses it to others" ouro b claim "$ISSUE"
 expect 0 "it is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 expect 0 "and taken over" ouro c claim "$ISSUE" --take-over "it stopped" --from b
 same "all in git" "claimed c 3 0" "$(on_pull) $(commits) $(comments)"
+# status and claim agree on who has a pull request: pull request 8 names it, and a push there keeps a claim live.
+pull_claim() { # pull_claim <minutes since that push>
+  new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed b)" 180
+  echo '[{"body": "Refs #7", "html_url": "https://github.com/ourostack/example/pull/8", "head": {"ref": "fix", "repo": {"full_name": "ourostack/example"}}}]' >"$work/stub/open-pulls"
+  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+}
+pull_status() { ouro "" status "$ISSUE" >"$work/out" 2>&1; }
+pull_claim 10; pull_status
+has "a claim on a pull request that a push keeps live is live to status" "#7 is claimed by b since"
+expect 1 "and to claim" ouro a claim "$ISSUE"
+has "which names the holder too" "#7 is claimed by b since"
+pull_claim 170; pull_status
+has "one whose last push is too old has lapsed to status" "the claim on #7 by b since 2027-01-15T05:00:00Z lapsed"
+expect 0 "and to claim" ouro a claim "$ISSUE"
+pull_claim 10; echo '/activity' >"$work/stub/refuse"; pull_status
+has "when the pushes can't be read, status doesn't call it lapsed" "b claimed #7 at 2027-01-15T05:00:00Z"
+expect 1 "nor does claim" ouro a claim "$ISSUE"
+new_issue; : >"$work/stub/is-pull"; pull_status
+same "a pull request nobody claimed has no claim to status" 0 "$(grep -c 'claim' "$work/out")"
+expect 0 "nor to claim" ouro a claim "$ISSUE"
 
 # Notes on a claim.
 new_issue; in_ref "$(claimed a)" 130
