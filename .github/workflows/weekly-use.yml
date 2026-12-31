@@ -2,22 +2,20 @@ name: Weekly use
 
 # Each day, opens an issue here for a few of the apps and sites we ship, so an agent uses each one about once a week.
 # tools/weekly-use/README.md says why and what counts.
+# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
 on:
   schedule:
     - cron: "41 15 * * *"
   workflow_dispatch:
-  push: # Only the tests: the schedule does the rest.
-    branches: [main]
-    paths: ["tools/weekly-use/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/weekly-use.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/weekly-use/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/weekly-use.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/weekly-use/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/weekly-use.yml"]
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: weekly-use-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
+  group: weekly-use-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -39,9 +37,7 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - run: node --test tools/weekly-use/weekly-use.test.mjs
       - name: Ask for today's uses (a pull request only prints them)
-        if: github.event_name != 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash

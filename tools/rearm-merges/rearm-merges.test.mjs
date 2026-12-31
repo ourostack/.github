@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -37,7 +37,7 @@ import {
   main,
 } from "./rearm-merges.mjs";
 
-// The keeper runs these tests in each of its jobs, where GitHub would show a made-up pull request's "::error" as a real one.
+// GitHub would show a made-up pull request's "::error" as a real one.
 mock.method(console, "log", () => {});
 
 const green = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
@@ -2008,16 +2008,46 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
   assert.equal(says("Scenario JK failed, and J is fine"), false);
 });
 
-test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
-  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
-  const tests = "node --test tools/rearm-merges/*.test.mjs";
-  // red-main-tests is a required check, so it has to start on every pull request.
+test("no pull request merges with a failing test of a scheduled job, and a failing test never stops one (#1251, #1263)", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  const workflow = (name) => readFileSync(new URL(name, dir), "utf8").replace(/^\s*#.*\n/gm, "");
+  // A workflow, and those in this repository that it calls.
+  const whole = (name) => [workflow(name), ...[...workflow(name).matchAll(/uses: (?:\.|ourostack\/\.github)\/\.github\/workflows\/([\w-]+\.yml)/g)].map(([, called]) => workflow(called))].join("\n");
+  // red-main-tests is a required check, so it has to start on every pull request, run every step and fail when one does.
   const audit = workflow("brand-audit.yml");
-  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
-  assert.ok(job.includes(`run: ${tests}\n`));
-  assert.doesNotMatch(job, /^ {4}if:/m);
+  const required = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.doesNotMatch(required, /^ {4}(if|continue-on-error):/m);
   assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
-  for (const name of ["rearm-merges.yml", "fixed-on-main.yml"]) assert.doesNotMatch(workflow(name), /node --test/);
+  const testing = required.split(/\n(?= {6}- )/).filter((step) => /--test |\/test\/run\.sh/.test(step));
+  // GitHub takes the last command of a pipe at its word, unless the step asks for bash by name or sets pipefail.
+  const pipes = (step) => /[^|]\|[^|]/.test(step.replace(/run: \|/, "")) && !/shell: bash$|pipefail/m.test(step);
+  assert.deepEqual(testing.filter((step) => /^ +(- )?(if|continue-on-error):|\|\|/m.test(step) || pipes(step)), [], "a failing test here doesn't fail the check");
+
+  // brand-audit.yml is scheduled too, but its tests are jobs of their own that nothing waits for.
+  assert.doesNotMatch(audit, /^ {4}needs:/m);
+  const scheduled = readdirSync(dir).filter((name) => /\.ya?ml$/.test(name) && name !== "brand-audit.yml" && /^ {2}schedule:/m.test(workflow(name)));
+  assert.ok(scheduled.length >= 15, scheduled.join(", "));
+  const TESTS = /--test\b|\/test\/|\.test\.|_test\.|\b(npm|pnpm|yarn|bun|go|cargo|swift) (run )?(test|t)\b|\b(pytest|unittest|vitest|jest)\b/;
+  assert.deepEqual(scheduled.filter((name) => TESTS.test(whole(name))), [], "these run tests before their work");
+
+  // The folders of the tools they start, and of all the code those import.
+  const list = (at) => (existsSync(new URL(at, import.meta.url)) ? readdirSync(new URL(at, import.meta.url)) : []);
+  const tools = new Set(scheduled.flatMap((name) => [...whole(name).matchAll(/(?<![\w-])tools\/([\w-]+)\/[\w./-]+\.\w+/g)].map(([, tool]) => tool)));
+  for (const tool of tools) {
+    for (const file of list(`../${tool}/`).filter((name) => /\.m?js$/.test(name) && !name.includes(".test."))) {
+      for (const [, other] of readFileSync(new URL(`../${tool}/${file}`, import.meta.url), "utf8").matchAll(/(?:from |import\()"\.\.\/([\w-]+)\//g)) tools.add(other);
+    }
+  }
+  assert.ok(tools.size >= 15, [...tools].join(", "));
+  const suitesOf = (tool) => {
+    const node = ["", "test/"].flatMap((sub) => list(`../${tool}/${sub}`).filter((name) => name.endsWith(".test.mjs")).map((name) => `tools/${tool}/${sub}${name}`));
+    // Where there are none of these, the shell script has the tests.
+    return node.length ? node : list(`../${tool}/test/`).filter((name) => name === "run.sh").map((name) => `tools/${tool}/test/${name}`);
+  };
+  assert.deepEqual([...tools].filter((tool) => !suitesOf(tool).length), [], "a scheduled job runs these tools, and they have no tests");
+  const commands = testing.join("\n").split(/\s+/);
+  const runs = (suite) => commands.includes(suite) || commands.includes(suite.replace(/[^/]+$/, "*.test.mjs"));
+  assert.deepEqual([...tools].flatMap(suitesOf).filter((suite) => !runs(suite)), [], "no required check runs these");
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
