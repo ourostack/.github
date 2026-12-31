@@ -2959,18 +2959,28 @@ fi
 branch=$(git symbolic-ref --short HEAD 2>/dev/null) || { say "not on a branch"; exit 2; }
 # A branch named probe/... is a probe, the same as --probe.
 case $branch in probe/*) probe=1 ;; esac
-repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")')
+# Each of these asks REST when GraphQL won't answer, which has its own hourly allowance.
+repo=$(gh repo view "$(git remote get-url origin)" --json nameWithOwner,defaultBranchRef,isFork --jq '[.nameWithOwner, .defaultBranchRef.name, .isFork] | join(" ")') ||
+  repo=$(gh api "repos/$(origin_repo)" --jq '"\(.full_name) \(.default_branch) \(.fork)"')
 read -r origin_name default_base fork <<<"$repo"
 name=$origin_name
 pr_head=$branch
 if [ "$fork" = true ] || [ -n "${GH_REPO:-}" ]; then
   # Unlike gh pr, an unqualified gh repo view can ignore GH_REPO.
-  repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name')
+  repo=$(gh repo view ${GH_REPO:+"$GH_REPO"} --json nameWithOwner,defaultBranchRef --jq '.nameWithOwner + " " + .defaultBranchRef.name') ||
+    { say "couldn't read which repository this goes to, so nothing was pushed or opened. Try again."; exit 1; }
   read -r name default_base <<<"$repo"
   # A bare branch selects the upstream's own PR if it has a branch by that name.
   if [ "$name" != "$origin_name" ]; then pr_head="${origin_name%%/*}:$branch"; fi
 fi
-pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>/dev/null || true)
+if ! pr=$(gh pr view "$pr_head" --json url,state,baseRefName --jq 'select(.state == "OPEN") | [.url, .baseRefName] | join(" ")' 2>&1); then
+  if grep -qiE "$CALLS_SPENT" <<<"$pr"; then
+    # The filter names only an owner, who can have a branch by this name in another repository too.
+    pr=$(gh api -X GET "repos/$name/pulls" -f state=open -f "head=${origin_name%%/*}:$branch" --jq '.[] | "\(.head.repo.full_name // "") \(.html_url) \(.base.ref)"') ||
+      { say "couldn't read whether $branch has a pull request already, so nothing was pushed or opened. Try again."; exit 1; }
+    pr=$(awk -v from="$origin_name" 'tolower($1) == tolower(from) {print $2, $3; exit}' <<<"$pr")
+  else pr=""; fi
+fi
 read -r url pr_base <<<"$pr"
 # Updating a PR does not retarget it.
 if [ -n "$url" ]; then
