@@ -8148,6 +8148,16 @@ test("a closing job is one its own `if:` skips whenever what it needs passed", (
     // Without always(), GitHub never starts it after a failure.
     "needs.changes.result != 'success'",
     "always() && ((",
+    // Something else can start each of these when all it needs passed.
+    "failure() || inputs.mode == 'force'",
+    "failure() || (inputs.mode || 'auto') == 'force'",
+    "failure() || format('{0}', inputs.m) == 'force'",
+    "failure() || github.run_attempt == 2",
+    "failure() || (inputs.mode != 'true' && inputs.mode != 'false')",
+    "failure() || (needs.changes.outputs.mode != 'a' && needs.changes.outputs.mode != 'b')",
+    "failure() || !needs.changes.outputs.app",
+    "failure() || (needs.changes.outputs.app != 'true' && needs.changes.outputs.app)",
+    "failure() || (inputs.a == '1' && inputs.b == '2' && inputs.c == '3' && inputs.d == '4' && inputs.e == '5')",
   ]) assert.equal(says(cond), false, String(cond));
 });
 
@@ -8178,6 +8188,7 @@ test("a closing job's failure is over once a green run skips it, and an ordinary
     // A job a changed path starts proves nothing when it's skipped, though its step reads a result.
     const ordinary = await judged("needs.changes.outputs.app == 'true'", how);
     assert.deepEqual(ordinary.closed, [], `${JSON.stringify(how)}\n${ordinary.lines}`);
+    assert.deepEqual((await judged("failure() || github.run_attempt == 2", how)).closed, [], "a second try can start it");
   }
   assert.deepEqual((await judged(OUROBOROS_GATE, { change: (c) => { c.later.status = "in_progress"; c.later.conclusion = null; } })).closed, [], "the run that skipped it isn't done");
 });

@@ -1261,8 +1261,8 @@ function jobIf(b) {
 const EXPR = /\s*(?:('(?:[^']|'')*')|(&&|\|\||[=!<>]=|[!<>(),])|(-?\d+(?:\.\d+)?)(?![\w.])|([A-Za-z_][\w-]*(?:\.(?:\*|[\w-]+)|\[[^\]]*\])*))/y;
 // GitHub compares two strings without case, and any other two kinds as numbers.
 const alike = (x, y) => (typeof x === "string" && typeof y === "string" ? x.toLowerCase() === y.toLowerCase() : Number(x) === Number(y));
-// An `if:` expression as a function of what its needs came to and `value(name, seen)`, which answers anything else it names;
-// `seen` is the text it is compared with, or undefined when it stands alone. Null when it isn't one this reads.
+// An `if:` expression as `run`, a function of what its needs came to and `value(name)`, which answers anything else it names, and
+// `can(name)`, every value to try for such a name. Null when it isn't one this reads.
 function readIf(text) {
   const tokens = [];
   EXPR.lastIndex = 0;
@@ -1290,7 +1290,7 @@ function readIf(text) {
     if (!op) return l;
     const r = not();
     if (!["==", "!="].includes(op)) return { run: (w) => w.value(`${l.said} ${op} ${r.said}`) };
-    return { run: (w) => alike(l.run(w, r.text), r.run(w, l.text)) === (op === "==") };
+    return { run: (w) => alike(l.run(w), r.run(w)) === (op === "==") };
   };
   const not = () => {
     if (is("!")) { const x = not(); return { run: (w) => !x.run(w), said: `!${x.said}` }; }
@@ -1303,7 +1303,7 @@ function readIf(text) {
     if (!is("(")) {
       const all = /^needs\.\*\.result$/i.test(t.name);
       if (all || /^needs(?:\.[\w-]+|\['[^']*'\])\.result$/i.test(t.name)) return { run: (w) => (all ? [w.result] : w.result), said: t.name, all };
-      return { run: (w, seen) => w.value(t.name, seen), said: t.name };
+      return { run: (w) => w.value(t.name), said: t.name };
     }
     const from = i;
     const args = [];
@@ -1323,7 +1323,12 @@ function readIf(text) {
     if (i < tokens.length) return null;
     // GitHub puts success() before a condition that asks for no status itself.
     const asks = tokens.some((t, n) => /^(?:always|success|failure|cancelled)$/i.test(t.name ?? "") && tokens[n + 1]?.op === "(");
-    return (w) => Boolean((asks || w.result === "success") && x.run(w));
+    // Each text and number in the condition, wherever it stands, or something else.
+    const any = [...new Set([true, false, "true", "false", "", "something else", ...tokens.flatMap((t) => t.text ?? t.number ?? [])])];
+    // An output of a needed job that is only ever compared with 'true' or 'false' is one of those two.
+    const flagAt = (n) => [1, -1].some((d) => ["==", "!="].includes(tokens[n + d]?.op) && ["true", "false"].includes(tokens[n + 2 * d]?.text));
+    const isFlag = (name) => /^needs\.[\w-]+\.outputs\.[\w-]+$/i.test(name) && tokens.every((t, n) => t.name !== name || flagAt(n));
+    return { run: (w) => Boolean((asks || w.result === "success") && x.run(w)), can: (name) => (isFlag(name) ? ["true", "false"] : any) };
   } catch (error) {
     if (error instanceof SyntaxError) return null;
     throw error;
@@ -1337,41 +1342,32 @@ const IF_WORLDS = 4096;
 export function skipsOncePassed(yml, name) {
   const own = name.includes(" / ") ? null : jobOf(jobBlocks(yml), name);
   const text = own && jobIf(own);
-  const runs = text ? readIf(text) : null;
-  if (!runs) return false;
-  // What each other thing the condition names can be: the texts it is compared with, and true or false.
-  const can = new Map();
-  const note = (key, seen) => {
-    if (!can.has(key)) can.set(key, new Set());
-    const xs = can.get(key);
-    const before = xs.size;
-    if (seen === undefined) [true, false].forEach((x) => xs.add(x));
-    else ["true", "false", seen].forEach((x) => xs.add(x));
-    return xs.size !== before;
-  };
-  // Every world for one result; a name first met in one of them starts the count again with its values.
-  const everyWorld = (result, wanted) => {
-    for (;;) {
-      const keys = [...can.keys()];
-      const total = keys.reduce((n, k) => n * can.get(k).size, 1);
-      if (total > IF_WORLDS) return null;
-      let grew = false;
-      let found = false;
-      for (let n = 0; n < total && !grew; n += 1) {
-        const world = new Map();
-        let rest = n;
-        for (const k of keys) {
-          const xs = [...can.get(k)];
-          world.set(k, xs[rest % xs.length]);
-          rest = Math.floor(rest / xs.length);
-        }
-        const went = runs({ result, value: (key, seen) => { grew = note(key, seen) || grew; return world.get(key) ?? false; } });
-        found = found || went === wanted;
+  const cond = text ? readIf(text) : null;
+  if (!cond) return false;
+  // Whether the job runs in some world with this result, or null when there are too many to try.
+  const canRun = (result) => {
+    const can = new Map();
+    for (let n = 0, total = 1; n < total; n += 1) {
+      const world = new Map();
+      let rest = n;
+      for (const [name, xs] of can) {
+        world.set(name, xs[rest % xs.length]);
+        rest = Math.floor(rest / xs.length);
       }
-      if (!grew) return found;
+      const before = can.size;
+      const ran = cond.run({ result, value: (name) => { if (!can.has(name)) can.set(name, cond.can(name)); return world.get(name) ?? false; } });
+      if (can.size === before) {
+        if (ran) return true;
+        continue;
+      }
+      // A name first met in this world starts the count again with its values.
+      total = [...can.values()].reduce((x, xs) => x * xs.length, 1);
+      if (total > IF_WORLDS) return null;
+      n = -1;
     }
+    return false;
   };
-  return everyWorld("success", true) === false && ["failure", "cancelled"].some((x) => everyWorld(x, true) === true);
+  return canRun("success") === false && ["failure", "cancelled"].some((x) => canRun(x));
 }
 
 // The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
