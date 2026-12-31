@@ -1,7 +1,7 @@
 name: Cancel orphaned merge-group runs (reusable)
 
 # A reformed merge queue leaves the old groups' merge_group runs going, and they hold runners the live groups wait for.
-# This cancels the calling repository's merge_group runs whose group commit is not a current queue entry, using that
+# This cancels the calling repository's merge_group runs whose group has left the queue, using that
 # repository's own GITHUB_TOKEN, so no personal token is needed. The caller is the whole opt-in: tools/orphan-runs/README.md.
 on:
   workflow_call:
@@ -17,7 +17,7 @@ permissions:
 jobs:
   cancel:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 6
     permissions:
       actions: write
       contents: read
