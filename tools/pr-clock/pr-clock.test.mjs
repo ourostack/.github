@@ -359,6 +359,55 @@ test("pages are small and followed by cursor", async () => {
 const reply = (status, json, headers = {}) => ({ status, ok: status < 400, headers: { get: (k) => headers[k] ?? null }, json: async () => json });
 const GQL_BLIP = [{ message: "Something went wrong while executing your query. Please include `E840:2A3B4C:5D6E7F:691D8A1C` when reporting this issue." }];
 
+test("repository discovery includes quiet repositories, follows pages and still excludes archived ones", async (t) => {
+  const archived = { full_name: "o/archived", archived: true, open_issues_count: 1 };
+  const pages = {
+    "/orgs/o/repos?type=all&per_page=100&page=1": [...Array(99).fill(archived), { full_name: "o/open", archived: false, open_issues_count: 1 }],
+    "/orgs/o/repos?type=all&per_page=100&page=2": [{ full_name: "o/quiet", archived: false, open_issues_count: 0 }],
+    "/users/arimendelow/repos?type=owner&per_page=100&page=1": [{ full_name: "arimendelow/quiet", archived: false, open_issues_count: 0, private: true }],
+  };
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const path = String(url).replace("https://api.github.com", "");
+    paths.push(path);
+    assert.ok(Object.hasOwn(pages, path), `unexpected request: ${path}`);
+    return reply(200, pages[path]);
+  });
+  assert.deepEqual(await listRepos(["o", "arimendelow"]), ["o/open", "o/quiet", "arimendelow/quiet"]);
+  assert.deepEqual(paths, Object.keys(pages));
+});
+
+test("a discovered repository with nothing open still reaches the red main report", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => {
+    assert.equal(String(url), "https://api.github.com/orgs/o/repos?type=all&per_page=100&page=1");
+    return reply(200, [{ full_name: "o/quiet", archived: false, open_issues_count: 0 }]);
+  });
+  const query = async (q) => {
+    if (q.includes("recent:issues")) return { repository: { recent: { nodes: [] }, labelled: { nodes: [] } } };
+    assert.match(q, /repository\(owner:"o",name:"quiet"\)/);
+    return { r0: {
+      nameWithOwner: "o/quiet", isPrivate: false, mergeQueue: null,
+      defaultBranchRef: { name: "main", target: main().commit },
+      pullRequests: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+    } };
+  };
+  const rest = async (path) => {
+    if (path.includes("/jobs?")) return { jobs: [] };
+    assert.match(path, /^\/repos\/o\/quiet\/actions\//);
+    return { workflow_runs: path.includes("status=success") ? [] : [{
+      id: 7, workflow_id: 1, name: "App", event: "push", status: "completed", conclusion: "failure",
+      head_sha: main().commit.oid, created_at: "2026-11-07T17:50:00Z", updated_at: "2026-11-07T18:00:00Z",
+      html_url: "https://github.com/o/quiet/actions/runs/7",
+    }] };
+  };
+  const { prs, mains } = await fetchState(await listRepos(["o"]), query, rest, NOW);
+  assert.deepEqual(prs, []);
+  const view = render(prs, NOW, undefined, mains);
+  assert.equal(view.title, "PRs past 30 minutes: none · 1 red main");
+  assert.match(view.body, /\[o\/quiet\].*`main`.*red: `App`.*Nobody has it/);
+  assert.doesNotMatch(view.body, /All clear/);
+});
+
 test("gh passes after one transient GraphQL error", async () => {
   const seq = [reply(200, { errors: GQL_BLIP }), reply(200, { data: { ok: 1 } })];
   const waits = [];
@@ -442,5 +491,5 @@ test("a trial repository's made-up PRs are nobody's work", async (t) => {
   const repo = (full_name, more) => ({ full_name, archived: false, open_issues_count: 1, ...more });
   const batch = [repo("o/throwaway-queue-trial"), repo("o/bakery"), repo("o/not-throwaway-x"), repo("o/old", { archived: true }), repo("o/quiet", { open_issues_count: 0 })];
   t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(batch), { status: 200, headers: { "content-type": "application/json" } }));
-  assert.deepEqual(await listRepos(["o"]), ["o/bakery", "o/not-throwaway-x"]);
+  assert.deepEqual(await listRepos(["o"]), ["o/bakery", "o/not-throwaway-x", "o/quiet"]);
 });
