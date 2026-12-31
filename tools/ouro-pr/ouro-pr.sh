@@ -886,7 +886,8 @@ taken_back() {
 # before may be missing from an older copy.
 other_has() {
   who_has "$mine"
-  while [ -n "$held" ] && [ "$held" != "$3" ] && [ "$held_at" != "$base" ]; do
+  # A renewal's base was this session's own, so when somebody else has it there, an older version has handed it on by editing it.
+  while [ -n "$held" ] && [ "$held" != "$3" ] && { [ "$held_at" != "$base" ] || [ "${renew_claim:-0}" = 1 ]; }; do
     if ! taken_back "$1" "$held_at"; then
       [[ $held_at == */commit/* ]] || rival="$held|$held_since|$held_at"
       return 0
