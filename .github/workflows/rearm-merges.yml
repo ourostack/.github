@@ -12,21 +12,19 @@ name: Re-arm merges with a clean message
 # workflow's own token reaches this repository only). The app has its own hourly API allowance. Every sign-in of arimendelow
 # shares one, which a busy hour uses up. A merge the app armed credits no bot (ourostack/queue-probe#2, #3).
 # If the app can't sign in, the run fails.
+#
+# Its tests run in brand-audit.yml's red-main-tests, which is required, so a change that fails them can't merge. They
+# don't run here: a broken test would stop the keeper for every repository.
 on:
   schedule:
     - cron: "9-59/10 * * * *"
   workflow_dispatch:
-  push: # Only the tests: the schedule does the rest.
-    branches: [main]
-    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", "tools/queue-flakes/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
-  pull_request:
-    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", "tools/queue-flakes/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: rearm-merges-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
+  group: rearm-merges-main
   cancel-in-progress: false
 
 jobs:
@@ -39,9 +37,7 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          sparse-checkout: |
-            .github/workflows
-            tools
+          sparse-checkout: tools
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
         run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
@@ -49,14 +45,9 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
         with:
-          sparse-checkout: |
-            .github/workflows
-            tools
-      - name: Test the message cleaner and the detection
-        run: node --test tools/rearm-merges/rearm-merges.test.mjs
+          sparse-checkout: tools
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -66,7 +57,6 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
       - name: Re-arm
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # Reads job logs in public repositories, which the app may not.

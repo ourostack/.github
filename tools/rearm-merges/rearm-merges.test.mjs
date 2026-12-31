@@ -1976,13 +1976,16 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
   assert.equal(says("Scenario JK failed, and J is fine"), false);
 });
 
-test("a change to anything the keeper's code or tests import runs the keeper's tests (#954)", () => {
-  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  const triggers = read("../../.github/workflows/rearm-merges.yml").split("\n").filter((line) => /^    paths: /.test(line));
-  assert.equal(triggers.length, 2);
-  for (const file of ["rearm-merges.mjs", "own-tests.mjs", "rearm-merges.test.mjs"]) {
-    for (const [, tool] of read(file).matchAll(/ from "\.\.\/([\w-]+)\//g)) for (const line of triggers) assert.ok(line.includes(`"tools/${tool}/**"`), `${file} imports tools/${tool}`);
-  }
+test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
+  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
+  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
+  // red-main-tests is a required check, so it has to start on every pull request.
+  const audit = workflow("brand-audit.yml");
+  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.ok(job.includes(`run: ${tests}\n`));
+  assert.doesNotMatch(job, /^ {4}if:/m);
+  assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
+  assert.ok(!workflow("rearm-merges.yml").includes(tests));
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
