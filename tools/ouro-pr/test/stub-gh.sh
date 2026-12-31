@@ -109,6 +109,7 @@ case "$*" in
         if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;
+  "pr list "*" --json url,title,body,createdAt") cat "$STUB_DIR/opened-meanwhile" 2>/dev/null || echo "[]" ;;
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
@@ -239,7 +240,10 @@ case "$*" in
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;
+  "pr create --help") cat "$STUB_DIR/create-help" ;;
   "pr create "*)
+    left=$(cat "$STUB_DIR/create-fails" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/create-fails"; cat "$STUB_DIR/create-error" >&2; exit 1; fi
     while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
     echo "https://github.com/ourostack/example/pull/9" ;;
 esac

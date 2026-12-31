@@ -4,8 +4,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
-import { failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { queueClashes } from "./queue-clashes.mjs";
+import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -20,6 +22,8 @@ import {
   owedAutoMerge,
   offerDropped,
   sayClashes,
+  bothLooks,
+  dueNow,
   rearm,
   settledAfterFailure,
   MERGE_LABEL,
@@ -202,6 +206,12 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   assert.equal(readyWithoutAutoMerge(long), false, "an unread comment may hold it");
 });
 
+test("a labelled Dependabot PR taken out for its own code waits for a new commit (#1237)", () => {
+  const at = (committedDate) => ({ ...green, mergeStateStatus: "CLEAN", commits: { nodes: [{ commit: { ...green.commits.nodes[0].commit, committedDate } }] }, comments: { nodes: [keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-31T03:00:00Z")] } });
+  assert.equal(readyWithoutAutoMerge(at("2026-12-30T03:00:00Z")), false);
+  assert.equal(readyWithoutAutoMerge(at("2026-12-31T04:00:00Z")), true);
+});
+
 // Commits with the line Copilot's cloud requires, and a description without it (#749).
 const commitsSaying = (...messages) => ({ nodes: messages.map((message) => ({ commit: { message } })) });
 const cloudy = { ...green, title: "T", number: 7, body: "Why.", messages: commitsSaying("Plain", `Fix it\n\n${CLOUD_LINE}`, `More\n\n${CLOUD_LINE}`) };
@@ -350,6 +360,26 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
     ], new Set());
     assert.deepEqual(merged, [["labelled", "sha-labelled", ""]]);
     assert.equal(failed, 0);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off", () => {
+  const merged = [];
+  setTransport((query, vars) => { if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]); return {}; });
+  const says = "Your checks decide: this pull request merges itself when they pass.";
+  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move } = {}) => ({
+    id, number: 1, title: "Update to Ouro UI", body, mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, author: { login },
+    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+  });
+  try {
+    processPrs([
+      pr("passed"), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
+      pr("held", { body: "Somebody turned auto-merge off, so this pull request waits until somebody turns it back on or merges it." }),
+      pr("turned off", { move: "AutoMergeDisabledEvent" }),
+    ].map((one) => one.id === "no checks" ? { ...one, commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: null } }] } } : one), new Set());
+    assert.deepEqual(merged, [["passed", "sha-passed"]]);
   } finally {
     setTransport(null);
   }
@@ -755,13 +785,14 @@ function ownerLane(t, { versions = aboutWorkflow({ baseChanged: true }), refused
   const seen = { comments: [], updates: [], armings: [], reopened: [], reads: 0, versions, behindBy: 1, down: null, now: Date.parse("2026-12-29T18:00:00Z") };
   setTransport((q, vars) => {
     const { id, b } = vars;
-    if (seen.down?.(q)) {
+    if (seen.down?.(q, id)) {
       seen.reads++;
       throw Object.assign(new Error("down"), { stderr: "HTTP 502: Bad Gateway" });
     }
     const answer = seen.versions(q);
     if (answer) return answer;
-    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: seen.behindBy === null ? null : { behindBy: seen.behindBy } } } };
+    const behind = seen.behindOf?.[vars.head] === undefined ? seen.behindBy : seen.behindOf[vars.head];
+    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: behind === null ? null : { behindBy: behind } } } };
     if (q.includes("deleteIssueComment")) seen.comments = seen.comments.filter((c) => c.id !== id);
     if (q.includes("enablePullRequestAutoMerge")) seen.armings.push(vars);
     if (q.includes("reopenPullRequest")) seen.reopened.push(id);
@@ -984,6 +1015,7 @@ test("a promised turn outlasts an unclear answer, but not its own time (#1130)",
     "a state GitHub is still working out": [{ mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN" }],
     "an unread position": [{}, (lane) => { lane.behindBy = null; }],
     "a failed read": [{}, (lane) => { lane.down = (q) => q.includes("behindBy"); }],
+    "a failed update": [{}, (lane) => { lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1"; }],
   };
   for (const [name, [over, outage]] of Object.entries(outages)) {
     const lane = ownerLane(t);
@@ -1007,6 +1039,128 @@ test("a promised turn outlasts an unclear answer, but not its own time (#1130)",
     look(lane.pr(2));
     assert.deepEqual(lane.updates, ["P2"], `${name} doesn't lengthen it`);
   }
+});
+
+// P1's owner has updated it once and it fell behind again, so it has 30 minutes.
+function promised(t, options) {
+  const lane = ownerLane(t, options);
+  lane.behindBy = 2;
+  lane.tick(lane.pr(1));
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  return lane;
+}
+const withCredit = (body = `Why\n\n${CREDIT}`) => ({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: body } });
+const failedCheck = { commits: { nodes: [{ commit: { oid: "head1", committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 1 } } } }] } };
+
+test("one too big for GitHub to list gets no turn while its message is bad, and is told once (#1130)", (t) => {
+  for (const refused of [["P1"], []]) {
+    const lane = ownerLane(t, { refused });
+    const files = { totalCount: 300, nodes: [{ path: "a" }] };
+    for (const mergeStateStatus of ["BEHIND", "BLOCKED", "UNKNOWN", "BEHIND"]) {
+      lane.tick(lane.pr(1, { mergeStateStatus, files, ...withCredit() }), lane.pr(2));
+      lane.now += 10 * 60_000;
+    }
+    assert.deepEqual(lane.updates, ["P2", "P2", "P2", "P2"]);
+    assert.equal(lane.comments.length, 1);
+    assert.match(lane.comments[0].body, /at most 300 of its files.*gh ouro-pr merge/);
+    lane.updates.length = 0;
+    lane.tick(lane.pr(1, { files }), lane.pr(2));
+    assert.deepEqual(lane.updates, refused.length ? ["P2"] : ["P1"], "with a clean message it takes its turn like any other");
+  }
+});
+
+test("a promised turn outlasts not knowing which checks are required, and a required failure ends it (#1130)", (t) => {
+  const lane = promised(t);
+  const required = (isRequired) => (q) => q.includes("isRequired") ? { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { pageInfo: {}, nodes: [{ __typename: "CheckRun", name: "c", status: "COMPLETED", conclusion: "FAILURE", isRequired }] } } } }] } } } : undefined;
+  lane.down = (q) => q.includes("isRequired");
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), [], "unread, so it may be an optional one");
+  lane.tick(lane.pr(1, { ...failedCheck, reviewDecision: "CHANGES_REQUESTED" }), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "a review ends it all the same");
+  lane.down = null;
+  lane.versions = required(false);
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), [], "read, and optional");
+  lane.versions = required(true);
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "read, and required");
+  lane.down = (q) => q.includes("isRequired");
+  lane.now += 31 * 60_000;
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "it ends when it said it would");
+  lane.comments = [];
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2", "P2"], "one that was promised nothing holds nobody up");
+});
+
+test("the keeper turning auto-merge on again is no reason to repeat a notice (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const armed = (...logins) => ({ mergeStateStatus: "BLOCKED", ...withCredit(`Why ${CREDIT}`), lastArmed: { nodes: logins.map((login, i) => ({ createdAt: `2026-12-29T17:0${i}:00Z`, actor: { login } })) } });
+  lane.versions = aboutWorkflow({ baseChanged: true });
+  lane.tick(lane.pr(1, armed("someone")));
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper")));
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper", "ouro-merge-keeper")));
+  assert.equal(lane.comments.length, 1);
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper", "someone")));
+  assert.equal(lane.comments.length, 2, "somebody turning it on with the same message hears again");
+});
+
+test("the rule about credit is only for the default branch (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const pr = (name) => lane.pr(1, { mergeStateStatus: "BLOCKED", ...withCredit(), repository: { ...racing.repository, defaultBranchRef: { name } } });
+  lane.tick(pr("trunk"));
+  assert.equal(lane.comments.length, 0);
+  lane.tick(pr("main"));
+  assert.equal(lane.comments.length, 1);
+  lane.tick(pr("trunk"));
+  assert.equal(lane.comments.length, 0, "moved to another base, its notice is wrong");
+});
+
+test("a description counts only where GitHub's own message carries it (#1130)", (t) => {
+  const pr = (lane, mergeMethod, setting, over) => lane.pr(1, {
+    mergeStateStatus: "BLOCKED", title: "T", body: CREDIT, autoMergeRequest: { mergeMethod, commitHeadline: null },
+    repository: { ...racing.repository, [mergeMethod === "MERGE" ? "mergeCommitMessage" : "squashMergeCommitMessage"]: setting }, ...over,
+  });
+  for (const [method, setting, notices] of [["MERGE", "PR_TITLE", 0], ["MERGE", "PR_BODY", 1], ["SQUASH", "COMMIT_MESSAGES", 0], ["SQUASH", "BLANK", 0], ["SQUASH", "PR_BODY", 1], ["SQUASH", undefined, 1]]) {
+    const lane = ownerLane(t);
+    lane.tick(pr(lane, method, setting));
+    assert.equal(lane.comments.length, notices, `${method} ${setting}`);
+  }
+  // What this app then writes must not bring in what GitHub's message left out.
+  const lane = ownerLane(t);
+  lane.tick(pr(lane, "MERGE", "PR_TITLE", { body: "See Co-authored-by: example[bot]\nCo-authored-by: example[bot] <bot@example.test> twice", files: { nodes: [] } }));
+  assert.equal(lane.armings.length, 1);
+  assert.doesNotMatch(lane.armings[0].b, /Co-authored-by/);
+});
+
+test("an update counts even if the first notice was written while GitHub couldn't place the branch (#1130)", (t) => {
+  const at = (oid) => ({ commits: { nodes: [{ commit: { oid, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] } });
+  const first = () => {
+    const lane = ownerLane(t);
+    lane.behindBy = null;
+    lane.tick(lane.pr(1, at("one")));
+    assert.match(lane.comments[0].body, /workflow-update:one -->/);
+    return lane;
+  };
+  const lane = first();
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1, at("pushed")));
+  assert.equal(lane.comments.length, 1, "a push that updates nothing isn't told again");
+  lane.behindOf = { one: 3 };
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1, at("two")), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  assert.deepEqual(lane.updates, []);
+
+  const gone = first();
+  gone.behindOf = { one: null };
+  gone.behindBy = 1;
+  gone.tick(gone.pr(1, at("two")), gone.pr(2));
+  assert.doesNotMatch(gone.comments.at(-1).body, /keeps its turn/, "a head GitHub can't place is no sign of an update");
+  assert.deepEqual(gone.updates, ["P2"]);
 });
 
 test("owner notices look through older comment pages and ignore comments from others", (t) => {
@@ -1111,12 +1265,13 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   const writes = recordMutations(t, (q) => q.includes("isInMergeQueue") ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "head", baseRefName: "trunk", baseRef: { target: { oid: "base" } } } } : { node: { comments: { nodes: [] } } });
   const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk", baseOid: "base" };
   const checker = { check: () => "conflict", close: () => {} };
-  processQueue([entry(queue, { mergeable: "CONFLICTING", headRefOid: "head" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
+  processQueue([entry(queue, { number: 1, mergeable: "CONFLICTING", headRefOid: "head", headRefName: "fix" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
     ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1`/, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 
@@ -1280,7 +1435,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -1288,7 +1443,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
 // #1155: a PR the queue dropped over a conflict at 02:00, which nobody has touched since.
 const dropped = (over = {}) => takenOut({
   mergeable: "CONFLICTING", headRefName: "lane/fix", body: "Relates to #5", labels: { nodes: [] }, repository: { nameWithOwner: "o/r" }, createdAt: "2026-12-28T12:00:00Z",
-  mergeQueue: { configuration: { mergeMethod: "REBASE" } },
+  mergeQueue: { configuration: { mergeMethod: "REBASE" } }, joined: { nodes: [{ createdAt: "2026-12-29T01:00:00Z" }] },
   commits: { nodes: [{ commit: { oid: "abc123", committedDate: "2026-12-28T12:00:00Z" } }] },
   ...over,
 });
@@ -1329,8 +1484,10 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.doesNotMatch(text, /--force-with-lease/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
-  assert.match(text, /open one replacement, and don't push to this branch\..*`Replaces #8`.*close this one/);
+  assert.match(text, /open one replacement, and don't push to this branch unless you pushed its last commit yourself\. A commit you only fetched isn't yours, even under our shared account's name/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
+  assert.match(text, /If you did push it, keep this pull request: .*finish the rebase.*`git push --force-with-lease=<branch>:<the commit you last pushed there> origin <branch>`.*Open a replacement after all if .*refused as stale/, "its own writer keeps the number (ouroboros#4394)");
+  assert.match(text, /If you didn't push its last commit, never force-push it.*`Replaces #8`.*close this one without a comment/);
+  assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
   const told = and(keeperSaid(text, "2026-12-29T03:05:01Z"));
@@ -1401,7 +1558,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
 });
 
 test("no more are offered than boxes are taking, urgent ones first, then the newest drop (#1155)", (t) => {
-  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T0${hour}:00:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T07:0${hour}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
   const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
   prs.push(dropped({ id: "urgent", ...at(0), labels: { nodes: [{ name: "priority" }] } }));
   const now = "2026-12-29T09:00:00Z";
@@ -1413,6 +1570,34 @@ test("no more are offered than boxes are taking, urgent ones first, then the new
   const inRef = { ...out("w3"), number: 80 };
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: inGit([taken.body, taken.createdAt]) }), ["urgent", "h6", "h5"], "the third box's claim is a commit");
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: Object.assign(new Error("x"), { stderr: "HTTP 403" }) }), ["urgent", "h6"], "an offer whose claims can't be read counts as waiting");
+});
+
+test("two places are for the drops that have waited longest, so the newest can't keep the old ones out for ever (#1155)", (t) => {
+  const out = (at) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T${at}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const now = "2026-12-29T20:00:00Z";
+  const given = (list, more) => offers(t, list, { now, ...more }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const fresh = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `new${n}`, ...out(`18:0${n}`) }));
+  const old = [3, 1, 2].map((n) => dropped({ id: `old${n}`, ...out(`0${n}:00`) }));
+  assert.deepEqual(given([...fresh, ...old]), ["old1", "old2", "new6", "new5", "new4"]);
+  assert.deepEqual(given([...fresh, dropped({ id: "urgent", ...out("00:00"), labels: { nodes: [{ name: "priority" }] } }), ...old]), ["urgent", "old1", "old2", "new6", "new5"], "an urgent one still goes first, and uses up neither");
+
+  assert.deepEqual(given([...fresh.slice(4), ...old]), ["old1", "old2", "new6", "new5", "old3"], "they're kept for old ones, not a limit on them");
+
+  const waits = (id, at) => dropped({ id, ...out(at), ...offeredBy("2026-12-29T19:00:00Z") });
+  const four = [1, 2, 3, 4].map((n) => waits(`w${n}`, `17:0${n}`));
+  assert.deepEqual(given([...four, ...fresh, ...old]), ["old1"], "the next place that opens is for it");
+  assert.deepEqual(given([...four.slice(1), waits("long", "04:00"), ...fresh, ...old]), ["old1"], "one old one already waits for a box");
+  assert.deepEqual(given([...four.slice(2), waits("long", "04:00"), waits("long2", "04:00"), ...fresh, ...old]), ["new6"], "two do");
+  assert.deepEqual(given([...four, waits("w5", "17:05"), ...fresh, ...old]), [], "no more wait at once than before");
+  assert.deepEqual(given([...four.slice(1), { ...waits("long", "04:00"), ...and(boxClaim("2026-12-29T19:30:00Z")) }, ...fresh, ...old]), ["old1", "old2"], "a box took the last one");
+
+  assert.deepEqual(given([...fresh, dropped({ id: "six", ...out("14:00") })])[0], "six", "six hours is long");
+  assert.deepEqual(given([...fresh, dropped({ id: "nearly", ...out("14:01") })])[0], "new6", "less isn't");
+  assert.deepEqual(given([...four.slice(2), waits("a", "13:30"), waits("b", "13:30"), ...fresh, ...old]), ["old1"], "those were offered before six hours were up, so they had no place kept");
+
+  const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
+  const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
+  assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
 });
 
 test("a full set of ordinary offers doesn't hold up an urgent one, but five urgent ones do (#1156)", (t) => {
@@ -1427,23 +1612,29 @@ test("a full set of ordinary offers doesn't hold up an urgent one, but five urge
 
 test("a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (#1156)", (t) => {
   const told = and(clashNote("7", "2026-12-29T01:30:00Z"));
-  assert.match(offers(t, dropped(told), { now: "2026-12-29T02:05:00Z" })[1][1].b, /named in a comment here as already settled/);
+  const soon = { now: "2026-12-29T02:05:00Z" };
+  assert.match(offers(t, dropped(told), soon)[1][1].b, /already settled, and it was made from this pull request's newest commit/);
   assert.doesNotMatch(offers(t, dropped())[1][1].b, /already settled/);
+  assert.match(offers(t, dropped({ ...told, mergeQueue: { configuration: { mergeMethod: "MERGE" } } }), soon)[1][1].b, /already settled, its last commit shows how/);
+  assert.deepEqual(offers(t, dropped(and(clashNote("7", "2026-12-29T00:30:00Z"))), soon), [], "told in an earlier stay, so its writer hasn't had the hour");
+  const busy = (at) => dropped(and(clashNote("7", "2026-12-29T01:30:00Z"), writer("Settling this now.", at)));
+  assert.deepEqual(offers(t, busy("2026-12-29T01:50:00Z"), soon), [], "the writer answered while it was still queued");
+  assert.equal(offers(t, busy("2026-12-29T01:20:00Z"), soon).length, 2, "said before the conflict was known");
 });
 
 test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
   const queued = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `q${n}` })), out = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `d${n}` }));
   const ids = queued.map((pr) => pr.id);
-  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
   assert.deepEqual(given.toSorted(), ["d1", "d2", "d3", "d4", "d5", "q1", "q2", "q3", "q4", "q5"]);
 });
 
 // #1156: #8 joined the queue at 02:00, behind #7, which it conflicts with. The keeper says so at 03:05.
 const behindOne = (over = {}) => dropped({
   mergeable: "UNKNOWN", isInMergeQueue: true, comments: { totalCount: 0, nodes: [] },
-  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
+  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, joined: { nodes: [{ createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
 });
-const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]) });
+const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]), due: new Map([["out", numbers]]) });
 const clashNote = (numbers = "7", at = "2026-12-29T03:05:01Z") => keeperSaid(`<!-- ourostack:rearm-merges:clash:${numbers} -->`, at);
 const says = (...nodes) => ({ comments: { totalCount: nodes.length, nodes } });
 
@@ -1461,7 +1652,11 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.match(text, /stays queued/);
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.match(text, /don't push here/, "GitHub refuses a push to a queued branch");
-  assert.doesNotMatch(text, /force|^Waiting on|Look again by/im);
+  assert.doesNotMatch(text, /^Waiting on|Look again by/im);
+  const [queued, merged] = text.split("**Once #7 has merged:**");
+  assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
+  assert.match(merged, /Finish the cherry-pick, check that `git diff origin\/main\.\.\.<new branch>` shows this one's whole change and nothing else/, "an unfinished one would leave the pull request empty");
+  assert.match(merged, /If you pushed this pull request's last commit yourself, keep it\.\*\* A commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there> origin <new branch>:<this one's branch>`[^]*If you didn't, or that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
@@ -1469,6 +1664,125 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.equal(tell(behindOne(says(clashNote("7", "2026-12-29T01:00:00Z")))).writes.length, 1, "it left and joined again since");
   assert.deepEqual(tell(behindOne({ isInMergeQueue: false })).writes, [], "it left while this ran");
   assert.deepEqual(tell(behindOne(), [7], { dryRun: true }), { told: ["out"], writes: [] });
+
+  const many = Array.from({ length: 25 }, (_, i) => behindOne({ id: `n${i}` }));
+  many.push(behindOne({ id: "urgent", labels: { nodes: [{ name: "priority" }] } }));
+  const writesAll = recordMutations(t, () => assert.fail("no reads"));
+  sayClashes(many, new Map(many.map((pr) => [pr.id, [7]])), { log: () => {} });
+  assert.deepEqual([writesAll.length, writesAll[0][1].id], [20, "urgent"], "the next run tells the others");
+});
+
+test("only a conflict that is worth settling now is offered (#1156)", () => {
+  const urgent = { labels: { nodes: [{ name: "priority" }] } };
+  const at = (id, number, state, over = {}, more = {}) => ({ repo: "o/r", state, pullRequest: { id, number, ...more }, ...over });
+  const queue = [at("moved", 1, "QUEUED", { jump: true }), at("built", 2, "AWAITING_CHECKS"), at("plain", 3, "QUEUED"), at("fix", 4, "QUEUED", {}, urgent),
+    at("a", 5, "QUEUED", {}, urgent), at("other", 7, "AWAITING_CHECKS", { repo: "o/other" }), at("b", 6, "UNMERGEABLE"),
+    at("q", 8, "QUEUED", {}, { labels: { nodes: [{ name: "fixes-the-queue" }] } })];
+  const due = (id, numbers) => dueNow(queue.map((e) => e.pullRequest), queue, new Map([[id, numbers]])).get(id);
+  assert.deepEqual([[1], [2], [4], [3, 4]].map((numbers) => due("a", numbers)), [[1], [2], [4], [4]], "without the ordinary one it goes past");
+  assert.deepEqual([due("q", [4]), due("q", [2, 4])], [undefined, [2]], "a fix for the queue goes past other urgent ones");
+  assert.equal(due("a", [3]), undefined, "it goes past an ordinary one, which is redone instead");
+  assert.equal(due("a", [7]), undefined, "another repository's");
+  assert.deepEqual(due("plain", [1, 2, 4]), [2], "only the one being built is about to merge");
+  assert.equal(due("plain", [1, 4]), undefined, "neither is being built, so it may come to nothing");
+  assert.equal(due("plain", [7]), undefined, "that one is built in another repository");
+  assert.deepEqual([[3], [2, 3]].map((numbers) => due("b", numbers)), [[3], [2]], "GitHub couldn't build it");
+});
+
+test("a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (#1156)", (t) => {
+  const far = { clashes: new Map([["out", [7]]]), told: new Set(["out"]) };
+  assert.deepEqual(offers(t, behindOne(), far), []);
+  assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told earlier, due now");
+  const offered = behindOne({ ...says(clashNote("7", "2026-12-29T02:10:00Z")), ...offeredBy("2026-12-29T02:10:01Z") });
+  assert.deepEqual(offers(t, offered, { clear: new Set(["out"]) }).map(([op]) => op), ["removeLabelsFromLabelable"]);
+});
+
+test("a conflict that only one of the two looks found still counts (#1156)", () => {
+  const queue = [[1], [2], [3], [4], [5, "a"], [6, "b"]].map(([number, id]) => ({ repo: "o/r", pullRequest: { number, id } }));
+  const both = bothLooks({ clashes: new Map([["a", [1, 2]]]), clear: new Set(["b", "c"]) }, new Map([["a", [2, 3]], ["b", [4]]]), queue);
+  assert.deepEqual([[...both.clashes], [...both.clear]], [[["a", [1, 2, 3]], ["b", [4]]], ["c"]]);
+});
+
+test("every queued PR is tested against all of those ahead, before GitHub has looked at it (#1156)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-origin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "uploadpack.allowFilter", "true");
+  git("config", "uploadpack.allowAnySHA1InWant", "true");
+  const commit = (files) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    git("add", ".");
+    git("commit", "-qm", "c");
+    return git("rev-parse", "HEAD");
+  };
+  const old = commit({ a: "0", b: "0", c: "0", "d é": "0", e: "0" });
+  const base = commit({ e: "main" });
+  git("update-ref", "refs/heads/main", base);
+  let number = 0;
+  const pr = (files, state = "QUEUED", from = base) => {
+    git("checkout", "-q", "--detach", from);
+    const headRefOid = commit(files);
+    git("update-ref", `refs/pull/${++number}/head`, headRefOid);
+    return entry({ baseOid: base, queueMethod: "REBASE", state }, { id: `P${number}`, number, mergeable: "UNKNOWN", headRefOid });
+  };
+  const queue = [
+    pr({ a: "1" }, "AWAITING_CHECKS"),
+    pr({ a: "2" }, "AWAITING_CHECKS"), // GitHub is building it, so it's left alone whatever this finds
+    pr({ b: "3" }),
+    pr({ a: "4", b: "4", c: "4" }), // conflicts with #1 to #3, so GitHub will build without it
+    pr({ c: "5" }), // conflicts only with #4
+    pr({ "d é": "6" }),
+    pr({ "d é": "7", c: "7" }), // conflicts with #4, #5 and #6
+    pr({ e: "8" }, "QUEUED", old), // conflicts with main
+    pr({ f: "9" }),
+  ];
+  const run = (entries, opts) => {
+    const logs = [];
+    const { clashes, clear, onBase } = queueClashes(entries, { token: "", remote: () => `file://${dir}`, log: (m) => logs.push(m), ...opts });
+    return { clashes: [...clashes], clear: [...clear], onBase: [...onBase].sort(), logs };
+  };
+  const { clashes, clear, onBase, logs } = run(queue);
+  assert.deepEqual(clashes, [["P4", [1, 2, 3]], ["P7", [5, 6]]]);
+  assert.deepEqual(clear, ["P3", "P6", "P9"]);
+  assert.deepEqual(onBase, ["P3", "P4", "P5", "P6", "P7", "P9"]);
+  assert.match(logs[0], /9 queued, \d+ pairs tested/);
+  const [, ...rest] = queue;
+  const moved = [rest[0], queue[8], queue[6], ...rest.filter((e) => ![queue[6], rest[0], queue[8]].includes(e))];
+  assert.ok(run(moved).clashes.some(([id, by]) => id === "P5" && by.includes(7)), "one that was moved ahead later is caught too");
+  const none = run(queue, { budget: 0 });
+  assert.deepEqual([none.clashes, none.clear, none.onBase], [[], [], []], "out of time says nothing about any of them");
+  assert.match(none.logs[0], /couldn't test/);
+
+  // One with nothing in it, and one whose history has nothing in common with the others, don't hide what is behind them.
+  git("checkout", "-q", "--detach", base);
+  git("commit", "-q", "--allow-empty", "-m", "empty");
+  git("update-ref", `refs/pull/${++number}/head`, "HEAD");
+  const empty = entry({ baseOid: base, queueMethod: "REBASE", state: "QUEUED" }, { id: "empty", number, mergeable: "UNKNOWN", headRefOid: git("rev-parse", "HEAD") });
+  git("checkout", "-q", "--orphan", "alone");
+  const alone = commit({ a: "alone" });
+  git("update-ref", `refs/pull/${++number}/head`, alone);
+  const strange = entry({ baseOid: base, queueMethod: "REBASE", state: "QUEUED" }, { id: "alone", number, mergeable: "UNKNOWN", headRefOid: alone });
+  const odd = run([queue[0], empty, strange, queue[2], queue[3]]);
+  assert.deepEqual(odd.clashes, [["P4", [1, 3]]]);
+  assert.ok(odd.clear.includes("empty"));
+
+  // A base with two roots, and a PR from each: Git stops at that pair, and what comes after it is still tested.
+  git("checkout", "-q", "--detach", base);
+  git("merge", "-q", "--no-edit", "--allow-unrelated-histories", "-X", "ours", alone);
+  const twoRoots = git("rev-parse", "HEAD");
+  git("update-ref", "refs/heads/main", twoRoots);
+  const stops = [pr({ z: "1" }), pr({ z: "2" }, "QUEUED", alone), pr({ a: "v" }, "QUEUED", twoRoots), pr({ a: "w" }, "QUEUED", twoRoots)].map((e) => ({ ...e, baseOid: twoRoots }));
+  const after = run(stops);
+  assert.deepEqual(after.clashes, [[stops[3].pullRequest.id, [stops[2].pullRequest.number]]]);
+  assert.match(after.logs[0], /couldn't test 1 of/);
+
+  const writes = recordMutations(t, (q) => assert.fail(q));
+  const checker = { check: (e) => (assert.equal(e.pullRequest.number, 8), "clean"), close: () => {} };
+  processQueue(queue, { checker, onBase: new Set(onBase), log: () => {} });
+  assert.deepEqual(writes, [], "none is taken out, and only what this didn't find clean is tested again");
 });
 
 test("a queued PR that conflicts with one ahead is offered at once, urgent ones first, while nobody is on it (#1156)", (t) => {
@@ -1477,6 +1791,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.match(writes[1][1].b, /<!-- ourostack:rearm-merges:offered -->/);
   assert.match(writes[1][1].b, /while this waits in the merge queue/);
+  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\. If it has left the queue without merging, bring in the others named above that are being built now, and stop if none is\./);
   assert.doesNotMatch(writes[1][1].b, /queue dropped it/);
   assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told by an earlier run, when somebody was on it");
   const issue = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T01:30:00Z")];
@@ -1491,7 +1806,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   const many = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `n${n}` }));
   many.push(behindOne({ id: "urgent", labels: { nodes: [{ name: "priority" }] } }));
   const ids = many.map((pr) => pr.id);
-  const given = offers(t, many, { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const given = offers(t, many, { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
   assert.deepEqual([given[0], given.length], ["urgent", 5]);
 });
 
@@ -2195,6 +2510,7 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
     "error: test failed, to rerun pass `-p sense-voice --test sense-voice`",
     "##[error]Process completed with exit code 101.",
   ))], ["media_actuator::a_probe_says_so"]);
+  assert.deepEqual([...whatFailed(log("test vault::a_bad_key_panics - should panic ... FAILED"))], ["vault::a_bad_key_panics"]);
   const compile = (slash) => [...whatFailed(log(
     "\u001b[1m\u001b[91merror[E0061]\u001b[0m\u001b[1m: this function takes 9 arguments but 8 arguments were supplied\u001b[0m",
     `   \u001b[1m\u001b[94m--> \u001b[0mcrates${slash}ouro-daemon${slash}src${slash}inner.rs:861:13`,
@@ -2204,6 +2520,8 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
   assert.deepEqual([...whatFailed(log("\u001b[31m FAIL \u001b[39m src/__tests__/a.test.ts > daemon > uses the runner"))], ["src/__tests__/a.test.ts > daemon > uses the runner"]);
   assert.deepEqual([...whatFailed(log('    "failed": 2,', '    "failed_ids": [', '      "AC",', '      "AD"', "    ]", "  },", '  "passed": false'))], ["scenario AC", "scenario AD"]);
   assert.deepEqual([...whatFailed(log("src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'."))], ["error TS2322 in src/a.ts"]);
+  // As GitHub writes it in the log of a job that knows TypeScript's errors (ouroboros#5364).
+  assert.deepEqual([...whatFailed(log("##[error]src/a.ts(3,5): error TS2304: Cannot find name 'b'."))], ["error TS2304 in src/a.ts"]);
   assert.deepEqual([...whatFailed(log("/w/src/a.ts", "  1:2  warning  Unused  no-unused", "  12:3  error  Unexpected any. Specify a type  @typescript-eslint/no-explicit-any", "", "\u2716 2 problems (1 error, 1 warning)"))], ["@typescript-eslint/no-explicit-any in /w/src/a.ts"]);
 });
 
@@ -2255,6 +2573,86 @@ test("a rerun counts over the run it replaces, even before it starts (#954)", ()
   assert.equal(failsItsOwnTests(repository, /^sim$/), null);
 });
 
+test("a test an open issue shows failing by chance blames nobody, and the next failure is still judged (#954)", () => {
+  // #5150 and #5337 lost their places to a flaky Mac test that #5420 had already reported.
+  const flaky = "hands::messages::tests::an_update_cut_short", own = "one_me::a_line_stays_told";
+  const by = (__typename, body) => ({ author: { __typename }, body });
+  const issue = (body, { bot, title = "Something else", comments = [] } = {}) => ({ number: 5420, title, ...by(bot ? "Bot" : "User", body), comments: { nodes: comments } });
+  const record = (kind, test = flaky) => recordText("o/r", { id: 1, head_branch: `gh-readonly-queue/main/pr-9-${"a".repeat(40)}` }, { id: 7, name: "sim", html_url: "https://example.test/j" }, test, 1, { kind, url: "https://example.test/ok", pullRequest: 8, changed: ["a.rs"] });
+  const run = "https://github.com/o/r/actions/runs/1";
+  const judge = (issues, log = [flaky]) => {
+    const said = [];
+    removeOwnFailures((query) => {
+      if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      if (!query.includes("states:OPEN")) return { repository: queueOf(pass, [2, fail], [3, fail], [4, fail]) };
+      if (!issues) throw new Error("HTTP 403");
+      return { repository: { issues: { nodes: issues, pageInfo: { hasNextPage: false } } } };
+    }, { dryRun: true, log: (m) => said.push(m), readLog: () => log.map((t) => (t.startsWith("error") ? t : `test ${t} ... FAILED`)).join("\n"), queues: { "o/r": /^sim$/ } });
+    return said.join("\n");
+  };
+  const stays = /no queued PR/, goes = /would dequeue o\/r#2/;
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })]), /open issue #5420 shows it fails by chance[^]*no queued PR/);
+  assert.match(judge([issue(`\`${flaky}\` failed once: ${run}`)]), stays, "a person reported it");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })], [flaky, own]), /would dequeue o\/r#2: .*one_me::a_line_stays_told/);
+  assert.match(judge(null), /::warning[^\n]*HTTP 403[^]*no queued PR/, "it can't tell, so it takes out nobody");
+
+  assert.match(judge([]), goes);
+  assert.match(judge([issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}` })]), goes, "the culprit's own break leaves this record too");
+  // #5579: the recorder's issue was already open, so nobody would file another.
+  const recorded = (...said) => [issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}`, comments: said.map((body) => by("User", body)) })];
+  assert.match(judge(recorded(`**So it's by chance, not repaired:** 3 of 6 failed, such as ${run}`)), stays, "a person says so on the recorder's issue");
+  assert.match(judge(recorded(`This is not by chance, #2 broke it: ${run}`)), goes);
+  assert.match(judge(recorded("It fails by chance.")), goes, "with no failed run to show it");
+  for (const said of ["This is not a flaky test: #2 broke it.", "This isn't a flaky test. #2 broke it.", "This isn’t flaky, #2 broke it", "It never fails by chance. #2 broke it.", "Is this flaky?", "Is it flaky, or did #2 break it?"]) assert.match(judge(recorded(`${said} ${run}`)), goes, said);
+  for (const said of ["The cause is not known but it fails by chance", "This isn't #2's fault and the test fails by chance", "It does not fail every time so it is flaky"]) assert.match(judge(recorded(`${said}: ${run}`)), stays, said);
+  assert.match(judge(recorded(`> say "fails by chance" and link ${run}\n\n#2 broke this test every time.`)), goes, "only quoted");
+  // The recorder also writes on issues people opened, which may give a short name or no run (#4710).
+  const theirs = (body, comments) => [issue(body, { comments })];
+  const notKnown = by("Bot", record("not known")), chance = (which = "") => by("User", `Fails by chance ${which}: ${run}`);
+  for (const body of [`\`${flaky}\` fails on Windows`, "an_update_cut_short fails on Windows"]) {
+    assert.match(judge(theirs(body, [notKnown])), goes, body);
+    assert.match(judge(theirs(body, [notKnown, chance()])), stays, body);
+    assert.match(judge(theirs(body, [notKnown, chance()]), [own]), goes, "another test");
+  }
+  const both = [notKnown, by("Bot", record("not known", own))];
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)])), stays);
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)]), [own]), goes, "the comment is about the other one");
+  const odd = (name, other) => {
+    const asked = { number: 1, title: "", ...by("Bot", record("not known", name)), comments: { nodes: [chance()] } };
+    assert.deepEqual([saysChance(asked, name), saysChance(asked, other)], [true, false], name);
+  };
+  odd("a.test.ts > shows `x` when off", "a.test.ts > shows 'x' when off");
+  odd("a.test.ts > off — then on", "a.test.ts > off   then on");
+  odd(`a.test.ts > ${"long ".repeat(60)}one`, `a.test.ts > ${"long ".repeat(60)}two`);
+  assert.match(judge(recorded(`Fails by chance: ${run}`), [own]), goes, "another test");
+  assert.match(judge([issue(`\`error::tests::codes\` failed: ${run}`)], ["error::tests::codes"]), stays, "a module called error");
+  assert.match(judge([issue("", { comments: [by("User", record("chance"))] })]), goes, "only the recorder's own words count");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance", own))] })]), goes, "another test's record");
+  assert.match(judge([issue(`Failing tests first: \`${flaky}\``)]), goes, "an issue that only plans the test");
+  assert.match(judge([issue(`\`${flaky}_twice\` and \`other::${flaky}\` failed: ${run}`)]), goes, "other tests with longer names");
+  const compile = "error[E0061]: this function takes 9 arguments\n   --> crates/a/src/b.rs:1:2";
+  assert.match(judge([issue(`error[E0061] in crates/a/src/b.rs ${run}`)], [compile]), goes, "a compile error is never chance");
+});
+
+test("an issue about a lived-in scenario excuses that one, however it's written (#954)", () => {
+  const says = (body) => saysChance({ number: 1, title: "", body: `${body}: https://github.com/o/r/actions/runs/1`, author: { __typename: "User" }, comments: { nodes: [] } }, "scenario J");
+  assert.equal(says("Scenario J fails now and then"), true);
+  assert.equal(says("scenario J failed"), true);
+  assert.equal(says("Scenario JK failed, and J is fine"), false);
+});
+
+test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
+  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
+  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
+  // red-main-tests is a required check, so it has to start on every pull request.
+  const audit = workflow("brand-audit.yml");
+  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.ok(job.includes(`run: ${tests}\n`));
+  assert.doesNotMatch(job, /^ {4}if:/m);
+  assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
+  assert.ok(!workflow("rearm-merges.yml").includes(tests));
+});
+
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
   let left = true, late = false, answer = () => ({});
   // Main's pass is on its second page of checks.
@@ -2263,6 +2661,7 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   const gql = (query, vars) => {
     if (query.includes("{isInMergeQueue}")) return { node: { isInMergeQueue: !left } };
     if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+    if (query.includes("states:OPEN")) return { repository: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } };
     if (query.includes("object(oid")) return { repository: { object: { statusCheckRollup: { contexts: { nodes: main.nodes, pageInfo: { hasNextPage: false } } } } } };
     if (!query.startsWith("mutation")) {
       const repository = queueOf({}, [2, fail], [3, fail], [4, fail]);
@@ -2299,4 +2698,17 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [["addComment", "P2"], ["dequeuePullRequest", "P2"], ["deleteIssueComment", "C9"]], "no comment says it left when it didn't");
   late = true;
   assert.equal(run(), 1, "GitHub may take a moment to show that it left");
+});
+
+// The checks as GitHub gave them on 31 December 2026 in a trial of ouroboros's Mac tests (ourostack/ouroboros#5604).
+test("own tests: a build a Mac has blamed is taken out, and one it only failed isn't", () => {
+  const build = (number, ...checks) => ({ baseCommit: { oid: `b${number}` }, headCommit: { oid: `h${number}`, statusCheckRollup: { contexts: { nodes: checks } } }, pullRequest: { id: `P${number}`, number, url: `https://github.com/o/r/pull/${number}` } });
+  const mac = (conclusion, summary = "- `a::broken`") => ({ name: "rust-v2 on macOS", conclusion, title: "Failed, cause not known yet", summary, detailsUrl: "https://example.test/mac" });
+  const whole = (conclusion, title) => ({ name: "rust-v2", conclusion, title, summary: "", detailsUrl: "https://example.test/whole" });
+  const queue = (...nodes) => ({ mergeQueue: { entries: { nodes } } });
+  assert.equal(blamedByAMac(queue(build(1), build(2, mac("NEUTRAL")), build(3, whole("SUCCESS", "Linux and Windows passed"), mac("SUCCESS", "Passed")), build(4, whole("FAILURE", "Linux or Windows didn't pass")))), null);
+  const found = blamedByAMac(queue(build(1, mac("NEUTRAL")), build(2, mac("NEUTRAL"), whole("FAILURE", "The Mac tests fail with this change"))));
+  assert.deepEqual([found.pullRequest.number, found.what, found.url], [2, "a::broken", "https://example.test/mac"]);
+  assert.match(whyItLeft(found), /rust-v2 on macOS.*`a::broken`\. The tests passed without it, and failed twice with it\.[^]*gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/2/);
+  assert.equal(blamedByAMac({}), null);
 });
