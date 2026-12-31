@@ -35,6 +35,7 @@ import {
   setTransport,
   ghArgs,
   main,
+  RETRY_DELAYS_MS,
 } from "./rearm-merges.mjs";
 
 // GitHub would show a made-up pull request's "::error" as a real one.
@@ -413,21 +414,23 @@ test("a page too heavy for GitHub is asked for in halves, and no pull request is
   t.after(() => setTransport(null));
   const all = Array.from({ length: 60 }, (_, i) => ({ number: i + 1 }));
   const asked = [];
-  const answersUpTo = (most, why = "gh: HTTP 502") => (_query, { first, after = "0" }) => {
-    asked.push([Number(after), first]);
+  const answersUpTo = (most, why = "gh: HTTP 502") => (_query, { first, after = "0" }, delays) => {
+    asked.push([Number(after), first, delays.length]);
     if (first > most(Number(after))) throw new Error(why);
     const end = Number(after) + first;
     return { search: { pageInfo: { hasNextPage: end < all.length, endCursor: String(end) }, nodes: all.slice(Number(after), end) } };
   };
   setTransport(answersUpTo((from) => (from === 0 ? 50 : 12)));
   assert.deepEqual(openPrs().map((pr) => pr.number), all.map((pr) => pr.number));
-  assert.deepEqual(asked, [[0, 50], [50, 50], [50, 25], [50, 12]]);
+  assert.deepEqual(asked, [[0, 50, 1], [50, 50, 1], [50, 25, 1], [50, 12, RETRY_DELAYS_MS.length]], "one more try before a smaller page, all of them at the smallest");
   setTransport(answersUpTo(() => 0));
   assert.throws(() => openPrs(), /HTTP 502/, "GitHub is down, whatever the size");
-  asked.length = 0;
-  setTransport(answersUpTo(() => 0, "Field 'x' doesn't exist"));
-  assert.throws(() => openPrs(), /doesn't exist/);
-  assert.equal(asked.length, 1, "a smaller page doesn't help an error of another kind");
+  for (const [why, tries] of [["Field 'x' doesn't exist", [1]], ["You have exceeded a secondary rate limit", [1, RETRY_DELAYS_MS.length]]]) {
+    asked.length = 0;
+    setTransport(answersUpTo(() => 0, why));
+    assert.throws(() => openPrs(), new RegExp(why));
+    assert.deepEqual(asked, tries.map((delays) => [0, 50, delays]), `a smaller page doesn't help: ${why}`);
+  }
 });
 
 test("reads what the merge-queue rules need", () => {

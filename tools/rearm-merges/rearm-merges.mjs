@@ -400,10 +400,12 @@ function withAllMessages(pr) {
   return { ...pr, messages: { nodes } };
 }
 
-// A page this heavy can take GitHub longer than the time it allows, and then the same page fails every time: 7 of the 17 passes up to
-// 18:26Z on 31 December 2026 ended there and re-armed nothing. So one that fails twice is asked for in halves, from there on.
+// A page this heavy can take GitHub longer than the time it allows, and asking for the same page again often fails again: 7 of the 17
+// passes up to 18:26Z on 31 December 2026 ended there and re-armed nothing. So one that fails twice is asked for in halves, from there on.
 const PAGE = 50;
-const SMALLEST_PAGE = 5;
+const SMALLEST_PAGE = 12;
+// TRANSIENT without its rate limits: smaller pages mean more requests, which is wrong for those.
+const TOO_HEAVY = /Something went wrong while executing your query|\bHTTP 50[0234]\b|unexpected end of JSON input/i;
 
 export function openPrs() {
   const out = [];
@@ -415,10 +417,14 @@ export function openPrs() {
     try {
       d = gql(QUERY, vars, first > SMALLEST_PAGE ? { delays: RETRY_DELAYS_MS.slice(0, 1) } : {}).search;
     } catch (err) {
-      if (first <= SMALLEST_PAGE || !TRANSIENT.test(errorText(err))) throw err;
-      first = Math.max(SMALLEST_PAGE, Math.floor(first / 2));
-      console.error(`GitHub couldn't answer for that many pull requests at once; asking for ${first} at a time`);
-      continue;
+      const text = errorText(err);
+      if (first <= SMALLEST_PAGE || !TRANSIENT.test(text)) throw err;
+      if (TOO_HEAVY.test(text)) {
+        first = Math.floor(first / 2);
+        console.error(`GitHub couldn't answer for that many pull requests at once; asking for ${first} at a time`);
+        continue;
+      }
+      d = gql(QUERY, vars).search;
     }
     out.push(...d.nodes.filter((n) => n?.number).map(withAllMessages));
     if (!d.pageInfo.hasNextPage) return out;
