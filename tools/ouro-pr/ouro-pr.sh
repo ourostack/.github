@@ -863,8 +863,9 @@ confirm_claim() {
       # An early renewal needs its new comment, not just the old live claim, to have appeared.
       if awk -F'|' -v session="$session" -v url="$posted" \
         '$1 == "claim" && $2 == session && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then
-        # The worker may have released it between the read and the comment, which would then claim it again for nobody.
-        IFS='|' read -r _ holder _ <<<"$(awk -F'|' -v url="$posted" '$6 == url { exit } { print }' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+        # The worker may have released it between the read and the comment, which would then claim it again for nobody. So it asks
+        # who has it without that comment, and not who had it before: one handed on in the same second can be listed after it.
+        IFS='|' read -r _ holder _ <<<"$(awk -F'|' -v url="$posted" '$6 != url' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
         [ "$holder" != "$session" ] || return 0
         if gh api --method DELETE "repos/$name/issues/comments/${posted##*#issuecomment-}" >/dev/null; then
           [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
