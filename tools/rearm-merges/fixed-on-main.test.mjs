@@ -119,6 +119,14 @@ test("the same named test passing on base permits a retry; a pre-test failure ne
   assert.equal(read.length, 1);
 });
 
+test("a passing parent does not hide a new failing subtest", () => {
+  const failed = "--- FAIL: TestParent (0.00s)\n    --- FAIL: TestParent/new (0.00s)";
+  const base = "--- PASS: TestParent (0.00s)\n    --- PASS: TestParent/old (0.00s)";
+  const result = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base });
+  assert.deepEqual(result.names, ["addComment"]);
+  assert.match(result.calls[0][1].b, /TestParent\/new/);
+});
+
 test("missing logs never authorize a retry", () => {
   const result = world({ readJobLog: () => { throw new Error("log unavailable"); } });
   assert.deepEqual(result.names, []);
