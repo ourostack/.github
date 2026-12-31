@@ -2600,9 +2600,10 @@ expect 1 "a hold put on while its checks run stops the merge" ouro "$clone" s me
 check "it says what it waits on" outputs "Waiting on ten runs"
 check "and nothing merges" lacks "pr merge"
 rm -f "$work/stub/pr-after-checks"
-stub ""; waiting_pr; jq 'del(.comments)' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"
-expect 1 "comments that can't be read stop the merge, since one may be a hold" ouro "$clone" s merge 5
+stub ""; waiting_pr; jq 'del(.comments)' "$work/stub/pr" >"$work/pr"; mv "$work/pr" "$work/stub/pr"; : >"$work/stub/rest-comments"
+expect 1 "comments that can't be read, over REST either, stop the merge, since one may be a hold" ouro "$clone" s merge 5
 check "so nothing merges" lacks "pr merge"
+rm -f "$work/stub/rest-comments"
 
 stub ""; waiting_pr "NONE|Waiting on my own idea, because I say so"
 expect 0 "a stranger's comment holds nothing" ouro "$clone" s merge 5
