@@ -11,6 +11,7 @@
 // Needs GH_TOKEN. The workflow's own token reads every public repository; a GitHub App token
 // (see .github/workflows/pr-clock.yml) also covers private ones.
 
+import { hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
 import { redNow } from "../red-main/red-main.mjs";
@@ -57,19 +58,24 @@ function namesOf(list, max = 2) {
 // Everything the PR still waits on, oldest first: each "Waiting on ..." comment by somebody with write access. A "No longer
 // waiting ..." one ends the hold its marker names, or the only one standing when it names none and no end before it did. A quoted line is neither. `gh ouro-pr` writes both, and its
 // holds reads them the same way.
-export function standingWaits(pr) {
-  let on = [], named = false;
-  for (const { body, url } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
+export const standingWaits = (pr) => everyWait(pr).filter((hold) => !hold.ended).map((hold) => hold.said);
+
+// The same holds with those that have ended, each with its comment's `body` and `createdAt`.
+export function everyWait(pr) {
+  const all = [];
+  let named = false;
+  for (const { body, url, createdAt } of (pr.comments?.nodes ?? []).filter(mayDecide)) {
     const said = String(body ?? "").split("\n")[0].replace(/\*\*|^[\s*_]+|\s+$/g, "");
-    if (/^waiting on/i.test(said)) on.push({ id: url?.split("-").at(-1), said });
+    if (/^waiting on/i.test(said)) all.push({ id: url?.split("-").at(-1), said, body, createdAt, ended: false });
     else if (/^no longer waiting( on|:|$)/i.test(said)) {
       const ended = body.match(/<!-- ouro-hold-ended: (\d+) -->/)?.[1];
-      if (ended) on = on.filter((h) => h.id !== ended);
-      else if (on.length === 1 && !named) on = [];
+      const on = all.filter((hold) => !hold.ended);
+      if (ended) on.filter((hold) => hold.id === ended).forEach((hold) => { hold.ended = true; });
+      else if (on.length === 1 && !named) on[0].ended = true;
       named ||= Boolean(ended);
     }
   }
-  return on.map((h) => h.said);
+  return all;
 }
 
 // What is holding the PR, as { kind, text }. kind drives the icon and the sort.
@@ -229,10 +235,20 @@ export function render(allPrs, now, seats, allMains = []) {
     }
     out.push("");
   }
+  const everySlow = allMains.filter((m) => m.pace && isSlow(m.pace)).sort((a, b) => hoursToClear(b.pace) - hoursToClear(a.pace));
+  const slow = everySlow.filter((m) => !m.repository?.isPrivate);
+  const hiddenSlow = everySlow.length - slow.length;
+  if (slow.length) {
+    out.push(`## 🟣 Finished work isn't landing in ${slow.length} repositor${slow.length === 1 ? "y" : "ies"}`, "", "How long the merge queue would take to clear at the pace of the last three hours. Each has an issue here, labelled `queue-pace`.", "");
+    out.push(`| Would clear in | Repository | Queued | Landed in ${WINDOW_H} h |`, "| --: | --- | --: | --: |");
+    for (const m of slow) out.push(`| ${m.pace.landed ? `${Math.round(hoursToClear(m.pace))} h` : "never"} | [${m.repository.nameWithOwner}](https://github.com/${m.repository.nameWithOwner}/queue/${m.name}) | ${m.pace.queued} | ${m.pace.landed} |`);
+    out.push("");
+  }
+  if (hiddenSlow) out.push(`🔒 Finished work isn't landing in ${hiddenSlow} private repositor${hiddenSlow === 1 ? "y" : "ies"}, not named here.`, "");
   if (hiddenStalls) out.push(`🔒 ${hiddenStalls} stalled merge queue${hiddenStalls === 1 ? "" : "s"} in private repositories, not named here.`, "");
   if (!rows.length && hidden) {
     out.push(`## 🔒 Only private repositories have late PRs`);
-  } else if (!rows.length && (reds.length || hiddenReds || stalls.length || hiddenStalls)) {
+  } else if (!rows.length && (reds.length || hiddenReds || stalls.length || hiddenStalls || everySlow.length)) {
     out.push(`## No PRs past 30 minutes`);
   } else if (!rows.length) {
     out.push(`## 🟢 All clear`, "");
@@ -519,6 +535,15 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
       console.error(`could not read the merge queue limit for ${m.repository.nameWithOwner}: ${err.message}`);
     }
   }
+  // How fast each queue lands what waits in it. An empty one is read too, because its issue may still be open.
+  for (const m of mains.filter((x) => x.queue)) {
+    try {
+      const { repository } = await run(paceQuery(...m.repository.nameWithOwner.split("/")));
+      m.pace = readPace(repository, m.name, now);
+    } catch (err) {
+      console.error(`could not read how fast ${m.repository.nameWithOwner} lands: ${err.message}`);
+    }
+  }
   // Only a stalled queue needs its removals read: who dequeued what, and why.
   const stalls = stalledQueues(mains, now);
   for (const q of stalls) {
@@ -594,6 +619,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         const { appendFileSync } = await import("node:fs");
         appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${view.body}\n`);
       }
+      // Last, so a list that's done stays done. What fails here turns the run red, because the next look is the only other one.
+      const wrong = await keepIssues(mains.filter((m) => m.pace && !m.repository.isPrivate).map((m) => [m.repository.nameWithOwner, m.pace]), now, (path, more) => gh(path, { ...more, token: process.env.ISSUE_TOKEN ?? process.env.GH_TOKEN }), listRepo());
+      for (const line of wrong) console.log(`::error title=queue pace::${line.replace(/\r?\n/g, " ")}`);
+      if (wrong.length) process.exitCode = 1;
     } else console.log(`# ${view.title}\n\n${view.body}`);
   } catch (err) {
     if (!(err instanceof InfraError)) throw err;

@@ -11,6 +11,8 @@
     "ouro-work-substrate",
     "ouro-ui-core",
     "ouro-ui-apple",
-    ".github"
+    ".github",
+    "ouro-ui",
+    "butler"
   ]
 }

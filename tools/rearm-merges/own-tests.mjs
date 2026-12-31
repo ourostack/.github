@@ -15,7 +15,7 @@ export const OWN_TESTS_QUEUES = {
 export const FAILURES_ON_TOP = 2;
 export const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
 
-const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}}}";
+const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl title summary checkSuite{workflowRun{workflow{name}}}}}";
 const JOBS = `statusCheckRollup{contexts(first:100){${CHECKS}}}`;
 const GROUPS_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{oid ... on Commit{${JOBS}}}}
@@ -109,13 +109,27 @@ export function whatFailed(log) {
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+export const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
-function jobLog(url) {
+export function jobLog(url) {
   const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
   const env = { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) };
   return execFileSync("gh", ["api", `repos/${repo}/actions/jobs/${id}/logs`, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
+}
+
+// In ouroboros a Mac tests only some of the queue's builds, so two on top seldom fail beside the one that broke. It looks for that
+// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604).
+export const A_MAC_BLAMES = "The Mac tests fail with this change";
+export function blamedByAMac(repository) {
+  for (const entry of repository?.mergeQueue?.entries?.nodes ?? []) {
+    const checks = entry?.headCommit?.statusCheckRollup?.contexts?.nodes ?? [];
+    const verdict = checks.find((c) => c?.name === "rust-v2" && c.conclusion === "FAILURE" && c.title === A_MAC_BLAMES);
+    if (!verdict || !entry.pullRequest) continue;
+    const mac = checks.find((c) => c?.name === "rust-v2 on macOS") ?? verdict;
+    return { pullRequest: entry.pullRequest, head: entry.headCommit.oid, job: mac.name, url: mac.detailsUrl, what: /^- `(.+)`$/m.exec(mac.summary ?? "")?.[1] ?? "the Mac tests", again: [] };
+  }
+  return null;
 }
 
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
@@ -157,7 +171,10 @@ const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,bo
 export const UNSAY = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 
 export function whyItLeft({ pullRequest, job, url, what, again }) {
-  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
+  const how = again.length
+    ? `The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.`
+    : "The tests passed without it, and failed twice with it. Nothing behind it could merge while it stayed.";
+  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. ${how}\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
 }
 
 // At most one a queue each run: taking it out rebuilds every group behind it, so what they said no longer counts.
@@ -180,14 +197,14 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       }
       return logs.get(detailsUrl);
     };
-    const found = failsItsOwnTests(repository, counts, what, removals(gql, owner, name));
+    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name));
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
       log(`${repo}: no queued PR is failing its own tests (${groups.length} builds, ${groups.reduce((n, g) => n + g.jobs.size, 0)} jobs and ${logs.size} logs read)`);
       continue;
     }
-    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}`;
+    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`${found.again.length ? `, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}` : ", twice"}`;
     if (dryRun) {
       log(`would dequeue ${why}`);
       continue;

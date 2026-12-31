@@ -12,7 +12,14 @@ const WARM_RESERVE_MS = 10_000;
 // build behind it. An entry with no build of its own (QUEUED or UNMERGEABLE) restarts nothing: ouroboros#4329 to #4331
 // left on 28 December and the builds behind them carried on.
 export const BUILDING = new Set(["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]);
-const OID = /^[0-9a-f]{40,64}$/;
+export const OID = /^[0-9a-f]{40,64}$/;
+
+export const gitEnv = (token) => ({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_COMMITTER_NAME: "Merge keeper",
+  GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "",
+  // Maintenance runs detached and could still be writing when the clone is deleted.
+  GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" });
 
 function git(dir, args, timeout, env) {
   if (timeout <= 0) return null;
@@ -40,20 +47,22 @@ export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Dat
   return `merge-tree=${merge}, replay=${replay} (disagreement or check failed)`;
 }
 
+// queue-clashes.mjs has just found it clean on its base, and GitHub hasn't tried to build it yet, so there's nothing to look into.
+export const isKnownClean = (entry, onBase) => entry.state !== "UNMERGEABLE" && onBase.has(entry.pullRequest?.id);
+
 // One blobless fetch per repository, with a separate deadline so a slow remote cannot hold the next one.
-export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git } = {}) {
+export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, onBase = new Set() } = {}) {
   const started = now();
   const repos = new Map();
-  const candidates = entries.filter((e) => ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable) && !BUILDING.has(e.state));
+  // GitHub can call a PR MERGEABLE, which is about its base, while it can't build it in the queue (ourostack/ouroboros#5510).
+  const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state) && !isKnownClean(e, onBase));
+  // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way: GitHub builds without it.
+  const aheadOf = (entry) => entry.state !== "UNMERGEABLE" ? [] : entries.slice(0, entries.indexOf(entry))
+    .filter((e) => e.repo === entry.repo && e.base === entry.base && e.state !== "UNMERGEABLE" && OID.test(e.pullRequest?.headRefOid ?? ""));
   const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
   const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
   const dirs = [];
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_COMMITTER_NAME: "Merge keeper",
-    GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "",
-    // Maintenance runs detached and could still be writing when close() deletes the clone.
-    GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" };
+  const env = gitEnv(token);
   return {
     check(entry) {
       const { repo, base, baseOid, pullRequest: pr } = entry;
@@ -72,7 +81,8 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         if (run(["init", "-q"]) !== 0 ||
             run(["remote", "add", "origin", `https://github.com/${repo}.git`]) !== 0) return state.error;
         const heads = candidates.filter((e) => e.repo === repo && e.base === base && Number.isSafeInteger(e.pullRequest?.number) && e.pullRequest.number > 0);
-        const refs = heads.map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
+        const ahead = heads.map((e) => [e, aheadOf(e)]);
+        const refs = [...new Set([...heads, ...ahead.flatMap(([, them]) => them)])].map((e) => `+refs/pull/${e.pullRequest.number}/head:refs/keeper/${e.pullRequest.number}`);
         const status = runGit(dir, ["fetch", "--filter=blob:none", "--no-tags", "origin",
           `+refs/heads/${base}:refs/keeper/base`, ...refs], deadline - now(), env);
         if (status !== 0) return state.error;
@@ -81,11 +91,32 @@ export function baseConflictChecker(entries, { now = Date.now, token = process.e
         const oids = heads.map((e) => e.pullRequest.headRefOid).filter((oid) => OID.test(oid ?? ""));
         runGit(dir, ["-c", `alias.warm=!printf '%s\\n' ${oids.join(" ")} | xargs -P ${WARM_JOBS} -n 1 git merge-tree --write-tree ${baseOid} >/dev/null 2>&1`, "warm"],
           deadline - now() - WARM_RESERVE_MS, env);
+        const pairs = ahead.filter(([e]) => OID.test(e.pullRequest.headRefOid ?? "")).flatMap(([e, them]) => them.map((a) => `${a.pullRequest.headRefOid} ${e.pullRequest.headRefOid}`));
+        if (pairs.length) {
+          runGit(dir, ["-c", `alias.warm-ahead=!printf '%s\\n' ${pairs.slice(0, 1000).join(" ")} | xargs -P ${WARM_JOBS} -n 2 git merge-tree --write-tree >/dev/null 2>&1`, "warm-ahead"],
+            deadline - now() - WARM_RESERVE_MS, env);
+        }
         state = { dir, deadline };
         repos.set(repo, state);
       }
       if (state.error) return state.error;
       return checkBaseConflict(state.dir, baseOid, pr.headRefOid, { queueMethod: entry.queueMethod, deadline: state.deadline, env, now, runGit });
+    },
+    // The PRs ahead that an entry which is clean on its base conflicts with, by number, front first: GitHub can't build it on top
+    // of them. Ask check() first. unread counts those that couldn't be tested.
+    ahead(entry) {
+      const state = repos.get(entry.repo);
+      const them = aheadOf(entry);
+      const numbers = [];
+      let unread = 0;
+      for (const { pullRequest: { number, headRefOid } } of them) {
+        const left = state?.dir ? state.deadline - now() : 0;
+        const merge = left > 0 ? runGit(state.dir, ["merge-tree", "--write-tree", headRefOid, entry.pullRequest.headRefOid], Math.min(COMMAND_BUDGET_MS, left), env) : null;
+        // Exit 1 also means there is no commit both come from.
+        if (merge === 1 && runGit(state.dir, ["merge-base", headRefOid, entry.pullRequest.headRefOid], COMMAND_BUDGET_MS, env) === 0) numbers.push(number);
+        else if (merge !== 0) unread++;
+      }
+      return { numbers, unread };
     },
     close() {
       for (const dir of dirs) {
