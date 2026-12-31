@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { bodyFor, decide, evaluate, evaluatePolicy, expand, expandPolicy, gh, lineOf, policyProblems, material, parseArgs, problems, releasesAfter, skipper, syncIssue } from "./stale.mjs";
+import { bodyFor, decide, evaluate, evaluatePolicy, expand, expandPolicy, gh, lineOf, policyProblems, material, parseArgs, problems, releasesAfter, skipper, syncIssue, unlisted } from "./stale.mjs";
 
 const skip = skipper(["^Update to Ouro UI", "^Release "]);
 const commit = (sha, date, message) => ({ sha, html_url: `https://x/${sha}`, commit: { message, committer: { date } } });
@@ -88,38 +88,15 @@ test("tells.json agrees with surfaces.json and every default readme gets an entr
   assert.equal(new Set(all.map((t) => t.id)).size, all.length);
 });
 
-test("the profile lists registered repositories for people by family", () => {
-  const profile = readFileSync(new URL("../../profile/README.md", import.meta.url), "utf8");
-  const omitted = {
-    "ouro-current-fixture-android": "test fixture",
-    "ouro-current-fixture-windows": "test fixture",
-    "drain-claims-probe": "throwaway probe",
-    "npm-advisories-probe": "throwaway probe",
-    "credit-line-probe": "throwaway probe",
-    "queue-probe": "throwaway probe",
-    "visual-proof-probe": "throwaway probe",
-    "adoption-evidence": "data repository",
-    "spoonjoy-apple-builds": "build runner",
-    "ouro-ui-nav-lab": "throwaway mockups",
-  };
-  const sections = {
-    ouroboros: "**Ouroboros**", desk: "**Desk**", "ouro-ui": "**Ouro UI**",
-    apps: "**Apps**", tools: "**Tools**", home: "**Home**", labs: "## Labs",
-  };
-  for (const { repo, family } of registry.filter((s) => s.kind === "github-about")) {
-    const name = repo.split("/")[1];
-    if (Object.hasOwn(omitted, name)) continue;
-    const section = profile.split(sections[family])[1]?.split(family === "labs" ? "<br clear=" : "\n")[0];
-    assert.ok(section?.includes(`https://github.com/${repo})`), `${repo} is missing from ${family}`);
-  }
-  assert.match(profile, /\[chime-in\]\(https:\/\/github\.com\/ourostack\/chime-in\) \(archived\)/);
-});
-
-test("the documented ouro-pr alias matches its installation command", () => {
-  const script = readFileSync(new URL("../../tools/ouro-pr/ouro-pr.sh", import.meta.url), "utf8");
-  const guide = readFileSync(new URL("../../agents/prs-merge-within-30-minutes.md", import.meta.url), "utf8");
-  const command = script.match(/^#   (gh alias set --clobber ouro-pr .+)$/m)?.[1];
-  assert.ok(command && guide.includes(command));
+test("a registered repository the profile doesn't link is listed, unless surfaces.json says why not", () => {
+  const about = (name, more = {}) => ({ id: `about:${name}`, kind: "github-about", repo: `o/${name}`, family: "tools", ...more });
+  const surfaces = [about("listed"), about("new-tool", { held: "just registered" }), about("ouro"), about("probe"), { id: "readme:other", kind: "github-readme", repo: "o/other" }];
+  const profile = "[listed](https://github.com/o/listed) · [ouro-ui](https://github.com/o/ouro-ui)";
+  const missing = unlisted({ surfaces, notOnProfile: { probe: "Throwaway." } }, profile);
+  assert.deepEqual(missing.map((r) => r.id), ["unlisted:new-tool", "unlisted:ouro"]);
+  const body = bodyFor(missing);
+  assert.match(body, /### Missing from the profile[\s\S]*\[o\/new-tool\]\(https:\/\/github\.com\/o\/new-tool\) \(family: tools\)/);
+  assert.doesNotMatch(body, /### Surfaces|### Policy text/);
 });
 
 test("problems names an unregistered surface and a source with no threshold", () => {

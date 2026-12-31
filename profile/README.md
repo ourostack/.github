@@ -50,7 +50,7 @@ A minimalist Mac Markdown editor for reading what your agents write.
 
 Run agents that remember their work and help you across your devices and conversations.
 
-**Start:** `npx ouro.bot@latest`, or explore the [Rust v2 engine](https://github.com/ourostack/ouroboros/tree/main/engine).
+**Start:** [install v2](https://github.com/ourostack/ouroboros#install-v2), now in beta.
 
 <br clear="left">
 
@@ -61,7 +61,7 @@ Run agents that remember their work and help you across your devices and convers
 - **Ouro UI**, screens for people (Ouro HX) and doors for agents (Ouro AX): [ouro-ui](https://github.com/ourostack/ouro-ui) · [ouro-ui-core](https://github.com/ourostack/ouro-ui-core) · [ouro-ui-apple](https://github.com/ourostack/ouro-ui-apple) · [ouro-ui-windows](https://github.com/ourostack/ouro-ui-windows) · [ouro-ui-android](https://github.com/ourostack/ouro-ui-android) · [hackamore](https://github.com/ourostack/hackamore)
 - **Apps**, for reading, writing and everyday life: [ouro-md](https://github.com/ourostack/ouro-md) · [anyhoo](https://github.com/ourostack/anyhoo) (in TestFlight) · [poopalz](https://github.com/ourostack/poopalz) · [theonlywaytocook](https://github.com/ourostack/theonlywaytocook) (the site for [theonlywaytocook.com](https://theonlywaytocook.com/)) · [drift-remote](https://github.com/ourostack/drift-remote) (your iPhone as a remote for the iPad on the TV) · [drift](https://github.com/ourostack/drift) (its [site](https://mendelow.me/drift/))
 - **Tools**, for building and shipping: [flow-review](https://github.com/ourostack/flow-review) · [m365crawl](https://github.com/ourostack/m365crawl) · [shepherd](https://github.com/ourostack/shepherd) · [housesitter](https://github.com/ourostack/housesitter) · [app-services](https://github.com/ourostack/app-services) · [get-the-app](https://github.com/ourostack/get-the-app) · [apple-distribution-kit](https://github.com/ourostack/apple-distribution-kit) · [ouro-native-apple-app-shell](https://github.com/ourostack/ouro-native-apple-app-shell) · [homebrew-tap](https://github.com/ourostack/homebrew-tap) · [my-agent](https://github.com/ourostack/my-agent) (the agent from [Just give the model a keyboard](https://ouroboros.bot/blog/build-ai-agent-from-scratch/))
-- **Home**, this front door and our sites: [.github](https://github.com/ourostack/.github) · [ouroboros-website](https://github.com/ourostack/ouroboros-website) · [ouro-apps-site](https://github.com/ourostack/ouro-apps-site) · [ourostack.github.io](https://github.com/ourostack/ourostack.github.io) (forwards Pages addresses a rename moved)
+- **Home**, this front door and our sites: [.github](https://github.com/ourostack/.github) · [brand](https://github.com/ourostack/brand) (our art) · [ouroboros-website](https://github.com/ourostack/ouroboros-website) · [ouro-apps-site](https://github.com/ourostack/ouro-apps-site) · [ourostack.github.io](https://github.com/ourostack/ourostack.github.io) (forwards Pages addresses a rename moved)
 
 ## Labs 🧪
 
@@ -69,7 +69,7 @@ Run agents that remember their work and help you across your devices and convers
 
 Forks and experiments, tried in the open. Useful to us, honest about what they are, and **not supported**. Each one's README says why it exists.
 
-[cmux](https://github.com/ourostack/cmux) · [playwright](https://github.com/ourostack/playwright) · [swift-toolkit](https://github.com/ourostack/swift-toolkit) · [hyperellipse](https://github.com/ourostack/hyperellipse) · [playwright-focus-proof](https://github.com/ourostack/playwright-focus-proof) · [ouro-workbench](https://github.com/ourostack/ouro-workbench) · [bluebubbles-helper](https://github.com/ourostack/bluebubbles-helper) · [chime-in](https://github.com/ourostack/chime-in) (archived) · [image-gen-mcp](https://github.com/ourostack/image-gen-mcp) (archived)
+[cmux](https://github.com/ourostack/cmux) · [playwright](https://github.com/ourostack/playwright) · [swift-toolkit](https://github.com/ourostack/swift-toolkit) · [hyperellipse](https://github.com/ourostack/hyperellipse) · [playwright-focus-proof](https://github.com/ourostack/playwright-focus-proof) · [ouro-workbench](https://github.com/ourostack/ouro-workbench) · [bluebubbles-helper](https://github.com/ourostack/bluebubbles-helper) · [seerr](https://github.com/ourostack/seerr) · [chime-in](https://github.com/ourostack/chime-in) (archived) · [image-gen-mcp](https://github.com/ourostack/image-gen-mcp) (archived)
 
 <br clear="left">
 

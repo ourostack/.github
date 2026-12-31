@@ -31,15 +31,10 @@ The rich renders are the primary marks. Use one-colour silhouettes only for tiny
 
 ## Every surface, every time
 
-A branding update is done only when every surface carries it. [`brand/surfaces.json`](brand/surfaces.json) lists them all (the profile, every README and social preview, npm pages, and every page of ouroboros.bot, Ouro MD's download page included, and ui.ouroboros.bot), and one command checks them:
-
-In the small copy, fetch the brand files first (about 700 MB):
+A branding update is done only when every surface carries it. [`brand/surfaces.json`](brand/surfaces.json) lists them all (the profile, every README and social preview, npm pages, and every page of ouroboros.bot, Ouro MD's download page included, and ui.ouroboros.bot), and one command checks them. It reads nearly every picture, so in the small copy fetch the art first (about 700 MB):
 
 ```sh
 git sparse-checkout add brand
-```
-
-```sh
 node brand/tools/audit.mjs --format text
 ```
 

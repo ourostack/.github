@@ -90,10 +90,7 @@ export function check(root) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const root = process.argv[2] ?? ".";
-  try {
-    if (!statSync(root).isDirectory()) throw new Error("not a folder");
-  } catch (error) {
-    if (error.code !== "ENOENT" && error.code !== "ENOTDIR" && error.message !== "not a folder") throw error;
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
     console.error(`No such folder: ${root}`);
     process.exit(1);
   }
