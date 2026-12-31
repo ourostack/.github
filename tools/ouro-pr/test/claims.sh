@@ -479,7 +479,7 @@ new_issue; in_ref "$(claimed a)" 10
 expect 0 "a takeover" ouro b claim "$ISSUE" --take-over "it stopped" --from a
 same "is in git, and a comment tells the holder" "claimed b 2 1" "$(standing) $(commits) $(comments)"
 expect 0 "a release too" later_by 60 ouro b release "$ISSUE" "nothing was started"
-same "for whoever looks next" "free released-by 2 2" "$(standing) $(commits) $(comments)"
+same "is in git, for whoever looks next" "free released-by 3 1" "$(standing) $(commits) $(comments)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 same "in git" "claimed b 2 0" "$(standing) $(commits) $(comments)"
@@ -497,6 +497,53 @@ expect 1 "which refuses it to others" ouro b claim "$ISSUE"
 expect 0 "it is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 expect 0 "and taken over" ouro c claim "$ISSUE" --take-over "it stopped" --from b
 same "all in git" "claimed c 3 0" "$(on_pull) $(commits) $(comments)"
+
+# A release is in git too, and the page doesn't show it, so status and claim say all of it.
+work_link=https://github.com/ourostack/example/commit/0123456789012345678901234567890123456789
+left="The fix is on branch b1."$'\n\n'"- the test is missing"$'\n'"Ready for review: $work_link"
+new_issue; in_comment "$(claimed a)" 10
+expect 0 "a release" ouro a release "$ISSUE" "$left"
+same "is in git, without a comment" "free released-by 1 1" "$(standing) $(commits) $(comments)"
+has "and gives its link" "released #7 (https://github.com/ourostack/example/commit/$(tip))."
+expect 0 "status on what it freed" ouro "" status "$ISSUE"
+has "links it" "the last release, https://github.com/ourostack/example/commit/$(tip), says:"
+has "says where the work is" "Released by a: The fix is on branch b1."
+has "to its last line" "- the test is missing"
+has "with the finished commit" "Ready for review: $work_link"
+same "and its answer for programs is still one line" 1 "$(ouro "" status "$ISSUE" 2>/dev/null | wc -l | tr -d ' ')"
+expect 0 "the next session's claim" later_by 60 ouro b claim "$ISSUE"
+has "says where the work is too" "- the test is missing"
+has "and the finished commit" "Ready for review: $work_link"
+new_issue; in_comment "$(claimed a)" 10; in_comment "$(released a "it's on branch b1")" 5
+expect 0 "a claim after an older version's release, in a comment" ouro b claim "$ISSUE"
+has "says what that left" "Released by a: it's on branch b1"
+new_issue; in_ref "$(claimed a)" 10; in_ref "$(released a "it's on branch b1")" 5; echo '/commits/' >"$work/stub/refuse"
+expect 0 "a claim when what the release says can't be read" ouro b claim "$ISSUE"
+has "links it instead" "couldn't read what the last release says: open https://github.com/ourostack/example/commit/"
+new_issue; in_ref "$(claimed a)" 10; ouro a release "$ISSUE" >/dev/null 2>&1; ouro "" status "$ISSUE" >"$work/out" 2>&1
+same "a release that says nothing isn't shown" 0 "$(grep -c 'the last release' "$work/out")"
+new_issue; : >"$work/stub/is-pull"; in_ref "$(claimed a)" 10
+expect 0 "a release of a pull request" ouro a release "$ISSUE" "$left"
+ouro "" status "$ISSUE" >"$work/out" 2>&1
+has "shows in its status" "nobody has #7: a released it at 2027-01-15T08:00:00Z."
+has "with what it left" "- the test is missing"
+same "and needs no comment" "free released-by 2 0" "$(on_pull) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a release git can't take" nogit a release "$ISSUE" "nothing was started"
+same "is a comment" "free released-by 1 1" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 10; unanswered; echo "$no_comments" >"$work/stub/refuse"
+OURO_PR_CLAIMS_WAIT=5 expect 0 "a release git took is done, though the answer got lost" ouro a release "$ISSUE" "nothing was started"
+same "and frees the issue" "free released-by 2 0" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed a)" 10; echo "sleep 8" >"$work/stub/meanwhile"
+OURO_PR_CLAIMS_WAIT=3 expect 0 "one git may take later is a comment too" ouro a release "$ISSUE" "nothing was started"
+same "so the issue is free now" "free released-by 1" "$(standing) $(comments)"
+expect 0 "somebody else claims it" later_by 5 nogit b claim "$ISSUE"
+sleep 8; in_ref "$(released a "nothing was started")" 0
+same "and the release that lands late takes nothing from them" "claimed b" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10; echo "$no_comments" >"$work/stub/refuse"
+expect 1 "a release neither takes" nogit a release "$ISSUE" "nothing was started"
+has "isn't called done" "GitHub refused the comment on #7, so it was not released. Run the same command again."
+
 # status and claim agree on who has a pull request: pull request 8 names it, and a push there keeps a claim live.
 pull_claim() { # pull_claim <minutes since that push>
   new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed b)" 180
