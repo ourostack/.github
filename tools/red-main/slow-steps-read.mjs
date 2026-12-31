@@ -85,7 +85,7 @@ async function ranOutOfTime(repo, job, get) {
   if (!Array.isArray(notes)) throw new Error("Annotation list is malformed");
   const note = notes.find((n) => /exceeded the maximum execution time/.test(n.message));
   if (!note) return null;
-  const match = /execution time of\s+(?:(\d+)\s*h)?(?:(\d+)\s*m(?:inutes?)?)?(?:(\d+)\s*s)?\b/i.exec(note.message);
+  const match = /execution time of\s+(?:(\d+)\s*h(?:ours?)?\s*)?(?:(\d+)\s*m(?:inutes?)?\s*)?(?:(\d+)\s*s(?:econds?)?)?\b/i.exec(note.message);
   const limit = match ? Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0;
   return { limit: limit || null };
 }

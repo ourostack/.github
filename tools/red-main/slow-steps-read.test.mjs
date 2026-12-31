@@ -111,12 +111,12 @@ test("reads timeout limits from annotations and refreshes old cached timeouts", 
   const step = { name: "Run tests", status: "completed", conclusion: "cancelled" };
   const records = await readRecords("example/project", now, async (path) => {
     if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { conclusion: "cancelled" })] };
-    if (path.includes("/jobs?")) return { total_count: 3, jobs: [1, 2, 3].map((id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step] })) };
-    const messages = ["The job has exceeded the maximum execution time of 30m0s", "The job has exceeded the maximum execution time of 2h0m0s", "The job has exceeded the maximum execution time"];
+    if (path.includes("/jobs?")) return { total_count: 5, jobs: [1, 2, 3, 4, 5].map((id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step] })) };
+    const messages = ["The job has exceeded the maximum execution time of 30m0s", "The job has exceeded the maximum execution time of 2h0m0s", "The job has exceeded the maximum execution time", "The job has exceeded the maximum execution time of 1 hour 30 minutes", "The job has exceeded the maximum execution time of 30 minutes"];
     return [{ message: messages[Number(path.match(/check-runs\/(\d+)/)[1]) - 1] }];
   }, cache);
-  assert.deepEqual(records.map((r) => r.job.timeoutLimit), [1800, 7200, null]);
-  assert.deepEqual(cache["example/project/1/1"].map((r) => r.job.timeoutLimit), [1800, 7200, null]);
+  assert.deepEqual(records.map((r) => r.job.timeoutLimit), [1800, 7200, null, 5400, 1800]);
+  assert.deepEqual(cache["example/project/1/1"].map((r) => r.job.timeoutLimit), [1800, 7200, null, 5400, 1800]);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {
