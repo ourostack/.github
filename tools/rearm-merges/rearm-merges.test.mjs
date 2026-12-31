@@ -928,6 +928,10 @@ test("two places are for the drops that have waited longest, so the newest can't
   assert.deepEqual(given([...four, waits("w5", "17:05"), ...fresh, ...old]), [], "no more wait at once than before");
   assert.deepEqual(given([...four.slice(1), { ...waits("long", "04:00"), ...and(boxClaim("2026-12-29T19:30:00Z")) }, ...fresh, ...old]), ["old1", "old2"], "a box took the last one");
 
+  assert.deepEqual(given([...fresh, dropped({ id: "six", ...out("14:00") })])[0], "six", "six hours is long");
+  assert.deepEqual(given([...fresh, dropped({ id: "nearly", ...out("14:01") })])[0], "new6", "less isn't");
+  assert.deepEqual(given([...four.slice(2), waits("a", "13:30"), waits("b", "13:30"), ...fresh, ...old]), ["old1"], "those were offered before six hours were up, so they had no place kept");
+
   const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
   const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
   assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");

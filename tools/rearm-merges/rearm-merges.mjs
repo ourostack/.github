@@ -964,8 +964,8 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 // An urgent one waits only for other urgent ones, since a person is waiting for it.
 // One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
 const OFFERS_OUT = 5;
-// Two of those places are for the drops that have waited longest, once they have waited this long. The queue drops PRs faster than boxes
-// take them (about 2.6 an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
+// After the urgent ones, two of those places are for the drops that have waited longest, once they have waited this long. The queue drops
+// PRs faster than boxes claim them (about 2.6 claims an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
 // 31st, ten that nobody had were 11 to 55 hours out of the queue and had not been offered since.
 const LONG_WAITS_OUT = 2;
 const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
@@ -1195,7 +1195,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   // The newest drop first: least has changed under it, and it's the likeliest still to be wanted.
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
-  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove.nodes[0].createdAt);
+  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
   const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
   // The longest waits go before the newest, until as many as have a place kept wait for a box. When one is taken elsewhere, the next is tried.
   const waitedLong = (pr, at = now) => !pr.isInMergeQueue && !isUrgent(pr) && at - since(pr) >= LONG_WAIT_MS;
