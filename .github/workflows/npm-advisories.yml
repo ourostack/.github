@@ -16,9 +16,9 @@ on:
         default: ""
   push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
+    paths: ["tools/npm-advisories/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/npm-advisories.yml"]
   pull_request:
-    paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
+    paths: ["tools/npm-advisories/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/npm-advisories.yml"]
 
 permissions:
   contents: read

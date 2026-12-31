@@ -28,6 +28,7 @@ import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mj
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
+import { isExtraRun } from "./retry-note.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 export const KEEPER = "ouro-merge-keeper";
@@ -81,17 +82,6 @@ export function needsUpdate(pr) {
 // has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
 // A PR whose checks take longer than this loses its turn.
 export const TURN_MS = 3 * 60 * 60 * 1000;
-// fixed-on-main.mjs gives a PR that failed before main was fixed a run on the current main. It writes down when, in one comment
-// on the PR. That run is extra: it may well fail again, so nobody waits for it, and once it passes the PR takes its turn.
-export const RETRY = /<!-- ourostack:fixed-on-main:(\w+):(\w+):(\d+):(\S+) -->/;
-export const RETRIERS = ["ouro-merge-keeper", "ouro-current"];
-export function retryNote(pr) {
-  const c = (pr.comments?.nodes ?? []).filter((it) => RETRIERS.includes(it?.author?.login) && RETRY.test(it.body)).at(-1);
-  if (!c) return null;
-  const [, outcome, commit, tries, at] = RETRY.exec(c.body);
-  return { id: c.id, outcome, commit, tries: Number(tries), at: Date.parse(at) };
-}
-const isExtraRun = (pr) => Math.abs(retryNote(pr)?.at - Date.parse(headCommit(pr)?.committedDate)) < 2 * 60 * 1000;
 const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
 const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
 const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
@@ -292,7 +282,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
-    commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
+    commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
 export const TRANSIENT = /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[0234]\b|\b50[0234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN|unexpected end of JSON input/i;
@@ -363,7 +353,7 @@ export function gql(query, vars) {
   });
 }
 
-function rest(path) {
+export function rest(path) {
   if (transport) return transport(`GET ${path}`, {});
   return withRetry(() => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })));
 }
@@ -732,12 +722,15 @@ export function failedChecks(pr) {
 
 // The same checks, each with when it ended and when GitHub started its run. Running a job again tests the same merge again, so
 // the second is when that main was the current one.
+const required = (pr) => newestRequired(headCommit(pr)?.statusCheckRollup?.contexts?.nodes ?? []);
+const testedAt = (c) => Date.parse(c.checkSuite?.createdAt ?? c.startedAt ?? c.createdAt);
 export function failedRuns(pr) {
-  return newestRequired(headCommit(pr)?.statusCheckRollup?.contexts?.nodes ?? []).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
-    .map(([name, { c }]) => ({ name, testedAt: Date.parse(c.checkSuite?.createdAt ?? c.startedAt ?? c.createdAt), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
+  return required(pr).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
+    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
 }
+export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c)).map(([name, { c }]) => ({ name, testedAt: testedAt(c) }));
 
-const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
+export const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
 // Whether a required check has yet to finish. Without per-check detail, the rollup's state stands in.
 function hasUnfinishedChecks(pr) {
   const rollup = headCommit(pr)?.statusCheckRollup;

@@ -2,77 +2,120 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AT_ONCE, run } from "./fixed-on-main.mjs";
 import { isLanding, setTransport } from "./rearm-merges.mjs";
+import { retryMarker, retryNote } from "./retry-note.mjs";
 
 const NOW = Date.parse("2026-12-31T12:00:00Z");
 const ago = (minutes) => new Date(NOW - minutes * 60_000).toISOString();
-const AUTHOR = "a".repeat(40);
-const MERGE = "b".repeat(40);
+const sha = (letter) => letter.repeat(40);
+const [AUTHOR, MERGE] = [sha("a"), sha("b")];
+const BOT = "ouro-merge-keeper[bot]";
+const authors = (oid) => ({ oid, author: { name: "Somebody" }, parents: { totalCount: 1, nodes: [{ oid: sha("0") }] } });
+const merge = (oid, parent, name = BOT) => ({ oid, author: { name }, parents: { totalCount: 2, nodes: [{ oid: parent }] } });
+const UPDATED = [authors(AUTHOR), merge(MERGE, AUTHOR)];
+
 const suites = (runs) => ({ checkSuites: { nodes: runs.map(([conclusion, at]) => ({ createdAt: at, checkRuns: { nodes: [{ conclusion, startedAt: at }] } })) }, status: null });
-const landed = (at, runs, headRuns = []) => ({ committedDate: at, ...suites(runs), associatedPullRequests: { nodes: [{ mergedAt: at, commits: { nodes: [{ commit: suites(headRuns) }] } }] } });
-const note = (tries, at, { outcome = "updated", commit = AUTHOR, login = "ouro-merge-keeper" } = {}) => ({
-  id: "note", author: { login }, body: `It was updated.\n\n<!-- ourostack:fixed-on-main:${outcome}:${commit}:${tries}:${at} -->`,
-});
+let oid = 0;
+// One of main's commits: what this check said on it, and on the pull request it came from.
+const landed = (at, runs, headRuns = []) => ({ oid: `${++oid}`, committedDate: at, ...suites(runs), associatedPullRequests: { nodes: [{ mergedAt: at, commits: { nodes: [{ commit: suites(headRuns) }] } }] } });
+const FIXED = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(200), [["FAILURE", ago(195)]])];
+const note = (tries, minutes, { login = "ouro-merge-keeper", ...rest } = {}) => {
+  const all = typeof tries === "number" ? { Tests: tries } : tries;
+  return { id: "note", author: { login }, body: `Text.\n\n${retryMarker({ outcome: "updated", commit: AUTHOR, from: AUTHOR, at: NOW - minutes * 60_000, checks: Object.keys(all), tries: all, before: {}, ...rest })}` };
+};
 
 // A pull request that failed "Tests" three hours ago; main was fixed an hour ago and passes it.
-function world({ prs = [{}], main = [landed(ago(60), [["SUCCESS", ago(55)]]), landed(ago(200), [["FAILURE", ago(195)]])], running = 0, onUpdate = () => ({}) } = {}) {
+function world({ prs = [{}], main = FIXED, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {} } = {}) {
   const calls = [];
   const lines = [];
-  const open = prs.map(({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [[AUTHOR, "Somebody", 1]], ...rest }, i) => ({
-    id: `PR${i + 1}`, number: i + 1, state: "OPEN", createdAt: ago(1000 - i), isDraft: false, isInMergeQueue: false, isCrossRepository: false, mergeable: "MERGEABLE",
-    baseRefName: "main", headRefOid: commits.at(-1)[0], repository: { nameWithOwner: "ourostack/example" }, mergeQueue: null, autoMergeRequest: { enabledBy: { login: "arimendelow" } },
+  const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), ...rest }, i) => ({
+    id: `PR${i + 1}`, number: i + 1, url: `https://github.com/ourostack/example/pull/${i + 1}`, state: "OPEN", createdAt: ago(1000 - i), isDraft: false, isInMergeQueue: false, isCrossRepository: false,
+    mergeable: "MERGEABLE", baseRefName: "main", headRefOid: commits.at(-1).oid, repository: { nameWithOwner: "ourostack/example" }, mergeQueue: null, autoMergeRequest: { enabledBy: { login: "arimendelow" } },
     labels: { nodes: [] }, closingIssuesReferences: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: "a.js", changeType: "MODIFIED" }] },
-    comments: { totalCount: comments.length, nodes: comments },
-    branch: { nodes: commits.map(([oid, name, parents]) => ({ commit: { oid, author: { name }, parents: { totalCount: parents } } })) },
-    checks, state_: "FAILURE", ...rest,
-  }));
-  const listed = (pr) => ({ ...pr, commits: { nodes: [{ commit: { author: { name: "Somebody" }, parents: { totalCount: 1 }, statusCheckRollup: { state: "FAILURE" } } }] } });
-  const going = Array.from({ length: running }, (_, i) => ({
-    id: `R${i}`, number: 900 + i, repository: { nameWithOwner: "ourostack/example" }, autoMergeRequest: {}, mergeable: "MERGEABLE",
-    commits: { nodes: [{ commit: { author: { name: "ouro-merge-keeper[bot]" }, parents: { totalCount: 2 }, statusCheckRollup: { state: "PENDING" } } }] },
-  }));
+    comments: { totalCount: comments.length, nodes: comments.map((c) => ({ ...c })) }, commits_: commits, checks, pushed, ...rest,
+  });
+  const open = [...prs, ...going.map((checks) => ({ checks, comments: [note(1, 20)], commits: UPDATED, autoMergeRequest: null, pushed: ago(20) }))].map(make);
+  const state = (pr) => (pr.checks.some(([, c]) => c === "FAILURE") ? "FAILURE" : pr.checks.some(([, c]) => !c) ? "PENDING" : "SUCCESS");
+  const nodes = (pr) => pr.commits_.map((commit) => ({ commit }));
+  const act = {
+    addComment: (pr, { b }) => {
+      pr.comments.nodes.push({ id: "new", author: { login: "ouro-merge-keeper" }, body: b });
+      return { addComment: { commentEdge: { node: { id: "new" } } } };
+    },
+    updateIssueComment: (_, { id, b }) => { for (const pr of open) for (const c of pr.comments.nodes) if (c.id === id) c.body = b; return {}; },
+    deleteIssueComment: (_, { id }) => { for (const pr of open) pr.comments.nodes = pr.comments.nodes.filter((c) => c.id !== id); return {}; },
+    updatePullRequestBranch: (pr) => { pr.commits_ = [...pr.commits_, merge(sha("d"), pr.headRefOid)]; pr.headRefOid = sha("d"); return {}; },
+  };
   setTransport((query, vars) => {
+    const pr = open.find(({ id }) => id === vars.id);
     if (query.startsWith("mutation")) {
       const name = /\{(\w+)\(/.exec(query)[1];
       calls.push([name, vars]);
-      return name === "updatePullRequestBranch" ? onUpdate(vars) : {};
+      const done = () => act[name](pr, vars);
+      fail(name, vars, done);
+      return done();
     }
-    if (query.includes("search(")) return { search: { pageInfo: { hasNextPage: false }, nodes: [...open.map(listed), ...going] } };
-    if (query.includes("history(")) return { repository: { ref: { target: { history: { pageInfo: { hasNextPage: false }, nodes: main } } } } };
-    const pr = open.find(({ id }) => id === vars.id);
+    if (query.startsWith("GET ")) {
+      if (query.includes("/compare/")) return { base_commit: { sha: "base" }, merge_base_commit: { sha: "start" } };
+      return Number(/page=(\d+)$/.exec(query)[1]) === 1 ? files : [];
+    }
+    if (query.startsWith("query{repository")) return { repository: { base: { oid: "b" }, start: { oid: "s" }, head: { oid: "h" }, ...versions } };
+    if (query.includes("search(")) {
+      return { search: { pageInfo: { hasNextPage: false }, nodes: open.map((it) => ({ ...it, commits: { nodes: [{ commit: { ...it.commits_.at(-1), statusCheckRollup: { state: state(it) } } }] } })) } };
+    }
+    if (query.includes("history(")) return { repository: { ref: { target: { history: { pageInfo: { hasNextPage: false }, nodes: others[vars.check] ?? main } } } } };
+    if (query.includes("object(oid")) return { repository: { object: suites(onCommit[vars.oid]?.[vars.check] ?? []) } };
+    if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
     if (query.includes("isRequired")) {
-      return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true]) => (
+      return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: state(pr), contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true]) => (
         { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, checkSuite: { createdAt: started }, isRequired: required })) } } } }] } } };
     }
-    return { node: { ...pr, commits: { nodes: [{ commit: { oid: pr.headRefOid, committedDate: ago(180), statusCheckRollup: { state: "FAILURE" } } }] } } };
+    return { node: { ...pr, branch: { nodes: nodes(pr) }, commits: { nodes: [{ commit: { ...pr.commits_.at(-1), committedDate: pr.pushed, statusCheckRollup: { state: state(pr) } } }] } } };
   });
-  const result = run({ dryRun: false, now: NOW, log: (line) => lines.push(line) });
-  return { calls, log: lines.join("\n"), names: calls.map(([name]) => name), ...result };
+  const go = (at = now) => {
+    calls.length = 0;
+    const before = process.exitCode;
+    const result = run({ dryRun: false, now: at, log: (line) => lines.push(line) });
+    process.exitCode = before;
+    return { names: calls.map(([name]) => name), calls: [...calls], ...result };
+  };
+  return { ...go(), open, lines, again: go };
 }
+const RAN = ["addComment", "updatePullRequestBranch"];
+const RAN_AGAIN = ["updateIssueComment", "updatePullRequestBranch"];
 
 test("main is merged in once every failed required check has passed on a newer main, and the pull request says so", () => {
-  const { calls, names } = world();
-  assert.deepEqual(names, ["updatePullRequestBranch", "addComment"]);
-  assert.equal(calls[0][1].head, AUTHOR);
-  assert.match(calls[1][1].b, /`Tests`, which now passes on `main`/);
-  assert.match(calls[1][1].b, new RegExp(`fixed-on-main:updated:${AUTHOR}:1:`));
+  const { calls, names, open } = world();
+  assert.deepEqual(names, RAN);
+  assert.equal(calls[1][1].head, AUTHOR);
+  assert.match(calls[0][1].b, /`Tests`, which now passes on `main`/);
+  const { commit, from, tries } = retryNote(open[0]);
+  assert.deepEqual({ commit, from, tries }, { commit: AUTHOR, from: AUTHOR, tries: { Tests: 1 } });
 });
 
 test("nothing is updated while main hasn't been fixed since the failed run", () => {
   assert.deepEqual(world({ main: [landed(ago(60), [["FAILURE", ago(55)]]), landed(ago(70), [["SUCCESS", ago(65)]])] }).names, [], "main's last word is a failure");
+  assert.deepEqual(world({ main: [landed(ago(20), [[null, ago(19)]]), landed(ago(60), [["FAILURE", ago(55)]])] }).names, [], "and its next one isn't in yet");
   assert.deepEqual(world({ main: [landed(ago(190), [["SUCCESS", ago(185)]])] }).names, [], "it was tested on a main that already passed");
   assert.deepEqual(world({ main: [landed(ago(60), [["SKIPPED", ago(55)]])] }).names, [], "a skipped check says nothing");
-  const two = [["Tests", "FAILURE", ago(180), ago(170)], ["Other", "FAILURE", ago(30), ago(29)]];
+  const two = [["Tests", "FAILURE", ago(180), ago(170)], ["Other", "FAILURE", ago(50), ago(49)]];
   assert.deepEqual(world({ prs: [{ checks: two }] }).names, [], "one of two failed on the fixed main too");
 });
 
 test("running a failed job again doesn't make its old main newer", () => {
-  assert.deepEqual(world({ prs: [{ checks: [["Tests", "FAILURE", ago(180), ago(40)]] }] }).names, ["updatePullRequestBranch", "addComment"]);
+  assert.deepEqual(world({ prs: [{ checks: [["Tests", "FAILURE", ago(180), ago(40)]] }] }).names, RAN);
 });
 
-test("a check main never runs is judged by the pull requests merged since", () => {
-  assert.deepEqual(world({ main: [landed(ago(60), [], [["SUCCESS", ago(90)]]), landed(ago(70), [], [["FAILURE", ago(80)]])] }).names, ["updatePullRequestBranch", "addComment"]);
-  assert.deepEqual(world({ main: [landed(ago(60), [], [["SUCCESS", ago(200)]])] }).names, [], "it passed there on an older main than this one failed on");
+test("a check main doesn't always run is judged by the pull requests merged since, whenever those were tested", () => {
+  const pass = (at) => [["SUCCESS", ago(at)]];
+  assert.deepEqual(world({ main: [landed(ago(60), [], pass(90)), landed(ago(70), [], [["FAILURE", ago(80)]])] }).names, RAN);
+  assert.deepEqual(world({ main: [landed(ago(100), [], pass(200))] }).names, RAN, "the fix was tested before this one failed, and merged after");
+  assert.deepEqual(world({ main: [landed(ago(190), [], pass(200))] }).names, [], "nothing merged since");
   assert.deepEqual(world({ main: [landed(ago(60), [])] }).names, []);
+  assert.deepEqual(world({ main: [landed(ago(60), [], [["SKIPPED", ago(90)]])] }).names, []);
+  assert.deepEqual(world({ main: [landed(ago(90), [], pass(95)), landed(ago(4000), pass(3990))] }).names, RAN, "main ran it once, long ago");
+  assert.deepEqual(world({ main: [landed(ago(90), [], pass(95)), landed(ago(150), [["FAILURE", ago(145)]])] }).names, RAN, "the fix was tested with the main that failed");
+  assert.deepEqual(world({ main: [landed(ago(90), [], pass(160)), landed(ago(150), [["FAILURE", ago(145)]])] }).names, [], "this one was tested before main broke");
+  assert.deepEqual(world({ main: [landed(ago(10), [], pass(20)), landed(ago(150), [["FAILURE", ago(145)]])] }).names, [], "main's own run may still come");
 });
 
 test("one that's held, just failed, or failed only an optional check is left alone", () => {
@@ -85,53 +128,124 @@ test("one that's held, just failed, or failed only an optional check is left alo
   left({ checks: [["Tests", "FAILURE", ago(180), ago(170), false]] });
 });
 
-test("one that keeps failing waits 3 hours for its second run and 12 for its third, and a push starts the count again", () => {
-  const kept = [[AUTHOR, "Somebody", 1], [MERGE, "ouro-merge-keeper[bot]", 2]];
-  const tried = (tries, minutes, commits = kept) => world({ prs: [{ commits, comments: [note(tries, ago(minutes))] }] });
-  assert.deepEqual(tried(1, 175).names, []);
-  const second = tried(1, 185);
-  assert.deepEqual(second.names, ["updatePullRequestBranch", "updateIssueComment"]);
-  assert.match(second.calls[1][1].b, new RegExp(`:${AUTHOR}:2:`));
-  assert.deepEqual(tried(2, 700).names, []);
-  assert.deepEqual(tried(2, 725).names, ["updatePullRequestBranch", "updateIssueComment"]);
-  const pushed = tried(2, 175, [...kept, ["c".repeat(40), "Somebody", 1]]);
-  assert.match(pushed.calls[1][1].b, new RegExp(`:${"c".repeat(40)}:1:`));
-  assert.deepEqual(world({ prs: [{ commits: kept, comments: [note(1, ago(10), { login: "somebody" })] }] }).names, ["updatePullRequestBranch", "addComment"], "anybody can write the marker");
+test("a required check that's still running gets to finish, unless it never will", () => {
+  const failed = ["Tests", "FAILURE", ago(180), ago(170)];
+  assert.deepEqual(world({ prs: [{ checks: [failed, ["Mac", null, ago(180)]] }] }).names, []);
+  assert.deepEqual(world({ prs: [{ checks: [failed, ["Mac", null, null]] }] }).names, [], "it hasn't started yet");
+  assert.deepEqual(world({ prs: [{ checks: [failed, ["Mac", "SUCCESS", ago(180), ago(40)]] }] }).names, RAN);
+  assert.deepEqual(world({ prs: [{ checks: [failed, ["Mac", null, ago(700)]] }] }).names, RAN);
+  assert.deepEqual(world({ prs: [{ checks: [failed, ["Mac", null, ago(180), null, false]] }] }).names, RAN, "an optional one holds up nothing");
 });
 
-test("a workflow file GitHub won't let the app merge is left to its owner, who is told once", () => {
-  const refuse = () => { throw new Error("refusing to allow a GitHub App to create or update workflow `.github/workflows/a.yml` without `workflows` permission"); };
-  const told = world({ onUpdate: refuse });
-  assert.deepEqual(told.names, ["updatePullRequestBranch", "addComment"]);
-  assert.match(told.calls[1][1].b, /Merge `main` into it/);
-  assert.deepEqual(world({ prs: [{ comments: [note(1, ago(5000), { outcome: "refused" })] }] }).names, []);
-  // The app turned its auto-merge on, and couldn't queue it again with a merge commit in it.
-  const queued = { mergeQueue: { configuration: { mergeMethod: "REBASE" } }, files: { totalCount: 1, nodes: [{ path: ".github/workflows/a.yml", changeType: "MODIFIED" }] } };
-  assert.deepEqual(world({ prs: [{ ...queued, autoMergeRequest: { enabledBy: { login: "ouro-merge-keeper" } } }] }).names, ["addComment"]);
-  assert.deepEqual(world({ prs: [queued] }).names, ["updatePullRequestBranch", "addComment"]);
+test("one that keeps failing waits 3 hours for its second run and 12 for its third, and a push starts the count again", () => {
+  const tried = (tries, minutes, commits = UPDATED) => world({ prs: [{ commits, comments: [note(tries, minutes)] }] });
+  assert.deepEqual(tried(1, 175).names, []);
+  const second = tried(1, 185);
+  assert.deepEqual(second.names, RAN_AGAIN);
+  assert.deepEqual(retryNote(second.open[0]).tries, { Tests: 2 });
+  assert.deepEqual(tried(2, 700).names, []);
+  assert.deepEqual(tried(2, 725).names, RAN_AGAIN);
+  assert.deepEqual(retryNote(tried(2, 175, [...UPDATED, authors(sha("c"))]).open[0]).tries, { Tests: 1 });
+  assert.deepEqual(world({ prs: [{ commits: UPDATED, comments: [note(1, 10, { login: "somebody" })] }] }).names, RAN, "anybody can write the marker");
+});
+
+test("a new failure doesn't wait for runs that cured an earlier one", () => {
+  const coverage = [["Tests", "SUCCESS", ago(180), ago(170)], ["Coverage", "FAILURE", ago(180), ago(170)]];
+  const other = world({ prs: [{ commits: UPDATED, comments: [note(2, 100)], checks: coverage }] });
+  assert.deepEqual(other.names, RAN_AGAIN);
+  assert.deepEqual(retryNote(other.open[0]).tries, { Coverage: 1 });
+  // The keeper has merged main in again since, and Tests failed there.
+  const later = { commits: [...UPDATED, merge(sha("c"), MERGE)], comments: [note(2, 100)] };
+  assert.deepEqual(world({ prs: [later], onCommit: { [MERGE]: { Tests: [["SUCCESS", ago(90)]] } } }).names, RAN_AGAIN, "it passed on the new run");
+  assert.deepEqual(world({ prs: [later], onCommit: { [MERGE]: { Tests: [["FAILURE", ago(90)]] } } }).names, [], "it never passed");
+});
+
+test("every update is counted once and explained, whatever fails on the way", () => {
+  let broken = true;
+  const comment = world({ fail: (name) => { if (broken && name === "addComment") throw new Error("not now"); } });
+  assert.deepEqual([comment.names, comment.failed], [["addComment"], 1], "no merge without its comment");
+  broken = false;
+  assert.deepEqual(comment.again().names, RAN);
+
+  const odd = world({ fail: (name, vars, done) => { if (name === "updatePullRequestBranch") { done(); throw new Error("expected head sha didn't match current head ref"); } } });
+  assert.deepEqual([odd.names, odd.updated], [RAN, 1], "merged, though GitHub answered with an error");
+  assert.deepEqual(retryNote(odd.open[0]).tries, { Tests: 1 });
+
+  const theirs = world({ fail: (name) => { if (name === "updatePullRequestBranch") throw new Error("expected head sha didn't match current head ref"); } });
+  assert.deepEqual([theirs.names, theirs.updated, theirs.failed], [[...RAN, "deleteIssueComment"], 0, 0]);
+  assert.equal(retryNote(theirs.open[0]), null, "somebody else's push isn't counted");
+
+  const stopped = world({ prs: [{ comments: [note(2, 10, { before: { Tests: 1 } })] }] });
+  assert.deepEqual(stopped.names, RAN_AGAIN, "it stopped between the comment and the merge, so it goes on at once");
+  assert.deepEqual(retryNote(stopped.open[0]).tries, { Tests: 2 });
+});
+
+const queued = { mergeQueue: { configuration: { mergeMethod: "REBASE" } }, autoMergeRequest: { enabledBy: { login: "ouro-merge-keeper" } } };
+const listing = (path, changeType = "MODIFIED") => ({ totalCount: 1, nodes: [{ path, changeType }] });
+const CI = ".github/workflows/a.yml";
+
+test("a change to a workflow file stops the update only when this app can't make it or queue it afterwards", () => {
+  const names = (pr, rest = {}) => world({ prs: [{ ...queued, ...pr }], ...rest }).names;
+  const told = ["addComment"];
+  assert.deepEqual(names({ files: listing(CI) }, { files: [{ filename: CI }] }), told);
+  assert.deepEqual(names({ files: listing("old.yml", "RENAMED") }, { files: [{ filename: "old.yml", previous_filename: CI }] }), told);
+  assert.deepEqual(names({ files: listing("b.js", "RENAMED") }, { files: [{ filename: "b.js", previous_filename: "a.js" }] }), RAN);
+  assert.deepEqual(names({ files: { ...listing("a.js"), totalCount: 101 } }, { files: Array.from({ length: 100 }, (_, i) => ({ filename: `${i}.js` })) }), RAN);
+  const byOwner = { files: listing(CI), autoMergeRequest: { enabledBy: { login: "arimendelow" } } };
+  assert.deepEqual(names(byOwner, { files: [{ filename: CI }] }), RAN);
+  const clash = world({ prs: [byOwner], files: [{ filename: CI }], versions: { base0: { oid: "1" }, start0: { oid: "2" }, head0: { oid: "3" } } });
+  assert.deepEqual(clash.names, told);
+  assert.match(clash.calls[0][1].b, /both changed the same workflow file/);
+});
+
+test("the owner is told once for each fix, and only while it can't be updated", () => {
+  const main = [...FIXED];
+  const it = world({ prs: [{ ...queued, files: listing(CI) }], files: [{ filename: CI }], main });
+  assert.match(it.calls[0][1].b, /Merge `main` into it/);
+  assert.deepEqual(it.again(NOW + 600 * 60_000).names, []);
+  const later = NOW + 900 * 60_000;
+  main.unshift(landed(ago(-700), [["SUCCESS", ago(-705)]]));
+  assert.deepEqual(it.again(later).names, [], "main still passes");
+  main.unshift(landed(ago(-800), [["SUCCESS", ago(-805)]]), landed(ago(-750), [["FAILURE", ago(-755)]]));
+  assert.deepEqual(it.again(later).names, ["addComment"], "it broke and was fixed again");
+  it.open[0].autoMergeRequest = { enabledBy: { login: "arimendelow" } };
+  assert.deepEqual(it.again(later).names, RAN_AGAIN, "its owner turned auto-merge on");
+});
+
+test("a merge GitHub refuses over a workflow file is left to its owner, and tried again later", () => {
+  const refuse = (name) => { if (name === "updatePullRequestBranch") throw new Error("refusing to allow a GitHub App to create or update workflow `.github/workflows/a.yml` without `workflows` permission"); };
+  const it = world({ fail: refuse });
+  assert.deepEqual([it.names, it.failed], [[...RAN, "updateIssueComment"], 0]);
+  assert.match(it.calls[2][1].b, /Merge `main` into it/);
+  assert.deepEqual(it.again(NOW + 100 * 60_000).names, []);
+  assert.equal(it.again(NOW + 200 * 60_000).names[1], "updatePullRequestBranch");
 });
 
 test("a repository gets a few such runs at once, for those with the fewest so far first", () => {
-  const prs = [{ comments: [note(1, ago(600))] }, {}, {}, {}];
-  const { calls } = world({ prs });
-  assert.deepEqual(calls.filter(([name]) => name === "updatePullRequestBranch").map(([, { id }]) => id), ["PR2", "PR3", "PR4"]);
-  assert.deepEqual(world({ running: AT_ONCE }).names, []);
+  const prs = [{ commits: UPDATED, comments: [note(1, 600)] }, {}, {}, {}];
+  const updates = (them) => them.calls.filter(([name]) => name === "updatePullRequestBranch").map(([, { id }]) => id);
+  assert.deepEqual(updates(world({ prs })), ["PR2", "PR3", "PR4"]);
+  const three = (...checks) => updates(world({ going: Array(AT_ONCE).fill(checks) }));
+  const red = ["Lint", "FAILURE", ago(20), ago(18), false];
+  assert.deepEqual(three(["Mac", null, ago(20)]), []);
+  assert.deepEqual(three(red, ["Mac", null, ago(20)]), [], "one that failed already is still running");
+  assert.deepEqual(three(red), ["PR1"], "they've all ended");
+  const stuck = Array.from({ length: AT_ONCE }, () => ({ checks: [["Mac", null, ago(3000)]], comments: [note(1, 3000)], commits: UPDATED, pushed: ago(3000), autoMergeRequest: null }));
+  assert.deepEqual(updates(world({ prs: [{}, ...stuck] })), ["PR1"], "one that never ends holds no place for ever");
 });
 
 test("one that can't be updated doesn't stop the others, and the run fails", () => {
-  const before = process.exitCode;
-  const { calls, failed } = world({ prs: [{}, {}], onUpdate: ({ id }) => { if (id === "PR1") throw new Error("not allowed"); return {}; } });
-  process.exitCode = before;
+  const { calls, failed, open } = world({ prs: [{}, {}], fail: (name, { id }) => { if (name === "updatePullRequestBranch" && id === "PR1") throw new Error("not allowed"); } });
   assert.equal(failed, 1);
-  assert.deepEqual(calls.filter(([name]) => name === "addComment").map(([, { id }]) => id), ["PR2"]);
+  assert.deepEqual(calls.filter(([name]) => name === "updatePullRequestBranch").map(([, { id }]) => id), ["PR1", "PR2"]);
+  assert.deepEqual(open.map((pr) => retryNote(pr)?.tries), [undefined, { Tests: 1 }]);
 });
 
-test("nobody's turn waits for such a run (#1261)", () => {
-  const pr = (comments) => ({
-    repository: { nameWithOwner: "ourostack/example" }, baseRefName: "main", mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", autoMergeRequest: {}, labels: { nodes: [] },
-    comments: { nodes: comments }, commits: { nodes: [{ commit: { committedDate: ago(20), statusCheckRollup: { state: "PENDING" } } }] },
-  });
-  assert.equal(isLanding(pr([]), NOW), true);
-  assert.equal(isLanding(pr([note(1, ago(20))]), NOW), false);
-  assert.equal(isLanding(pr([note(1, ago(300))]), NOW), true);
+test("nobody's turn waits for such a run, however late in the job it began (#1261)", () => {
+  const { open: [pr] } = world();
+  const at = NOW + 9 * 60_000;
+  const landing = (commit) => isLanding({ ...pr, mergeStateStatus: "BLOCKED", commits: { nodes: [{ commit: { ...commit, committedDate: new Date(at).toISOString(), statusCheckRollup: { state: "PENDING" } } }] } }, at + 60_000);
+  assert.equal(landing(pr.commits_.at(-1)), false);
+  assert.equal(landing(authors(sha("e"))), true, "its author pushed");
+  assert.equal(landing(merge(sha("e"), sha("d"))), true, "the keeper gave it its turn");
 });
