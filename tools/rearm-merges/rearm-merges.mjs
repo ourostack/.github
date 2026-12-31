@@ -1009,7 +1009,9 @@ function lies(pr, now) {
 }
 
 // Which queued PRs with a conflict are worth a worker's time now. A third of these conflicts come to nothing (#1156), so one waits until
-// GitHub couldn't build it: then the one ahead is being built. An urgent one doesn't wait for that, since boxes are slow to start. But
+// the one ahead is being built. In ouroboros 90% of those merged, half of them more than 3.7 hours after their first build began (113
+// that built, 30 and 31 December 2026). GitHub marks an entry it can't build only near the front, so that alone is too late a sign.
+// An urgent one doesn't wait for a build, since boxes are slow to start. But
 // tools/queue-fixes-first takes it past the ordinary ones, and then those are redone, not this. So it's offered only over one that
 // stays ahead of it, or may merge before it's moved: one that is urgent too, was moved to the front, or is being built. One labelled
 // `fixes-the-queue` goes past the other urgent ones as well. An urgent one ahead that can't be moved, such as one on hold, counts as
@@ -1022,8 +1024,8 @@ export function dueNow(prs, entries, clashes) {
     const { id } = entry.pullRequest ?? {};
     const numbers = clashes.get(id);
     if (!numbers) continue;
-    const stay = rank(entry) ? entries.filter((e) => e.repo === entry.repo && numbers.includes(e.pullRequest?.number)
-      && (e.jump || BUILDING.has(e.state) || rank(e) >= rank(entry))).map((e) => e.pullRequest.number) : [];
+    const stay = entries.filter((e) => e.repo === entry.repo && numbers.includes(e.pullRequest?.number)
+      && (BUILDING.has(e.state) || (rank(entry) && (e.jump || rank(e) >= rank(entry))))).map((e) => e.pullRequest.number);
     if (stay.length || entry.state === "UNMERGEABLE") due.set(id, stay.length ? stay : numbers);
   }
   return due;
@@ -1132,7 +1134,7 @@ function clashOffer(pr, numbers) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
+    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. ${numbers.length > 1 ? "If one of them has left the queue without merging, leave it out. If they all have" : "If it has left the queue without merging"}, bring in the others named above that are being built now, and stop if none is. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
@@ -1184,7 +1186,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
-  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or that one has left.
+  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   for (const pr of offers.filter(isOver)) {
     tryOn(pr, () => {
