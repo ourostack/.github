@@ -755,6 +755,27 @@ new_issue; in_ref "$(hand_out a)" 40; elsewhere in_ref "$(claimed a)" 0
 expect 1 "but one whose worker starts in that very moment stays" ouro b claim "$ISSUE"
 has "and it says who has it" "a still has #7: they claimed it again"
 same "with nothing written" "claimed a 2 0" "$(standing) $(commits) $(comments)"
+# Such a claim tells whoever can start that they may take the issue (#1329), in git as in a comment.
+take_it="Once nobody has started for half an hour, whoever can start now can take this issue, without asking: \`gh ouro-pr claim $ISSUE --as <your name>\`"
+message() { github log -1 --format=%B refs/ouro-claims/7; }
+offers() { message | grep -cxF "$take_it"; }
+new_issue
+expect 0 "a run claims an issue for a worker to come" ouro a claim "$ISSUE" --handing-out
+same "in a commit with the words a comment has" "Claimed by a: being handed to a worker, which $yet."$'\n\n'"$take_it"$'\n\n<!-- ouro-claim: a --> 0' "$(message) $(comments)"
+expect 0 "it adds notes" ouro a claim "$ISSUE" --says "Branch: x"
+same "below that offer" "$take_it Branch: x" "$(message | grep -xF -e "$take_it" -e "Branch: x" | paste -sd ' ' -)"
+NOW=$((NOW + 4200)) expect 0 "it renews" ouro a claim "$ISSUE" --handing-out --renew
+same "with the offer in the renewal" "3 1" "$(commits) $(offers)"
+expect 0 "it hands the issue to a worker by name" ouro a release "$ISSUE" --to c "it's theirs"
+same "who hasn't started either, so it's still offered" "claimed c 1 $yet" "$(standing) $(offers) $(says_now)"
+NOW=$((NOW + 6600)) expect 0 "half an hour later whoever can start takes it" ouro b claim "$ISSUE"
+same "and no longer offers it" "0 b" "$(offers) $(message | sed -n 's/^Taken over by \([a-z]*\) from c: nobody had started on it$/\1/p')"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "an issue is handed to a worker that's building" ouro a release "$ISSUE" --to b "its draft is open" --building
+same "so it isn't offered" 0 "$(offers)"
+new_issue; : >"$work/stub/is-pull"
+expect 0 "a run claims a pull request for a worker to come" ouro a claim "$ISSUE" --handing-out
+same "which nobody may take like that" "1 0" "$(commits) $(offers)"
 
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
 own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago
