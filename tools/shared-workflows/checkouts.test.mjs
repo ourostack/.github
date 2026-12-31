@@ -165,7 +165,8 @@ for (const file of live) {
   test(`${file}: a push to main runs its tests, whatever else is running, and nothing after them`, () => {
     const group = /^concurrency:\n {2}group: (.*)$/m.exec(source(file))?.[1];
     if (group) assert.match(group, /github\.event_name == 'push' && github\.sha \|\|/);
-    const all = jobs(file).flatMap(steps);
+    // A job that says it skips a push runs none of its steps then.
+    const all = jobs(file).filter((job) => !/^ {4}if: github\.event_name != 'push'/m.test(job)).flatMap(steps);
     const at = all.findIndex((s) => /run: (node --test |bash tools\/\S+\/test\/)/.test(s));
     assert.ok(at >= 0, "it has a step that runs its tests");
     assert.doesNotMatch(line(all[at], "if") ?? "", /push/);

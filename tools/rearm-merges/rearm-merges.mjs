@@ -136,6 +136,9 @@ export function readyWithoutAutoMerge(pr) {
   if (pr.isDraft || pr.autoMergeRequest || pr.isInMergeQueue || queueGaveUp(pr)) return false;
   // Somebody put it on hold with `gh ouro-pr wait`, and hasn't ended it.
   if (standingWaits(pr).length || pr.comments?.totalCount > 100) return false;
+  // Taken out for what its own code does, with nothing pushed since. Its checks stay green, because they ran on an older base.
+  const pushed = Date.parse(headCommit(pr)?.committedDate);
+  if (keeperSaid(pr, OWN_TESTS_MARKER).some((c) => Date.parse(c.createdAt) > pushed)) return false;
   if (!["BLOCKED", "CLEAN"].includes(pr.mergeStateStatus)) return false;
   if (["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)) return false;
   return pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.state === "SUCCESS";
@@ -326,7 +329,7 @@ export function readableData(stdout, log = console.error) {
   return body.data;
 }
 
-function gql(query, vars) {
+export function gql(query, vars) {
   if (transport) return transport(query, vars);
   const args = ghArgs(query, vars);
   return withRetry(() => {
