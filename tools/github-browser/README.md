@@ -5,6 +5,7 @@ For the few GitHub settings that have no API. `browser.mjs` opens a headless Edg
 Switching accounts is server-side state shared by every browser holding the session's cookies: while another account is active, a private Pages site answers 401 to the person's own account. So `close()` also switches back to the account that was active when the run started.
 
 - `copilot-workflow-approval.mjs`: turns off "Require approval for workflow runs" and "Require approval for workflows on automation pull requests" (Settings > Copilot > Cloud agent) on every unarchived repository of `ORG` (default ourostack), or the ones named. `--check` only reports. Our agents push from cloud sessions, and with these on, every push waited for a person to approve its CI.
+- `app-repository.mjs <organization> <App slug> <repository>`: lets an installed GitHub App into one more repository, such as Ouro Idea Boards for an app that gets a suggestion board. `gh`'s token is refused for this (403), and no person is needed. `--check` does all but press Save.
 - `../../brand/tools/upload-social-previews.mjs` uses it for social previews.
 
 Needs Edge, `playwright` (`npm i -g playwright`) and `gh` signed in for the repository list. Edge gets 60 s to open its debugging port, polled every 100 ms, so a ready machine starts in about a second; set `EDGE_START_SECONDS` to change it.

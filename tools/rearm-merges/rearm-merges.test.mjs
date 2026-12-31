@@ -831,13 +831,14 @@ function readRef(query, refs) {
   if (!refs[n]) throw Object.assign(new Error("x"), { stderr: "gh: Not Found (HTTP 404)" });
   return refs[n].slice((page - 1) * 100, page * 100);
 }
-// What offerDropped wrote, as [operation, variables]. issue: what #5 has. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], labelId = "L", ...opts } = {}) {
+// What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
+    if (query.includes("CROSS_REFERENCED")) return { repository: { issue: { timelineItems: { nodes: forIssue.map((source) => ({ source: { number: 9, state: "OPEN", body: "Fixes #5", updatedAt: "2026-12-29T02:00:00Z", repository: { nameWithOwner: "o/r" }, ...source } })) } } } };
     if (issue instanceof Error) throw issue;
     return { repository: { issue: { comments: { nodes: issue } } } };
   });
@@ -869,6 +870,7 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
 test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (#1155)", (t) => {
   const claim = (name) => `Claimed by ${name}: building this now.\n\n<!-- ouro-claim: ${name} -->`;
   const released = (name) => `Released by ${name}.\n\n<!-- ouro-claim-release: ${name} -->`;
+  const inLine = (name, more = "") => `Claimed by ${name}: being handed to a worker, which has yet to say it has started.\n\n${more}<!-- ouro-claim: ${name} -->`;
   const labels = (name) => ({ labels: { nodes: [{ name }] } });
   for (const [why, over, opts] of [
     ["no conflict", { mergeable: "MERGEABLE" }],
@@ -899,6 +901,10 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its own claims can't be read", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue's claims can't be read", {}, { refs: { 5: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue has a live claim", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z")] }],
+    ["its issue was handed out minutes ago", {}, { issue: [writer(inLine("a"), "2026-12-29T02:50:00Z")] }],
+    ["the worker its issue was handed to has started", {}, { issue: [writer(inLine("a"), "2026-12-29T01:20:00Z"), writer(claim("a"), "2026-12-29T01:30:00Z")] }],
+    ["its issue's claim waits for something", {}, { issue: [writer(inLine("a", "Waiting for a decision.\nLook again by: 2026-12-30T01:00Z\n\n"), "2026-12-29T01:30:00Z")] }],
+    ["the worker its issue was handed to never claimed, but has a pull request", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z")], prs: [{}] }],
     ["its issue's claim was just handed on", {}, { issue: [{ ...writer(`Claimed by b: building this now.\n\nHanded on by a at 2026-12-29T02:40:00Z: one worker has both\n\n<!-- ouro-claim: b -->`, "2026-12-28T12:00:00Z"), updatedAt: "2026-12-29T02:40:00Z" }] }],
     ["an open PR replaces it", {}, { mentions: [{ body: "Replaces #8, on current main." }] }],
     ["one that replaces two", {}, { mentions: [{ body: "This is a replacement for pull requests #7 and #8." }] }],
@@ -916,6 +922,9 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["a repository without commits", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Git Repository is empty. (HTTP 409)" }) } }],
     ["its issue doesn't exist", {}, { issue: Object.assign(new Error("x"), { stderr: "gh: Could not resolve to an Issue with the number of 5." }) }],
     ["an old claim on its issue", {}, { issue: [writer(claim("a"), "2026-12-28T12:00:00Z")] }],
+    ["its issue's worker still waits in line, however often its claim is renewed", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z"), writer(inLine("a"), "2026-12-29T02:45:00Z")] }],
+    ["its issue's worker still waits in line, and no other pull request moved since", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z")], prs: [{ number: 8 }, { state: "CLOSED" }, { body: "See #5" }, { updatedAt: "2026-12-29T01:00:00Z" }] }],
+    ["its issue's worker still waits in line since the hand-on", {}, { issue: [{ ...writer(inLine("b", "Handed on by a at 2026-12-29T02:00:00Z: yours\n\n"), "2026-12-29T01:30:00Z"), updatedAt: "2026-12-29T02:00:00Z" }] }],
     ["its issue was released", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-29T01:40:00Z")] }],
     ["a time that has passed", and(writer("Look again by: 2026-12-29T01:00Z", "2026-12-28T13:00:00Z"))],
     ["a closed replacement", {}, { mentions: [{ state: "CLOSED", body: "Replaces #8" }] }],
