@@ -1009,7 +1009,9 @@ function lies(pr, now) {
 }
 
 // Which queued PRs with a conflict are worth a worker's time now. A third of these conflicts come to nothing (#1156), so one waits until
-// GitHub couldn't build it: then the one ahead is being built. An urgent one doesn't wait for that, since boxes are slow to start. But
+// the one ahead is being built. In ouroboros 90% of those merged, half of them more than 3.7 hours after their first build began (113
+// that built, 30 and 31 December 2026). GitHub marks an entry it can't build only near the front, so that alone is too late a sign.
+// An urgent one doesn't wait for a build, since boxes are slow to start. But
 // tools/queue-fixes-first takes it past the ordinary ones, and then those are redone, not this. So it's offered only over one that
 // stays ahead of it, or may merge before it's moved: one that is urgent too, was moved to the front, or is being built. One labelled
 // `fixes-the-queue` goes past the other urgent ones as well. An urgent one ahead that can't be moved, such as one on hold, counts as
@@ -1022,8 +1024,8 @@ export function dueNow(prs, entries, clashes) {
     const { id } = entry.pullRequest ?? {};
     const numbers = clashes.get(id);
     if (!numbers) continue;
-    const stay = rank(entry) ? entries.filter((e) => e.repo === entry.repo && numbers.includes(e.pullRequest?.number)
-      && (e.jump || BUILDING.has(e.state) || rank(e) >= rank(entry))).map((e) => e.pullRequest.number) : [];
+    const stay = entries.filter((e) => e.repo === entry.repo && numbers.includes(e.pullRequest?.number)
+      && (BUILDING.has(e.state) || (rank(entry) && (e.jump || rank(e) >= rank(entry))))).map((e) => e.pullRequest.number);
     if (stay.length || entry.state === "UNMERGEABLE") due.set(id, stay.length ? stay : numbers);
   }
   return due;

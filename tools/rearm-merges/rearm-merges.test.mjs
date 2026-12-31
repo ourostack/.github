@@ -1023,8 +1023,10 @@ test("only a conflict that is worth settling now is offered (#1156)", () => {
   assert.deepEqual([due("q", [4]), due("q", [2, 4])], [undefined, [2]], "a fix for the queue goes past other urgent ones");
   assert.equal(due("a", [3]), undefined, "it goes past an ordinary one, which is redone instead");
   assert.equal(due("a", [7]), undefined, "another repository's");
-  assert.equal(due("plain", [1, 2]), undefined, "it may come to nothing");
-  assert.deepEqual(due("b", [3]), [3], "GitHub couldn't build it");
+  assert.deepEqual(due("plain", [1, 2, 4]), [2], "only the one being built is about to merge");
+  assert.equal(due("plain", [1, 4]), undefined, "neither is being built, so it may come to nothing");
+  assert.equal(due("plain", [7]), undefined, "that one is built in another repository");
+  assert.deepEqual([[3], [2, 3]].map((numbers) => due("b", numbers)), [[3], [2]], "GitHub couldn't build it");
 });
 
 test("a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (#1156)", (t) => {
