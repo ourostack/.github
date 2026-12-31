@@ -8,6 +8,7 @@
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
 // One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
+// A queued PR that conflicts with one ahead of it is told which one, and offered while it's still queued (#1156).
 // Where branches must be up to date and there is no queue, it updates only the PR that lands next (ourostack/ouro-md#433).
 //
 //   node tools/rearm-merges/rearm-merges.mjs             # re-arm what needs it
@@ -273,7 +274,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
   pageInfo{hasNextPage endCursor}
   nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
-    repository{nameWithOwner}
+    repository{nameWithOwner squashMergeAllowed}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
     reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path changeType}}
@@ -453,31 +454,42 @@ function whyNotArm(pr) {
   }
 }
 
-// The lines the rule rejects in what would land. A rebase lands the commits as they are. Otherwise it's the message auto-merge
-// was given, or GitHub's own, built from the title, the description, the commits' messages and their authors.
+// The lines the rule rejects in what would land. A rebase lands the commits as they are, and a merge commit brings them along.
+// Otherwise it's only the message auto-merge was given, or GitHub's own, built from the title, the description, the commits' messages and their authors.
+const creditLines = (parts) => [...new Set(parts.flatMap((part) => String(part ?? "").split(/\r?\n/)).filter((line) => RULESET.test(line)))].sort();
+const commitMessages = (pr) => (pr.messages?.nodes ?? []).map((n) => n.commit.message);
+const landsCommits = (pr) => ["REBASE", "MERGE"].includes(pr.autoMergeRequest.mergeMethod);
+const creditInCommits = (pr) => landsCommits(pr) && creditLines(commitMessages(pr)).length > 0;
 function rejectedLines(pr) {
   const armed = pr.autoMergeRequest;
-  const commits = (pr.messages?.nodes ?? []).map((n) => n.commit);
-  const messages = commits.map((c) => c.message);
-  const parts = armed.mergeMethod === "REBASE" ? messages
-    : armed.commitHeadline ? [armed.commitHeadline, armed.commitBody]
-      : [pr.title, pr.body, ...messages, ...commits.map((c) => c.author && `Co-authored-by: ${c.author.name} <${c.author.email}>`)];
-  return parts.flatMap((part) => String(part ?? "").split(/\r?\n/)).filter((line) => RULESET.test(line));
+  const authors = (pr.messages?.nodes ?? []).map(({ commit: { author } }) => author && `Co-authored-by: ${author.name} <${author.email}>`);
+  return creditLines([
+    ...(landsCommits(pr) || !armed.commitHeadline ? commitMessages(pr) : []),
+    ...(armed.mergeMethod === "REBASE" ? [] : armed.commitHeadline ? [armed.commitHeadline, armed.commitBody] : [pr.title, pr.body]),
+    ...(landsCommits(pr) || armed.commitHeadline ? [] : authors),
+  ]);
 }
 
-// Why only its owner can fix the message it would merge with, or null. When the branch is behind too, updating it is what
-// lets this app write the message, so its owner hears only about that.
+// Why only its owner can fix the message it would merge with, or null. Some of these last however up to date the branch is.
+// The other, a workflow file the base changed too, ends once the branch is updated or its conflict settled, and then this app
+// writes the message. So that one counts only for a branch GitHub says is neither behind nor in conflict.
 const messageNeeded = new WeakMap();
 function workflowNeedsMessage(pr) {
   if (!messageNeeded.has(pr)) messageNeeded.set(pr, readMessageNeeded(pr));
   return messageNeeded.get(pr);
 }
 const messageIsFine = (pr) => !rejectedLines(pr).length && !(pr.autoMergeRequest.commitHeadline && needsRearm(pr));
+function lastingMessageProblem(pr) {
+  if (creditInCommits(pr)) return pr.autoMergeRequest.mergeMethod === "REBASE" ? "a rebase lands its commits' own messages" : "a merge commit brings its commits along with their own messages";
+  return canClean(pr) ? null : "it only removes a credit that's a line of its own";
+}
+const isSettled = (pr) => !needsUpdate(pr) && !isUnmergeable(pr) && pr.mergeable !== "UNKNOWN" && pr.mergeStateStatus !== "UNKNOWN" && pr.mergeStateStatus !== "DIRTY";
 function readMessageNeeded(pr) {
-  if (pr.mergeQueue !== null || !pr.autoMergeRequest || !mayChangeWorkflow(pr) || needsUpdate(pr) || messageIsFine(pr)) return null;
+  if (pr.mergeQueue !== null || !pr.autoMergeRequest || !mayChangeWorkflow(pr) || messageIsFine(pr)) return null;
+  const lasting = lastingMessageProblem(pr);
+  if (lasting || !isSettled(pr)) return lasting;
   try {
-    return newWorkflow(pr)
-      ?? (pr.autoMergeRequest.mergeMethod === "REBASE" ? "a rebase lands its commits' own messages" : canClean(pr) ? null : "it only removes a credit that's a line of its own");
+    return newWorkflow(pr);
   } catch (err) {
     // Briefly unable to say: the next look may read it.
     return passes(err) ? null : "GitHub didn't say whether it changes a workflow file that this app may not write";
@@ -506,6 +518,8 @@ function sayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   if (ownerComments(pr).some((c) => c.body?.includes(marker))) return;
   // The command builds the message from these two, and removes only a credit that's a line of its own.
   const places = rejected({ title: pr.title, description: cleanBody(pr.body) });
+  // It squashes where the repository allows that. Elsewhere the commits land as they are, so the credit has to leave them first.
+  if (creditInCommits(pr) && pr.repository.squashMergeAllowed === false) places.push("commits' messages");
   const run = places.length ? `Take the credit out of its ${places.join(" and ")}, then run` : "Run";
   if (!dryRun) gql(COMMENT, { id: pr.id, b: `This PR can't merge: its auto-merge message would break the organization's rule about AI credit, or lacks the credit line Copilot's cloud requires. The merge keeper can't fix it, because ${workflowNeedsMessage(pr)}. ${run} \`gh ouro-pr merge ${pr.url}\` with a token that can update workflows. That sets a clean message and turns auto-merge on again.\n\n${marker}` });
   log(`${dryRun ? "would tell" : "told"} ${label(pr)} to fix its auto-merge message`);
@@ -536,17 +550,29 @@ function basePosition(pr) {
   return positions.get(pr);
 }
 
+const ownerTurnMs = (updates) => (updates ? Math.min(OWNER_TURN_MS * 2 ** (updates - 1), TURN_MS) : 0);
+
+// Whether the turn its last notice promised still runs, by the notices alone, for a look when GitHub can't say where the
+// branch is. It ends when the notice said, so an outage never makes a turn or lengthens one.
+const noticeKey = (note) => note.body.split(OWNER_UPDATE)[1];
+function wasPromised(pr, notes, now) {
+  const last = [...notes].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).at(-1);
+  if (!last || !noticeKey(last).startsWith("base-") || isStopped(pr, now)) return false;
+  const earlier = new Set(notes.map(noticeKey).filter((key) => key.startsWith("base-") && key !== noticeKey(last))).size;
+  return now - Date.parse(last.createdAt) < ownerTurnMs(earlier);
+}
+
 // The notice for where the branch is now, and how long the turn is kept for its owner: not at all until they have updated it
 // once, so an owner who does nothing holds up nobody. When GitHub doesn't say where it is, that's no sign of an update.
 function ownerTurn(pr, comments, now) {
   const notes = comments.filter((c) => c.body?.includes(OWNER_UPDATE));
   const position = basePosition(pr);
   const unplaced = ownerMarker("workflow-update", headCommit(pr)?.oid ?? "unknown");
-  if (!position) return { marker: unplaced, told: notes.at(-1), keptMs: 0, open: false };
+  if (!position) return { marker: unplaced, told: notes.at(-1), keptMs: 0, open: wasPromised(pr, notes, now) };
   const marker = ownerMarker("workflow-update", position);
   const told = notes.find((c) => c.body.includes(marker) || c.body.includes(unplaced));
-  const updates = new Set(notes.map((c) => c.body.split(OWNER_UPDATE)[1]).filter((key) => key.startsWith("base-") && !marker.endsWith(key))).size;
-  const keptMs = updates && !isStopped(pr, now) ? Math.min(OWNER_TURN_MS * 2 ** (updates - 1), TURN_MS) : 0;
+  const updates = new Set(notes.map(noticeKey).filter((key) => key.startsWith("base-") && !marker.endsWith(key))).size;
+  const keptMs = isStopped(pr, now) ? 0 : ownerTurnMs(updates);
   return { marker, told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
 }
 
@@ -562,10 +588,16 @@ function sayUpdateProblem(pr, { now, log = console.log }) {
   return open;
 }
 
+// Whether the turn is kept for this PR's owner now. While GitHub hasn't worked out whether the branch is behind, only a turn
+// they were already told about counts.
+const isUnclear = (pr) => Boolean(pr.autoMergeRequest) && !isUnmergeable(pr) && (pr.mergeStateStatus === "UNKNOWN" || pr.mergeable === "UNKNOWN");
+const ownerCouldTurn = (pr, now) => pr.mergeQueue === null && (needsUpdate(pr) || isUnclear(pr)) && mayChangeWorkflow(pr) && !workflowNeedsMessage(pr) && !isStopped(pr, now);
 function ownerTurnPending(pr, now) {
-  if (pr.mergeQueue !== null || !needsUpdate(pr) || !mayChangeWorkflow(pr) || workflowNeedsMessage(pr) || isStopped(pr, now)) return false;
+  if (!ownerCouldTurn(pr, now)) return false;
   const comments = pr.comments?.totalCount > 100 ? ownerComments(pr) : keeperSaid(pr, OWNER_UPDATE);
-  return comments.some((c) => c.body?.includes(OWNER_UPDATE)) && ownerTurn(pr, comments, now).open;
+  if (!comments.some((c) => c.body?.includes(OWNER_UPDATE))) return false;
+  const { told, open } = ownerTurn(pr, comments, now);
+  return open && (needsUpdate(pr) || Boolean(told));
 }
 
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
@@ -702,11 +734,23 @@ export function processPrs(open, args, opts = {}) {
       return noticesDown ? false : null;
     }
   };
-  const ownerTurns = new Set(prs.filter((pr) => aboutOwner(pr, "read owner notices for", () => ownerTurnPending(pr, now))));
+  // The answer from GitHub, or what the owner was already promised when it can't say.
+  const keepsTurn = (pr, what, read) => {
+    let kept = null;
+    const answer = aboutOwner(pr, what, () => (kept = read()));
+    return { kept: kept ?? (ownerCouldTurn(pr, now) && wasPromised(pr, keeperSaid(pr, OWNER_UPDATE), now)), failed: answer === null };
+  };
+  const ownerTurns = new Set(prs.filter((pr) => keepsTurn(pr, "read owner notices for", () => ownerTurnPending(pr, now)).kept));
   const goesFirst = (pr) => !isUrgent(pr) && ownerTurns.has(pr);
   const keptForOwner = new Set();
   const turns = new Map();
   for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, now)) turns.set(lane(pr), pr);
+  // One GitHub hasn't settled yet gets no update below, so its owner's turn is kept here.
+  const keepFor = (pr) => {
+    if (!turns.has(lane(pr))) turns.set(lane(pr), pr);
+    if (turns.get(lane(pr)) === pr) keptForOwner.add(pr);
+  };
+  for (const pr of ownerTurns) if (!needsUpdate(pr)) keepFor(pr);
   for (const pr of [...prs].sort((a, b) => isStopped(a, now) - isStopped(b, now) || isUrgent(b) - isUrgent(a) || goesFirst(b) - goesFirst(a) || byTurn(now)(a, b))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
@@ -773,12 +817,9 @@ export function processPrs(open, args, opts = {}) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         const action = blocker ? "Rebase onto the base branch" : "Merge the base branch into it";
         if (!opts.dryRun && pr.mergeQueue === null && !pr.isInMergeQueue) {
-          const kept = aboutOwner(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log }));
-          if (kept === null) failed++;
-          if (kept && !turns.has(lane(pr))) {
-            turns.set(lane(pr), pr);
-            keptForOwner.add(pr);
-          }
+          const { kept, failed: untold } = keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log }));
+          if (untold) failed++;
+          if (kept) keepFor(pr);
         } else if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
       } else if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
@@ -948,6 +989,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
+  const clashes = new Map();
   try {
     for (const entry of queueOrder(entries, now)) {
       const pr = entry.pullRequest;
@@ -957,7 +999,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       let why = stuckReason(entry, now);
       if (why === "failed-checks") {
         // Required check failures have their existing independent removal path.
-      } else if (["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
+      } else if (entry.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
         if (BUILDING.has(entry.state)) continue;
         const repairable = entry.state === "UNMERGEABLE" && !blocker;
         let verdict;
@@ -966,11 +1008,19 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         } catch (err) {
           verdict = `check failed: ${String(err.stderr ?? err.message).trim().split("\n")[0]}`;
         }
+        // Neither taking it out nor updating its branch settles a conflict with one ahead, and that one may never merge. So it stays.
+        const ahead = verdict === "clean" && why === "unmergeable" ? checker.ahead?.(entry) : null;
+        if (ahead?.numbers.length) {
+          clashes.set(pr.id, ahead.numbers);
+          log(`left ${name} in the queue: it conflicts with ${numbered(ahead.numbers)}, ahead of it`);
+          continue;
+        }
+        if (ahead?.unread) log(`couldn't test ${name} against ${ahead.unread} of those ahead of it`);
         if (verdict === "conflict") {
           why = "conflict";
         } else if (!repairable) {
-          if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}`);
-          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict`);
+          if (verdict !== "clean") log(`left ${name} in the queue: ${verdict}${why === "unmergeable" ? `; ${blocker}` : ""}`);
+          else if (why) log(`left ${name} in the queue (${why}): no confirmed base conflict${ahead ? ", and it conflicts with no single one ahead" : ""}`);
           continue;
         } else {
           why = "unmergeable";
@@ -1032,7 +1082,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
   } finally {
     checker.close();
   }
-  return { dequeued, failed, skipped };
+  const building = new Set(entries.filter((e) => BUILDING.has(e.state)).map((e) => e.pullRequest?.id));
+  return { dequeued, failed, skipped, clashes, building };
 }
 
 // One comment per PR is enough: a PR that was already told stays quiet.
@@ -1042,6 +1093,59 @@ function comment(pr, text, log) {
   gql(COMMENT, { id: pr.id, b: `${text}\n\n${MARKER}` });
 }
 
+// ---- A queued PR that conflicts with one ahead of it: GitHub can't build it, and drops it when that one merges (#1156). ----
+
+const CLASH = (numbers) => `<!-- ourostack:rearm-merges:clash:${numbers.join(",")} -->`;
+const CLASHES = /<!-- ourostack:rearm-merges:clash:([\d,]+) -->/;
+const numbered = (numbers) => numbers.map((n) => `#${n}`).join(", ").replace(/, (?=[^,]*$)/, " and ");
+
+// The clashes this PR was told of since it joined the queue. After it has left and come back, they are news again.
+function clashNotes(pr) {
+  const joined = (pr.lastMove?.nodes ?? []).find((m) => m?.__typename === "AddedToMergeQueueEvent")?.createdAt;
+  return keeperSaid(pr, "<!-- ourostack:rearm-merges:clash:").filter((c) => !joined || Date.parse(c.createdAt) >= Date.parse(joined));
+}
+
+// GitHub refuses a push to a queued branch, and a branch that carries the other PR's commits would merge them along with it. So the
+// settled version waits on a branch of its own, with what's ahead in commits of its own that are left behind when it's published.
+function clashText(pr, numbers) {
+  const base = `\`${pr.baseRefName ?? "main"}\``;
+  const many = numbers.length > 1;
+  const them = numbered(numbers);
+  return [
+    `**This conflicts with ${them}, ahead of it in the merge queue.** It's clean on ${base} and stays queued, because ${many ? "they" : "it"} may still leave without merging. If ${many ? "one of them" : "it"} merges, the queue drops this one, so settle it now instead of hours from now.`,
+    `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
+    `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once. Push the branch without opening a pull request, and say here which branch and commit it is.`,
+    `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
+    `**If ${them} ${many ? "leave" : "leaves"} without merging,** this one needs nothing.`,
+  ].join("\n\n") + `\n\n${CLASH(numbers)}`;
+}
+
+// Tells each PR once about each one ahead that it conflicts with. Returns those that were just told of one.
+export function sayClashes(prs, clashes, { dryRun = false, log = console.log } = {}) {
+  const told = new Set();
+  let failed = 0;
+  for (const pr of [...prs].sort((a, b) => isUrgent(b) - isUrgent(a))) {
+    const numbers = clashes.get(pr.id);
+    if (!numbers || !pr.isInMergeQueue) continue;
+    const known = clashNotes(pr).flatMap((c) => CLASHES.exec(c.body)?.[1].split(",").map(Number) ?? []);
+    if (numbers.every((n) => known.includes(n))) continue;
+    try {
+      if (!dryRun) gql(COMMENT, { id: pr.id, b: clashText(pr, numbers) });
+      told.add(pr.id);
+      log(`${dryRun ? "would tell" : "told"} ${label(pr)} that it conflicts with ${numbered(numbers)}, ahead of it in the queue`);
+    } catch (err) {
+      const msg = errorText(err).trim().split("\n")[0];
+      if (QUOTA_OUT.test(msg) || TRANSIENT.test(msg)) {
+        log(`::warning title=infra::telling ${label(pr)} what it conflicts with: ${msg}; the next tick tries again`);
+        break;
+      }
+      log(`failed on telling ${label(pr)} what it conflicts with: ${msg}`);
+      failed++;
+    }
+  }
+  return { told, failed };
+}
+
 // ---- A PR dropped over a conflict: by then its writer has mostly gone, so somebody else is asked to finish it (#1155). ----
 
 // Its writer is told first. Of the drops nobody had touched after half an hour, a third were taken up in the next hour, and after an
@@ -1049,7 +1153,9 @@ function comment(pr, text, log) {
 export const OFFER_AFTER_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
-// How many wait for a box at once. A box takes pull requests before issues, so offering all of a backlog would hold up every issue.
+// How many wait for a box at once, so that a backlog can't take every box. Those the queue dropped and those still queued behind one they
+// conflict with have as many each: 18 dropped ones waited on 30 December 2026, and either kind could keep the other out for hours.
+// An urgent one waits only for other urgent ones, since a person is waiting for it.
 // One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
 const OFFERS_OUT = 5;
 const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
@@ -1078,13 +1184,27 @@ const isTalkedOf = (said, out, now) => said.some((c) => Date.parse(c.createdAt) 
 // Dropped by the keeper over a conflict that still stands, long enough ago, and nobody has said anything on the PR that stops an offer.
 // takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
-  if (pr.mergeable !== "CONFLICTING" || pr.isCrossRepository || pr.comments?.totalCount > 100 || !leftToKeeper(pr, now)) return false;
-  if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
+  if (pr.mergeable !== "CONFLICTING" || !leftToKeeper(pr, now)) return false;
   const out = Date.parse(pr.lastMove.nodes[0].createdAt);
-  if (now - out < OFFER_AFTER_MS || Date.parse(headCommit(pr)?.committedDate) > out) return false;
-  if (keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > out)) return false;
+  // One that heard of the conflict while it was queued has had its time.
+  if ((now - out < OFFER_AFTER_MS && !clashNotes(pr).length) || Date.parse(headCommit(pr)?.committedDate) > out) return false;
+  return isFree(pr, out, out, now);
+}
+
+// Told of a conflict with one ahead of it in the queue. It's offered at once: the wait after a drop is for a writer who hasn't heard yet,
+// and whoever is still there shows in the claim on its issue.
+function clashesNow(pr, told, now) {
+  if (!pr.isInMergeQueue || !told) return false;
+  return isFree(pr, Date.parse(pr.lastMove?.nodes?.[0]?.createdAt), told, now);
+}
+
+// Whether nothing on the PR stops an offer: no sign of somebody since it joined or left the queue, and no offer since `news`.
+function isFree(pr, moved, news, now) {
+  if (pr.isCrossRepository || pr.comments?.totalCount > 100) return false;
+  if ((pr.labels?.nodes ?? []).some((l) => l?.name === BOX_LABEL || HOLD_LABEL.test(l?.name))) return false;
+  if (keeperSaid(pr, OFFERED_MARKER).some((c) => Date.parse(c.createdAt) > news)) return false;
   const said = comments(pr);
-  return !pr.assignees?.totalCount && !isPutOff(said, now) && !isTalkedOf(said, out, now);
+  return !pr.assignees?.totalCount && !isPutOff(said, now) && !isTalkedOf(said, moved, now);
 }
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
@@ -1148,7 +1268,8 @@ function takenElsewhere(pr, now) {
 // earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). On a REBASE queue a push on top doesn't help either:
 // the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
 function replaceIt(pr, base) {
-  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
+  const settled = clashNotes(pr).length ? "If a branch is named in a comment here as already settled, `git cherry-pick` only its last commit there instead of that merge. " : "";
+  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. ${settled}Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
 
 function mergeIt(pr, base, method) {
@@ -1159,6 +1280,7 @@ function mergeIt(pr, base, method) {
 function offerText(pr) {
   const base = `\`${pr.baseRefName ?? "main"}\``;
   const method = pr.mergeQueue?.configuration?.mergeMethod;
+  if (pr.isInMergeQueue) return clashOffer(pr);
   return [
     "**Nobody has taken this up since the merge queue dropped it over a conflict, so it's offered to a Dev Box.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
@@ -1167,8 +1289,17 @@ function offerText(pr) {
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
-export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos() } = {}) {
-  let offered = 0;
+function clashOffer(pr) {
+  return [
+    "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
+    `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
+    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already, and go on from it. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as finished until that one has merged. Don't start a comment with `Waiting on`: that would put this pull request on hold. Whoever takes it after that publishes it.",
+  ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
+}
+
+// clashes: the queued PRs that conflict with one ahead, told: those that heard of it in this run, building: those GitHub is building now.
+export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set() } = {}) {
+  const offered = [];
   let failed = 0;
   let spent = false;
   const ids = new Map();
@@ -1213,7 +1344,8 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
-  const isOver = (pr) => pr.isInMergeQueue || (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
+  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all.
+  const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   for (const pr of offers.filter(isOver)) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
@@ -1221,13 +1353,16 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     });
   }
   const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
-  const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS).length;
-  if (unclaimed.length > waiting) log(`${unclaimed.length - waiting} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
+  const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS);
+  if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
   // The newest drop first: least has changed under it, and it's the likeliest still to be wanted. Older ones go when no new one waits.
-  const since = (pr) => Date.parse(pr.lastMove.nodes[0].createdAt);
-  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && lies(pr, now)).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
+  // A conflict with one ahead dates from when the PR was told of it.
+  const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
+  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove.nodes[0].createdAt);
+  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
   for (const pr of lying) {
-    if (spent || waiting + offered >= OFFERS_OUT) break;
+    if (spent) break;
+    if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
     tryOn(pr, () => {
       const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
       if (why) return log(`didn't offer ${label(pr)}: ${why}`);
@@ -1243,12 +1378,12 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
           throw err;
         }
       }
-      offered++;
-      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: out of the queue since ${new Date(since(pr)).toISOString()}, and nobody is on it`);
+      offered.push(pr);
+      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} dropped PR(s) lie there; ${waiting + offered} wait for a box.`);
-  return { offered, failed };
+  if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered.length} wait for a box.`);
+  return { offered: offered.length, failed };
 }
 
 export function main(work = run, log = console.log) {
@@ -1294,7 +1429,8 @@ function run() {
   if (failed > 0) process.exitCode = 1;
   console.log(`${prs.length} open PRs checked, ${acted} needed action.`);
   printSkipped(skipped);
-  if (offerDropped(prs, opts).failed > 0) process.exitCode = 1;
+  const said = sayClashes(prs, queued.clashes, opts);
+  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes: queued.clashes, building: queued.building }).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
     for (const pr of unmergeable) {
