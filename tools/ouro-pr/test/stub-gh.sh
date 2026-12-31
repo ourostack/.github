@@ -12,6 +12,8 @@ echo "$*" >>"$STUB_DIR/log"
 jq() { command jq -S "$@"; } # gh sorts the keys of an object that --jq prints
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
+# A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
+if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # $STUB_DIR/racing file is a comment another run posts just before an edit, an "after-read" or "before-post" file all the comments as
 # another run left them once they've been read or just before a post, a
@@ -151,6 +153,15 @@ case "$*" in
     echo "[]" ;;
   "pr view https://github.com/ourostack/example/pull/9 --json comments --jq "*)
     echo "" ;;
+  "pr view 6 --json url --jq .url")
+    [ -f "$STUB_DIR/target-pr" ] || exit 1
+    jq -r .url "$STUB_DIR/target-pr" ;;
+  "pr view https://github.com/ourostack/example/pull/6 --json comments --jq "*)
+    [ -f "$STUB_DIR/target-pr" ] || exit 1
+    jq -r "${@: -1}" "$STUB_DIR/target-pr" ;;
+  "api repos/ourostack/example/pulls/6 --jq .state")
+    [ -f "$STUB_DIR/target-pr" ] || exit 1
+    cat "$STUB_DIR/target-pr-state" 2>/dev/null || echo open ;;
   "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
     [ -f "$STUB_DIR/published" ] || exit 1
     jq -r "${@: -1}" "$STUB_DIR/published" ;;
