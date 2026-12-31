@@ -632,12 +632,13 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   const writes = recordMutations(t, (q) => q.includes("isInMergeQueue") ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "head", baseRefName: "trunk", baseRef: { target: { oid: "base" } } } } : { node: { comments: { nodes: [] } } });
   const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk", baseOid: "base" };
   const checker = { check: () => "conflict", close: () => {} };
-  processQueue([entry(queue, { mergeable: "CONFLICTING", headRefOid: "head" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
+  processQueue([entry(queue, { number: 1, mergeable: "CONFLICTING", headRefOid: "head", headRefName: "fix" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
     ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1`/, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 

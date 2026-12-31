@@ -1104,6 +1104,7 @@ replay_tests() (
   fixture REBASE
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
   outputs "$first (Choose mine): choice" && outputs "Warning: the REBASE queue replays each commit" && outputs "one commit" || exit 1
+  outputs "If you pushed this branch's last commit yourself, keep the pull request" && outputs "git merge-base HEAD origin/release/stable" || exit 1
   logged "pr merge --auto https://github.com/ourostack/example/pull/9"
   git remote add Upstream https://github.com/ourostack/example.git
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
@@ -2897,7 +2898,7 @@ END
 
   jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
   FAKE_QUEUE="$tmp/rebase" publish
-  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease=<branch>:<the commit you last pushed>" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
   # Queued itself already, in front of 14 and behind 13.
   jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
     | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"

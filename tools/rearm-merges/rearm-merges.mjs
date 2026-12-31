@@ -863,8 +863,12 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         if (why === "failed-checks") {
           comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
         } else if (why === "conflict") {
-          const action = blocker ? "Rebase onto" : "Rebase or merge";
-          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; ${comesBack(entry)}`, log);
+          // Its writer hears of it here first. Told only to rebase, most opened a new pull request instead (ourostack/ouroboros#4394). The lease names
+          // the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
+          // because HEAD in the middle of a rebase would leave the pull request empty.
+          const action = entry.queueMethod === "REBASE" ? `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${entry.base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, open a replacement that says \`Replaces #${pr.number}\` in its description. After a push here, `
+            : `${blocker ? "Rebase onto" : "Rebase or merge"} \`${entry.base}\` and resolve the conflict; `;
+          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action}${comesBack(entry)}`, log);
         } else {
           // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
           // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.

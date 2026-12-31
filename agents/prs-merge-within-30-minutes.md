@@ -48,7 +48,22 @@ Private repositories on a free plan have no auto-merge. There `gh ouro-pr` says 
 
 They also warn when a commit doesn't apply to the target by itself, and name it and the files. GitHub can call such a pull request mergeable when a later commit undoes the change that conflicts (#1115). The check needs a clone of the repository with its whole history. Once queued, `gh ouro-pr status` and `gh ouro-pr watch` say when GitHub calls the entry `UNMERGEABLE`. None of this stops anything from merging.
 
-If the resolution lives in the merge, or a commit doesn't apply by itself, start a fresh branch from the latest target. Run `git merge --squash <PR-head>` with the fetched PR head, resolve any conflicts and check `git diff --cached` against the intended change. Make one commit, retest and publish with `gh ouro-pr --base <target>` using the original PR's target branch. This keeps later changes on the target and leaves the original branch intact.
+#### A conflict keeps its pull request
+
+If the queue merges with `MERGE` or `SQUASH`, or there is no queue, merge the target into the branch and push normally. The rest of this is for a queue that uses REBASE.
+
+**If you pushed the branch's last commit yourself, settle the conflict on that branch.** A new pull request starts again with another number, description and comments. (Half of the pull requests opened in ouroboros from 28 to 30 December 2026 replaced another one, and up to 70 of the last 170 could have been kept: ourostack/ouroboros#4394.)
+
+"Yourself" means your own clone pushed it: the newest `update by push` in `git reflog show refs/remotes/origin/<branch>`, which `git reflog show <branch>` lists too. A commit you only fetched may be another agent's, even under our shared account's name.
+
+1. Run `git fetch origin`. If the branch merged its target, or one commit undoes another, make it one commit first, which keeps the files as they are: `git reset --soft "$(git merge-base HEAD origin/<target>)" && git commit`.
+2. Run `git rebase origin/<target>`, resolve the conflict and finish with `git rebase --continue`. Check `git diff origin/<target>...HEAD` against the intended change, and retest.
+3. Once it's out of the queue, run `git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`. If you settled it on another branch, push that one there: `origin <other>:<branch>`.
+4. Run `gh ouro-pr status <pr>`. If nothing is set to merge it, run `gh ouro-pr merge <pr>`.
+
+**Open a replacement only when** you didn't push the last commit, somebody else is still working on the branch, or the lease is refused as stale. Start a fresh branch from the latest target, run `git merge --squash <PR-head>` with the fetched PR head, resolve the conflict, check `git diff --cached`, make one commit, retest and publish with `gh ouro-pr --base <target>`. The original branch stays as it is.
+
+**Link a replacement in its description, not in comments.** Write `Replaces #<old>` and the issues it's for. GitHub then shows it on the old pull request and on each issue, so close the old one without a comment and post none on the issues. (On 31 December 2026 GitHub stopped our shared account from posting for half an hour, and about a third of its comments in ouroboros just before that, claims aside, only said that one pull request replaced another.) A comment that says something the link can't, such as a warning or what is left to do, is still worth posting.
 
 ### If a doubt turns up once it's open
 
@@ -101,7 +116,7 @@ The [PR clock](#the-pr-clock) names every late PR and what is holding it. Whoeve
 | 🟢 Green, but not merged | Run `gh ouro-pr status <pr>` first. If it is queued, inspect the queue; if it is waiting, resolve the wait. Otherwise merge it, then ask why it had not merged and use `gh ouro-pr` next time. |
 | 🔴 A red check | Find the cause and fix it on the branch. If it is a known flaky test, re-run it once and say so on the PR. If the cause is unclear, ask for help in one line with the run link. Never bypass a required check. |
 | 🟡 Checks running for a long time, or waiting for a runner | The CI is too slow or the runners are too few for this rule. Note it on that repository's CI-speed issue; don't wait silently. |
-| 🟠 Behind or conflicting with its base | Behind with auto-merge on, and no queue: nothing, `rearm-merges` updates it when its turn comes, unless it changes a workflow file or comes from a fork. Otherwise rebase on the current base. If a [REBASE queue removed a mergeable PR](#a-rebase-queue-removed-a-mergeable-pr), check where the conflict was resolved. If this is the change's second conflict, counting conflicts on the pull requests it replaces, split it: land the part other work needs first, then the rest. If it can't be split, say why on the pull request. Never force-push a shared branch. |
+| 🟠 Behind or conflicting with its base | Behind with auto-merge on, and no queue: nothing, `rearm-merges` updates it when its turn comes, unless it changes a workflow file or comes from a fork. Otherwise [settle it on the pull request's own branch](#a-conflict-keeps-its-pull-request). If a [REBASE queue removed a mergeable PR](#a-rebase-queue-removed-a-mergeable-pr), check where the conflict was resolved. If this is the change's second conflict, counting conflicts on the pull requests it replaces, split it: land the part other work needs first, then the rest. If it can't be split, say why on the pull request. Never force-push a branch somebody else is working on. |
 | 🟣 In the merge queue for a long time | The queue is the bottleneck: look at the queue's checks, and at the repository's CI-speed issue. |
 | 🔵 Waiting for a required review, or 🙋 waiting on Ari | Ask the reviewer it waits on, in one line with the PR link, where they read. A PR should rarely be here: decisions belong before publishing. |
 | ⚪ A draft, or anything that isn't going anywhere | Finish it and publish it, then ask for help. Never close it or discard its work because of the clock. |

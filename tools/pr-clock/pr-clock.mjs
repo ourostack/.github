@@ -482,7 +482,7 @@ async function explainRemovals(prs, stalls, now, run, rules) {
       }
       if (methods.get(path) !== "REBASE") continue;
       const base = pr.baseRefName.replace(/`/g, "'").replace(/\|/g, "\\|");
-      pr.replay = `REBASE can skip the merge that resolved the conflict. Reapply the intended diff as one commit on a fresh branch from the latest \`${base}\` and retest.`;
+      pr.replay = `REBASE can skip the merge that resolved the conflict. Whoever pushed its last commit makes the branch one commit on the latest \`${base}\` and retests; anyone else opens a replacement ([how](${RULE_URL}#a-conflict-keeps-its-pull-request)).`;
       const removal = stalled.get(repo)?.removals?.find((r) => r.number === pr.number && r.createdAt === event.createdAt && r.reason === event.reason);
       if (removal && minutesBetween(pr.createdAt, now) < LIMIT_MIN) removal.advice = `[${repo}#${pr.number}](${pr.url}) is MERGEABLE. ${pr.replay}`;
     }
