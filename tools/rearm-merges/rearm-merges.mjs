@@ -295,7 +295,7 @@ export function needsChecksRestart(pr, now = Date.now()) {
   return !rollup || rollup.contexts?.totalCount === 0;
 }
 
-const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:50,after:$after){
+const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:ISSUE,first:$first,after:$after){
   pageInfo{hasNextPage endCursor}
   nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
@@ -400,11 +400,32 @@ function withAllMessages(pr) {
   return { ...pr, messages: { nodes } };
 }
 
+// A page this heavy can take GitHub longer than the time it allows, and asking for the same page again often fails again: 7 of the 17
+// passes up to 18:26Z on 31 December 2026 ended there and re-armed nothing. So one that fails twice is asked for in halves, from there on.
+const PAGE = 50;
+const SMALLEST_PAGE = 12;
+// TRANSIENT without its rate limits: smaller pages mean more requests, which is wrong for those.
+const TOO_HEAVY = /Something went wrong while executing your query|\bHTTP 50[0234]\b|unexpected end of JSON input/i;
+
 export function openPrs() {
   const out = [];
   let after = "";
+  let first = PAGE;
   for (;;) {
-    const d = gql(QUERY, { q: `org:${ORG} is:pr is:open draft:false`, ...(after ? { after } : {}) }).search;
+    const vars = { q: `org:${ORG} is:pr is:open draft:false`, first, ...(after ? { after } : {}) };
+    let d;
+    try {
+      d = gql(QUERY, vars, first > SMALLEST_PAGE ? { delays: RETRY_DELAYS_MS.slice(0, 1) } : {}).search;
+    } catch (err) {
+      const text = errorText(err);
+      if (first <= SMALLEST_PAGE || !TRANSIENT.test(text)) throw err;
+      if (TOO_HEAVY.test(text)) {
+        first = Math.floor(first / 2);
+        console.error(`GitHub couldn't answer for that many pull requests at once; asking for ${first} at a time`);
+        continue;
+      }
+      d = gql(QUERY, vars).search;
+    }
     out.push(...d.nodes.filter((n) => n?.number).map(withAllMessages));
     if (!d.pageInfo.hasNextPage) return out;
     after = d.pageInfo.endCursor;
