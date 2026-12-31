@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: queue-fixes-first
+  group: queue-fixes-first-main
   cancel-in-progress: false
 
 jobs:
