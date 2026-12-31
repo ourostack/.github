@@ -429,9 +429,14 @@ export async function redNow(repo, branch, get = ghGet) {
   };
   const [failed, recent] = await Promise.all([pushes("runs", "status=failure&per_page=100"), pushes("runs", "per_page=100").then((l) => Promise.all(l.map(settled)))]);
   const failures = [...new Map([...failed, ...recent.filter((r) => r.conclusion === "failure")].map((r) => [r.id, r])).values()];
-  const passes = (await Promise.all([...new Set(failures.map((r) => r.workflow_id))].map(async (id) =>
-    recent.find((r) => r.workflow_id === id && r.conclusion === "success") ?? (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean);
-  const since = failures.filter((r) => !passes.some((p) => p.workflow_id === r.workflow_id && ms(p.created_at) > ms(r.created_at)));
+  const clears = (p, r) => p.workflow_id === r.workflow_id && (ms(p.created_at) > ms(r.created_at)
+    || (p.id === r.id && (p.run_attempt ?? 1) >= (r.run_attempt ?? 1)));
+  const passes = recent.filter((r) => r.conclusion === "success");
+  const unpassed = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  // An old general list can include a pass older than the failure but omit the pass that cleared it.
+  passes.push(...(await Promise.all([...new Set(unpassed.map((r) => r.workflow_id))].map(async (id) =>
+    (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean));
+  const since = failures.filter((r) => !passes.some((p) => clears(p, r)));
   const unfixed = new Map();
   for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
   const gone = await cannotRun(repo, [...unfixed.keys()], get);

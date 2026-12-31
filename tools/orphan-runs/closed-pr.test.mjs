@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closedRuns, run } from "./closed-pr.mjs";
+import { gh } from "./cancel.mjs";
 
 const mk = (id, over = {}) => ({ id, name: "CI", event: "pull_request", status: "queued", head_branch: "fix", path: ".github/workflows/ci.yml",
   head_repository: { full_name: "o/r" }, created_at: "2026-12-25T15:00:00Z", ...over });
@@ -82,4 +83,18 @@ test("nothing is cancelled while another pull request is open from the same bran
   const logs = [];
   assert.deepEqual(run({ ...closed, branch: "fix", number: 7, call, log: (m) => logs.push(m) }), { cancelled: 0, failed: 0 });
   assert.match(logs[0], /#12 is open from the same branch/);
+});
+
+test("it waits as long as GitHub takes: only the merge queue's cleanup has to be done in time", () => {
+  const dir = mkdtempSync(join(tmpdir(), "closed-pr-"));
+  const before = process.env.PATH;
+  try {
+    writeFileSync(join(dir, "gh"), "#!/bin/sh\nsleep 1\necho slow\n", { mode: 0o755 });
+    process.env.PATH = `${dir}:${before}`;
+    assert.throws(() => gh(["api"], { timeout: 100 }), /ETIMEDOUT/);
+    assert.equal(gh(["api"]), "slow\n");
+  } finally {
+    process.env.PATH = before;
+    rmSync(dir, { recursive: true });
+  }
 });

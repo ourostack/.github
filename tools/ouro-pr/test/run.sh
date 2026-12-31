@@ -11,6 +11,7 @@ script="$here/../ouro-pr.sh"
 work="$here/.scratch-$$"
 rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
+real_gh=$(command -v gh)
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
 fails=0
 ok() { echo "ok   $1"; }
@@ -1026,6 +1027,77 @@ check "the PR is printed" outputs "[dry-run] gh pr create"
 check "the printed PR carries the probe label" outputs "--label probe"
 check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
 
+# A word or flag nobody knows is refused before the push, and the value of a passed-on flag gets through (#1208). The flags are
+# read from gh's own help, so the real gh gives it here: a gh that words its help another way fails these.
+"$real_gh" pr create --help >"$work/stub/create-help"
+new_repo "$work/w1"
+refused() { # refused <what it says> <args...>
+  local says=$1; shift
+  stub ""
+  expect 2 "refused: $*" ouro "$work/w1/clone" "" --body-file "$body" "$@"
+  check "it says: $says" outputs "$says"
+  check "nothing is pushed and no PR is opened" bash -c "! grep -q 'pr create --base' '$work/stub/log' && ! git --git-dir='$work/w1/origin.git' rev-parse -q --verify refs/heads/feature"
+}
+stub ""
+expect 2 "a mistyped command is refused" ouro "$work/w1/clone" "" stauts 1184
+check "it names the likely one" outputs 'I don'"'"'t know "stauts". Did you mean status?'
+check "it lists the commands" outputs "gh ouro-pr status <issue-or-pr>"
+check "it pushes nothing" not_pushed "$work/w1" feature
+check "it asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+refused 'I don'"'"'t know "list". Nothing' list
+refused 'I don'"'"'t know "the".' --title Fix the thing
+refused 'I don'"'"'t know "bug".' --label=ui bug
+refused 'I don'"'"'t know "bug".' --fill bug
+refused 'I don'"'"'t know "--dryrun". Did you mean --dry-run?' --dryrun
+refused 'I don'"'"'t know "--lable". Did you mean --label?' --lable bug
+refused 'I don'"'"'t know "-z".' -z
+refused '--label needs a value' --label --dry-run
+refused '--label needs a value' --label
+refused '--label needs a value' --label --fill=true
+for flag in --title --base --body-file; do refused "$flag needs a value" "$flag" --dry-run; done
+for flag in --title --label; do
+  for next in "--body=two words" -- --dryrun --dry_run --dryrun2 -fa "-mNext one"; do refused "$flag needs a value" "$flag" "$next"; done
+done
+refused 'I don'"'"'t know "-f.".' -f. stauts
+refused 'nothing goes after --, and "stauts" does' -- stauts
+refused 'help goes first' --title Add help
+for flag in --draft=true -d=true -fd; do refused 'no drafts' "$flag"; done
+refused '--dry-run is true or false' --dry-run=yes
+refused '--done-waiting goes with a command' --done-waiting "all fixed"
+refused '--hold goes with a command' --hold 5 --done-waiting "all fixed"
+refused 'merge goes first: gh ouro-pr merge' merge 12
+for words in help "--dry-run help" "help claim" "help help" --help=true; do
+  stub ""
+  # shellcheck disable=SC2086 # one argument a word
+  expect 0 "$words prints help" ouro "$work/w1/clone" "" $words
+  check "it is help" outputs "gh ouro-pr claim <issue>"
+  check "it pushes nothing" not_pushed "$work/w1" feature
+  check "it asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+done
+stub ""
+expect 2 "help for a mistyped command is refused" ouro "$work/w1/clone" "" help cliam
+check "it names the likely one" outputs "Did you mean claim?"
+mkdir -p "$work/alone/bin"; cp "$script" "$work/alone/ouro-pr.sh"
+printf '#!/bin/sh\nexit 1\n' >"$work/alone/bin/gh"; cp "$work/alone/bin/gh" "$work/alone/bin/curl"; chmod +x "$work/alone/bin/"*
+expect 2 "help that can't be fetched fails" env OURO_PR_MAIN=1 PATH="$work/alone/bin:$PATH" bash "$work/alone/ouro-pr.sh" help watch
+check "and doesn't call the command unknown" silent "I don't know"
+stub ""
+expect 0 "--dry-run=true is a dry run" ouro "$work/w1/clone" "" --body-file "$body" --dry-run=true
+check "it prints the push" outputs "[dry-run] git push"
+check "and doesn't make it" not_pushed "$work/w1" feature
+stub ""
+expect 0 "flags for gh pr create are passed on with their values" ouro "$work/w1/clone" "" --body-file "$body" \
+  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body "- one" --label "--probe now skips it" --body --- --draft=false --
+check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body - one --label --probe now skips it --body ---"
+check "and the branch is pushed" pushed "$work/w1" feature
+# An older gh lists --fill without [=true|false].
+sed -i.new 's/\[=true|false\]/   /' "$work/stub/create-help"
+new_repo "$work/w1"
+refused 'I don'"'"'t know "bug".' --fill bug
+stub ""
+expect 0 "an older gh's flags are passed on too" ouro "$work/w1/clone" "" --body-file "$body" --fill --label bug
+check "with their values" logged "--fill --label bug"
+
 # The tip merges cleanly, but replaying the original edit loses the merge's resolution.
 replay_tests() (
   set -e
@@ -1531,6 +1603,43 @@ check "it carries the marker for the new session" logged "<!-- ouro-claim: sessi
 check "it says so" outputs "took #7 over from session-a."
 check "the branch is pushed" pushed "$work/t1" feature
 check "the PR is opened" logged "pr create"
+# ourostack/poopalz#467, 31 December: the branch was pushed, GitHub refused the pull request, and nobody tried again (#1252).
+creates() { [ "$(grep -c '^pr create --base' "$work/stub/log")" = "$1" ]; }
+for error in "pull request create failed: GraphQL: was submitted too quickly (createPullRequest)" "HTTP 403: You have exceeded a secondary rate limit and have been temporarily blocked from content creation."; do
+  new_repo "$work/t2"
+  stub "$(claim7 session-b)"; echo "$error" >"$work/stub/create-error"; echo 2 >"$work/stub/create-fails"
+  OURO_PR_CREATE_SECONDS=0 expect 0 "a pull request GitHub refuses for now is opened once it takes posts again: ${error:0:40}" ouro "$work/t2/clone" session-b --body-file "$body"
+  check "it asked until it was taken" creates 3
+  check "it says that it waits, once" test "$(grep -c "tries again every" "$work/out")" = 1
+  check "it goes on with the link it got" outputs "https://github.com/ourostack/example/pull/9"
+done
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo 9 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 OURO_PR_CREATE_TRIES=3 expect 1 "it gives up in the end" ouro "$work/t2/clone" session-b --body-file "$body"
+check "after as many tries as it has" creates 3
+check "it says there's no pull request" outputs "there's no pull request yet"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo "a pull request for branch \"feature\" already exists" >"$work/stub/create-error"; echo 1 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 expect 1 "any other failure ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "at the first try" creates 1
+check "with what GitHub said" outputs "already exists"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo "pull request update failed: You have exceeded a secondary rate limit" >"$work/stub/create-error"; echo 1 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 expect 1 "a refusal over its labels, once it's open, ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "at the first try too" creates 1
+meanwhile() { printf '[{"url":"https://github.com/ourostack/example/pull/8","title":"T","body":"Fixes #%s","createdAt":"%s"}]\n' "$1" "$2" >"$work/stub/opened-meanwhile"; }
+echo "HTTP 403: secondary rate limit" >"$work/stub/create-error"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo 2 >"$work/stub/create-fails"; meanwhile 7 2099-01-01T00:00:00Z
+OURO_PR_CREATE_SECONDS=0 expect 1 "another pull request for the issue, opened during the wait, ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "it names that one" outputs "https://github.com/ourostack/example/pull/8 opened meanwhile"
+for one in "71 2099-01-01T00:00:00Z" "7 2020-01-01T00:00:00Z"; do
+  new_repo "$work/t2"
+  stub "$(claim7 session-b)"; echo 2 >"$work/stub/create-fails"; meanwhile ${one% *} "${one#* }"
+  OURO_PR_CREATE_SECONDS=0 expect 0 "one for another issue, or from before, doesn't: $one" ouro "$work/t2/clone" session-b --body-file "$body"
+done
+rm -f "$work/stub/opened-meanwhile"
+rm -f "$work/stub/create-fails" "$work/stub/create-error"
 new_repo "$work/t3"
 stub "$(claim7 session-a)"; refuse 'POST .*/assignees'
 expect 0 "a refused assignment doesn't stop the publish" ouro "$work/t3/clone" session-b --take-over "stopped" --body-file "$body"
@@ -2699,7 +2808,10 @@ same_files_tests() (
 case "$*" in
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
+  "ouro-pr same-files "*) shift; exec bash "$FAKE_SCRIPT" "$@" ;;
+  "api --paginate --slurp repos/o/r/pulls/4565/files?per_page=100 "*) cat "${FAKE_FILES:-/dev/null}" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json "*files*) cat "$FAKE_MINE" ;;
   "pr view "*) exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
   "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
@@ -2711,7 +2823,7 @@ GH
   git config user.email t@example.com; git config user.name t
   git remote add origin "$tmp/origin.git"
   git commit -q --allow-empty -m base && git push -q origin main
-  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open" FAKE_MINE="$tmp/mine" FAKE_SCRIPT="$script"
   branch() { # branch <name> <file...>: a branch from main that changes them
     git checkout -q -b "$1" main; shift
     for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "$f" >"$f"; done
@@ -2742,6 +2854,10 @@ Read by: a fresh agent.
 Caught by: the voice tests, on #4537's Linux check.
 BODY
   branch voice "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+  jq -n --arg body "$(cat "$tmp/body")" --arg oid "$(git rev-parse HEAD)" \
+    --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '{url:"https://github.com/o/r/pull/4565",title:"Keep the voice tests ports",body:$body,baseRefName:"main",
+      files:[$a,$b,$c] | map({path:.}),changedFiles:3,commits:[{oid:$oid,messageHeadline:"Change some tests",messageBody:""}]}' >"$tmp/mine"
   publish 4565 "Keep the voice tests' ports from being taken by other tests"
   tail -n 4 "$tmp/out" >"$tmp/end"
   diff - "$tmp/end" >&2 <<'END' || fail "the voice pair's end is different"
@@ -2753,9 +2869,37 @@ END
   FAKE_NO_READ=1 publish 4565 "Keep the voice tests' ports"
   silent "a failed read named one"
   grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a failed read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry didn't compare the published pull request"
+  jq '.body = "Replaces #4551."' "$tmp/mine" >"$tmp/named"
+  FAKE_MINE="$tmp/named" $retry >"$tmp/retry" 2>&1 || fail "a retry with a named pull request failed"
+  [ ! -s "$tmp/retry" ] || fail "a retry named the pull request it replaces"
+  jq '.changedFiles = 101' "$tmp/mine" >"$tmp/incomplete"
+  if FAKE_MINE="$tmp/incomplete" $retry >"$tmp/retry" 2>&1; then fail "a retry accepted an incomplete file list"; fi
+  grep -qF "couldn't compare" "$tmp/retry" || fail "an incomplete file list wasn't reported"
+  jq -n --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '[$a,$b,$c] + [range(0;98) | "extra\(.)"]' >"$tmp/files"
+  FAKE_MINE="$tmp/incomplete" FAKE_FILES="$tmp/files" $retry >"$tmp/retry" 2>&1 || fail "a retry couldn't read all pages of files"
+  [ ! -s "$tmp/retry" ] || fail "a large pull request was compared with only its first files"
   FAKE_SLOW=1 OURO_PR_FILES_WAIT=1 publish 4565 "Keep the voice tests' ports"
   silent "a read that hangs named one"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a hanging read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry after a hanging read failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry after a hanging read didn't name the earlier pull request"
   tail -n 1 "$tmp/out" | grep -q "pull/4565$" || fail "a read that hangs kept the link back"
+  echo 'not json' >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "invalid JSON wasn't reported"
+  : >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "an empty read wasn't reported"
+  echo '[]' >"$tmp/empty"
+  FAKE_OPEN="$tmp/empty" publish 4565 "Keep the voice tests' ports"
+  silent "an empty comparison named one"
+  if grep -qF 'gh ouro-pr same-files' "$tmp/out"; then fail "a successful empty comparison was reported as a failure"; fi
   publish 4565 "Keep the voice tests' ports" --probe
   silent "a probe was told"
 
@@ -2785,6 +2929,149 @@ END
   echo "ok   same files (#964): the earlier of each pair is named last, and one this replaces or builds on is not"
 )
 same_files_tests || fails=1
+
+# .github#1156, 29 December: 50 of 60 pull requests ouroboros's queue dropped conflicted with one already ahead of them as they
+# joined, and their writers had gone by the time it merged.
+queue_clash_tests() (
+  set -euo pipefail
+  fail() { echo "FAIL: $*" >&2; sed 's/^/     /' "$tmp/out" >&2; exit 1; }
+  tmp="$work/queue-clash"
+  mkdir -p "$tmp/bin"
+  cat >"$tmp/bin/gh" <<'GH'
+#!/usr/bin/env bash
+case "$*" in
+  *entries*) echo asked >>"$FAKE_ASKED"; [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || { sleep 60 & echo $! >"$FAKE_ASKED.pid"; wait; }; cat "$FAKE_QUEUE" ;;
+  *refUpdateRule*) echo "true true --squash 1" ;;
+  "repo view "*) echo "o/r main" ;;
+  "pr view "*"--json comments"*) [ -n "${FAKE_OPEN:-}" ] || exit 1 ;;
+  "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json url,state,baseRefName"*) [ -n "${FAKE_OPEN:-}" ] || exit 1; echo "https://github.com/o/r/pull/50 main" ;;
+  "pr view "*) exit 1 ;;
+  "pr create "*) echo "https://github.com/o/r/pull/50" ;;
+  "pr list "*) echo "[]" ;;
+esac
+GH
+  chmod +x "$tmp/bin/gh"
+  git init -q --bare "$tmp/origin.git"; git init -q -b main "$tmp/work"; cd "$tmp/work"
+  git config user.email t@example.com; git config user.name t
+  git remote add origin "$tmp/origin.git"
+  printf '%s\n' 1 2 3 4 5 6 7 8 9 >far; cp far near; cp far wide
+  git add -A; git commit -q -m base; git push -q origin main
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_QUEUE="$tmp/queue" FAKE_ASKED="$tmp/asked"
+  printf 'A line.\n\nRead by: a fresh agent.\nCaught by: this test.\n' >"$tmp/body"
+  ahead() { # ahead <number> <line> <file...>: a pull request that changes that line, as the queue lists it
+    local n=$1 line=$2; shift 2
+    git checkout -q -b "b$n" main
+    for f in "$@"; do sed "${line}s/.*/from $n/" "$f" >"$tmp/new"; cat "$tmp/new" >"$f"; done
+    git commit -qam "Change $n"; git push -q origin "HEAD:refs/pull/$n/head"
+    entry "$n" "$(git rev-parse HEAD)" "$@"
+    git checkout -q main; git branch -qD "b$n"
+  }
+  entry() { # entry <number> <head> <file...>
+    local n=$1 oid=$2; shift 2
+    printf '%s\n' "$@" | jq -Rn --argjson n "$n" --arg oid "$oid" '[inputs | {path: ., changeType: "MODIFIED"}] as $files
+      | {position: $n, state: "QUEUED", pullRequest: {number: $n, title: "Number \($n)", url: "https://github.com/o/r/pull/\($n)", headRefOid: $oid, changedFiles: ($files | length), files: {nodes: $files}}}' >>"$tmp/entries"
+  }
+  page() { jq --arg method "${1:-MERGE}" '{data: {repository: {mergeQueue: {configuration: {mergeMethod: $method}, entries: {nodes: .}}}}}'; }
+  publish() { : >"$tmp/asked"; bash "$script" --title "Add a line" --body-file "$tmp/body" "$@" >"$tmp/out" 2>&1 || fail "it didn't publish"; }
+  silent() { if grep -q "already in the merge queue" "$tmp/out"; then fail "$1"; fi; }
+  gone() { for _ in 1 2 3 4 5; do kill -0 "$(cat "$tmp/asked.pid")" 2>/dev/null || return 0; sleep 1; done; fail "$1"; }
+  named() { grep -o '^  #[0-9]*' "$tmp/out" | tr -d ' ' | tr '\n' ' '; }
+
+  ahead 11 9 near          # the same file, too far away to conflict
+  ahead 12 1 wide          # a conflict only in a file this one doesn't change, so not one with this
+  ahead 14 1 far near
+  ahead 13 1 near
+  jq -s '.[:2]' "$tmp/entries" | page >"$tmp/none"
+  { jq -s '.[:3]' "$tmp/entries" | page; jq -s '.[3:]' "$tmp/entries" | page; } >"$tmp/queue"
+
+  git checkout -q -b mine main; printf '%s\n' mine 2 3 4 5 6 7 8 9 | tee far >near; git commit -qam "Change both"
+  publish
+  tail -n 5 "$tmp/out" >"$tmp/end"
+  diff - "$tmp/end" >&2 <<'END' || fail "the end is different"
+ouro-pr: this conflicts with what is already in the merge queue, ahead of it:
+  #13 Number 13 (near) https://github.com/o/r/pull/13
+  #14 Number 14 (far, near) https://github.com/o/r/pull/14
+ouro-pr: If one of them merges first, GitHub can't merge this one and drops it from the queue. Any of them may also leave the queue without merging, so leave this one as it is. To hear what becomes of them: gh ouro-pr watch https://github.com/o/r/pull/13 https://github.com/o/r/pull/14. If one of them merged, merge main into this branch, resolve the conflict, push, and run gh ouro-pr again.
+https://github.com/o/r/pull/50
+END
+  FAKE_QUEUE="$tmp/none" publish
+  silent "one that changes the same file elsewhere was named"
+  jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
+  FAKE_QUEUE="$tmp/no-queue" publish
+  silent "a branch without a queue named one"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  FAKE_QUEUE="$tmp/leaving" publish
+  silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
+  FAKE_QUEUE="$tmp/long" publish
+  same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
+  FAKE_NO_READ=1 publish
+  silent "a failed read named one"
+  grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  publish --probe
+  [ ! -s "$tmp/asked" ] || fail "a probe read the queue"
+  FAKE_SLOW=1 OURO_PR_QUEUE_WAIT=1 publish
+  silent "a read that hangs named one"
+  tail -n 1 "$tmp/out" | grep -q "pull/50$" || fail "a read that hangs kept the link back"
+  gone "a read that hangs was still running afterwards"
+  # A push that is refused ends the publication early.
+  printf '#!/bin/sh\nfor _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "%s" ] && exit 1; sleep 1; done; exit 1\n' "$tmp/asked.pid" >"$tmp/origin.git/hooks/pre-receive"; chmod +x "$tmp/origin.git/hooks/pre-receive"
+  : >"$tmp/asked.pid"; git commit -q --allow-empty -m "Once more"
+  if FAKE_SLOW=1 bash "$script" --title "Add a line" --body-file "$tmp/body" >"$tmp/out" 2>&1; then fail "a refused push published"; fi
+  rm "$tmp/origin.git/hooks/pre-receive"
+  gone "a refused push left the read running"
+  # The first eight are compared in time and the rest aren't. 13 is seventh, and 14 comes after the eighth.
+  for n in 1 2 3 4 5 6; do git push -q origin "main:refs/pull/$n/head"; entry "$n" "$(git rev-parse main)" near; done
+  jq -s '[.[] | select(.position < 7)] + [.[] | select(.position == 13)] + [.[] | select(.position == 11)] + [.[] | select(.position == 14)]
+    | to_entries | map(.value + {position: .key})' "$tmp/entries" | page >"$tmp/many"
+  jq -c 'select(.position > 10)' "$tmp/entries" >"$tmp/kept"; cp "$tmp/kept" "$tmp/entries"
+  printf '#!/bin/sh\ncase "$*" in *--stdin*) echo x >>"%s"; [ "$(wc -l <"%s")" -lt 3 ] || sleep 60 ;; esac\nexec "%s" "$@"\n' "$tmp/merges" "$tmp/merges" "$(command -v git)" >"$tmp/bin/git"; chmod +x "$tmp/bin/git"
+  FAKE_QUEUE="$tmp/many" OURO_PR_QUEUE_WAIT=15 publish
+  rm "$tmp/bin/git"
+  same "what was found before time ran out is named" "#13 " "$(named)"
+  grep -q "ran out of time comparing" "$tmp/out" || fail "one it couldn't finish comparing isn't told so"
+
+  jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
+  FAKE_QUEUE="$tmp/rebase" publish
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  # Queued itself already, in front of 14 and behind 13.
+  jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
+    | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"
+  FAKE_OPEN=1 FAKE_QUEUE="$tmp/within" publish
+  same "one behind this in the queue isn't named" "#13 " "$(named)"
+
+  ahead 15 1 near; ahead 16 1 near
+  jq -s . "$tmp/entries" | page >"$tmp/five"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/five" publish
+  same "at most three are named, the front ones" "#13 #14 #15 " "$(named)"
+
+  # Built on 13 and changing the same line again: 13 merging leaves nothing to resolve.
+  git fetch -q origin refs/pull/13/head; git checkout -q -b onit FETCH_HEAD
+  printf '%s\n' again 2 3 4 5 6 7 8 9 >near; git commit -qam "Build on it"
+  publish
+  same "one this builds on isn't named" "#14 " "$(named)"
+
+  # 17 renames far and changes its first line, which this one changes under the old name.
+  git checkout -q -b b17 main; git mv far moved; printf '%s\n' 'from 17' 2 3 4 5 6 7 8 9 >moved; git add -A; git commit -qm "Change 17"; git push -q origin HEAD:refs/pull/17/head
+  : >"$tmp/entries"; entry 17 "$(git rev-parse HEAD)" moved
+  jq -s 'map(.pullRequest.files.nodes[].changeType = "RENAMED")' "$tmp/entries" | page >"$tmp/renamed"
+  git checkout -q mine
+  FAKE_QUEUE="$tmp/renamed" publish
+  same "one that renames a file this changes is named" "#17 " "$(named)"
+
+  # 18 conflicts with main in wide, and changes near where this doesn't.
+  : >"$tmp/entries"; git checkout -q main; ahead 18 9 near wide
+  printf '%s\n' 1 2 3 4 5 6 7 8 newer >wide; git commit -qam "Main moves on"; git push -q origin main
+  git checkout -q -b later main; printf '%s\n' mine 2 3 4 5 6 7 8 9 >near; git commit -qam "Change near"
+  jq -s . "$tmp/entries" | page >"$tmp/stale"
+  FAKE_QUEUE="$tmp/stale" publish
+  silent "a conflict that is main's own was called this one's"
+  [ "$fails" = 0 ] || exit 1
+  echo "ok   merge queue (#1156): one ahead that this conflicts with is named last, and one that merges cleanly is not"
+)
+queue_clash_tests || fails=1
 
 # .github#528: a public repository's text is read for internal names before anything is pushed.
 names_tests() (

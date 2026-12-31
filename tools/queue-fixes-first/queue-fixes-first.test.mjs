@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { FRESH_MS, LEAD_MS, RESTART_MS, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
+import { baseConflictChecker } from "../rearm-merges/base-conflicts.mjs";
+import { FRESH_MS, LEAD_MS, RESTART_MS, findClashes, main, moveToFront, relatesTo } from "./queue-fixes-first.mjs";
 
 const NOW = Date.parse("2026-12-28T03:34:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -45,7 +47,7 @@ const isNew = (pr, repo) => pr.files?.some((f) => f.filename === CI) && repo.mai
 // A GitHub that keeps the state of these pull requests, all labelled unless `labelled`, `issues` or `queued` say otherwise.
 // `answer` can fail a call, before or after it takes effect. `repo` maps a branch or commit to its files, for the
 // pull requests that edit a workflow, and GitHub refuses those whose merge makes a new version of one.
-function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {} }) {
+function github({ fixes, builds, repo = same, answer = () => null, labelled = fixes, issues = [], hit = [], queued = [], relating = [[]], open = {}, ran = {}, merged = {}, history = [[]], clashes = () => new Map() }) {
   const calls = [];
   const logs = [];
   const seen = { looks: 0 };
@@ -70,9 +72,10 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
       sleep: async (ms) => { clock += ms; },
       log: (line) => logs.push(line),
       readFiles: async (pr) => fixes.find((p) => p.id === pr.id).files,
+      readClashes: (queue) => clashes(queue),
       readCompare: async (pr) => ({ base_commit: { sha: "main" }, merge_base_commit: { sha: "start" }, total_commits: 1, commits: [{ parents: [{}] }], ...repo.compare }),
       gql: async (query, vars) => {
-        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{p0:") ? "merges" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.startsWith("query($owner") ? "builds"
+        const kind = query.includes("labelled:search") ? "search" : query.includes("relating:search") ? "relating" : query.startsWith("query{i0:") ? "issues" : query.startsWith("query{r0:") ? "runs" : query.startsWith("query{p0:") ? "merges" : query.startsWith("query{repository") ? "blobs" : query.startsWith("query{nodes") ? "read" : query.includes("pullRequests(baseRefName") ? "history" : query.startsWith("query($owner") ? "builds"
           : query.includes("jump:true") ? "front" : query.includes("dequeue") ? "out"  : query.includes("addComment") ? "note" : "back";
         if (act[kind] && kind !== "note") calls.push(`${kind} ${vars.id}`);
         const no = answer(kind, calls.filter((c) => c.startsWith(kind)).length);
@@ -86,6 +89,10 @@ function github({ fixes, builds, repo = same, answer = () => null, labelled = fi
         if (kind === "relating") {
           const page = Number(vars.after ?? 0);
           return { relating: { pageInfo: { hasNextPage: page + 1 < relating.length, endCursor: `${page + 1}` }, nodes: relating[page] } };
+        }
+        if (kind === "history") {
+          const page = Number(vars.after ?? 0);
+          return { repository: { pullRequests: { pageInfo: { hasNextPage: page + 1 < history.length, endCursor: `${page + 1}` }, nodes: history[page] } } };
         }
         if (kind === "issues") return Object.fromEntries([...query.matchAll(/(i\d+):resource\(url:"[^"]+\/issues\/(\d+)"/g)].map(([, as, n]) => [as, open[n] ?? null]));
         if (kind === "runs") return Object.fromEntries([...query.matchAll(/(r\d+):resource\(url:"([^"]+)"/g)].map(([, as, url]) => [as, ran[url] ?? null]));
@@ -400,6 +407,296 @@ test("a fix that is ready just after such a move has its own two hours, so the q
   assert.deepEqual(next.calls, []);
 });
 
+// A pull request this job moved, wherever it is now.
+const wasMoved = (ms, extra = {}) => ({ updatedAt: ago(ms), comments: { nodes: [note("gone", ago(ms))] }, timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(ms - 2000))] }, ...extra });
+
+test("a fix that gets its label after hours in the queue waits until two hours after the last move there, then all that are ready go", async () => {
+  const fixes = [fix(7, 56, queuedFor(20 * HOUR)), fix(8, 61, queuedFor(60_000))];
+  const builds = [build(1, HOUR)];
+  const g = github({ fixes, builds, history: [[wasMoved(RESTART_MS - 60_000)]] });
+  assert.equal(await main([], g.deps), true, "a fix still waits");
+  assert.deepEqual(g.calls, []);
+  assert.match(g.logs.join(), /#7, #8 waits until the queue restarts by itself, or until 03:35 UTC, 2 hours after the last move there/);
+  await main(nine, g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"], "a minute later");
+});
+
+test("just after the queue restarts, a fix moves however recent the last move was", async () => {
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 60_000)], history: [[wasMoved(10 * 60_000)]] });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("a fix that becomes ready just after this job's own move doesn't restart the queue again", async () => {
+  for (const [started, movedAgo, calls] of [[20_000, 31_000, []], [150_000, 5 * 60_000, []], [150_000, 2 * FRESH_MS, ["out pr7", "front pr7"]]]) {
+    const g = github({ fixes: [fix(7, 56)], builds: [build(1, started)], history: [[wasMoved(movedAgo)]] });
+    assert.equal(await main([], g.deps), !calls.length, "it still waits");
+    assert.deepEqual(g.calls, calls);
+  }
+  const labelled = [];
+  const fixes = [fix(7, 56), fix(8, 61)];
+  labelled.push(fixes[0]);
+  const same = github({ fixes, labelled, builds: [build(1, 0)], answer: (kind) => { if (kind === "front" && labelled.length === 1) labelled.push(fixes[1]); } });
+  await main(nine, same.deps);
+  assert.deepEqual(same.calls, ["out pr7", "front pr7"], "nor within one run");
+});
+
+test("within one run, a fix that becomes due after a move waits as well", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(9 * HOUR))];
+  const labelled = [fixes[0]];
+  const g = github({ fixes, labelled, builds: [build(1, HOUR)], answer: (kind) => { if (kind === "front" && labelled.length === 1) labelled.push(fixes[1]); } });
+  await main(nine, g.deps);
+  assert.ok(g.logs.some((line) => /#8 waits until .* after the last move/.test(line)));
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("the last move is found on a later page, and only this job's own moves count", async () => {
+  const other = { updatedAt: ago(1000), comments: { nodes: [] }, timelineItems: { nodes: [] } };
+  const [moves, stays] = [["out pr7", "front pr7"], []];
+  for (const [what, history, calls] of [
+    ["on the second page", [[other], [wasMoved(HOUR)]], stays],
+    ["two hours ago", [[wasMoved(RESTART_MS)]], moves],
+    ["GitHub refused to take it out", [[wasMoved(HOUR, { timelineItems: { nodes: [] } })]], moves],
+    ["somebody else took it out", [[wasMoved(HOUR, { timelineItems: { nodes: [removedBy("someone", ago(HOUR - 2000))] } })]], moves],
+    ["the app's other job took it out later", [[wasMoved(HOUR, { timelineItems: { nodes: [removedBy("ouro-merge-keeper", ago(HOUR / 2))] } })]], moves],
+    ["somebody else wrote the note", [[wasMoved(HOUR, { comments: { nodes: [note("gone", ago(HOUR), "someone")] } })]], moves],
+    ["it was only told that it stays", [[wasMoved(HOUR, { comments: { nodes: [{ ...note("gone", ago(HOUR)), body: "<!-- queue-fixes-first-stays: gone -->" }] } })]], moves],
+  ]) {
+    const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)], history });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls, what);
+  }
+});
+
+test("the last move is read once a run, no further back than two hours, and only when a fix would move because of its wait", async () => {
+  const count = async (g) => {
+    let reads = 0;
+    await main(nine, { ...g.deps, gql: (query, vars) => { reads += query.includes("pullRequests(baseRefName"); return g.deps.gql(query, vars); } });
+    return reads;
+  };
+  const old = { updatedAt: ago(RESTART_MS), comments: { nodes: [] }, timelineItems: { nodes: [] } };
+  assert.equal(await count(github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)], history: [[wasMoved(HOUR), old], [old]] })), 1);
+  assert.equal(await count(github({ fixes: [fix(7, 56, queuedFor(HOUR))], builds: [build(1, HOUR)] })), 0);
+});
+
+test("a move that GitHub answers only with errors counts as one, so the next fix waits", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, queuedFor(9 * HOUR))];
+  const labelled = [fixes[0]];
+  const g = github({ fixes, labelled, builds: [build(1, HOUR)], answer: (kind, n) => {
+    if (kind !== "front" || n > 4) return null;
+    if (n === 4) labelled.push(fixes[1]);
+    return n === 4 ? { worked: "HTTP 502: Bad Gateway" } : "HTTP 502: Bad Gateway";
+  } });
+  await assert.rejects(main(nine, g.deps));
+  assert.ok(!g.calls.includes("out pr8"), g.calls.join());
+});
+
+test("when one queue's last move can't be read at all, the other queues still move and the run fails", async () => {
+  const other = { ...fix(8, 61, queuedFor(RESTART_MS)), baseRefName: "next" };
+  const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS)), other], builds: [build(1, HOUR)] });
+  await assert.rejects(main([], { ...g.deps, gql: async (query, vars) => {
+    if (query.includes("pullRequests(baseRefName") && vars.branch === "main") throw new Error("Resource limits for this query exceeded");
+    return g.deps.gql(query, vars);
+  } }), /Resource limits/);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
+});
+
+test("when the last move can't be read, nothing moves until a look that can", async () => {
+  const g = github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [build(1, HOUR)] });
+  let reads = 0;
+  await main(nine, { ...g.deps, gql: async (query, vars) => {
+    if (query.includes("pullRequests(baseRefName") && ++reads < 3) throw new Error("HTTP 502: Bad Gateway");
+    return g.deps.gql(query, vars);
+  } });
+  assert.equal(reads, 3);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+// Says which of these fixes conflict with what, as long as that is ahead and stays there.
+const conflicting = (pairs) => ({ entries, goers }) => {
+  const clashes = new Map();
+  goers.forEach(({ number }, i) => {
+    const staying = [...entries.filter((e) => e.jump).map((e) => e.pullRequest.number), ...goers.slice(0, i).map((pr) => pr.number)];
+    const numbers = staying.filter((n) => pairs.some(([a, b]) => a === number && b === n));
+    if (numbers.length) clashes.set(number, numbers);
+  });
+  return clashes;
+};
+const jumped = (number) => ({ ...build(1, HOUR, number), jump: true });
+
+test("a fix that conflicts with one staying ahead of it keeps its place and is told once, and the others move", async () => {
+  for (const [started, waited] of [[0, HOUR], [HOUR, RESTART_MS]]) {
+    const fixes = [fix(7, 56, queuedFor(waited)), fix(8, 61, queuedFor(waited))];
+    const g = github({ fixes, builds: [jumped(5), build(2, started)], clashes: conflicting([[7, 5]]) });
+    assert.equal(await main(nine, g.deps), true, "it still waits");
+    assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
+    assert.equal(fixes[0].comments.nodes.length, 1);
+    assert.match(fixes[0].comments.nodes[0].body, /conflicts with #5, already at the front/);
+    await main([], g.deps);
+    assert.equal(fixes[0].comments.nodes.length, 1, "told once");
+  }
+});
+
+test("a fix that conflicts doesn't restart the queue for others that aren't due, and goes once what it conflicts with has left", async () => {
+  const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61)];
+  let builds = [jumped(5), build(2, HOUR)];
+  const g = github({ fixes, builds: () => builds, clashes: conflicting([[7, 5]]) });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, []);
+  builds = [build(2, HOUR)];
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr8", "front pr8"]);
+});
+
+test("of two fixes that conflict with each other, only the one in front moves", async () => {
+  const fixes = [fix(8, 61), fix(7, 56), fix(9, 70)];
+  const g = github({ fixes, builds: () => [...fixes.filter((pr) => pr.mergeQueueEntry?.jump).map((pr) => jumped(pr.number)), build(1, 0)], clashes: conflicting([[8, 7], [9, 8]]) });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7", "out pr9", "front pr9"]);
+});
+
+test("the other fixes don't wait for a fix for the queue that conflicts", async () => {
+  const g = github({ fixes: [fix(7, 56), fix(9, 140, forQueue)], builds: [jumped(5), build(2, 0)], clashes: conflicting([[9, 5]]) });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("a fix that is due takes one for the queue that it conflicts with to the front, and stays behind it", async () => {
+  const fixes = [fix(7, 56, queuedFor(4 * HOUR)), fix(9, 140, forQueue)];
+  const g = github({ fixes, builds: [build(1, HOUR)], clashes: conflicting([[7, 9]]) });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr9", "front pr9"]);
+  assert.match(fixes[0].comments.nodes.at(-1).body, /conflicts with #9, already at the front/);
+});
+
+test("a fix that conflicts with the base stays, isn't told about another one, and is in nobody's way", async () => {
+  const fixes = [fix(7, 56), fix(8, 61)];
+  const g = github({ fixes, builds: [build(1, 0)], clashes: ({ goers }) => new Map(goers.filter((pr) => pr.number === 7).map((pr) => [pr.number, []])) });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"]);
+  assert.equal(fixes[0].comments.nodes.length, 0);
+});
+
+test("when a fix for the queue reached the front although GitHub said otherwise, the others go behind it", async () => {
+  const answer = (kind, n) => (kind === "front" && n === 1 ? { worked: "HTTP 502: Bad Gateway" } : null);
+  const g = github({ fixes: [fix(7, 56), fix(9, 140, forQueue)], builds: [build(1, 0)], answer });
+  await main([], g.deps);
+  assert.deepEqual(g.calls.filter((call) => call.startsWith("out")), ["out pr9", "out pr7"]);
+});
+
+test("a fix isn't held back by one it conflicts with that doesn't move", async () => {
+  const fixes = [fix(7, 56), fix(8, 61), fix(9, 70)];
+  const g = github({ fixes, builds: [build(1, 0)], clashes: (queue) => { Object.assign(fixes[0], { isInMergeQueue: false, mergeQueueEntry: null }); return conflicting([[8, 7], [9, 8]])(queue); } });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr8", "front pr8"], "and 9 conflicts with 8");
+});
+
+test("the time conflicts take to find doesn't use up the restart, and a read that fails there stops only its own queue", async () => {
+  let late = 0;
+  const g = github({ fixes: [fix(7, 56), fix(8, 61), { ...fix(9, 61), baseRefName: "next" }], builds: [jumped(5), build(1, FRESH_MS - 30_000)], clashes: (queue) => { late = 40_000; return conflicting([[7, 5]])(queue); } });
+  let reads = 0;
+  const run = main([], { ...g.deps, now: () => g.deps.now() + late, gql: async (query, vars) => {
+    if (query.startsWith("query{nodes") && !query.includes('"pr9"')) reads++;
+    return g.deps.gql(query, vars);
+  } });
+  await run;
+  assert.ok(g.calls.includes("front pr8") && reads > 0);
+  const h = github({ fixes: [fix(7, 56), { ...fix(9, 61), baseRefName: "next" }], builds: [build(1, 0)] });
+  await assert.rejects(main([], { ...h.deps, gql: async (query, vars) => {
+    if (query.startsWith("query{nodes") && query.includes('"pr7"') && !query.includes('"pr9"')) throw new Error("Resource limits for this query exceeded");
+    return h.deps.gql(query, vars);
+  } }), /Resource limits/);
+  assert.deepEqual(h.calls, ["out pr9", "front pr9"]);
+});
+
+test("a fix is told only about conflicts that are new", async () => {
+  const pr = fix(7, 56);
+  await main([], github({ fixes: [pr], builds: [jumped(5), build(2, 0)], clashes: conflicting([[7, 5]]) }).deps);
+  await main([], github({ fixes: [pr], builds: [jumped(5), jumped(6), build(2, 0)], clashes: conflicting([[7, 5], [7, 6]]) }).deps);
+  assert.equal(pr.comments.nodes.length, 2);
+  assert.match(pr.comments.nodes[1].body, /conflicts with #6, already/);
+});
+
+test("a fix somebody pushes to, takes out or puts on hold while conflicts are looked for isn't moved", async () => {
+  for (const change of [(pr) => Object.assign(pr, { isInMergeQueue: false, mergeQueueEntry: null }), (pr) => Object.assign(pr, { headRefOid: "newer" }),
+    (pr) => pr.comments.nodes.push({ body: "Waiting on a test, because it is new.", createdAt: ago(0), authorAssociation: "OWNER", author: { login: "owner" } })]) {
+    const pr = fix(7, 56);
+    const g = github({ fixes: [pr], builds: [build(1, 0)], clashes: () => { change(pr); return new Map(); } });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, []);
+  }
+});
+
+test("with real branches, it finds a conflict with one at the front, with one that goes before it and with the base", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clash-"));
+  try {
+    const git = (...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }).trim();
+    const commit = (from, files) => {
+      git("checkout", "-q", "--detach", from);
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+      git("add", ".");
+      git("commit", "-q", "-m", "change");
+      return git("rev-parse", "HEAD");
+    };
+    git("init", "-q", "-b", "start");
+    git("commit", "-q", "--allow-empty", "-m", "first");
+    const start = commit("HEAD", { a: "1", b: "1", c: "1" });
+    const base = commit(start, { c: "main" });
+    git("branch", "main", base);
+    const heads = { 5: commit(start, { a: "five" }), 7: commit(start, { a: "seven" }), 8: commit(start, { b: "eight" }), 9: commit(start, { b: "nine" }), 10: commit(start, { c: "ten" }), 11: commit(base, { d: "eleven" }) };
+    for (const [n, oid] of Object.entries(heads)) git("update-ref", `refs/pull/${n}/head`, oid);
+    const runGit = (cwd, args) => spawnSync("git", ["-C", cwd, ...args.map((arg) => (arg === "https://github.com/ourostack/app.git" ? dir : arg))], { stdio: "ignore", env: { ...process.env, GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).status;
+    const clashes = findClashes({ repo: "ourostack/app", base: "main", baseOid: base, queueMethod: "SQUASH",
+      entries: [{ jump: true, state: "QUEUED", pullRequest: { number: 5, headRefOid: heads[5] } }],
+      goers: [7, 8, 9, 10, 11].map((n) => ({ number: n, headRefOid: heads[n] })) }, { log: () => {}, makeChecker: (list) => baseConflictChecker(list, { runGit }) });
+    assert.deepEqual([...clashes], [[7, [5]], [9, [8]], [10, []]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a fix the merge keeper already told about the conflict isn't told again", async () => {
+  const said = { body: "Told.\n<!-- ourostack:rearm-merges:clash:4,5 -->", createdAt: ago(HOUR), author: { login: "ouro-merge-keeper" } };
+  const pr = fix(7, 56, { comments: { totalCount: 1, nodes: [said] } });
+  await main([], github({ fixes: [pr], builds: [jumped(5), build(2, 0)], clashes: conflicting([[7, 5]]) }).deps);
+  assert.equal(pr.comments.nodes.length, 1);
+});
+
+test("conflicts are only looked for when something would move, once a run, and a failure there stops nothing", async () => {
+  let asked = 0;
+  const count = (then) => () => { asked++; return then(); };
+  await main(nine, github({ fixes: [fix(7, 56)], builds: [build(1, HOUR)], clashes: count(() => new Map()) }).deps);
+  assert.equal(asked, 0);
+  await main(nine, github({ fixes: [fix(7, 56, queuedFor(RESTART_MS))], builds: [jumped(5), build(2, HOUR)], clashes: count(() => new Map([[7, [5]]])) }).deps);
+  assert.equal(asked, 1);
+  const g = github({ fixes: [fix(7, 56)], builds: [build(1, 0)], clashes: () => { throw new Error("no space left"); } });
+  await main([], g.deps);
+  assert.deepEqual(g.calls, ["out pr7", "front pr7"]);
+});
+
+test("each fix is tested against what jumped earlier and those that go before it, but not one that stays behind", () => {
+  const entry = (number, jump, state = "QUEUED") => ({ jump, state, pullRequest: { number, headRefOid: `head${number}` } });
+  const lists = [];
+  const logs = [];
+  let closed = 0;
+  const pairs = { 7: [5], 8: [7], 9: [8] };
+  const makeChecker = (list) => ({
+    check: () => "clean",
+    ahead: (e) => {
+      const before = list.slice(0, list.indexOf(e)).filter((x) => x.state !== "UNMERGEABLE").map((x) => x.pullRequest.number);
+      lists.push(before);
+      return { numbers: before.filter((n) => pairs[e.pullRequest.number].includes(n)), unread: e.pullRequest.number === 8 ? 1 : 0 };
+    },
+    close: () => closed++,
+  });
+  const clashes = findClashes({ repo: "ourostack/app", base: "main", baseOid: "base", queueMethod: "REBASE",
+    entries: [entry(4, true, "UNMERGEABLE"), entry(5, true), entry(6, false), entry(7, false)], goers: [fix(7, 56), fix(8, 61), fix(9, 70)] }, { log: (line) => logs.push(line), makeChecker });
+  assert.deepEqual(lists, [[5], [5, 7], [5, 7, 8]]);
+  assert.deepEqual([...clashes], [[7, [5]], [8, [7]], [9, [8]]]);
+  assert.match(logs.join(), /#8: 1 of those/);
+  assert.equal(closed, 1);
+});
+
 test("a fix already being built keeps its place without a restart, because a jump would throw its build away", async () => {
   const g = github({ fixes: [fix(7, 9, queuedFor(9 * HOUR))], builds: [build(1, HOUR), build(9, HOUR, 7), { position: 10, headCommit: null, pullRequest: { number: 8 } }] });
   assert.equal(await main([], g.deps), true);
@@ -430,7 +727,7 @@ test("the build of a fix that jumped earlier doesn't count, because the next jum
     const asked = [];
     await main([], { ...g.deps, gql: (query, vars) => { asked.push(query); return g.deps.gql(query, vars); } });
     assert.deepEqual(g.calls, calls);
-    assert.match(asked.find((query) => query.startsWith("query($owner")), /entries\(first:50\)\{nodes\{position jump pullRequest\{number\}/);
+    assert.match(asked.find((query) => query.startsWith("query($owner")), /entries\(first:50\)\{nodes\{position jump state pullRequest\{number headRefOid\}/);
   }
 });
 
@@ -859,9 +1156,9 @@ test("the other fixes wait for a fix for the queue that is on its way, then go b
   assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
 });
 
-test("a fix for the queue goes first without a restart too, and the others follow at the restart that makes", async () => {
+test("a fix for the queue goes first without a restart too, and the others go with it in one go", async () => {
   const fixes = [fix(7, 56), fix(9, 140, { ...forQueue, ...queuedFor(RESTART_MS) })];
-  const g = github({ fixes, builds: () => [build(1, fixes[1].mergeQueueEntry?.jump ? 0 : HOUR)] });
+  const g = github({ fixes, builds: (looks) => { assert.equal(looks, 1, "one look"); return [build(1, HOUR)]; } });
   await main([], g.deps);
   assert.deepEqual(g.calls, ["out pr9", "front pr9", "out pr7", "front pr7"]);
 });
@@ -906,7 +1203,7 @@ test("an old fix that can't go by itself doesn't end the others' wait for a fix 
 test("a fix queued for two hours takes a newer fix for the queue in front of it, but not while another is on its way or first", async () => {
   const newer = fix(8, 140, { ...forQueue, ...queuedFor(60_000) });
   const first = fix(9, 1, { ...forQueue, ...queuedFor(9 * HOUR) });
-  for (const [others, queued, calls] of [[[newer], RESTART_MS, ["out pr8", "front pr8"]], [[newer, onItsWay()], RESTART_MS, []], [[first], RESTART_MS, []], [[first], 9 * HOUR, []]]) {
+  for (const [others, queued, calls] of [[[newer], RESTART_MS, ["out pr8", "front pr8", "out pr7", "front pr7"]], [[newer, onItsWay()], RESTART_MS, []], [[first], RESTART_MS, []], [[first], 9 * HOUR, []]]) {
     const g = github({ fixes: [fix(7, 56, queuedFor(queued)), ...others], builds: [build(1, HOUR)] });
     assert.equal(await main([], { ...g.deps, sleep: async (ms) => { if (ms === 20_000) throw new Error("one look"); } }).catch((err) => err.message), calls.length ? "one look" : true);
     assert.deepEqual(g.calls, calls);
