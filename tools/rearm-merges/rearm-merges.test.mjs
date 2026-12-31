@@ -1626,7 +1626,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "UnlabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -1643,6 +1643,7 @@ const and = (...more) => ({ comments: { totalCount: 1 + more.length, nodes: [...
 // The label as the keeper put it on at that time, with its comment.
 const offeredBy = (at, login = "ouro-merge-keeper") => ({
   labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ createdAt: at, actor: { login }, label: { name: "dev-box" } }, { createdAt: "2026-12-29T23:00:00Z", actor: { login: "somebody" }, label: { name: "other" } }] },
+  unlabelled: { nodes: [] },
 });
 const boxClaim = (at) => writer("Claimed by devbox-r-8-r1: building this now.\n\n<!-- ouro-claim: devbox-r-8-r1 -->", at);
 const offerNote = keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T03:05:01Z");
@@ -1656,10 +1657,11 @@ function readRef(query, refs) {
   return refs[n].slice((page - 1) * 100, page * 100);
 }
 // What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], labelId = "L", ...opts } = {}) {
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], dependencies = {}, labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
+    if (query.includes("issue(number") && query.includes("{state}")) return { repository: { issue: { state: dependencies[vars.n] ?? "CLOSED" } } };
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
     if (query.includes("CROSS_REFERENCED")) return { repository: { issue: { timelineItems: { nodes: forIssue.map((source) => ({ source: { number: 9, state: "OPEN", body: "Fixes #5", updatedAt: "2026-12-29T02:00:00Z", repository: { nameWithOwner: "o/r" }, ...source } })) } } } };
@@ -1757,6 +1759,32 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
   ]) assert.equal(offers(t, dropped(over), opts).length, 2, why);
 });
 
+test("an existing offer pauses for a live issue claim or an open dependency and returns when they clear", (t) => {
+  const claim = writer("Claimed by issue-worker: building this now.\n\n<!-- ouro-claim: issue-worker -->", "2026-12-29T03:10:00Z");
+  const release = writer("Released by issue-worker.\n\n<!-- ouro-claim-release: issue-worker -->", "2026-12-29T03:20:00Z");
+  const offered = (...more) => dropped({ ...and(offerNote, ...more), ...offeredBy("2026-12-29T03:05:00Z") });
+  const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:30:00Z", ...options }).map(([op]) => op);
+  assert.deepEqual(run(offered(), { issue: [claim] }), ["removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
+  const ended = (...more) => dropped({
+    ...and(offerNote, ...more),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T03:06:00Z", actor: { login: "ouro-merge-keeper" }, label: { name: "dev-box" } }] },
+  });
+  assert.deepEqual(run(ended(), { issue: [claim, release] }), ["addLabelsToLabelable", "addComment"], "a released claim lets the still-needed PR return");
+  assert.deepEqual(run(ended(), { issue: [writer(claim.body, "2026-12-29T00:00:00Z")] }), ["addLabelsToLabelable", "addComment"], "a lapsed claim lets the still-needed PR return");
+  assert.deepEqual(run(dropped({
+    ...and(offerNote),
+    labels: { nodes: [] },
+    unlabelled: { nodes: [{ createdAt: "2026-12-29T03:06:00Z", actor: { login: "somebody" }, label: { name: "dev-box" } }] },
+  }), { issue: [claim, release] }), [], "a manual label removal is not a keeper pause");
+
+  const dependency = writer("Released by devbox-r-8-r1: Unfinished: implementation remains (#7).\n\nLook again by: 2026-12-29T10:00Z\n\n<!-- ouro-claim-release: devbox-r-8-r1 -->", "2026-12-29T03:10:00Z");
+  assert.deepEqual(run(offered(dependency), { dependencies: { 7: "OPEN" } }), ["removeLabelsFromLabelable"], "an open prerequisite withdraws an existing offer");
+  assert.deepEqual(run(ended(dependency), { dependencies: { 7: "CLOSED" } }), ["addLabelsToLabelable", "addComment"], "a closed prerequisite lets the still-needed PR return");
+
+  assert.deepEqual(run(offered(boxClaim("2026-12-29T03:06:00Z")), {}), [], "a worker who stopped halfway leaves the offer for the next box");
+});
+
 test("no more are offered than boxes are taking, urgent ones first, then the newest drop (#1155)", (t) => {
   const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T07:0${hour}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
   const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
@@ -1797,7 +1825,7 @@ test("two places are for the drops that have waited longest, so the newest can't
 
   const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
   const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
-  assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
+  assert.deepEqual(given([...four.map((pr) => ({ ...pr, body: "" })), ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
 });
 
 test("a full set of ordinary offers doesn't hold up an urgent one, but five urgent ones do (#1156)", (t) => {
