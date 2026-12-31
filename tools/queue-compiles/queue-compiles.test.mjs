@@ -7,7 +7,7 @@ import { takeOutBreakers } from "./take-out.mjs";
 const queue = (...numbers) => numbers.map((number) => ({ number, head: `h${number}` }));
 
 // A commit is the list of what's in it. `broken` says whether that compiles; `clash` holds pairs that conflict, where 0 is the base.
-function look(numbers, { broken = () => false, clash = [], compiles = Infinity }) {
+function look(numbers, { broken = () => false, clash = [], compiles = Infinity, error = "broken" }) {
   const tried = [];
   const found = findBreakers(queue(...numbers), {
     base: "0",
@@ -15,7 +15,7 @@ function look(numbers, { broken = () => false, clash = [], compiles = Infinity }
     compile: (at) => {
       if (tried.length === compiles) return null;
       tried.push(at);
-      return broken(at.split(" ").map(Number)) ? { ok: false, error: `broken at ${at}` } : { ok: true };
+      return broken(at.split(" ").map(Number)) ? { ok: false, error } : { ok: true };
     },
   });
   return { ...found, breakers: found.breakers.map((b) => [b.number, b.onBase]), tried };
@@ -30,6 +30,17 @@ test("it finds each one that doesn't compile, wherever it stands, and tests the 
     assert.deepEqual(found.unread, []);
   }
   assert.equal(look(upTo(120), {}).tried.length, 16, "a queue that compiles costs one compile for every eight, and one for main");
+});
+
+test("one that has to go from the front goes before the rest is read", () => {
+  const error = "a.rs:3:1: error: no `x`";
+  const found = look(upTo(60), { broken: (at) => at.some((n) => [1, 15, 40].includes(n)), error });
+  assert.deepEqual(found.breakers, [[1, true], [15, true]], "both of those in the first 15");
+  assert.deepEqual([...found.compiled, ...found.unread], upTo(60).filter((n) => ![1, 15].includes(n)));
+  assert.ok(found.unread.includes(40));
+  const whole = (numbers, broken) => assert.deepEqual(look(numbers, { broken, error }).unread, []);
+  whole(upTo(60), (at) => at.includes(16));
+  whole(upTo(60), (at) => at.includes(2) && at.includes(4));
 });
 
 test("one that only fails on top of another isn't said to fail on the base", () => {
