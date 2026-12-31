@@ -194,11 +194,44 @@ test("an untried pull request that's only linked to an issue is asked about once
   const app = { "app-1": ["c11"] }, api = { "api-1": ["c13", "c14"] }, alone = "- pull request #11 in app-1", whole = "- #1 in api-1";
   assert.deepEqual(runs([untried, fix], { ...app, ...api }, { ...app, ...api }), [[whole, alone], []]);
   assert.deepEqual(runs([untried, fix], api, { ...app, ...api }, { ...app, ...api }), [[whole], [alone], []]);
-  assert.deepEqual(runs([untried, fix, second], { ...app, "api-1": ["c13"] }, { ...app, ...api }, { ...app, ...api }), [[alone], [whole], []]);
+  assert.deepEqual(runs([untried, fix, second], { ...app, "api-1": ["c13"] }, { ...app, ...api }, { ...app, ...api }), [[alone], ["- #13 for #1 in api-1", "- #14 for #1 in api-1"], []]);
   assert.deepEqual(runs([untried, pr(12, { body: "Fixes #1" })], { "app-1": ["c11", "c12"] }, { "app-1": ["c11", "c12"] }), [[alone], []]);
   assert.deepEqual(runs([untried], app, app), [["- #1 in app-1"], []]);
   // A list from before issues stood for their fix alone asked about everything linked.
   assert.deepEqual(repo({ ...two, inside: { ...app, ...api }, merged: [untried, fix], lists: [list(50, "- #1 in app-1 and api-1")], issues: [issue(1, [], { timelineItems: { nodes: [untried, fix].map((source) => ({ source })) } })] }).wrote, []);
+});
+
+test("another repository's fix is still listed when a pull request linked to the issue was listed alone before", () => {
+  const untried = pr(11, { body: "Nobody has tried it on a real phone." }), closer = { oid: "abc", committedDate: at(8), repository: { nameWithOwner: "o/pkg" } };
+  const more = { ships: "v src/ Package.resolved", files: { 11: ["src/a.ts"], 12: ["test/a.ts"], 13: ["src/b.ts"] }, inside: { v2: ["c11", "c12", "c13"], "v1.2.0": ["abc"], p1: ["abc"] },
+    pins: { "v2:Package.resolved": '"location" : "https://github.com/o/pkg", "state" : { "revision" : "p1", "version" : "1.2.0" }' }, merged: [untried], lists: [list(50, "- pull request #11 in v2")] };
+  for (const [n, here] of [[12, []], [13, ["- #13 for #1 in v2"]]]) {
+    const r = repo({ ...more, issues: [issue(1, [], { timelineItems: { nodes: [{ source: untried }, { source: pr(n, { body: "Fixes #1" }) }, { closer }] } })] });
+    assert.deepEqual(r.wrote[0]?.fixes, [...here, "- o/pkg/commit/abc for #1 in v2"]);
+    assert.doesNotMatch(r.logged.join("\n"), /nothing that ships/);
+  }
+});
+
+test("what a whole issue stood for is settled when its list is written", () => {
+  const untried = pr(11, { body: "Nobody has tried it on a real phone." }), link = (...prs) => [issue(1, [], { timelineItems: { nodes: prs.map((source) => ({ source })) } })];
+  const there = (over) => pr(21, { repository: { nameWithOwner: "o/pkg" }, body: "Fixes o/r#1", ...over }), fix = pr(13, { body: "Fixes #1" });
+  const pins = { "v2:Package.resolved": '"location" : "https://github.com/o/pkg", "state" : { "revision" : "p1", "version" : "1.2.0" }' };
+  const inside = { v2: ["c11", "c13"], "v1.2.0": ["c21"], p1: ["c21"] };
+  /** Two runs, the second with the first one's list. */
+  const then = (first, second) => {
+    const one = repo({ merged: [untried], inside, ...first });
+    return [one, repo({ merged: [untried], inside, ...second, lists: [list(50, one.texts[0], { assignees: { totalCount: 1 } })] })].map((r) => r.wrote.flatMap((w) => w.fixes));
+  };
+  const once = [["- #1 in v2"], []], unknown = link(untried, there());
+  assert.deepEqual(then({ issues: unknown }, { issues: unknown }), once);
+  assert.deepEqual(then({ issues: unknown }, { issues: unknown, pins }), once, "a version becomes known");
+  const old = { pins, pullsFrom: "2026-12-01T00:00Z", issues: link(untried, there({ mergedAt: "2026-12-10T00:00:00Z" })).map((i) => ({ ...i, createdAt: "2026-12-09T00:00:00Z" })) };
+  assert.deepEqual(then(old, old), once, "one elsewhere is too old to count");
+  assert.deepEqual(then({ issues: link(untried, pr(13)) }, { issues: link(untried, fix) }), once, "a description starts to name it");
+  assert.deepEqual(then({ issues: link(untried) }, { issues: link(untried, pr(13, { body: "Fixes #1", mergedAt: at(15) })) }), once, "a fix merges later");
+  assert.deepEqual(then({ inside: { v2: ["c13"] }, issues: link(untried, fix) }, { issues: link(untried, pr(13)) }), [["- #1 in v2"], ["- pull request #11 in v2"]], "a description stops naming it");
+  const names = pr(11, { body: `${untried.body} Fixes #1` });
+  assert.deepEqual(then({ inside: { v2: ["c13"] }, issues: link(untried, fix) }, { merged: [names], issues: link(names, fix) }), [["- #1 in v2"], ["- pull request #11 in v2"]], "one left out starts to name it");
 });
 
 test("later fixes join the list nobody has taken; a taken or waiting one is left alone", () => {
