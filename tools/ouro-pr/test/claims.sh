@@ -747,6 +747,14 @@ same "which only says that it has started" "claimed b 1 building this now" "$(st
 new_issue; in_ref "$(hand_out a)" 70
 expect 0 "a run renews for a worker yet to start" ouro a claim "$ISSUE" --handing-out --renew
 same "and still says so" "$yet 2" "$(says_now) $(commits)"
+new_issue; in_ref "$(hand_out a)" 40
+expect 0 "an issue nobody has started on for half an hour goes to whoever can start" ouro b claim "$ISSUE"
+same "in git, and the holder is told" "claimed b 2 1" "$(standing) $(commits) $(comments)"
+expect 1 "so the worker who comes after that is refused it" ouro a claim "$ISSUE"
+new_issue; in_ref "$(hand_out a)" 40; elsewhere in_ref "$(claimed a)" 0
+expect 1 "but one whose worker starts in that very moment stays" ouro b claim "$ISSUE"
+has "and it says who has it" "a still has #7: they claimed it again"
+same "with nothing written" "claimed a 2 0" "$(standing) $(commits) $(comments)"
 
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
 own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago

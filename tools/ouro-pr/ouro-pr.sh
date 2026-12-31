@@ -286,7 +286,7 @@ find_queue_clashes() {
       | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
   jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
   while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <"$1/rows"
-  (git_silently fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
+  (git_silently fetch -q --no-tags --refmap= --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
   # One that was pushed to since then wasn't fetched. Comparing it would make a partial clone fetch the whole history.
   cut -f2 "$1/rows" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype)' | paste - "$1/rows" | sed -n $'s/^commit\t//p' >"$1/ahead"
   # A few at a time, so that the front ones, the likeliest to merge first, are known when time runs out.
@@ -400,8 +400,8 @@ git_silently() {
   [ -n "$ssh$(printenv GIT_SSH || true)" ] || ssh=ssh # Git prefers a command to GIT_SSH's program
   GIT_TERMINAL_PROMPT=0 exec env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git "$@" >/dev/null 2>&1 </dev/null
 }
-# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
-fetch_briefly() { briefly "${OURO_PR_FETCH_WAIT:-30}" git_silently fetch -q --no-tags "$1" "$2"; }
+# Fetches $2 from $1 into FETCH_HEAD and no other ref, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
+fetch_briefly() { briefly "${OURO_PR_FETCH_WAIT:-30}" git_silently fetch -q --no-tags --refmap= "$1" "$2"; }
 # The same for pull request $2 of $1, whose head is $3 and base branch $4, from a clone of that repository. A shallow one
 # lacks the commits to compare, and fetching them can take the whole history.
 replay_conflict_of() {
@@ -577,6 +577,8 @@ utc_when() {
 claim_lapse_seconds=7200
 # What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
 not_begun="eing handed to a worker, which has yet to say it has started."
+# How long such a claim keeps an issue from everybody else. After it, whoever can start takes it (arimendelow/desk#891). UNSTARTED_MS in tools/pr-clock/red-owner.mjs is the same.
+unstarted_seconds=1800
 
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
@@ -757,20 +759,20 @@ waits_until() {
 # the lapse after the one before it is for another worker, because --handing-out posts none while the claim before it stands.
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events waiting begun="" says=""
-  local hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
+  local first="" hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
   events=$(cat)
   waiting=$'\n'$(awk -F'|' '$1 == "handing" { print $2 "|" $6 }' <<<"$events")$'\n'
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
-          [ "$sess" = "$hs" ] || hurls="" begun=""
-          if [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]]; then begun=1; elif [ -n "$hs" ] && [ $((epoch - hep)) -gt "$lapse" ]; then begun=""; fi
+          [ "$sess" = "$hs" ] || hurls="" begun="" first=$epoch
+          if [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]]; then begun=1; elif [ -n "$hs" ] && [ $((epoch - hep)) -gt "$lapse" ]; then begun="" first=$epoch; fi
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls+="$url "; released=""
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
       handed) if [ "$from" = "$hs" ]; then
-          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; begun=1
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; begun=1 first=$epoch
           [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]] || begun=""
         fi ;;
       release)
@@ -786,7 +788,7 @@ claim_status() {
   fi
   if [ "$include_release" = worker ]; then
     [[ $waiting != *$'\n'"$hs|$hurl"$'\n'* ]] || says=1
-    printf '%s|%s\n' "$says" "$begun"
+    printf '%s|%s|%s\n' "$says" "$begun" "$first"
     return 0
   fi
   last_ep=$hep; last_iso=$hiso
@@ -1449,6 +1451,21 @@ post_claim() {
   say_who_is_left "$name" "$n" "$session" "$6"
 }
 
+# When the claim that stands in the events on standard input was made for a worker who still hasn't started, or nothing when one has or may have,
+# or when it waits for something. A push since then to a pull request that names the issue may be that worker's, whatever was renewed after it.
+# A pull request's claim never counts, because it's often for a cloud agent, which works without ever claiming.
+unstarted_since() {
+  local events says begun first since last
+  events=$(cat)
+  IFS='|' read -r says begun first <<<"$(claim_status 0 "$claim_lapse_seconds" "" worker <<<"$events")"
+  [ -n "$says" ] && [ -z "$begun" ] || return 0
+  ! awk -F'|' -v first="$first" '$1 == "unread" || $1 == "push" && $4 + 0 >= first + 0 { found = 1 } END { exit !found }' <<<"$events" || return 0
+  IFS='|' read -r _ _ since _ last <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
+  [ "$last" = "$since" ] || return 0
+  [ "$(gh api "repos/$1/issues/$2" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" = open ] || return 0
+  printf '%s\n' "$first"
+}
+
 # Takes an issue over from its live claimant, whose claim is at link $7. The text carries the new session's marker, so the issue is claimed by it. With
 # $8 the claimant itself hands it on, and needs no comment to hear of it. $9 is a paragraph for the text, such as that its worker has yet to start.
 take_over_issue() {
@@ -1517,7 +1534,7 @@ settle_begun() {
   stop_on_interrupt
   [ "$dry" != 1 ] && [ -n "$looked" ] || return 0
   IFS='|' read -r _ who _ at _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$looked")"
-  IFS='|' read -r says begun <<<"$(claim_status 0 "$claim_lapse_seconds" "" worker <<<"$looked")"
+  IFS='|' read -r says begun _ <<<"$(claim_status 0 "$claim_lapse_seconds" "" worker <<<"$looked")"
   [ "$who" = "$session" ] && [ -n "$says" ] || return 0
   if [ -n "$again" ]; then
     [ -n "$begun" ] || return 0
@@ -2057,7 +2074,7 @@ what_next() {
 # This session's own live claim is left alone unless --renew is requested in its last hour, or it says its worker has yet to start: then
 # this is the worker, so it posts one that says it's building. --handing-out claims an issue for a worker still to be found, and leaves those words.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url="" last ends plain_ends plain waits holder handing="" begun="" opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url="" last ends plain_ends plain waits holder unstarted="" handing="" begun="" opening="Claimed by $session: building this now."
   if [ "$handing_out" = 1 ]; then
     opening="Claimed by $session: b$not_begun"
     again="gh ouro-pr claim https://github.com/$name/issues/$n --as $session --handing-out"
@@ -2073,7 +2090,7 @@ do_claim() {
   if [[ $status == "live|$session|"* ]] && [ "$dry" != 1 ]; then settle "$name" "$n" "$session" "$events"; fi
   # Whether the claim that stands is this session's own and says its worker has yet to start, and whether that worker has claimed it all the same.
   IFS='|' read -r _ who _ <<<"$status"
-  if [ -n "$status" ] && [ "$who" = "$session" ]; then IFS='|' read -r handing begun <<<"$(claim_status "$now" "$claim_lapse_seconds" "" worker <<<"$events")"; fi
+  if [ -n "$status" ] && [ "$who" = "$session" ]; then IFS='|' read -r handing begun _ <<<"$(claim_status "$now" "$claim_lapse_seconds" "" worker <<<"$events")"; fi
   if [ "$renew_claim" = 1 ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ -z "$status" ] || [ "$who" != "$session" ]; then
@@ -2169,6 +2186,14 @@ do_claim() {
       settle_begun "$name" "$n" "$session"
       say_saved "$name"
       [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out}"; what_next "$name" "$n" "$session"; }
+      return 0
+    elif [ "$handing_out" != 1 ] && unstarted=$(unstarted_since "$name" "$n" <<<"$events") && [ -n "$unstarted" ] && [ $((now - unstarted)) -ge "$unstarted_seconds" ]; then
+      # Its worker still waits in line, on a Mac that may have no room for hours, and this session can start now (arimendelow/desk#891).
+      say "#$n was claimed for $who ($url), and nobody has started on it since $(utc_when "$unstarted" "$now") UTC, so it's yours to take."
+      take_over_issue "$name" "$n" "$session" "$who" "nobody had started on it" "$assigned" "$url"
+      settle_begun "$name" "$n" "$session"
+      say_saved "$name"
+      [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session"; what_next "$name" "$n" "$session"; }
       return 0
     else
       # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
@@ -2436,8 +2461,10 @@ HELP
     claim) cat <<'HELP'
 gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew | --says "<notes>" | --take-over "<reason>" --from <holder>]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
-  The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
-  --handing-out claims it before you've found a worker: others leave it alone, and the claim says nobody has started. The worker's own
+  The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why
+  or nobody has started on it for half an hour.
+  --handing-out claims it before you've found a worker, and the claim says nobody has started. Other hand-outs leave it alone, but once
+  that has been so for half an hour, whoever can start takes an issue with a plain claim, and the worker leaves it to them. The worker's own
   claim, under the name you claimed with or gave it with release --to, changes that to "building this now". So claim first when you're
   handed an issue, even though it's already in your name.
   To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It posts no comment unless git can't take it.
@@ -3409,7 +3436,8 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then say "uncommitte
 
 base_remote=origin
 if [ "$name" != "$origin_name" ]; then base_remote="https://github.com/$name.git"; fi
-git fetch --quiet "$base_remote" "refs/heads/$base"
+# Without --refmap= Git also moves the origin/<base> that every worktree shares, and stops if another session moved it first.
+git fetch --quiet --no-tags --refmap= "$base_remote" "refs/heads/$base"
 base_oid=$(git rev-parse FETCH_HEAD)
 
 # Commits a push rule refuses for their credit line stop here, before anything is pushed. Only commits GitHub doesn't have

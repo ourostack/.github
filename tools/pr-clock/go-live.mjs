@@ -14,7 +14,8 @@ import { firstParents, liveTimes, percentile } from "./loop.mjs";
 
 export const LIVE_MIN = 10;
 export const GOES_LIVE = [
-  { repo: "ourostack/poopalz", what: "server and sites", environment: "production", paths: ["api/", "sites/"] },
+  // Its deploy leaves sites/app out, and nobody is served the README.
+  { repo: "ourostack/poopalz", what: "server and sites", environment: "production", paths: ["api/", "sites/", "!sites/app/", "!sites/README.md"] },
   // Every merge to these two deploys, so every path counts.
   { repo: "ourostack/theonlywaytocook", what: "theonlywaytocook.com", environment: "production", paths: [""] },
   { repo: "ourostack/ouroboros-website", what: "ouroboros.bot", environment: "production", paths: [""] },
@@ -37,6 +38,9 @@ export const goLiveQuery = ({ repo, environment, releases }) => {
   defaultBranchRef{target{... on Commit{oid history(first:100){nodes{oid parents(first:1){nodes{oid}}}}}}}}}`;
 };
 
+// A path that starts with `!` is left out, as in a workflow's own `paths`.
+const within = (path, paths) => paths.some((start) => path.startsWith(start)) && !paths.some((start) => start.startsWith("!") && path.startsWith(start.slice(1)));
+
 const minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;
 
 /**
@@ -45,7 +49,7 @@ const minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;
  * GitHub kept, or the oldest release read, are left out, because nothing says when they went live.
  */
 export function readGoLive({ paths, releases }, repository, now) {
-  const ships = (pull) => pull.files.totalCount > pull.files.nodes.length || pull.files.nodes.some(({ path }) => paths.some((start) => path.startsWith(start)));
+  const ships = (pull) => pull.files.totalCount > pull.files.nodes.length || pull.files.nodes.some(({ path }) => within(path, paths));
   const ready = (pull) => pull.timelineItems.nodes[0]?.createdAt ?? pull.createdAt;
   const deployments = releases
     ? repository.releases.nodes.filter((r) => r.tagName.startsWith(releases) && !r.isDraft && r.tagCommit).map((r) => ({ oid: r.tagCommit.oid, liveAt: r.publishedAt })).sort((a, b) => b.liveAt.localeCompare(a.liveAt))

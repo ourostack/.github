@@ -585,6 +585,45 @@ begins() { # begins <name> <the claim it posts> <option, or ""> <until when it's
   same "posts what is true" "$2" "$(newest7)"
   same "and holds the issue from then" "live|session-a" "$(holds7 "$4")"
 }
+overlaps() { # overlaps <after-read or before-post>: what another run left on standard input, as comments
+  jq -s 'to_entries | map(.value + {html_url: "https://example.test/7#issuecomment-\(.key + 1)"})' >"$work/stub/$1"
+}
+# Its worker can wait hours for room on a Mac, so whoever can start takes it, and the start in line then lets go (arimendelow/desk#891).
+b_starts=$'Taken over by session-b from session-a: nobody had started on it\n\n<!-- ouro-tell: session-a -->\n<!-- ouro-claim: session-b -->'
+taken() { # taken <exit> <who holds it then> <name> [<option>], with the comments on standard input
+  stub ""; said
+  expect "$1" "$3" ouro "$work/c1/clone" session-b claim 7 ${4:+"$4"}
+  same "so it's then with $2" "live|$2" "$(holds7 "$NOW")"
+}
+taken 0 session-b "an issue nobody started on goes to who can start" < <(said7 40 "$run_claims")
+same "in a claim that says so" "$b_starts" "$(newest7)"
+expect 1 "and the worker it waited for is refused it" ouro "$work/c1/clone" session-a claim 7
+taken 0 session-b "a renewal for a worker still in line doesn't start that half hour again" < <(said7 100 "$run_claims"; said7 5 "$run_claims")
+taken 0 session-b "one handed on 40 minutes ago is no different" < <(said7 50 "${a_claims//session-a/session-c}"; said7 40 "$(sed 's/session-a/session-c/g; s/session-b/session-a/g' <<<"$b_is_given")")
+taken 1 session-a "one handed out minutes ago stays with its worker" < <(said7 5 "$run_claims")
+taken 1 session-a "one whose worker claimed it stays with it" < <(said7 50 "$run_claims"; said7 40 "$a_claims")
+taken 1 session-a "one somebody else would only hand out stays too" --handing-out < <(said7 40 "$run_claims")
+taken 1 session-a "one that waits for something stays too" < <(said7 40 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+: >"$work/stub/status-pull"
+taken 1 session-a "a pull request's stays, for a cloud agent may be on it" < <(said7 40 "$run_claims")
+rm "$work/stub/status-pull"
+# A worker who never claims shows only in its push, also once a renewal came after it.
+for push in read unread; do
+  stub ""; { said7 50 "$run_claims"; said7 10 "$run_claims"; } | said
+  open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 2400))|$(at7 $((NOW - 2400)))"
+  [ "$push" != unread ] || refuse "example/activity"
+  expect 1 "one whose worker may have pushed stays with it" ouro "$work/c1/clone" session-b claim 7
+  same "with nothing posted" 2 "$(jq length "$work/stub/comments")"
+done
+rm "$work/stub/open-pulls"
+for late in "$(said7 0 "$a_claims")" "$(said7 1 $'Stopped.\n\n<!-- ouro-claim-release: session-a -->'; said7 0 "$run_claims")"; do
+  stub ""; said7 40 "$run_claims" | said; { said7 40 "$run_claims"; printf '%s\n' "$late"; } | overlaps after-read
+  expect 1 "one that's started or handed out anew in the same moment stays" ouro "$work/c1/clone" session-b claim 7
+  check "it says who may have it" outputs "session-a still has #7: they claimed it again"
+done
+stub ""; said7 40 "$run_claims" | said; cp "$work/stub/comments" "$work/before"
+expect 0 "a dry run of that" ouro "$work/c1/clone" session-b claim 7 --dry-run
+same "changes nothing" "$(cat "$work/before")" "$(cat "$work/stub/comments")"
 begins "its worker's first claim, minutes later," "$a_claims" "" $((NOW + 7200)) < <(said7 5 "$run_claims")
 expect 0 "a late retry by the run" ouro "$work/c1/clone" session-a claim 7 --handing-out
 same "doesn't take that back" "$a_claims" "$(newest7)"
@@ -643,9 +682,6 @@ finishes() { # finishes <name> <ouro's words for it>..., with the comments on st
 finishes "an issue handed on" session-a release 7 --to session-b yours < <(said7 70 "$a_claims")
 finishes "an issue taken over to hand out" session-b claim 7 --handing-out --take-over "it stopped" --from session-a < <(said7 5 "$a_claims")
 # A run and its worker often claim, hand on and take over at the same moment.
-overlaps() { # overlaps <after-read or before-post>: what another run left on standard input, as comments
-  jq -s 'to_entries | map(.value + {html_url: "https://example.test/7#issuecomment-\(.key + 1)"})' >"$work/stub/$1"
-}
 stub ""; said7 5 "$run_claims" | said
 said7 5 "$handed_on" | jq --argjson now "$NOW" '.updated_at = ($now | todateiso8601)' | overlaps before-post
 expect 1 "a first claim just after the issue was handed on" ouro "$work/c1/clone" session-a claim 7
@@ -1880,6 +1916,39 @@ stub ""
 expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone" session-b --title "Add two" --body-file "$work/plain.md"
 same "they go out as they are" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/old/origin.git" rev-parse feature)"
 rm -f "$work/stub/rules"
+
+# Another session in the same clone moves origin/main while this one fetches it (#1305). Git runs this hook once it has read
+# the old origin/main and before it writes the new one.
+new_repo "$work/busy"
+clone="$work/busy/clone"
+git clone -q -b main "$work/busy/origin.git" "$work/busy/other"
+cat >"$work/busy/move" <<EOF
+#!/bin/bash
+unset GIT_DIR
+in_clone() { git --git-dir="$clone/.git" -c user.name=t -c user.email=t@example.com "\$@"; }
+old=\$(in_clone rev-parse refs/remotes/origin/main)
+new=\$(in_clone commit-tree -p "\$old" -m moved "\$old^{tree}")
+in_clone update-ref refs/remotes/origin/main "\$new" && echo moved >>"$work/busy/moves"
+exec "\$@"
+EOF
+chmod +x "$work/busy/move"
+git config --file "$work/busy/config" uploadpack.packObjectsHook "$work/busy/move"
+main_moves() { # a commit on GitHub's main that the clone lacks, so that Git has something to fetch
+  git -C "$work/busy/other" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$1"
+  git -C "$work/busy/other" push -q origin HEAD:main
+  : >"$work/busy/moves"
+}
+busy() { GIT_CONFIG_GLOBAL="$work/busy/config" ouro "$@"; }
+busy_fetch() { (cd "$clone" && GIT_CONFIG_GLOBAL="$work/busy/config" lib fetch_briefly origin refs/heads/main); }
+main_moves "Main moves"
+stub ""
+expect 0 "a pull request opens while another session moves origin/main" busy "$clone" session-b --title "Build the thing" --body-file "$work/plain.md"
+check "it did move meanwhile" test -s "$work/busy/moves"
+check "the pull request was opened" logged "pr create"
+main_moves "Main moves again"
+expect 0 "the fetch that looks for conflicts before a merge gets through too" busy_fetch
+check "origin/main moved then as well" test -s "$work/busy/moves"
+same "and it has GitHub's main" "$(git --git-dir="$work/busy/origin.git" rev-parse main)" "$(git -C "$clone" rev-parse FETCH_HEAD)"
 
 # The line Copilot's cloud requires goes through the push rules, and saving twice leaves the same commits on GitHub (#749).
 new_repo "$work/cloud-push"
