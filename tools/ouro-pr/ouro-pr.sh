@@ -579,7 +579,7 @@ claim_lapse_seconds=7200
 # tools/pr-clock/red-owner.mjs. A line "Ready for review: <commit link>" also makes a "ready|owner/name|held|epoch|commit|url" line,
 # dated by the comment's last edit, because drains edit theirs. "held" is empty unless the comment also has a line that opens
 # "Blocked" or "Waiting for", as Desk's drains write when the work isn't to be published yet. A link to a branch makes a
-# "branch|names|owner/name|epoch|created_at|url" line, with every name the link may mean, longest first and a space between: only
+# "branch|names|owner/name|epoch|date|url" line, dated by its comment, or by the hand-on whose words it's in, with every name the link may mean, longest first and a space between: only
 # GitHub knows whether lane/a_ is a branch or the end of _italics_, and where a branch's name ends and a folder's begins. A release that says more than
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A claim handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:" for each time. It
@@ -598,26 +598,30 @@ comment_jq='
         else . end) | .out;
     # Every name a link to a branch may mean, longest first: whole, without the punctuation or words after it, and without each folder.
     def names: . as $r | [range(length; 0; -1) as $i | select($r[$i:] | test("^[._]*($|[/,;!(\u0027‘’“”…–—]|%2[Ff])")) | $r[:$i]];
+    def handed: capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null);
     def waits: any(.[]; test("^\\s*(blocked( by)?|blocker|waiting (on|for))([:.\\s]|$)"; "i"));
     def keeps: any(.[]; test("^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)"; "i"));
     # What ends a link: white space, visible or not, and what Markdown puts round one. No branch name has to hold any of it unescaped.
     "\\s\\p{Z}\\p{Cc}\\p{Cf}<>\\[\\]\"?#`*~^:|\\\\" as $ends
     | .[] | . as $c | ($c.user.login // "") as $who | (($c.body // "") | unfenced) as $lines
-    | [$lines[] | capture("^Handed on by (?<s>[A-Za-z0-9._-]+) at (?<t>[0-9T:-]+Z): ") | select(.t | try fromdateiso8601 catch null)] as $handed
     | $c.created_at as $iso | ($iso | fromdateiso8601) as $t
     | [$lines[] | capture("^\\s*<!-- ouro-claim(?<r>-release)?: (?<s>[A-Za-z0-9._-]+) -->\\s*$")?] as $ms
+    # Each hand-on written into the claim, with when it was, and each line with when it was said: the words of a hand-on are as late as it is.
+    | [if ($ms | length) == 1 and ($ms[0].r | not) then $lines[] | handed | .at = ([$iso, ([.t, ($c.updated_at // $iso)] | min)] | max) else empty end] as $handed
+    | (reduce $lines[] as $l ({i: 0, at: $iso, out: []};
+        if .i < ($handed | length) and ([$l | handed] | length) > 0 then .at = $handed[.i].at | .i += 1 else . end | .out += [{l: $l, at}]) | .out) as $dated
     | ([($c.body // "") | capture("^Taken over by \\S+ from (?<f>[A-Za-z0-9._-]+): ").f] | first) as $from
     | (["OWNER", "MEMBER", "COLLABORATOR"] | index($c.author_association // "") != null or $who == "arimendelow") as $writer
     | (if $writer then
-        ($lines[] | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
-          | ["branch", (.ref | names | join(" ")), .repo, $t, $iso, $c.html_url] | join("|")),
+        ($dated[] | .at as $said | .l | split("https://github.com/")[1:][] | capture("^(?<repo>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/tree/(?<ref>(?:[^()\($ends)]|\\([^()\($ends)]*\\))+)")
+          | ["branch", (.ref | names | join(" ")), .repo, ($said | fromdateiso8601), $said, $c.html_url] | join("|")),
         ([$lines[] | capture("^\\s*Ready for review: https://github\\.com/(?<r>[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/(?<sha>[0-9a-f]{40})\\s*$")?] | last // empty
           | ["ready", .r, (if $lines | waits then "held" else "" end), (($c.updated_at // $c.created_at) | fromdateiso8601), .sha, $c.html_url] | join("|"))
       else empty end),
       if ($ms | length) == 0 or ($writer | not) then ["note", "", $who, $t, $iso, $c.html_url] | join("|")
-      elif ($handed | length) > 0 and ($ms | length) == 1 and ($ms[0].r | not) then
+      elif ($handed | length) > 0 then
         ($handed[0].s | (if $from then ["by", ., $who, $t, $iso, $c.html_url], ["takeover", ., $from, $t, $iso, $c.html_url] else ["claim", ., $who, $t, $iso, $c.html_url] end) | join("|")),
-        (range($handed | length) as $i | ($handed[$i + 1].s // $ms[0].s) as $to | ([$iso, ([$handed[$i].t, ($c.updated_at // $iso)] | min)] | max) as $at
+        (range($handed | length) as $i | ($handed[$i + 1].s // $ms[0].s) as $to | $handed[$i].at as $at
           | ["by", $to, $who], ["handed", $to, $handed[$i].s] | . + [($at | fromdateiso8601), $at, $c.html_url] | join("|"))
       else $ms[] | (if $from and (.r | not) then ["by", .s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
@@ -738,8 +742,11 @@ issue_events() {
   while IFS= read -r names; do
     # The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant: that branch
     # may be gone, and a shorter name may be the branch now. A name Git refuses, or with no activity, is no branch.
+    # Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.
     for raw in $names; do
-      ref=$(branch_called "$raw") && [ "$ref" != "$main" ] || continue
+      ref=$(branch_called "$raw") || continue
+      case "$ref/" in "$main/"*) continue ;; esac
+      case "$main/" in "$ref/"*) continue ;; esac
       case "$seen" in
         *$'\n'"live $ref"$'\n'*) break ;;
         *$'\n'"old $ref"$'\n'*) continue ;;
@@ -781,7 +788,7 @@ waits_until() {
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
 # session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
 # "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
-# When that argument is "held", it prints only when the holder took the issue, in epoch seconds: its first claim, not its renewals.
+# When that argument is "held", it prints only when the holder took the issue, in epoch seconds: its first claim, not its renewals. A free issue gives nothing then.
 claim_status() {
   local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events
   local hs="" held="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
@@ -801,7 +808,7 @@ claim_status() {
     esac
   done <<<"$events"
   if [ -n "$second" ]; then printf '%s' "$lost"; return 0; fi
-  if [ "$include_release" = held ]; then printf '%s' "$held"; return 0; fi
+  if [ "$include_release" = held ]; then printf '%s' "${hs:+$held}"; return 0; fi
   if [ -z "$hs" ]; then
     [ -z "$include_release" ] || printf 'free|%s|\n' "${released:-||}"
     return 0

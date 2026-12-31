@@ -37,18 +37,34 @@ function claimWait(lines) {
   return why && times.length ? { why, until: Math.max(...times) } : null;
 }
 
+const HANDED = /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /;
+const handOn = (line) => { const found = HANDED.exec(line); return found && Date.parse(found[2]) ? found : null; };
+const claimMarks = (lines) => lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean);
+
+// A comment's lines with when each was said. A hand-on written into the claim was said when it was made, and so were the words after it.
+function datedLines({ body, createdAt, updatedAt }) {
+  const lines = unfenced(body), marks = claimMarks(lines);
+  const created = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
+  let at = created;
+  return lines.map((line) => {
+    const by = marks.length === 1 && !marks[0][1] ? handOn(line) : null;
+    if (by) at = Math.max(created, Math.min(Date.parse(by[2]), edited));
+    return { line, at, by: by?.[1] };
+  });
+}
+
 // What a comment does to the claim. One its holder handed on by editing it (`gh ouro-pr release --to`) is the first holder's
 // claim, and then a hand-on at each time it names, but never after its last edit.
-function claimsIn({ body, createdAt, updatedAt }) {
-  const at = Date.parse(createdAt), edited = Date.parse(updatedAt ?? createdAt);
+function claimsIn(comment) {
+  const { body, createdAt } = comment;
+  const at = Date.parse(createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
-  const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
-    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
-  const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
-  if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ ...marks[0], session: handed[0][1], wait: null }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
-    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
+  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
+  const handed = datedLines(comment).filter((line) => line.by);
+  if (!handed.length) return marks;
+  return [{ ...marks[0], session: handed[0].by, wait: null }, ...handed.map(({ by, at: when }, i) => ({ ...marks[0], session: handed[i + 1]?.by ?? marks[0].session, by,
+    at: when, wait: i === handed.length - 1 ? marks[0].wait : null }))];
 }
 
 // The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
@@ -109,13 +125,13 @@ const TREE = new RegExp(`^([\\w.\\-]+/[\\w.\\-]+)/tree/((?:[^()${ENDS}]|\\([^()$
 // What Git allows after refs/heads/, as `git check-ref-format` does.
 const isBranch = (name) => !/^$|^\/|\/$|\/\/|(^|\/)\.|\.(lock)?$|\.lock\/|\.\.|@\{|[\0- \x7f~^:?*[\\]/.test(name);
 
-// The links to branches of `repository` in comments since the claim's holder took the issue, each as every name it may mean,
+// The links to branches of `repository` said since the claim's holder took the issue, each as every name it may mean,
 // longest first. The rules are those of comment_events and issue_events in tools/ouro-pr/ouro-pr.sh, and both run
 // tools/ouro-pr/test/linked-branches.json.
 export function linkedBranches(comments, since, repository) {
   const links = new Map();
-  for (const { body } of comments.filter((c) => mayDecide(c) && Date.parse(c.createdAt) >= since)) {
-    for (const rest of unfenced(body).flatMap((line) => line.split("https://github.com/").slice(1))) {
+  for (const comment of comments.filter(mayDecide)) {
+    for (const rest of datedLines(comment).filter(({ at }) => at >= since).flatMap(({ line }) => line.split("https://github.com/").slice(1))) {
       const [, repo, linked] = TREE.exec(rest) ?? [];
       if (repo?.toLowerCase() !== repository.toLowerCase() || links.has(linked)) continue;
       const names = [];
@@ -221,7 +237,8 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         for (const names of linkedBranches(comments, claim.since, full)) {
           // The first name with a push recent enough is the link's branch. An older push doesn't settle which name was meant:
           // that branch may be gone, and a shorter name may be the branch now.
-          for (const ref of names.filter((name) => name !== main.name)) {
+          // Git allows no branch under another's name, so a folder of the default branch is none, nor is a part of its name.
+          for (const ref of names.filter((name) => !`${name}/`.startsWith(`${main.name}/`) && !`${main.name}/`.startsWith(`${name}/`))) {
             if (!seen.has(ref)) seen.set(ref, await active(number, full, ref, 10, (a) => a.activity_type !== "branch_deletion"));
             if (seen.get(ref) && recent(seen.get(ref))) break;
           }

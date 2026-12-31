@@ -262,6 +262,7 @@ for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
   jq --argjson i "$i" --arg old "$OLD_ISO" --arg recent "$RECENT_ISO" '.cases[$i].pushed | map_values(
     if . == "deleted" then [{activity_type:"branch_deletion", timestamp:$recent}, {activity_type:"push", timestamp:$old}]
     else [{activity_type:"push", timestamp:(if . == "old" then $old else $recent end)}] end)' "$cases" >"$work/stub/activity-by-ref"
+  jq -r --argjson i "$i" '.cases[$i].main // "main"' "$cases" >"$work/stub/default-branch"
   fails_on=$(jq -r --argjson i "$i" '.cases[$i].fails // [] | join("|")' "$cases")
   [ -z "$fails_on" ] || refuse "refs/heads/($fails_on) -F"
   says=$(jq -r --argjson i "$i" '.cases[$i].says' "$cases")
@@ -277,7 +278,7 @@ for ((i = 0; i < $(jq '.cases | length' "$cases"); i++)); do
     same "it reads only those names" "$asks" "$(sed -n 's|.*/activity -f ref=refs/heads/\(.*\) -F per_page.*|\1|p' "$work/stub/log" | LC_ALL=C sort | paste -sd ' ' -)"
   fi
 done
-rm -f "$work/stub/activity-by-ref" "$work/stub/refuse"
+rm -f "$work/stub/activity-by-ref" "$work/stub/refuse" "$work/stub/default-branch"
 # A claim that is live anyway leaves its linked branches unread, so the time it gives may be too early, and it says so.
 link_fresh() { link_note "$1" MEMBER; jq --arg at "$RECENT_ISO" '.[0].created_at = $at' "$work/stub/comments" >"$work/stub/fresh" && mv "$work/stub/fresh" "$work/stub/comments"; }
 stub ""; link_fresh "$tree/lane/a"
@@ -345,6 +346,17 @@ stub "$({ claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev releas
 pushed_at "$RECENT|$RECENT_ISO"
 expect 0 "status after its session released the issue and claimed it afresh" ouro "$work/c1/clone" "" status 7
 check "a link from before the release doesn't count" outputs "lapsed session-a"
+released7() { claim7 session-a "$((OLD-7000))" C1; linked "$((OLD-6000))"; ev release session-a alice "$((OLD-5000))" R1 https://example.test/r1; }
+stub "$(released7)"
+expect 0 "status of a released issue with a linked branch" ouro "$work/c1/clone" "" status 7
+check "it's free" outputs "free released-by session-a at R1 comment https://example.test/r1"
+check "with no request for the default branch" lacks "default_branch"
+check "or for a push" lacks "/activity"
+stub "$({ released7; ev claim session-b alice "$OLD" "$OLD_ISO" https://example.test/c2; ev branch lane/b ourostack/example "$((OLD+60))" L https://example.test/note; })"
+pushed_at "$RECENT|$RECENT_ISO"
+expect 0 "status after another session claimed it and linked its own" ouro "$work/c1/clone" "" status 7
+check "its link counts" outputs "claimed session-b"
+same "and only its link is read" 1 "$(grep -c '/activity' "$work/stub/log")"
 # A linked branch is no pull request, so finished work isn't said to be in one.
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev ready ourostack/example "" "$RECENT" 1111111111111111111111111111111111111111 https://example.test/ready; linked "$RECENT"; })"
 pushed_at "$RECENT|$RECENT_ISO"
@@ -743,6 +755,33 @@ check "with nothing posted then either" lacks "--method POST repos/ourostack/exa
 stub ""; { said7 20 "$a_claims"; said7 10 "a question"; } | said
 expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
 check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/comments/1"
+# A branch named in a hand-on's reason is the new holder's, whether the hand-on edits the claim or posts one (#1102).
+later7() { # later7 <branch pushed to>: status two and a half hours on, ten minutes after a push to that branch alone
+  jq -n --arg ref "$1" --arg at "$(at7 $((NOW + 8400)))" '{($ref): [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
+  : >"$work/stub/log"
+  (NOW=$((NOW + 9000)); ouro "$work/c1/clone" "" status 7 2>/dev/null | cut -d' ' -f1,2)
+}
+for ago in 30 70; do
+  stub ""; said7 "$ago" "$a_claims" | said
+  expect 0 "a claim $ago minutes old is handed on with its branch" hand session-a session-b "the work is on $tree/lane/a"
+  same "a push to that branch keeps it" "claimed session-b" "$(later7 lane/a)"
+  same "a push to another doesn't" "lapsed session-b" "$(later7 lane/x)"
+  NOW=$((NOW + 60))
+  expect 0 "it's handed on again with another branch" hand session-b session-c "now on $tree/lane/c"
+  same "that branch keeps it now" "claimed session-c" "$(later7 lane/c)"
+  same "and the earlier one doesn't" "lapsed session-c" "$(later7 lane/a)"
+  NOW=$((NOW - 60)); stub ""; said7 "$ago" "$a_claims" | said
+  expect 0 "a claim $ago minutes old is handed on to one who renews it" hand session-a session-b "the work is on $tree/lane/a"
+  NOW=$((NOW + 7260)); rm -f "$work/stub/activity-by-ref"
+  expect 0 "it renews" ouro "$work/c1/clone" session-b claim 7
+  same "the branch still keeps it" "claimed session-b" "$(later7 lane/a)"
+  NOW=$((NOW - 7260)); stub ""
+  said7 "$ago" "$(printf 'Claimed by session-a: building this on %s/lane/a.\n\n<!-- ouro-claim: session-a -->' "$tree")" | said
+  expect 0 "a claim $ago minutes old that links its own branch is handed on" hand session-a session-b
+  same "that branch doesn't keep the next one's claim" "lapsed session-b" "$(later7 lane/a)"
+  check "and isn't read" lacks "/activity"
+done
+rm -f "$work/stub/activity-by-ref" "$work/stub/comments"
 check "and makes none" lacks "--method"
 # What it can't edit safely, it posts as before.
 posts_instead() { # posts_instead <name>, with the comments on standard input

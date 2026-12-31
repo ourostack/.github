@@ -62,7 +62,7 @@ case "$*" in
       esac
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
-  "api repos/ourostack/example --jq .default_branch") echo main ;;
+  "api repos/ourostack/example --jq .default_branch") cat "$STUB_DIR/default-branch" 2>/dev/null || echo main ;; # main, unless the file names another
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
   "api -i repos/ourostack/.github")

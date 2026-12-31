@@ -170,12 +170,33 @@ test("a push to a branch linked since the claim keeps it, as gh ouro-pr reads it
   assert.equal(waits.asked, 0, "a claim that waits costs no request");
 });
 
+// tools/ouro-pr/test/run.sh makes the same hand-ons with gh ouro-pr.
+test("a branch named in a hand-on's reason is the new holder's, whether it edits the claim or posts one", async () => {
+  const tree = "https://github.com/ourostack/x/tree", at = "2026-12-27T01:00:00Z", again = "2026-12-27T01:05:00Z";
+  const who = async (comments, pushed) => {
+    const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(comments) } } : answers(query));
+    await findOwners([m], [], NOW, read, inRef([], async (path) => (path.includes(encodeURIComponent(`refs/heads/${pushed}`)) ? [{ activity_type: "push", timestamp: "2026-12-27T03:30:00Z" }] : [])));
+    return /`(\S+)` (has it|stopped)/.exec(m.who).slice(1).join(" ");
+  };
+  const edited = (to, lines, last, first = "building this now.") => ({ ...said(`Claimed by ${to}: ${first}\n\n${lines.join("\n\n")}\n\n<!-- ouro-claim: ${to} -->`, "2026-12-27T00:30:00Z"), updatedAt: last });
+  const toB = `Handed on by a at ${at}: the work is on ${tree}/lane/a`, toC = `Handed on by b at ${again}: now on ${tree}/lane/c`;
+  const taken = said(`Taken over by b from a: the work is on ${tree}/lane/a\n\n<!-- ouro-claim: b -->`, at);
+  for (const handed of [[edited("b", [toB], at)], [claim("a", "2026-12-26T23:50:00Z"), taken]]) {
+    assert.equal(await who(handed, "lane/a"), "b has it");
+    assert.equal(await who(handed, "lane/x"), "b stopped");
+    assert.equal(await who([...handed, claim("b", "2026-12-27T01:50:00Z")], "lane/a"), "b has it", "after b renews");
+  }
+  assert.equal(await who([edited("c", [toB, toC], again)], "lane/c"), "c has it");
+  assert.equal(await who([edited("c", [toB, toC], again)], "lane/a"), "c stopped", "an earlier hand-on's branch");
+  assert.equal(await who([edited("b", [`Handed on by a at ${at}: yours`], at, `on ${tree}/lane/a`)], "lane/a"), "b stopped", "a link in the earlier holder's words");
+});
+
 // gh ouro-pr's tests run the same cases (tools/ouro-pr/test/run.sh).
 const { cases } = JSON.parse(readFileSync(new URL("../ouro-pr/test/linked-branches.json", import.meta.url), "utf8"));
-for (const { says, comments, pushed, fails = [], asks, is } of cases) test(`a linked branch, ${says}`, async () => {
+for (const { says, comments, pushed, fails = [], asks, is, main: name = "main" } of cases) test(`a linked branch, ${says}`, async () => {
   const old = "2026-12-27T01:00:00Z", recent = "2026-12-27T03:30:00Z";
   const pushes = { recent: [{ activity_type: "push", timestamp: recent }], old: [{ activity_type: "push", timestamp: old }], deleted: [{ activity_type: "branch_deletion", timestamp: recent }, { activity_type: "push", timestamp: old }] };
-  const m = { repository: { nameWithOwner: "ourostack/example" }, name: "main" }, asked = [];
+  const m = { repository: { nameWithOwner: "ourostack/example" }, name }, asked = [];
   const thread = [claim("drain-1", old), ...comments.map((body) => said(body, "2026-12-27T01:30:00Z"))];
   const read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue(thread) } } : answers(query));
   await findOwners([m], [], NOW, read, inRef([], async (path) => {

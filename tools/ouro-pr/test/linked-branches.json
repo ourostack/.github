@@ -1,5 +1,5 @@
 {
- "about": "Whether a comment that links a branch keeps an old claim live. tools/ouro-pr/test/run.sh and tools/pr-clock/red-owner.test.mjs both run every case, because gh ouro-pr and the red-main board must agree. pushed: each branch's activity, none for the rest. fails: branches GitHub doesn't answer for. asks: every branch that is read.",
+ "about": "Whether a comment that links a branch keeps an old claim live. tools/ouro-pr/test/run.sh and tools/pr-clock/red-owner.test.mjs both run every case, because gh ouro-pr and the red-main board must agree. pushed: each branch's activity, none for the rest. fails: branches GitHub doesn't answer for. asks: every branch that is read. main: the default branch, when it isn't main.",
  "cases": [
   {
    "says": "written https://github.com/ourostack/example/tree/lane/a",
@@ -690,6 +690,95 @@
     "lane/b"
    ],
    "is": "unknown"
+  },
+  {
+   "says": "a folder deep in the default branch",
+   "comments": [
+    "https://github.com/ourostack/example/tree/main/plugins/desk/skills/x"
+   ],
+   "pushed": {
+    "main": "recent"
+   },
+   "asks": [],
+   "is": "lapsed"
+  },
+  {
+   "says": "a folder of a default branch with a slash in its name",
+   "comments": [
+    "https://github.com/ourostack/example/tree/release/v1/docs/x"
+   ],
+   "pushed": {
+    "release/v1": "recent"
+   },
+   "asks": [],
+   "is": "lapsed",
+   "main": "release/v1"
+  },
+  {
+   "says": "a default branch with a slash in its name",
+   "comments": [
+    "https://github.com/ourostack/example/tree/release/v1"
+   ],
+   "pushed": {
+    "release/v1": "recent"
+   },
+   "asks": [],
+   "is": "lapsed",
+   "main": "release/v1"
+  },
+  {
+   "says": "a branch beside a default branch with a slash in its name",
+   "comments": [
+    "https://github.com/ourostack/example/tree/release/v2"
+   ],
+   "pushed": {
+    "release/v2": "recent"
+   },
+   "asks": [
+    "release/v2"
+   ],
+   "is": "live",
+   "main": "release/v1"
+  },
+  {
+   "says": "a branch whose name begins as the default branch's does",
+   "comments": [
+    "https://github.com/ourostack/example/tree/main-fix"
+   ],
+   "pushed": {
+    "main-fix": "recent"
+   },
+   "asks": [
+    "main-fix"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a branch in a folder whose name begins as the default branch's does",
+   "comments": [
+    "https://github.com/ourostack/example/tree/mainline/x"
+   ],
+   "pushed": {
+    "mainline/x": "recent"
+   },
+   "asks": [
+    "mainline/x"
+   ],
+   "is": "live"
+  },
+  {
+   "says": "a folder of a branch whose name begins as the default branch's does",
+   "comments": [
+    "https://github.com/ourostack/example/tree/main-fix/docs"
+   ],
+   "pushed": {
+    "main-fix": "recent"
+   },
+   "asks": [
+    "main-fix/docs",
+    "main-fix"
+   ],
+   "is": "live"
   }
  ]
 }
