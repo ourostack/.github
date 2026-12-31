@@ -2481,22 +2481,25 @@ check "it turns auto-merge off" logged "pr merge --disable-auto https://github.c
 mutual="names this pull request too"
 needs_6="pull request #6, because its change needs this one"
 for text in "$needs_6" "#6 to merge, because it needs this one" "ourostack/example#6, because it needs this one" \
-  "https://github.com/ourostack/example/pull/6, because it needs this one" "#6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one"; do
+  "https://github.com/ourostack/example/pull/6, because it needs this one" "_#6_ to merge, not #6b6b6b, because it needs this one" \
+  "_ourostack/example#6_, because it needs this one" "www.github.com/ourostack/example/pull/6/files, because it needs this one" "#6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one"; do
   stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this change"
   expect 0 "a wait that names one waiting back: $text" ouro "$clone" s wait 5 "$text"
   same "it says so once: $text" 1 "$(grep -cF "The wait on #6 $mutual" "$work/out")"
   check "it still writes the wait: $text" logged "pr comment https://github.com/ourostack/example/pull/5"
 done
 for text in $'a run, because the checks don\'t show it.\n\nWhat ends the wait: [the fault](https://github.com/ourostack/example/pull/5#issuecomment-9) is fixed.' \
-  "OUROSTACK/EXAMPLE#5, because it needs this change"; do
+  "OUROSTACK/EXAMPLE#5, because it needs this change" "__#5__ to land" "http://github.com/ourostack/example/pull/5" "the colour #5f5f5f and #5."; do
   stub ""; waiting_pr; target_pr "OWNER|Waiting on $text"
   expect 0 "a wait that names one waiting back in other words" ouro "$clone" s wait 5 "$needs_6"
   check "it finds this pull request in: $text" outputs "The wait on #6 $mutual"
 done
 stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"
+echo '{"state": "open"}' >"$work/stub/rest-pull"
 expect 0 "a wait on the other pull request" ouro "$clone" s wait 6 "pull request #5, because its change needs this one"
 check "it says so from the other side" outputs "The wait on #5 $mutual"
 check "it writes the other wait" logged "pr comment https://github.com/ourostack/example/pull/6"
+rm -f "$work/stub/rest-pull"
 expect 0 "a wait written again with --hold" ouro "$clone" s wait 5 "$needs_6" --hold 101
 check "it says so again" outputs "The wait on #6 $mutual"
 check "it rewrites the wait" logged "--method PATCH repos/ourostack/example/issues/comments/101"
@@ -2507,11 +2510,22 @@ says_nothing_new() {
   check "it writes the wait that names $1" logged "pr comment https://github.com/ourostack/example/pull/5"
 }
 stub ""; waiting_pr; target_pr; says_nothing_new "one with no wait"
-stub ""; waiting_pr; target_pr "OWNER|Waiting on #55 and other/example#5, because another change needs them"; says_nothing_new "one that waits for something else"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #55, other/example#5, the colour #5f5f5f and a #5th try"; says_nothing_new "one that waits for something else"
 stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one" "OWNER|No longer waiting: it landed"; says_nothing_new "one whose wait has ended"
 stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one"; echo closed >"$work/stub/target-pr-state"; says_nothing_new "one that has merged or closed"
 rm -f "$work/stub/target-pr-state"; refuse 'pull/6 --json comments'; says_nothing_new "one whose comments can't be read"
-rm -f "$work/stub/refuse" "$work/stub/target-pr"; says_nothing_new "one that can't be read at all"
+rm -f "$work/stub/refuse"
+for read in "pulls/6 --jq .state" "pull/6 --json comments"; do
+  stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"; echo "$read" >"$work/stub/stall"
+  for how in "" "--hold 101"; do
+    : >"$work/stub/log"
+    # shellcheck disable=SC2086 # two words, or none
+    OURO_PR_MUTUAL_WAIT=1 expect 0 "GitHub never answers '$read' (${how:-a new wait})" ouro "$clone" s wait 5 "$needs_6" $how
+    check "it says that it ran out of time" outputs "ran out of time seeing whether"
+    check "the wait was written before that read" awk -v read="$read" '/^pr comment |--method PATCH /{ wrote = 1 } index($0, read) && !tried { tried = 1; after = wrote } END { exit !after }' "$work/stub/log"
+  done
+done
+rm -f "$work/stub/stall" "$work/stub/target-pr"; says_nothing_new "one that can't be read at all"
 entry() { echo "{\"data\":{\"resource\":{\"state\":\"$1\",\"isInMergeQueue\":$2,\"autoMergeRequest\":${3:-null},\"id\":\"PR_5\"}}}"; }
 wait_wrong() { ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder" "$@"; }
 check "outside a queue, it takes nothing out of one" lacks "dequeuePullRequest"

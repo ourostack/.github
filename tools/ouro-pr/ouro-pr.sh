@@ -1345,11 +1345,14 @@ say_holds() {
   done <<<"$2"
 }
 
-# The pull requests and issues that text $2, written in repository $1, names as #6, owner/repo#6 or a link: each once, as owner/repo#6 in small letters.
+# The pull requests and issues that text $2, written in repository $1, names as #6, owner/repo#6 or a link: each once, as
+# owner/repo#6 in small letters. As on GitHub, _#6_ names one, and the colour #6b6b6b and #6th don't.
 named_in() {
-  tr '[:upper:]' '[:lower:]' <<<"$2" |
-    grep -oE 'https://github\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/(pull|issues)/[0-9]+|[a-z0-9_.-]+/[a-z0-9_.-]+#[0-9]+|(^|[^a-z0-9_])#[0-9]+' |
-    sed -E -e 's|^https://github\.com/(.*)/[a-z]+/([0-9]+)$|\1#\2|' -e "s|^[^a-z0-9_]?#|$(tr '[:upper:]' '[:lower:]' <<<"$1")#|" | sort -u
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -nr --arg repo "$1" --arg text "$2" '
+    [$text | ascii_downcase
+     | scan("(?:(?<![a-z0-9.-])(?:https?://)?(?:www\\.)?github\\.com/([a-z0-9_-]+/[a-z0-9._-]+)/(?:pull|issues)/|(?<![a-z0-9])([a-z0-9][a-z0-9_-]*/[a-z0-9._-]+)#|(?<![a-z0-9&])#)([0-9]+)(?![a-z0-9])")
+     | "\(.[0] // .[1] // ($repo | ascii_downcase))#\(.[2])"] | unique[]'
 }
 # Says which open pull requests named in the wait $2 on pull request $1 have a standing wait that names $1 too (#1147). It only
 # tells, since two waits can name each other without being stuck, and passes over whatever can't be read.
@@ -1368,6 +1371,20 @@ say_mutual_waits() {
     label=$ref; [ "${ref%#*}" != "${this%#*}" ] || label="#${ref##*#}"
     say "The wait on $label names this pull request too, so neither may be able to go first. If each waits for the other, decide which goes first, and move the other's condition to it: $url"
   done
+}
+# The same, for 30 seconds at most.
+look_for_mutual_waits() {
+  local pid watcher status=0
+  set -m # a process group of its own, so that ending it ends the gh it started too
+  say_mutual_waits "$1" "$2" </dev/null &
+  pid=$!
+  set +m
+  (sleep "${OURO_PR_MUTUAL_WAIT:-30}" && kill -- "-$pid") >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null || status=$?
+  kill "$watcher" 2>/dev/null || true
+  wait "$watcher" 2>/dev/null || true
+  [ "$status" = 0 ] || say "ran out of time seeing whether every pull request it names waits for this one."
 }
 
 # Match an explicit hold on this PR, not ordinary uses of "wait" or quoted examples. It reads a sentence at a time, because a
@@ -1608,7 +1625,6 @@ post_wait() {
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
   stop_merging "$url" || stopped=$?
   [ "$stopped" != 2 ] || return 1
-  say_mutual_waits "$url" "$text"
   if [ -n "$hold" ]; then
     # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
     is=$(grep "^is $hold " <<<"$3")
@@ -1656,6 +1672,8 @@ post_wait() {
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
+  # Once it is written, since nothing read here may hold it up.
+  look_for_mutual_waits "$url" "$text"
   [ "$stopped" = 0 ]
 }
 

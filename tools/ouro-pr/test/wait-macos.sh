@@ -29,6 +29,7 @@ waits() { # waits <text> <how many times it says that #6 names this one too>
   else fails=1; printf 'FAIL %s: exit %s, said %s times, posted %s times\n%s\n' "$1" "$code" "$said" "$posted" "$out"; fi
 }
 waits "a build, because it needs one" 0
-waits "#6 to merge, because it needs this one" 1
+waits "_#6_ to merge, because it needs this one" 1
+waits "the colour #6b6b6b, because it reads better" 0
 waits "OuroStack/Example#6 (https://github.com/ourostack/example/pull/6), because it needs this one" 1
 exit "$fails"

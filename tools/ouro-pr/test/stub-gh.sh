@@ -12,6 +12,8 @@ echo "$*" >>"$STUB_DIR/log"
 jq() { command jq -S "$@"; } # gh sorts the keys of an object that --jq prints
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
+# A $STUB_DIR/stall file holds part of a call that isn't answered for a minute.
+if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then sleep 60; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # $STUB_DIR/racing file is a comment another run posts just before an edit, an "after-read" or "before-post" file all the comments as
 # another run left them once they've been read or just before a post, a
