@@ -843,7 +843,8 @@ unassign_user() {
 # until then, the claim it just took over looks as if it still stands. $4 is who was assigned before the claim.
 # It leaves what it read in confirmed. With must_show=1, this run's comment has to show even when $3 already had the issue.
 # With still_held=1 it corrects a claim the session already has, so it's deleted when the session let go before it landed, as a renewal is.
-confirmed="" must_show="" again="" still_held=""
+# let_go is the exit status when that happened, so say_begun can tell it from a comment GitHub refused.
+confirmed="" must_show="" again="" still_held="" let_go=1
 confirm_claim() {
   local name=$1 n=$2 session=$3 before=$4 try events claim_state="" who="" since="" url="" holder what="your renewal"
   [ "$still_held" != 1 ] || [ "${renew_claim:-0}" = 1 ] || what="the comment that says it's being built"
@@ -871,7 +872,7 @@ confirm_claim() {
         else
           say "#$n was released just before $what was posted, and that ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
         fi
-        exit 1
+        exit "$let_go"
       fi
     fi
     if [ "$claim_state" = live ] && [ "$who" != "$session" ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
@@ -1127,19 +1128,22 @@ hand_on_claim() {
   exit 1
 }
 
-# Posts $4, which says that session $3 has started on issue $2, on a claim that is its own already. $5 is who was assigned. When GitHub doesn't
-# take the comment or doesn't show it, the issue is still this session's, so that is said and the claim succeeds, unless it went to somebody else.
+# Posts $4, a claim that says session $3 has started on issue $2, on one that is its own already. $5 is who was assigned. When GitHub doesn't
+# take the comment or doesn't show it, the issue is still this session's, so that is said and the command goes on. It stops when the session let
+# go of the issue meanwhile, or somebody else has it.
 say_begun() {
   local name=$1 n=$2 session=$3 status=0 events who=""
-  must_show=1
-  if [ "$dry" = 1 ]; then post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$4" "${saved_note:+ $saved_note}" "$session")" "" "$5"; return 0; fi
+  must_show=1 still_held=1
+  if [ "$dry" = 1 ]; then post_claim "$name" "$n" "$session" "$4" "" "$5"; return 0; fi
   read_user
-  (post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$4" "${saved_note:+ $saved_note}" "$session")" "the claim still says nobody has started" "$5") || status=$?
+  (let_go=3; post_claim "$name" "$n" "$session" "$4" "the claim still says nobody has started" "$5") || status=$?
+  # Never read again after that one: the list can still show the comment that was just deleted.
+  [ "$status" != 3 ] || exit 1
   if [ "$status" != 0 ]; then
     events=$(claim_events "$name" "$n") || exit "$status"
     IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
     [ "$who" = "$session" ] || exit "$status"
-    say "#$n is yours all the same, so go on. Its claim may still say nobody has started: run this again later."
+    say "#$n is $session's all the same. Its claim may still say nobody has started, so have $session run this later: gh ouro-pr claim https://github.com/$name/issues/$n --as $session"
   fi
   assign_user "$name" "$n"
 }
@@ -1155,11 +1159,9 @@ settle_begun() {
   [ "$who" = "$session" ] && [ -n "$says" ] || return 0
   if [ -n "$again" ]; then
     [ -n "$begun" ] || return 0
-    still_held=1
     say "#$n has its worker's claim too, made at the same moment, so the claim has to say it's being built."
   elif [ -n "$posted" ]; then return 0; fi # Its own comment says so, and a run whose comment came after that sees it.
-  must_show=1
-  post_claim "$name" "$n" "$session" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "the claim still says nobody has started" "$user_login"
+  say_begun "$name" "$n" "$session" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "$user_login"
 }
 
 # Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
@@ -1561,11 +1563,16 @@ do_claim() {
         say "renewing your claim on #$n before it lapses."
       elif [ -n "$handing" ] && [ "$handing_out" = 1 ] && [ -n "$begun" ]; then
         # An earlier run was cut off before it could put this right.
-        opening="Claimed by $session: building this now." refused="the claim still says nobody has started" still_held=1
+        opening="Claimed by $session: building this now."
         say "the worker of #$n has claimed it, but the claim said nobody had started, so this one says it's being built."
+        say_begun "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$assigned"
+        [ -z "$saved_say" ] || say "$saved_say"
+        if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
+        say_assigned "$n"
+        return 0
       elif [ -n "$handing" ] && [ "$handing_out" != 1 ]; then
         say "#$n is yours. Its claim said nobody had started, so this one says you have."
-        say_begun "$name" "$n" "$session" "$opening" "$assigned"
+        say_begun "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$assigned"
         [ -z "$saved_say" ] || say "$saved_say"
         if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
         say_assigned "$n"
@@ -2166,6 +2173,7 @@ if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
 fi
+if [ "$building" = 1 ] && [ -z "$to" ]; then say "--building goes with release --to <name>. Nothing was released."; exit 2; fi
 if [ -n "$to" ]; then
   [ -n "$session" ] || { say "--to needs your session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   [ "$to" != "$session" ] || { say "--to needs a different session name."; exit 2; }

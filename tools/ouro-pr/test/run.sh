@@ -636,6 +636,9 @@ stub ""; said7 70 "$run_claims" | said
 expect 0 "and one whose claim is over an hour old" handed_started
 check "says nothing of a worker to come" bash -c "! jq -r '.[-1].body' '$work/stub/comments' | grep -q 'has yet to say it has started'"
 expect 2 "--building goes with release only" ouro "$work/c1/clone" session-a claim 7 --building
+stub ""; said7 5 "$run_claims" | said
+expect 2 "and only with --to" ouro "$work/c1/clone" session-a release 7 --building "a cloud agent is building it"
+same "so the issue stays claimed" "live|session-a" "$(holds7 "$NOW")"
 # Handed on, by an edit or in a comment, nobody has started again.
 stub ""; said7 5 "$run_claims" | said
 expect 0 "the run hands it to a worker with a name of its own" hand session-a session-b
@@ -715,6 +718,20 @@ check "takes nothing" lacks "$posts7"
 stub ""; said7 5 "$a_claims" | said
 expect 0 "a hand-on whose reason quotes those words" hand session-a session-b "its claim said: b${not_begun#b}"
 same "still says that nobody has started" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
+# The issue is still its holder's when GitHub refuses the comment that puts the words right.
+keeps() { # keeps <name> <ouro's words for it>..., with the comments on standard input
+  local name=$1; shift
+  stub ""; said; refuse "$posts7"
+  expect 0 "$name" ouro "$work/c1/clone" "$@"
+  check "and hears whose the issue is" outputs "all the same"
+}
+keeps "a run that asks again while GitHub refuses comments" session-a claim 7 --handing-out < <(said7 6 "$a_claims"; said7 5 "$run_claims")
+keeps "a worker whose run has just taken it over for it" session-b claim 7 --take-over "it is mine" --from session-a < <(said7 5 "$a_claims"; said7 4 "$b_is_given")
+# The session let go before that comment landed. The stub goes on listing what was deleted, as GitHub can for a moment.
+stub ""; said7 5 "$run_claims" | said; { said7 5 "$run_claims"; said7 0 "$a_releases"; } | overlaps before-post
+expect 1 "a first claim just after its run let the issue go" ouro "$work/c1/clone" session-a claim 7 --renew
+check "says that nobody holds it" outputs "Nobody holds it now"
+check "and never to go on" lacks_out "all the same"
 # Callers take these words for somebody else's claim, so none about our own may have them.
 stub ""; echo '[]' >"$work/stub/comments"; said7 0 "$a_claims" | overlaps before-post; : >"$work/stub/ignore-assignee"
 expect 1 "a run whose worker claimed at once, and isn't assigned" ouro "$work/c1/clone" session-a claim 7 --handing-out
