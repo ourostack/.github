@@ -1857,6 +1857,8 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
   assert.deepEqual([...whatFailed(log("\u001b[31m FAIL \u001b[39m src/__tests__/a.test.ts > daemon > uses the runner"))], ["src/__tests__/a.test.ts > daemon > uses the runner"]);
   assert.deepEqual([...whatFailed(log('    "failed": 2,', '    "failed_ids": [', '      "AC",', '      "AD"', "    ]", "  },", '  "passed": false'))], ["scenario AC", "scenario AD"]);
   assert.deepEqual([...whatFailed(log("src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'."))], ["error TS2322 in src/a.ts"]);
+  // As GitHub writes it in the log of a job that knows TypeScript's errors (ouroboros#5364).
+  assert.deepEqual([...whatFailed(log("##[error]src/a.ts(3,5): error TS2304: Cannot find name 'b'."))], ["error TS2304 in src/a.ts"]);
   assert.deepEqual([...whatFailed(log("/w/src/a.ts", "  1:2  warning  Unused  no-unused", "  12:3  error  Unexpected any. Specify a type  @typescript-eslint/no-explicit-any", "", "\u2716 2 problems (1 error, 1 warning)"))], ["@typescript-eslint/no-explicit-any in /w/src/a.ts"]);
 });
 
