@@ -1,0 +1,12 @@
+name: probe queue with a skipped check 812
+on: { pull_request: , merge_group: }
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    steps: [{ run: "true" }]
+  gate:
+    name: probe-gate-812
+    needs: work
+    if: always() && !(needs.work.result == 'success')
+    runs-on: ubuntu-latest
+    steps: [{ run: "false" }]
