@@ -761,12 +761,13 @@ drop_second_claims() {
     fi
     id=${url##*#issuecomment-}
     plain=$(gh api "repos/$name/issues/comments/$id" --jq '.created_at == .updated_at and (.body | startswith("Claimed by '"$session"': ") or startswith("Claim renewed by '"$session"': ") or startswith("Taken over by '"$session"' from "))' 2>&1) || case "$plain" in
-      *"HTTP 404"*) continue ;; # Already gone: the list was behind.
+      *"HTTP 404"*) gone="$gone $url"; continue ;; # Already gone: the list was behind.
       *) printf '%s\n' "$plain" >&2; plain="" ;;
     esac
     if [ "$plain" = false ]; then
       say "your claim on #$n came second and is still there, because it was edited since ($url). Save what you need from it, then delete it, so the issue shows one owner."
     elif [ "$plain" = true ] && run gh api --method DELETE "repos/$name/issues/comments/$id" --silent; then
+      gone="$gone $url"
       [ "$dry" = 1 ] || say "deleted your claim on #$n, which came second, so the issue shows one owner."
     else
       say "your claim on #$n came second, but it could not be deleted ($url), so the issue still shows two owners. Delete that comment."
@@ -794,6 +795,13 @@ unassign_user() {
   fi
 }
 
+# Issue $2's claim_events without this run's claims that it took back, because GitHub can list them for a moment more.
+standing_events() {
+  local got
+  got=$(claim_events "$1" "$2") || return 1
+  awk -F'|' -v gone=" $gone " '$6 == "" || !index(gone, " " $6 " ")' <<<"$got"
+}
+
 # Reads issue $2 again after session $3 claimed it or took it over, since another session may have done the same between
 # the read and the claim. Returns 0 when $3 has it, and 3 when it gave way to a session that then gave way too, so nobody has it. Else it
 # stops this run (exit 1). GitHub can be a moment
@@ -803,10 +811,13 @@ confirm_claim() {
   local name=$1 n=$2 session=$3 before=$4 try events claim_state="" who="" since="" url="" holder missed=""
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
-    events=$(claim_events "$name" "$n") || continue
+    events=$(standing_events "$name" "$n") || continue
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     if [ "$claim_state|$who" = "live|$session" ]; then
-      missed=$(claims_it_missed "$session" "$mine" "$events")
+      # An older claim of this session's that still stands was there for the other session to see, so that one came second.
+      IFS='|' read -r claim_state holder _ <<<"$(awk -F'|' -v mine=" $mine " '$6 == "" || !index(mine, " " $6 " ")' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+      missed=""
+      [ "$claim_state|$holder" = "live|$session" ] || missed=$(claims_it_missed "$session" "$mine" "$events")
       if [ -n "$missed" ]; then
         # That session takes its comment back if it saw this claim. If it's still there at the last look, it may think it has the issue.
         [ "$try" = 3 ] || continue
@@ -844,8 +855,9 @@ confirm_claim() {
 
 # Takes back what session $3 just claimed on issue $2, because another session has it: the one that $6 names (claims_it_missed), or
 # the holder that $5, the issue's events, gives. $4 is who was assigned before. Then it reads the issue again. The other session may have
-# given way at the same time, and whichever of the two finishes last finds that nobody has the issue. Returns 3 then, for another go, so
-# one of them ends up with it, however slow either is. Else this says who has it, and stops this run (exit 1).
+# given way at the same time, and whichever of the two finishes last finds that nobody has the issue, or only who had it before: the holder
+# this run takes it over from, or this session's own older claim. Returns 3 then, for another go, so
+# one of them ends up with it, however slow either is. Returns 0 if this run's claim couldn't be taken back and now stands. Else this says who has it, and stops this run (exit 1).
 give_way() {
   local name=$1 n=$2 session=$3 before=$4 events=$5 missed=$6 url try claim_state="" who="" since="" at="" holder read="" when="first" late=$unsure
   if [ -n "$missed" ]; then
@@ -864,18 +876,17 @@ give_way() {
   if [ -n "$late" ] && [[ $'\n'$events$'\n' != *"|$late"$'\n'* ]]; then undo_claim "$name" "$n" "$late" || true; fi
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
-    events=$(claim_events "$name" "$n") || continue
+    events=$(standing_events "$name" "$n") || continue
     read=1
     IFS='|' read -r claim_state who since at _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
-    # This session's own claim can still show for a moment.
-    [ "$who|$claim_state" = "$session|live" ] || break
+    break
   done
   if [ -z "$read" ]; then
     say "another session claimed #$n too, so your claim was taken back, and then #$n couldn't be read. See who has it: gh ouro-pr status https://github.com/$name/issues/$n."
     exit 1
   fi
-  if [ "$who|$claim_state" = "$session|live" ]; then return 0; fi
-  if [ -z "$who" ] || [ "$claim_state" != live ]; then return 3; fi
+  if [ "$who|$claim_state" = "$session|live" ] && [[ " $mine " == *" $at "* ]]; then return 0; fi
+  if [ -z "$who" ] || [ "$claim_state" != live ] || [ "$who" = "$session" ] || [ "$who" = "$replaces" ]; then return 3; fi
   # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
   holder=$(claimant_user "$who" "$events")
   if [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$before," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
@@ -1077,9 +1088,11 @@ keep_claim() {
 }
 
 # Takes back this run's claim $3 on issue $2, by its link.
+gone="" # the links of those it took back
 undo_claim() {
-  if [[ $3 == */commit/* ]]; then write_claim "$1" "$2" "ouro-claim withdraws ${3##*/}"
-  else gh api --method DELETE "repos/$1/issues/comments/${3##*#issuecomment-}" >/dev/null; fi
+  if [[ $3 == */commit/* ]]; then write_claim "$1" "$2" "ouro-claim withdraws ${3##*/}" || return 1
+  else gh api --method DELETE "repos/$1/issues/comments/${3##*#issuecomment-}" >/dev/null || return 1; fi
+  gone="$gone $3"
 }
 
 # The first of the other sessions' standing claims in comments that were posted no earlier than this run's first claim in git, from this
@@ -1160,8 +1173,9 @@ say_assigned() {
 # The assignment is the very next call after the comment. Reading the claim back can take a minute on a busy machine, and a
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
 mine=""
+replaces="" # the holder this run takes the issue over from
 post_claim() {
-  local name=$1 n=$2 session=$3 round got
+  local name=$1 n=$2 session=$3 round got rest="nobody has it"
   if [ "$dry" = 1 ]; then
     if [ -n "${7:-}" ]; then issue_comment "$name" "$n" "$4" "$5"; else keep_claim "$name" "$n" "$4" "$5"; fi
     run gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=@me"
@@ -1177,7 +1191,8 @@ post_claim() {
     [ "$round" = 3 ] || say "another session claimed #$n too, and both gave way, so this claims it again."
   done
   [ -z "$user_login" ] || [[ ",$6," == *",$user_login,"* ]] || unassign_user "$name" "$n" "$session"
-  say "another session kept claiming #$n at the same moment as this one, and both gave way each time, so nobody has it. Try again in a minute."
+  if [ -n "$replaces" ]; then rest="it's still $replaces's"; elif [ "${renew_claim:-0}" = 1 ]; then rest="your claim wasn't renewed and lapses when it would have"; fi
+  say "another session kept claiming #$n at the same moment as this one, and both gave way each time, so $rest. Try again in a minute."
   exit 1
 }
 
@@ -1199,7 +1214,9 @@ take_over_issue() {
       exit 1
     fi
   fi
+  replaces=$from
   post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned" "$([ -n "$handed" ] || echo comment)"
+  replaces=""
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
   say "took #$n over from $from."
 }
@@ -1947,7 +1964,7 @@ HELP
 gh ouro-pr status <issue-or-pr>: for an issue, prints claimed, lapsed, free, or closed, followed by its details.
   A free issue names the last effective release comment, if any. An unreadable issue or claim exits nonzero.
   A number uses GH_REPO or this folder's repository; an issue link or owner/repo#number works from any folder.
-  For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details.
+  For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details. If somebody has claimed it, says who on standard error.
 HELP
       ;;
     *) return 1 ;;
@@ -1969,10 +1986,23 @@ watch_them() {
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
+# Says who has a claim on pull request $1 (its link), apart from how it merges: a claim kept in git shows nowhere on its page.
+say_pull_claim() {
+  local name n events claim_state who since url
+  [[ $1 =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+) ]] || return 0
+  name=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
+  events=$(claim_events "$name" "$n") || { say "could not read #$n's claims, so whether somebody has it is unknown."; return 0; }
+  IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+  case $claim_state in
+    live) say "#$n is claimed by $who since $since ($url)." ;;
+    lapsed) say "the claim on #$n by $who since $since lapsed ($url)." ;;
+  esac
+}
 if [ "${1:-}" = status ]; then
   [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   target=$2
-  if [[ ! $target =~ ^https://github\.com/[^/]+/[^/]+/issues/ ]] && gh pr view "$target" --json url --jq .url >/dev/null 2>&1; then
+  if [[ ! $target =~ ^https://github\.com/[^/]+/[^/]+/issues/ ]] && pull_link=$(gh pr view "$target" --json url --jq .url 2>/dev/null); then
+    say_pull_claim "$pull_link"
     merge_status "$target"; exit $?
   fi
   status_repo="" status_number=${target#\#}
@@ -1988,7 +2018,7 @@ if [ "${1:-}" = status ]; then
     { say "could not read $status_repo#$status_number."; exit 1; }
   case $status_type in
     open|closed) issue_status "$status_repo" "$status_number" "$status_type"; exit $? ;;
-    pull) merge_status "https://github.com/$status_repo/pull/$status_number"; exit $? ;;
+    pull) say_pull_claim "https://github.com/$status_repo/pull/$status_number"; merge_status "https://github.com/$status_repo/pull/$status_number"; exit $? ;;
     *) say "could not read $status_repo#$status_number."; exit 1 ;;
   esac
 fi

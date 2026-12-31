@@ -50,6 +50,8 @@ if [ -d "$STUB_DIR/github.git" ]; then
       github rev-parse -q --verify refs/ouro-claims/7 >/dev/null || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
       # A $STUB_DIR/page-2 file holds how the second page of 100 fails, and an empty-repository file makes the first one fail.
       pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' refs/ouro-claims/7 | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
+      # An old-list file makes GitHub slow to list what was taken back.
+      [ ! -f "$STUB_DIR/old-list" ] || pages=$(jq 'map(select(.commit.message | startswith("ouro-claim withdraws") | not))' <<<"$pages")
       if [ -f "$STUB_DIR/page-2" ]; then
         jq '.[:100]' <<<"$pages" | jq -r "${@: -1}"; echo '{"message":"No"}'; echo "gh: No ($(cat "$STUB_DIR/page-2"))" >&2; exit 1
       fi
