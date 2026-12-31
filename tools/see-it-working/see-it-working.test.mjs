@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ALONE, BODY, FIXES, PULLS, names, pin, run } from "./see-it-working.mjs";
+import { ALONE, BODY, FIXES, PULLS, main, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
 const release = (tag_name, hour, over = {}) => ({ tag_name, created_at: at(hour), published_at: at(hour), draft: false, ...over });
@@ -619,4 +619,22 @@ test("a pull request past the first 1,000 of GitHub's search is still listed", (
   for (const got of [few, many]) assert.deepEqual(got.wrote.flatMap((w) => w.fixes), ["- pull request #11 in v2"]);
   assert.equal(searches(few), 10);
   assert.equal(searches(many), 12);
+});
+
+test("CLI help and unknown arguments stop before running; supported invocations keep their behavior", () => {
+  const calls = [], output = [], errors = [];
+  const options = { run: (values) => calls.push(values), log: (line) => output.push(line), error: (line) => errors.push(line), env: { GITHUB_REPOSITORY: "o/r", SHIPS: "tags:v", FROM: "2026-12-25" } };
+
+  assert.equal(main(["--help"], options), 0);
+  assert.equal(output[0], "Usage: node tools/see-it-working/see-it-working.mjs [--dry-run] [--help]");
+  assert.equal(main(["--dry-rnu"], options), 2);
+  assert.match(errors[0], /--dry-rnu/);
+  assert.deepEqual(calls, []);
+
+  assert.equal(main(["--dry-run"], options), 0);
+  assert.equal(main([], options), 0);
+  assert.deepEqual(calls, [
+    { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: true },
+    { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: false },
+  ]);
 });

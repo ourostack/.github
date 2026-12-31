@@ -335,6 +335,20 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   log(call(["issue", "create", "-R", repo, "--title", "See these fixes working in the release", "--label", LABEL, "--body", BODY + FIXES + found]));
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  run({ repo: process.env.GITHUB_REPOSITORY, ships: process.env.SHIPS, from: process.env.FROM, dryRun: process.argv.includes("--dry-run") });
+const USAGE = "Usage: node tools/see-it-working/see-it-working.mjs [--dry-run] [--help]";
+
+export function main(argv = process.argv.slice(2), { run: execute = run, env = process.env, log = console.log, error = console.error } = {}) {
+  const unknown = argv.find((argument) => !["--dry-run", "--help"].includes(argument));
+  if (unknown !== undefined) {
+    error(`Unknown argument: ${unknown}\n${USAGE}`);
+    return 2;
+  }
+  if (argv.includes("--help")) {
+    log(USAGE);
+    return 0;
+  }
+  execute({ repo: env.GITHUB_REPOSITORY, ships: env.SHIPS, from: env.FROM, dryRun: argv.includes("--dry-run") });
+  return 0;
 }
+
+if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) process.exitCode = main();
