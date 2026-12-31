@@ -11,7 +11,7 @@ Nobody keeps a list. A public repository of ourostack or spoonjoy that isn't arc
 - a published release
 - a `testflight/` tag
 - a finished deployment to an environment for people (so not a preview, a test or a staging one)
-- a run that passed on its default branch, of a workflow named `deploy…`, `pages…`, `testflight…` or `app-store…`
+- a run that passed on its default branch, of a workflow named `deploy…`, `pages…`, `testflight…` or `app-store…`, excluding workflows with `test` or `tests` as a separate name part
 
 Some of those have nothing anybody uses by itself, such as a package other apps build in. The agent that finds that out closes the issue as not planned, and it's asked again after three months, in case it has an app by then.
 
