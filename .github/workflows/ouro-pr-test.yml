@@ -3,9 +3,9 @@ name: ouro-pr tests
 on:
   push:
     branches: [main]
-    paths: ["tools/ouro-pr/**", "tools/pr-clock/waits.mjs", "tools/pr-clock/red-owner.mjs", "tools/internal-names/**", "tools/no-ai-trailer/**", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
   pull_request:
-    paths: ["tools/ouro-pr/**", "tools/pr-clock/waits.mjs", "tools/pr-clock/red-owner.mjs", "tools/internal-names/**", "tools/no-ai-trailer/**", ".github/workflows/ouro-pr*.yml"]
+    paths: ["tools/ouro-pr/**", "tools/internal-names/**", "tools/no-ai-trailer/**", "tools/pr-clock/**", "tools/red-main/**", "tools/infra/**", ".github/workflows/auto-revert*.yml", ".github/workflows/ouro-pr*.yml"]
 
 permissions:
   contents: read

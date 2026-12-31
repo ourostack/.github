@@ -19,7 +19,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { everyWait, standingWaits } from "../pr-clock/waits.mjs";
+import { everyWait, standingWaits } from "../pr-clock/pr-clock.mjs";
 import { aboutRedMain } from "../pr-clock/red-owner.mjs";
 import { TRANSIENT, QUOTA_OUT, ghArgs } from "../rearm-merges/rearm-merges.mjs";
 import { MARKER as OWN_TESTS_MARKER, jobLog, whatFailed } from "../rearm-merges/own-tests.mjs";
