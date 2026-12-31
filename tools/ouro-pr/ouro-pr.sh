@@ -2,7 +2,7 @@
 # ouro-pr: publish the current branch as a pull request that merges itself when green.
 #
 # Install once (always runs the latest version from ourostack/.github main):
-#   gh alias set --clobber ouro-pr '!f=$(mktemp) && gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$f" && bash "$f" "$@"'
+#   gh alias set --clobber ouro-pr '!f=$(mktemp) && gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$f" && OURO_PR_MAIN=1 bash "$f" "$@"'
 # Then, from a finished, reviewed, locally validated branch:
 #   gh ouro-pr                       # title and body from the commits
 #   gh ouro-pr --title "..." --body-file - <<'EOF'   # your own text on the lines after it, then EOF
@@ -106,7 +106,12 @@ run_main_copy() {
   err=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-err.XXXXXX")
   gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$latest" 2>"$err" &
   pid=$!
-  (sleep 15 && kill "$pid" 2>/dev/null) &
+  (
+    sleep 15 &
+    sleeper=$!
+    trap 'kill "$sleeper" 2>/dev/null; wait "$sleeper" 2>/dev/null; exit' TERM
+    wait "$sleeper" && kill "$pid" 2>/dev/null
+  ) </dev/null >/dev/null 2>&1 &
   watcher=$!
   status=0
   wait "$pid" || status=$?

@@ -18,10 +18,10 @@ Ari, 2026-11-07: "can we have auto merge on pass by default? and we keep it safe
 
 ### `gh ouro-pr`: the one command
 
-Install it once on any machine:
+Install it on any machine (run this again to update an older alias):
 
 ```sh
-gh alias set --clobber ouro-pr '!f=$(mktemp) && gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$f" && bash "$f" "$@"'
+gh alias set --clobber ouro-pr '!f=$(mktemp) && gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$f" && OURO_PR_MAIN=1 bash "$f" "$@"'
 ```
 
 On a machine that several agents share, also put [`gh-cache`](../tools/gh-cache/README.md) in front of `gh`, so that looking again at something unchanged doesn't use up the calls we all share:

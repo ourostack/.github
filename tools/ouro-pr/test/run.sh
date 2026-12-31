@@ -25,6 +25,25 @@ same() { # same <name> <expected> <actual>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$3', wanted '$2'"; fi
 }
 
+mkdir "$work/download"
+cat >"$work/download/gh" <<'EOF'
+#!/usr/bin/env bash
+echo fetch >>"$FETCH_LOG"
+cat "$FETCH_SCRIPT"
+EOF
+chmod +x "$work/download/gh"
+alias_command=$(sed -n "s/^#   gh alias set --clobber ouro-pr '\\(.*\\)'$/\\1/p" "$script")
+check "the documented alias fetches once and a local copy ends promptly through a pipe" env \
+  PATH="$work/download:$PATH" FETCH_SCRIPT="$script" FETCH_LOG="$work/fetches" ALIAS_COMMAND="${alias_command#!}" node -e '
+const { spawnSync } = require("node:child_process");
+const { readFileSync, writeFileSync } = require("node:fs");
+for (const command of [process.env.ALIAS_COMMAND, `bash "$FETCH_SCRIPT" "$@"`]) {
+  writeFileSync(process.env.FETCH_LOG, "");
+  const result = spawnSync("bash", ["-c", `${command} | cat`, "alias", "--help"], { timeout: 3000, encoding: "utf8" });
+  if (result.status !== 0 || result.error || readFileSync(process.env.FETCH_LOG, "utf8") !== "fetch\n" || result.stderr.includes("WARNING")) process.exit(1);
+}
+'
+
 # Pure functions: run in their own shell, so the script's set -e never reaches this one.
 lib() { OURO_PR_LIB=1 OURO_PR_MAIN=1 bash -c 'source "$1"; shift; "$@"' _ "$script" "$@"; }
 ev() { printf '%s|%s|%s|%s|%s|%s\n' "$@"; } # ev <kind> <session> <login> <epoch> <created_at> <url>

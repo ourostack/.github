@@ -88,6 +88,40 @@ test("tells.json agrees with surfaces.json and every default readme gets an entr
   assert.equal(new Set(all.map((t) => t.id)).size, all.length);
 });
 
+test("the profile lists registered repositories for people by family", () => {
+  const profile = readFileSync(new URL("../../profile/README.md", import.meta.url), "utf8");
+  const omitted = {
+    "ouro-current-fixture-android": "test fixture",
+    "ouro-current-fixture-windows": "test fixture",
+    "drain-claims-probe": "throwaway probe",
+    "npm-advisories-probe": "throwaway probe",
+    "credit-line-probe": "throwaway probe",
+    "queue-probe": "throwaway probe",
+    "visual-proof-probe": "throwaway probe",
+    "adoption-evidence": "data repository",
+    "spoonjoy-apple-builds": "build runner",
+    "ouro-ui-nav-lab": "throwaway mockups",
+  };
+  const sections = {
+    ouroboros: "**Ouroboros**", desk: "**Desk**", "ouro-ui": "**Ouro UI**",
+    apps: "**Apps**", tools: "**Tools**", home: "**Home**", labs: "## Labs",
+  };
+  for (const { repo, family } of registry.filter((s) => s.kind === "github-about")) {
+    const name = repo.split("/")[1];
+    if (Object.hasOwn(omitted, name)) continue;
+    const section = profile.split(sections[family])[1]?.split(family === "labs" ? "<br clear=" : "\n")[0];
+    assert.ok(section?.includes(`https://github.com/${repo})`), `${repo} is missing from ${family}`);
+  }
+  assert.match(profile, /\[chime-in\]\(https:\/\/github\.com\/ourostack\/chime-in\) \(archived\)/);
+});
+
+test("the documented ouro-pr alias matches its installation command", () => {
+  const script = readFileSync(new URL("../../tools/ouro-pr/ouro-pr.sh", import.meta.url), "utf8");
+  const guide = readFileSync(new URL("../../agents/prs-merge-within-30-minutes.md", import.meta.url), "utf8");
+  const command = script.match(/^#   (gh alias set --clobber ouro-pr .+)$/m)?.[1];
+  assert.ok(command && guide.includes(command));
+});
+
 test("problems names an unregistered surface and a source with no threshold", () => {
   const bad = { tells: [{ id: "page:nope", text: { repo: "o/r", paths: ["a"] }, sources: [{ repo: "o/s", paths: ["b"] }] }] };
   const got = problems(bad, registry);
