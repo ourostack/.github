@@ -17,7 +17,7 @@
 // REARM_ORG names the organization. Needs GH_TOKEN with write access to its repositories' contents and pull requests.
 
 import { pathToFileURL } from "node:url";
-import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { standingWaits } from "../pr-clock/waits.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,

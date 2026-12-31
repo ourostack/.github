@@ -22,7 +22,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { standingWaits } from "../pr-clock/pr-clock.mjs";
+import { standingWaits } from "../pr-clock/waits.mjs";
 import { COMMITS_PAGE, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, everyWait, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, tooOld } from "./pr-clock.mjs";
+import { everyWait, standingWaits } from "./waits.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });

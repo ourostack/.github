@@ -2594,7 +2594,7 @@ comment_of() { jq -r --arg id "$1" '.comments[] | select(.url | endswith("-" + $
 tool_wait() { printf 'Waiting on %s\n\nLook again by: 2027-01-16T08:00Z\nWhat ends the wait:\n- #9 merging\n\nOnce that has happened, or if nobody is on it any more (it was s), anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' "$1" "$pull" "$pull"; }
 pull=https://github.com/ourostack/example/pull/5
 wait_text=$(tool_wait "#9 to merge, because its test fails")
-clock_reads() { PR="$work/stub/pr" CLOCK="$here/../../pr-clock/pr-clock.mjs" node --input-type=module -e 'import { readFileSync } from "node:fs"; const { everyWait } = await import(process.env.CLOCK); for (const w of everyWait({ comments: { nodes: JSON.parse(readFileSync(process.env.PR, "utf8")).comments } })) console.log(`${w.ended} ${w.said}\n${w.body}`);'; }
+clock_reads() { PR="$work/stub/pr" CLOCK="$here/../../pr-clock/waits.mjs" node --input-type=module -e 'import { readFileSync } from "node:fs"; const { everyWait } = await import(process.env.CLOCK); for (const w of everyWait({ comments: { nodes: JSON.parse(readFileSync(process.env.PR, "utf8")).comments } })) console.log(`${w.ended} ${w.said}\n${w.body}`);'; }
 stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment'
 expect 0 "a wait ends while GitHub takes no new comment" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 check "and it merges" logged "pr merge --squash"
@@ -2686,7 +2686,7 @@ check "without a new one" lacks "pr comment"
 stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment'; : >"$work/stub/lost-answer"
 expect 0 "an edit that landed without an answer ends the wait" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 check "and it merges" logged "pr merge --squash"
-stub ""; waiting_pr "OWNER|$wait_text|alice"; : >"$work/stub/lost-answer"; echo 'userContentEdits|json comments|^pr comment' >"$work/stub/after-edit-refuse"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; : >"$work/stub/lost-answer"; echo 'userContentEdits|json comments|issues/5/comments|^pr comment' >"$work/stub/after-edit-refuse"
 expect 1 "one that can't be read back either doesn't merge" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 check "it says that it can't tell" outputs "this can't tell whether the wait has ended"
 check "and doesn't say that it still stands" silent "still stands"
