@@ -1948,6 +1948,39 @@ expect 0 "a branch pushed before the rule still takes new commits" ouro "$clone"
 same "they go out as they are" "$(git -C "$clone" rev-parse HEAD)" "$(git --git-dir="$work/old/origin.git" rev-parse feature)"
 rm -f "$work/stub/rules"
 
+# Another session in the same clone moves origin/main while this one fetches it (#1305). Git runs this hook once it has read
+# the old origin/main and before it writes the new one.
+new_repo "$work/busy"
+clone="$work/busy/clone"
+git clone -q -b main "$work/busy/origin.git" "$work/busy/other"
+cat >"$work/busy/move" <<EOF
+#!/bin/bash
+unset GIT_DIR
+in_clone() { git --git-dir="$clone/.git" -c user.name=t -c user.email=t@example.com "\$@"; }
+old=\$(in_clone rev-parse refs/remotes/origin/main)
+new=\$(in_clone commit-tree -p "\$old" -m moved "\$old^{tree}")
+in_clone update-ref refs/remotes/origin/main "\$new" && echo moved >>"$work/busy/moves"
+exec "\$@"
+EOF
+chmod +x "$work/busy/move"
+git config --file "$work/busy/config" uploadpack.packObjectsHook "$work/busy/move"
+main_moves() { # a commit on GitHub's main that the clone lacks, so that Git has something to fetch
+  git -C "$work/busy/other" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m "$1"
+  git -C "$work/busy/other" push -q origin HEAD:main
+  : >"$work/busy/moves"
+}
+busy() { GIT_CONFIG_GLOBAL="$work/busy/config" ouro "$@"; }
+busy_fetch() { (cd "$clone" && GIT_CONFIG_GLOBAL="$work/busy/config" lib fetch_briefly origin refs/heads/main); }
+main_moves "Main moves"
+stub ""
+expect 0 "a pull request opens while another session moves origin/main" busy "$clone" session-b --title "Build the thing" --body-file "$work/plain.md"
+check "it did move meanwhile" test -s "$work/busy/moves"
+check "the pull request was opened" logged "pr create"
+main_moves "Main moves again"
+expect 0 "the fetch that looks for conflicts before a merge gets through too" busy_fetch
+check "origin/main moved then as well" test -s "$work/busy/moves"
+same "and it has GitHub's main" "$(git --git-dir="$work/busy/origin.git" rev-parse main)" "$(git -C "$clone" rev-parse FETCH_HEAD)"
+
 # The line Copilot's cloud requires goes through the push rules, and saving twice leaves the same commits on GitHub (#749).
 new_repo "$work/cloud-push"
 clone="$work/cloud-push/clone"
