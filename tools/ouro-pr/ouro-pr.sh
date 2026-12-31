@@ -157,10 +157,13 @@ say_watch() {
 say_published() {
   [ -z "${published_said:-}" ] && [ "$dry" != 1 ] || return 0
   published_said=1
-  local now kept=""
-  now=$(gh pr view "$url" --json title,body --jq '((.body // "") | gsub("\r"; "") | gsub("(?s)<!--.*?-->"; "") | [split("\n")[] | select(test("\\S"))]) as $lines
+  local now pick kept=""
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  pick='((.body // "") | gsub("\r"; "") | gsub("(?s)<!--.*?-->"; "") | [split("\n")[] | select(test("\\S"))]) as $lines
     | ($lines | map(select(test("^\\s*#+\\s") | not))[0] // $lines[0] // "" | sub("^\\s+"; "")) as $first
-    | "titled \"\(.title)\", and its description " + (if $first == "" then "is empty" else "starts \"\(if ($first | length) > 140 then $first[0:140] + "..." else $first end)\"" end)' 2>/dev/null) && [ -n "$now" ] ||
+    | "titled \"\(.title)\", and its description " + (if $first == "" then "is empty" else "starts \"\(if ($first | length) > 140 then $first[0:140] + "..." else $first end)\"" end)'
+  now=$(gh pr view "$url" --json title,body --jq "$pick" 2>/dev/null) || now=$(rest_pull "$url" "$pick") || now=""
+  [ -n "$now" ] ||
     { say "couldn't read the title and description back, so check that they're yours: gh pr view $url"; return 0; }
   [ -z "${text_unused:-}" ] || kept=" It was already open, so the title or description you gave wasn't used."
   say "on GitHub it's $now.$kept If that isn't what you meant to publish, replace it: gh pr edit $url --title \"...\" --body-file - <<'EOF'"
@@ -975,24 +978,26 @@ issue_comment() {
 }
 
 # gh pr create with "$@". GitHub refuses every new post from our shared account for about half an hour once it has posted too
-# much, and the branch is pushed by then: ourostack/poopalz#467 had no pull request 40 minutes later, because its agent had
-# stopped meanwhile (#1252). So that one refusal is waited out, and any other failure ends it. A refusal after the pull
-# request opened, over its labels say, gives a link or says "update failed", and isn't tried again. A run that was cut off can
+# much, or used up the hour's calls, and the branch is pushed by then: ourostack/poopalz#467 had no pull request 40 minutes
+# later, because its agent had stopped meanwhile (#1252). So that one refusal is waited out, and any other failure ends it. A
+# refusal after the pull request opened, over its labels say, gives a link or says "update failed", and isn't tried again. A run that was cut off can
 # be repeated: GitHub opens no second pull request for a branch. The checks for another one with the same work ran before the
 # wait, so each try looks whether one opened since. same_work is what it would name, or nothing.
 same_work=""
+# What GitHub says once our account has used up the hour's calls of one kind. It has them again within the hour.
+CALLS_SPENT='API rate limit (already )?exceeded'
 open_pr() {
-  local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-45} wait=${OURO_PR_CREATE_SECONDS:-60}
+  local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-65} wait=${OURO_PR_CREATE_SECONDS:-60}
   err=$(mktemp) since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   until link=$(gh pr create "$@" 2>"$err"); do
     try=$((try + 1))
-    if [ -n "$link" ] || grep -qi 'update failed' "$err" || ! grep -qiE 'submitted too quickly|secondary rate limit|blocked from content creation' "$err"; then
+    if [ -n "$link" ] || grep -qi 'update failed' "$err" || ! grep -qiE "submitted too quickly|secondary rate limit|blocked from content creation|$CALLS_SPENT" "$err"; then
       cat "$err" >&2; rm -f "$err"; [ -z "$link" ] || say "it did open: $link"
       return 1
     fi
     if [ "$try" = 1 ]; then
       cat "$err" >&2
-      say "GitHub refuses new posts from this account for now, usually for about half an hour. The branch is pushed. Leave this running: it tries again every $wait seconds and opens the pull request itself. If it gets cut off, run the same command again."
+      say "GitHub refuses new posts from this account for now, usually for less than an hour. The branch is pushed. Leave this running: it tries again every $wait seconds and opens the pull request itself. If it gets cut off, run the same command again."
     fi
     if [ "$try" -ge "$tries" ]; then
       say "GitHub still refuses new posts from this account, so there's no pull request yet. The branch is pushed. Run the same command again later."
@@ -1171,9 +1176,9 @@ settle_begun() {
 # names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. The PR clock's standingWaits reads them the same
 # way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
-  local found
+  local found pick
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  if ! found=$(gh pr view "$1" --json comments --jq '
+  pick='
     [.comments[] | select((.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) or .author.login == "arimendelow")
      | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: [], named: false};
@@ -1183,12 +1188,21 @@ holds() {
           | ($end // (if (.on | length) == 1 and (.named | not) then .on[0].id else null end)) as $id
           | .named = (.named or $end != null) | .off += [.on[] | select(.id == $id)] | .on |= map(select(.id != $id))
         else . end)
-    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")' 2>/dev/null); then
+    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")'
+  if ! found=$(gh pr view "$1" --json comments --jq "$pick" 2>/dev/null) && ! found=$(rest_comments "$1" | jq -r "$pick" 2>/dev/null); then
     say "could not read the comments on $1, so a hold on it can't be seen. Try again."
     return 1
   fi
   printf '%s' "$found"
 }
+# GraphQL and REST each have an hourly allowance, so what gh pr view can't read because the first is spent is asked of the second:
+# the comments of pull request $1 as gh gives them, and field $2 (a jq filter) of pull request $1.
+rest_comments() {
+  local repo=${1#https://github.com/}
+  gh api --paginate "repos/${repo%/pull/*}/issues/${1##*/}/comments?per_page=100" 2>/dev/null |
+    jq -s '{comments: (add | map({body, url: .html_url, authorAssociation: .author_association, author: {login: .user.login}}))}'
+}
+rest_pull() { local repo=${1#https://github.com/}; gh api "repos/${repo%/pull/*}/pulls/${1##*/}" --jq "$2" 2>/dev/null; }
 standing() { sed -n 's/^on //p' <<<"$1"; }
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each.
@@ -2244,7 +2258,8 @@ without_ai_credit() {
 commit_messages() {
   local ends
   if [ -n "${range:-}" ]; then git log --format=%B "$range"; return; fi
-  ends=$(gh pr view "$1" --json url,baseRefOid,headRefOid --jq '"\(.url | sub("^https://github.com/"; "") | sub("/pull/.*"; ""))/compare/\(.baseRefOid)...\(.headRefOid)"') || return 1
+  ends=$(gh pr view "$1" --json url,baseRefOid,headRefOid --jq '"\(.url | sub("^https://github.com/"; "") | sub("/pull/.*"; ""))/compare/\(.baseRefOid)...\(.headRefOid)"' 2>/dev/null) ||
+    ends=$(rest_pull "$1" '"\(.base.repo.full_name)/compare/\(.base.sha)...\(.head.sha)"') || return 1
   gh api --paginate "repos/$ends?per_page=100" --jq '.commits[].commit.message'
 }
 # Adds the cloud's line to msg_body when a commit of pull request $1 has it, beside any trailers the body ends with.
@@ -2262,8 +2277,9 @@ merge_message() {
   if [ "${2:-}" = just-opened ]; then
     msg_subject="$title (#${pr##*/})"
     msg_body=$(cat "$body_file")
-  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
-    msg_body=$(gh pr view "$pr" --json body --jq .body) || { say "could not read the description of $pr."; return 1; }
+  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null) ||
+      msg_subject=$(rest_pull "$pr" '"\(.title) (#\(.number))"'); then
+    msg_body=$(gh pr view "$pr" --json body --jq .body 2>/dev/null) || msg_body=$(rest_pull "$pr" '.body // ""') || { say "could not read the description of $pr."; return 1; }
   elif [ -n "$title" ]; then
     msg_subject="$title"
     msg_body=$(cat "$body_file")
@@ -2294,6 +2310,80 @@ merge_with_message() {
 merge_with_prepared_message() {
   local pr=${*: -1} flags=("${@:1:$#-1}")
   run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
+}
+
+# auto_merge_on <pull request> <has a queue> <method flag> <command...>: runs the command, which turns auto-merge on, with what it
+# says in $err. landed is set if the pull request has merged, and stopped if it's closed or on hold now.
+#
+# Auto-merge takes GraphQL calls, and all our agents share one hourly allowance of them. Without any left it was simply left off, and
+# each agent guessed when to run this again: ourostack/poopalz#569 passed its checks 13 minutes after it opened, then sat for an
+# hour. So that one refusal is waited out, and any other ends it. REST has an allowance of its own, so where there's no queue
+# rest_merge looks each time whether it may merge now.
+landed="" stopped=""
+say_on() { # what became of pull request $1, which $2 when its checks pass
+  if [ -n "$landed" ]; then say "merged: $1"; return; fi
+  say "auto-merge on: it $2 when its checks pass."
+  say_watch "$1"
+}
+auto_merge_on() {
+  local pr=$1 queue=$2 method=$3 held waits code try=0 tries=${OURO_PR_MERGE_TRIES:-65} wait=${OURO_PR_MERGE_SECONDS:-60}; shift 3
+  landed="" stopped=""
+  until err=$("$@" 2>&1); do
+    # Once it waits, a read that fails is only asked again.
+    grep -qiE "$CALLS_SPENT" <<<"$err" || { [ "$try" != 0 ] && grep -q "could not read the" <<<"$err"; } || return 1
+    if [ "$try" = 0 ]; then
+      ! is_stacked "$pr" || return 1 # it never has auto-merge, and merge_stacked asks REST
+      [ -n "${merge_pr:-}" ] || say_unread # before the wait, so there is time to act on it
+      say "our account has used up this hour's GraphQL calls, which auto-merge takes. Leave this running: it tries again every $wait seconds, and does the rest itself. If it gets cut off, run: gh ouro-pr merge $pr"
+    fi
+    if [ "$queue" != true ]; then
+      code=0; rest_merge "$pr" "$method" || code=$?
+      case $code in
+        0) landed=1; return 0 ;;
+        2) stopped=1 err="it was closed"; return 1 ;;
+      esac
+    fi
+    while :; do
+      try=$((try + 1))
+      [ "$try" -lt "$tries" ] || return 1
+      sleep "$wait"
+      # Somebody may have put it on hold meanwhile, so nothing is asked until that can be read.
+      held=$(holds "$pr" 2>/dev/null) || { err="its comments couldn't be read, so a hold on it can't be seen"; continue; }
+      waits=$(holding "$held")
+      [ -n "$waits" ] || break
+      # Auto-merge that was on from before would go past it.
+      gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || say "couldn't turn auto-merge off, so look whether it is: gh pr view $pr --json autoMergeRequest"
+      say_holds "$pr" "$waits"
+      stopped=1 err="it was put on hold meanwhile"
+      return 1
+    done
+  done
+  # Once its checks have passed, turning auto-merge on merges it there and then. A new one's haven't yet.
+  { [ "$try" = 0 ] && [ -z "${merge_pr:-}" ]; } || [ "$(rest_pull "$pr" .merged)" != true ] || landed=1
+}
+# Merges pull request $1 with method flag $2 over REST. Fails when it can't or may not yet, with 2 when it's closed. GitHub calls it
+# clean, or unstable when only checks nobody requires are left, once auto-merge would merge it: until then it's blocked, for an
+# admin too, whose own merge could otherwise go past the required checks.
+rest_merge() {
+  local pr=$1 path=${1#https://github.com/} ask answer state head onto repo branch held
+  path="repos/${path%/pull/*}/pulls/${pr##*/}"
+  ask='if .merged then "merged" elif .state != "open" then "closed" elif .stack != null then "stacked" else "\(.mergeable_state) \(.head.sha) \(.base.ref) \(.head.repo.full_name) \(.head.ref)" end'
+  answer=$(rest_pull "$pr" "$ask") || return 1
+  read -r state head onto repo branch <<<"$answer"
+  case $state in
+    merged) return 0 ;;
+    closed) return 2 ;;
+    clean | unstable) ;;
+    *) return 1 ;;
+  esac
+  [ "$onto" = "${pr_base:-$base}" ] || return 1 # another branch may require nothing
+  merge_message "$pr" "${just_opened:-}" 2>/dev/null && [[ $msg_subject == *" (#${pr##*/})" ]] || return 1
+  [ "$2" != --squash ] || add_cloud_line "$pr" 2>/dev/null || return 1
+  # Read last: a hold, a newer commit (GitHub can be behind a push) and whether all that still stands.
+  held=$(holds "$pr" 2>/dev/null) && [ -z "$(holding "$held")" ] || return 1
+  [ "$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha 2>/dev/null)" = "$head" ] || return 1
+  [ "$(rest_pull "$pr" "$ask")" = "$answer" ] || return 1
+  gh api --method PUT "$path/merge" -f "sha=$head" -f "merge_method=${2#--}" -f "commit_title=$msg_subject" -f "commit_message=$msg_body" >/dev/null 2>&1
 }
 
 # How branch <base> of <owner/repo> takes a merge: "<auto-merge allowed> <has a queue> <method flag> <required checks>". With no
@@ -2417,11 +2507,13 @@ merge_stacked() {
   say "GitHub hasn't said whether it merged. Look at $pr${uuid:+ and merge request $uuid} before trying again."
   return 1
 }
-# Whether nothing holds pull request $1 now: one may have been put on while its checks ran. $hold is the one just ended.
+# The holds still standing in $1, but for $hold, the one this run ended.
+holding() { standing "$1" | grep -v "^${hold:-none} " || true; }
+# Whether nothing holds pull request $1 now: one may have been put on while its checks ran.
 unheld() {
   local held waits
   held=$(holds "$1") || { say "not merged."; return 1; }
-  waits=$(standing "$held" | grep -v "^${hold:-none} " || true)
+  waits=$(holding "$held")
   [ -n "$waits" ] || return 0
   say "not merged."
   say_holds "$1" "$waits"
@@ -2672,7 +2764,8 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
+  # A whole address needs no asking when GitHub refuses to say.
+  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url) || pr_url=$(rest_pull "$merge_pr" .html_url) || exit 1
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   GH_REPO=$pr_repo; export GH_REPO
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
@@ -2696,7 +2789,7 @@ if [ "${merge_pr:-}" ]; then
     exit 1
   fi
   warn_queue_replay "$pr_url"
-  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName)
+  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName) || pr_base=$(rest_pull "$pr_url" .base.ref) || exit 1
   info=$(how_it_merges "$pr_repo" "$pr_base") || { nothing_merges_it "$pr_url"; exit 1; }
   read -r _ queue method required <<<"$info"
   if [ "$dry" = 1 ]; then
@@ -2704,10 +2797,9 @@ if [ "${merge_pr:-}" ]; then
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
-  elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
-    say "auto-merge on: it merges itself when its checks pass."
-    say_watch "$pr_url"
-  elif is_stacked "$pr_url"; then
+  elif auto_merge_on "$pr_url" "$queue" "$method" merge_with_message --auto "$method" "$pr_url"; then
+    say_on "$pr_url" "merges itself"
+  elif [ -z "$stopped" ] && is_stacked "$pr_url"; then
     merge_stacked "$pr_url" "$queue" "$method" || exit 1
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     merge_with_message "$method" --delete-branch "$pr_url"
@@ -3013,19 +3105,18 @@ if [ "$auto" != true ]; then
   exit 0
 fi
 if [ "$queue" = true ]; then
-  if run gh pr merge --auto "$url"; then
-    say "auto-merge on: it joins the merge queue when its checks pass."
-    say_watch "$url"
-  elif ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
+  if auto_merge_on "$url" true "" run gh pr merge --auto "$url"; then
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    say_on "$url" "joins the merge queue"
+  elif printf '%s\n' "$err" >&2; [ -n "$stopped" ] || ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
   if [ "$dry" = 1 ]; then
     if [ "$required" -gt 0 ]; then merge_with_message --auto "$method" "$url"; else say "no required checks: would wait for the PR's own checks, then merge"; fi
-  elif [ "$required" -gt 0 ] && err=$(merge_with_message --auto "$method" "$url" 2>&1); then
-    say "auto-merge on: it merges itself when its checks pass."
-    say_watch "$url"
-  elif [ "$required" -gt 0 ] && is_stacked "$url"; then
+  elif [ "$required" -gt 0 ] && auto_merge_on "$url" false "$method" merge_with_message --auto "$method" "$url"; then
+    say_on "$url" "merges itself"
+  elif [ "$required" -gt 0 ] && [ -z "$stopped" ] && is_stacked "$url"; then
     tell_claimants "$name" "$session" "$url" # before it waits for the checks
     merge_stacked "$url" false "$method" || { say_unread; echo "$url"; exit 1; }
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
