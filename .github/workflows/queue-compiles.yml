@@ -34,8 +34,8 @@ concurrency:
 jobs:
   compile:
     runs-on: ubuntu-latest
-    # 125 queued took 8 minutes on 31 December 2026 (run 52887022787). A bad day needs more: each one that doesn't compile adds up to 2.
-    timeout-minutes: 40
+    # For three systems, 28 minutes covered 118 of 151 queued on 31 December 2026 (run 52916791818), so the rest needs about 13 more. Each one that doesn't compile adds about 3.
+    timeout-minutes: 57
     outputs:
       found: ${{ steps.look.outputs.found }}
     steps:
@@ -110,7 +110,7 @@ jobs:
         env:
           QUEUED: ${{ runner.temp }}/queued.json
           WORKSPACE: engine
-          BUDGET_MIN: "28"
+          BUDGET_MIN: "45"
           CARGO_INCREMENTAL: "1"
           CARGO_PROFILE_DEV_DEBUG: "0"
           SDKROOT: /
