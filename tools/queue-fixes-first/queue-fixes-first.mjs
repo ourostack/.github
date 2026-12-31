@@ -80,7 +80,7 @@ const waiting = (ids) => `query{nodes(ids:${JSON.stringify(ids)}){... on PullReq
   timelineItems(last:${EVENTS},itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT,REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{__typename
     ... on AddedToMergeQueueEvent{createdAt actor{login}} ... on RemovedFromMergeQueueEvent{createdAt reason actor{login}}}}}}}`;
 const BUILDS = `query($owner:String!,$name:String!,$branch:String!){repository(owner:$owner,name:$name){object(expression:$branch){oid} mergeQueue(branch:$branch){
-  configuration{mergeMethod} entries(first:50){nodes{position jump state pullRequest{number headRefOid} headCommit{checkSuites(first:1){nodes{createdAt}}}}}}}}`;
+  configuration{mergeMethod} entries(first:50){nodes{position jump state pullRequest{number headRefOid} headCommit{statusCheckRollup{state} checkSuites(first:1){nodes{createdAt}}}}}}}}`;
 // The pull requests that changed last, with what shows that this job moved them.
 const HISTORY = `query($owner:String!,$name:String!,$branch:String!,$after:String){repository(owner:$owner,name:$name){
   pullRequests(baseRefName:$branch,orderBy:{field:UPDATED_AT,direction:DESC},first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{updatedAt
@@ -237,9 +237,19 @@ const areYoung = (entries, now) => {
   return ages.reduce((sum, age) => sum + age, 0) <= ages.length * YOUNG_MS;
 };
 
-// It has waited long enough for a restart, no build of it is running that a jump would throw away, and nothing says the jump
-// would be for nothing: it conflicts, or two tries since then changed nothing.
-const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.mergeable !== "CONFLICTING"
+// More than half of the builds a jump would restart have failed already, so finishing the others isn't worth a wait for what fixes them.
+// In ouroboros, on 31 December 2026, a fix for the queue (#5981) waited while 9 of 15 had failed and none had passed. One broken pull request
+// also fails every build behind it, which is why those ahead of it count even before they say anything. A failed optional check counts too:
+// asking which are required would cost a long read at every look, and a move is made at most once in RESTART_MS.
+const areFailing = (entries) => {
+  const lost = entries.filter((e) => e.headCommit && !e.jump);
+  const failed = lost.filter((e) => ["FAILURE", "ERROR"].includes(e.headCommit.statusCheckRollup?.state)).length;
+  return failed >= 3 && failed > lost.length / 2;
+};
+
+// It has waited long enough for a restart, or it's labelled for a queue that is failing. And no build of it is running that a jump would
+// throw away, and nothing says the jump would be for nothing: it conflicts, or two tries since then changed nothing.
+const isOverdue = (pr, entries, now) => (queuedFor(pr, now) >= RESTART_MS || (fixesQueue(pr) && areFailing(entries))) && pr.mergeable !== "CONFLICTING"
   && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
   && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
@@ -722,7 +732,7 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
       await gql(NOTE, { id: pr.id, body: clashNote(pr, news) }).catch((err) => log(`${label(pr)}: it couldn't be told why: ${err.message}`));
     };
     for (const pr of all.filter((p) => stuck.has(p.number) && still(p))) await stays(pr, stuck.get(pr.number));
-    const why = go?.restarted ? undefined : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
+    const why = go?.restarted ? undefined : !go?.prs.some((pr) => queuedFor(pr, now()) >= RESTART_MS) ? "Most of the queue's builds are failing" : `A fix has been queued for ${RESTART_MS / 3600000} hours and the queue hasn't restarted by itself`;
     const moved = new Set();
     for (const pr of goers.filter(still)) {
       const ahead = (clashes.get(pr.number) ?? []).filter((n) => moved.has(n));
