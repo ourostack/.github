@@ -264,9 +264,9 @@ jobs:
       # Required: every repository merges with gh ouro-pr. ouro-pr-test.yml runs only for some pull requests, so it can't be
       # required itself, and #1293 merged with it red. This runs for the same paths, read from there, and for a change to this file.
       - name: Test gh ouro-pr, when what its tests read changes
-        if: github.event_name == 'pull_request'
         run: |
-          paths=$(ruby -ryaml -e 'puts YAML.load_file(".github/workflows/ouro-pr-test.yml")[true]["pull_request"]["paths"].map { |p| ":(glob)" + p }')
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then exit 0; fi
+          paths=$(ruby -ryaml -e 'puts YAML.load_file(".github/workflows/ouro-pr-test.yml")[true]["pull_request"]["paths"].map { ":(glob)" + _1 }')
           [ -n "$paths" ]
           mapfile -t paths <<<"$paths"
           git diff --quiet --no-renames HEAD^1 HEAD -- "${paths[@]}" .github/workflows/brand-audit.yml && exit 0
