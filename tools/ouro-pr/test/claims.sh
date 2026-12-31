@@ -69,7 +69,8 @@ elsewhere() {
     if [ "$1" = in_ref ]; then echo "git update-ref refs/ouro-claims/7 $(tip)"; fi; } >"$work/stub/meanwhile"
   [ "$1" != in_ref ] || if [ -n "$before" ]; then github update-ref refs/ouro-claims/7 "$before"; else github update-ref -d refs/ouro-claims/7; fi
 }
-
+# goes_too: after elsewhere in_comment, that session gives way as well, and deletes its comment once this one's claim has gone.
+goes_too() { echo "echo \"echo '[]' >'$work/stub/comments'\" >'$work/stub/meanwhile'" >>"$work/stub/meanwhile"; }
 
 new_issue
 same "an issue with no claims is free" "free no-release" "$(standing)"
@@ -175,15 +176,28 @@ same "and the other has the issue" "claimed b" "$(standing)"
 new_issue; elsewhere in_comment "$(released b "done")" 0
 expect 0 "any other comment at that moment changes nothing" ouro a claim "$ISSUE"
 new_issue; elsewhere in_comment "$(claimed b)" -1 # The other gives way too, and takes its comment back once this one has gone.
-echo "echo \"echo '[]' >'$work/stub/comments'\" >'$work/stub/meanwhile'" >>"$work/stub/meanwhile"
+goes_too
 expect 0 "when both give way, the one that finishes last claims it again" ouro a claim "$ISSUE"
 same "so somebody has it" "claimed a 3 0" "$(standing) $(commits) $(comments)"
+new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; elsewhere in_comment "$(taken c b)" -1; goes_too
+expect 0 "when two takeovers give way to each other, the one that finishes last takes it over again" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+same "so it isn't left with who had stopped" "claimed a" "$(standing)"
+new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1; goes_too
+expect 0 "a hand-on and a takeover that give way to each other" ouro b release "$ISSUE" --to a "it's yours"
+same "leave it with a new holder too" "claimed a" "$(standing)"
+new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; elsewhere in_comment "$(taken c b)" -1
+expect 1 "a takeover gives way to one that stays" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+has "and is told whose it is" "c claimed #7 at the same moment"
+same "which has the issue" "claimed c" "$(standing)"
+new_issue; elsewhere in_comment "$(claimed b)" -1; : >"$work/stub/old-list"
+expect 1 "a claim that was taken back isn't called made while GitHub still lists it" ouro a claim "$ISSUE"
+has "it's told whose the issue is" "b claimed #7 at the same moment"
 new_issue; in_ref "$(claimed a)" 130; elsewhere in_comment "$(claimed b)" -1
 expect 1 "a lapsed claim that is renewed as another session claims in a comment gives way" ouro a claim "$ISSUE" --renew
 same "to the other" "claimed b" "$(standing)"
-new_issue; in_ref "$(claimed a)" 10; elsewhere in_comment "$(claimed b)" -1
+new_issue; in_ref "$(claimed a)" 90; elsewhere in_comment "$(claimed b)" -1
 expect 0 "a claim that is still live doesn't, when it's renewed" ouro a claim "$ISSUE" --renew
-same "because the other came second" "claimed a" "$(standing)"
+same "because the other came second, and the renewal stands" "claimed a last-activity 2027-01-15T08:00:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1,2,7,8)"
 for where in in_ref in_comment; do
   new_issue; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
   expect 1 "a session gives way to another account's ($where)" ouro a claim "$ISSUE"
@@ -250,6 +264,8 @@ expect 0 "it is released while GitHub refuses comments" ouro b release "$ISSUE" 
 same "in git" "free released-by 1 2" "$(on_pull) $(commits) $(comments)"
 new_issue; : >"$work/stub/is-pull"; echo "$no_comments" >"$work/stub/refuse"
 expect 0 "a pull request is claimed while GitHub refuses comments" ouro a claim "$ISSUE"
+ouro "" status "$ISSUE" >"$work/out" 2>&1
+has "its status says who has it" "#7 is claimed by a since 2027-01-15T08:00:00Z"
 expect 1 "which refuses it to others" ouro b claim "$ISSUE"
 expect 0 "it is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 expect 0 "and taken over" ouro c claim "$ISSUE" --take-over "it stopped" --from b
