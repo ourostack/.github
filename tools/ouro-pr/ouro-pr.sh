@@ -22,8 +22,8 @@
 #                                                                    # queue and comments "Waiting on ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
 # It stands through later pushes until somebody ends it. With several, --hold <comment> says which one ended, and it merges
-# once they all have. One whose queue build failed, and that waits only for pull requests queued behind it, stays in the
-# queue: the builds behind include it, so taking it out would restart the very fix it waits for.
+# once they all have. One that is right as it is, and whose queue build failed on something a pull request behind it fixes, can
+# stay in the queue with --stay-for <that one>, so the fix's build isn't restarted. --take-out says it has to come out.
 #
 # Something to add to a pull request that is already in a merge queue, where GitHub refuses a push:
 #   The queued change is wrong or would hurt someone: take it out with gh ouro-pr wait, fix it, then end the wait.
@@ -1156,7 +1156,7 @@ merge_status() {
     else
       say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
     fi
-    say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
+    say "If it is wrong or would hurt someone, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
   elif [ "$auto" = true ]; then
     say "$url is set to merge once green."
   elif [ -z "$waits" ]; then
@@ -1184,59 +1184,45 @@ do_wait() {
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
-# The pull requests of repository $1 that a wait saying $2 is for, one number a line, when it is for nothing else. Anything it
-# can't place, such as a reader, a run or a fix to the pull request itself, fails: that has to come out of the queue (#1176).
-waits_only_for() {
+# The pull requests of repository $1 named in the text on stdin, one number a line.
+pulls_named() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  jq -ern --arg repo "$1" --arg text "$2" '
-    ($repo | gsub("[.]"; "[.]")) as $own
-    | def named: # what one sentence waits for, up to its reason, as numbers
-        sub(",?\\s+because\\s.*$"; ""; "i") | sub("[.;\\s]+$"; "")
-        | gsub("https://github[.]com/\($own)/pull/(?<n>[0-9]+)"; "@\(.n)"; "i")
-        | gsub("(?<pre>^|[^\\w/.@-])(\($own))?#(?<n>[0-9]+)\\b"; "\(.pre)@\(.n)"; "i")
-        | gsub("\\[@(?<n>[0-9]+)\\]\\(@[0-9]+\\)"; "@\(.n)")
-        | if test("\\b(read|reads|reader|readers|reading|reviews?|reviewers?|reviewed|proofs?|proven?|evidence|answers?|reply|decisions?|approvals?|tests?|tested|testing|checks?|runs?|reruns?|replays?|evaluations?|measurements?|rebas\\w+|rebuil\\w+|push|pushes|after|before|until|then|once|when|if|on|onto|over|with|without|for|from|of|by|not|no|nor|or|its|itself|my|our|this|here)\\b"; "i")
-          then error("something else") else . end
-        | [splits("\\s*,\\s*(and\\s+)?|\\s+and\\s+|\\s+&\\s+")]
-        | map(capture("^([a-z][a-z-]*\\s+){0,6}@(?<n>[0-9]+)(\\s+(first|to (merge|land|go in|be merged)( first)?|merging( first)?|landing( first)?))?$"; "i").n) as $n
-        | if ($n | length) == 0 then error("nothing named") else $n end;
-    ($text | gsub("\r"; "") | split("\n") | map(select(test("\\S")))) as $lines
-    | if ($lines[0] | test("\\sbecause\\s"; "i") | not) or ($text | test("\\b(also|as well)\\b"; "i")) then error("something else") else . end
-    | [$lines[0] | named] + [$lines[1:][] | gsub("[*_`]"; "")
-        | if test("^\\s*([-+]\\s+)?who looks:"; "i") then empty
-          elif test("^\\s*([-+]\\s+)?what ends the wait:"; "i") then sub("^[^:]*:\\s*"; "") | named
-          else error("something else") end]
-    | add | unique[]' 2>/dev/null
+  jq -Rrs --arg repo "$1" '($repo | gsub("[.]"; "[.]")) as $own
+    | [match("(?:^|[^\\w/.@-])(?:\($own))?#([0-9]+)\\b|https://github[.]com/\($own)/pull/([0-9]+)\\b"; "gi").captures[].string // empty] | unique[]'
 }
-# Whether queued pull request $1, whose wait says $2, can stay in its queue, and how many builds taking it out restarts:
-# "stay 3", "leave 3", or "leave unknown". It stays only when all of this is so (#1176):
-#   - the queue merges on its newest green build, so a green one behind lands it, whatever its own build said;
-#   - its own build has failed, so it can't land alone, before what it waits for;
-#   - it waits for nothing but pull requests that are behind it in the same queue and can merge there;
-#   - nothing else holds it.
+# Where queued pull request $1 stands in its queue, given the numbers $2 it may wait for, as "<builds>|<why not>|<numbers>" (#1176):
+# how many builds taking it out restarts, or "unknown"; why it can't be left in, or nothing; and those of the numbers that are behind it and
+# can merge there. It can be left in only when the queue merges on its newest green build, so one behind lands it whatever its own build said;
+# when a required check failed on its own build, so it can't land alone, before what it waits for; and when no other wait holds it.
 place_in_queue() {
-  local url=$1 repo n numbers="" ask="" held seen
+  local url=$1 repo n ask="" held id others="" staying seen
   repo=${url#https://github.com/}; repo=${repo%/pull/*}
-  if numbers=$(waits_only_for "$repo" "$2") && held=$(holds "$url" 2>/dev/null) &&
-      [ -z "$(standing "$held" | grep -v "^${hold:-none} " || true)" ]; then
-    for n in $numbers; do ask+=" p$n:pullRequest(number:$n){mergeQueueEntry{position state mergeQueue{id}}}"; done
-  else numbers=""; fi
+  if [ -n "$2" ]; then
+    for n in $2; do ask+=" p$n:pullRequest(number:$n){mergeQueueEntry{position state mergeQueue{id}}}"; done
+    if held=$(holds "$url" 2>/dev/null) && staying=$(gh pr view "$url" --json comments --jq '.comments[] | select(.body | contains("<!-- ouro-stays -->")) | .url | split("-") | last' 2>/dev/null); then
+      while read -r id _; do
+        [ -z "$id" ] || [ "$id" = "$hold" ] || grep -qx "$id" <<<"$staying" || others="something else holds it too"
+      done <<<"$(standing "$held")"
+    else others="its comments couldn't be read, and something else may hold it"; fi
+  fi
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  seen=$(gh api graphql -f url="$url" -f owner="${repo%%/*}" -f repo="${repo#*/}" -f query='query($url:URI!,$owner:String!,$repo:String!){
-    resource(url:$url){... on PullRequest{mergeQueueEntry{position headCommit{statusCheckRollup{state}}
+  seen=$(gh api graphql -f url="$url" -F number="${url##*/}" -f owner="${repo%%/*}" -f repo="${repo#*/}" -f query='query($url:URI!,$number:Int!,$owner:String!,$repo:String!){
+    resource(url:$url){... on PullRequest{mergeQueueEntry{position headCommit{statusCheckRollup{contexts(first:100){nodes{
+        ... on CheckRun{conclusion isRequired(pullRequestNumber:$number)} ... on StatusContext{state isRequired(pullRequestNumber:$number)}}}}}
       mergeQueue{id configuration{mergingStrategy} entries(first:100){nodes{position headCommit{oid}}}}}}}
     repository(owner:$owner,name:$repo){nameWithOwner'"$ask"'}}' 2>/dev/null) || true
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  jq -er --arg numbers "$numbers" '.data as $data | $data.resource.mergeQueueEntry as $me | ($me.position | numbers) as $place
+  jq -er --arg numbers "$2" --arg others "$others" '.data as $data | $data.resource.mergeQueueEntry as $me | ($me.position | numbers) as $place
     | ([$me.mergeQueue.entries.nodes[] | select(.position > $place and .headCommit != null)] | length) as $builds
-    | ($numbers | [splits("\\s+")] | map(select(. != ""))) as $for
-    | if ($for | length) > 0 and $me.mergeQueue.configuration.mergingStrategy == "HEADGREEN"
-        and ($me.headCommit.statusCheckRollup.state | IN("FAILURE", "ERROR"))
-        and all($for[]; $data.repository["p" + .].mergeQueueEntry as $it
-          | $it != null and $it.mergeQueue.id == $me.mergeQueue.id and $it.position > $place and $it.state != "UNMERGEABLE")
-      then "stay \($builds)" else "leave \($builds)" end' <<<"$seen" 2>/dev/null || echo "leave unknown"
+    | [$numbers | splits("\\s+") | select(. != "") | select($data.repository["p" + .].mergeQueueEntry
+        | . != null and .mergeQueue.id == $me.mergeQueue.id and .position > $place and .state != "UNMERGEABLE")] as $behind
+    | (if $me.mergeQueue.configuration.mergingStrategy != "HEADGREEN" then "its queue needs every build to pass"
+        elif any($me.headCommit.statusCheckRollup.contexts.nodes[]?; .isRequired and ((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))) | not
+          then "no required check is known to have failed on its own build, so that could still merge it first"
+        else $others end) as $why
+    | "\($builds)|\($why)|\($behind | join(" "))"' <<<"$seen" 2>/dev/null || echo "unknown|its queue couldn't be read|"
 }
-# How many builds, in words: $1 from place_in_queue.
+# What taking it out does to $1 builds, in words.
 builds_restart() {
   case $1 in
     0) echo "restarts no other build" ;;
@@ -1246,9 +1232,10 @@ builds_restart() {
   esac
 }
 # Stops $1 merging, for a wait that says $2. It takes it out of the merge queue if it is in one: turning auto-merge off leaves it there, and it would still merge.
-# Returns 3 when it stays in the queue instead, which place_in_queue decides.
+# With --stay-for it returns 3 and leaves it there, when it can be left. Words can't show whether the change is right, so when it could be left
+# for a pull request the wait names, and neither --stay-for nor --take-out says which, it changes nothing and returns 4.
 stop_merging() {
-  local url=$1 text=$2 info id place tried=0
+  local url=$1 text=$2 info id named="$stay_for" builds why behind n tried=0
   # Auto-merge first: with it on, a pull request can join the queue right after the look below. This fails when it was off
   # already, and GitHub ignores it for one that's queued.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
@@ -1259,7 +1246,8 @@ stop_merging() {
       --jq '.data.resource | if .state == "MERGED" then "merged" elif .isInMergeQueue then "queued \(.id)" elif .autoMergeRequest then "auto" elif .isInMergeQueue == false then "off" else "unknown" end' 2>/dev/null) || info=unknown
     case $info in
       off)
-        [ "$tried" = 0 ] || say "It is out of the merge queue."
+        if [ "$tried" = 1 ]; then say "It is out of the merge queue."
+        elif [ -n "$stay_for" ]; then say "It isn't in a merge queue, so --stay-for changes nothing."; fi
         return 0 ;;
       merged)
         say "$url HAS ALREADY MERGED, so it can't wait. If it's wrong, fix or revert it in a new pull request now."
@@ -1273,12 +1261,24 @@ stop_merging() {
           return 1
         fi
         id=${info#queued }
-        place=$(place_in_queue "$url" "$text")
-        if [[ $place == stay\ * ]]; then
-          say "It stays in the merge queue: its own build failed, and what it waits for is behind it, in builds that include it. A green one lands both. Taking it out $(builds_restart "${place#stay }")."
-          return 3
+        [ -n "$stay_for" ] || [ "$take_out" = 1 ] || named=$(pulls_named "$GH_REPO" <<<"$text" | tr '\n' ' ')
+        IFS='|' read -r builds why behind <<<"$(place_in_queue "$url" "$named")"
+        if [ -n "$stay_for" ]; then
+          for n in $stay_for; do
+            [ -n "$why" ] || [[ " $behind " == *" $n "* ]] || why="#$n isn't behind it in the queue, or can't merge there"
+          done
+          if [ -z "$why" ]; then
+            say "It stays in the merge queue, where any green build behind it merges it. Taking it out $(builds_restart "$builds")."
+            return 3
+          fi
+          say "It can't be left in the merge queue: $why."
+        elif [ "$take_out" = 0 ] && [ -z "$why" ] && [ -n "$behind" ]; then
+          say "NOT WAITING YET: $url is STILL IN THE MERGE QUEUE, and any green build behind it merges it. Your reason names #${behind// /, #}, queued behind it, so run this again and say which is true:"
+          say "- This change is right as it is and may merge with any of them, such as when a test it doesn't touch failed: add --stay-for ${behind// /,}"
+          say "- It is wrong, needs something merged first, or waits for anything else too: add --take-out. That $(builds_restart "$builds")."
+          return 4
         fi
-        say "Taking it out of the merge queue $(builds_restart "${place#leave }")."
+        say "Taking it out of the merge queue $(builds_restart "$builds")."
         # shellcheck disable=SC2016
         gh api graphql -f id="$id" -f query='mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}' >/dev/null || true
         tried=1 ;;
@@ -1289,11 +1289,11 @@ stop_merging() {
   done
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0 stays=""
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0 stays="" keep=""
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
-  text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d' -e '/^It stays in the merge queue meanwhile/d')
+  text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d' -e '/^It was left in the merge queue/d')
   # Programs read the time from a line of its own. One written that way is the one meant; in a sentence, it's the last, since a
   # wait that is set again often names the time that passed first.
   given=$(printf '%s\n' "$text" | grep -iE "$marker$again$time" | tail -n 1 | grep -oiE "$again$time" | head -n 1 || true)
@@ -1320,11 +1320,15 @@ post_wait() {
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
   stop_merging "$url" "$text" || stopped=$?
   [ "$stopped" != 2 ] || return 1
+  [ "$stopped" != 4 ] || return 2
+  if [ "$stopped" = 3 ]; then
+    stopped=0; keep=" --stay-for ${stay_for// /,}"
+    # shellcheck disable=SC2016 # the backticks are Markdown
+    stays=$(printf '\n\nIt was left in the merge queue, where any green build behind it merges it, because the change is right as it is and its own build failed on something else. If it turns out to be wrong, take it out: `gh ouro-pr wait %s "<the fix>, because <why>" --take-out` <!-- ouro-stays -->' "$url")
+  fi
   # shellcheck disable=SC2016 # the backticks are Markdown
-  [ "$stopped" != 3 ] || { stopped=0; stays=$(printf '\n\nIt stays in the merge queue meanwhile, because its own build failed and what it waits for is behind it, in builds that include it. If this change turns out to be wrong itself, take it out: `gh ouro-pr wait %s "<the fix>, because <why>"`' "$url"); }
-  # shellcheck disable=SC2016 # the backticks are Markdown
-  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' \
-    "$first" "$deadline" "$lines" "$rest$stays" "${session:+ (it was $session)}" "$url" "$url")
+  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>%s`' \
+    "$first" "$deadline" "$lines" "$rest$stays" "${session:+ (it was $session)}" "$url" "$url" "$keep")
   if [ -n "$hold" ]; then
     repo=${url#https://github.com/}
     run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
@@ -1336,7 +1340,7 @@ post_wait() {
   if [ "$dry" = 1 ]; then
     say "This was a dry run, so $url doesn't wait on anything yet."
   elif [ -n "$stays" ]; then
-    say "$url now waits on ${first%.}. It can still merge, with a green build behind it. If the change itself is wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\""
+    say "$url now waits on ${first%.}. It is still queued, and any green build behind it merges it. If it turns out to be wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
   elif [ "$stopped" = 0 ]; then
     say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
   else
@@ -1351,7 +1355,7 @@ post_wait() {
     ! { grep -qiE 'command:[[:space:]]*[^[:space:]]' <<<"$text" || grep -oE '`[^`]+`' <<<"$text" | grep -E '[[:space:]]|^`[.]?/' >/dev/null; }; then
     say "Add the command to run, if there is one."
   fi
-  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --hold ${id:-<the link of the comment>}"
+  say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --hold ${id:-<the link of the comment>}$keep"
   if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
@@ -1721,7 +1725,7 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 selected_repo="" command=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1738,12 +1742,15 @@ gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment
 HELP
       ;;
     wait) cat <<'HELP'
-gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>]
+gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <comment>] [--stay-for <pr> | --take-out]
   Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
   the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
-  It stays in the queue when its own build there failed and all it waits for is pull requests queued behind it, as in
-  "#12 to merge, because its fix is what failed here": their builds include it, and taking it out restarts them. Waiting for
-  anything else, such as a reader, a run or a fix to this one, takes it out, and it says how many builds that restarts.
+  Taking it out restarts every build behind it, and it says how many. When its own build failed, and your reason names a pull request
+  queued behind it, it asks for one of these and does nothing until it has one:
+  --stay-for <pr>  leaves it in the queue. Only for a change that is right as it is and may merge with any green build behind it, as in
+                   "#12 to merge, because #12 fixes the test that failed here" --stay-for 12. Give more than one with commas. Where its own
+                   build could still merge it first, or something else holds it, it comes out all the same, and it says why.
+  --take-out       takes it out: it is wrong, needs something merged first, or waits for anything else too.
   Otherwise it fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
@@ -1850,7 +1857,7 @@ fi
 while [ $# -gt 0 ]; do
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--renew|claim:--take-over|claim:--from|release:--as|release:--to) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--take-over|claim:--from|release:--as|release:--to) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
@@ -1882,6 +1889,11 @@ while [ $# -gt 0 ]; do
     --hold) hold=${2:-}; hold=${hold##*-}
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
       shift 2 ;;
+    --take-out) take_out=1; shift ;;
+    --stay-for)
+      [[ ${2:-} =~ ^(#?[0-9]+|https://github\.com/[^/]+/[^/]+/pull/[0-9]+)(,(#?[0-9]+|https://github\.com/[^/]+/[^/]+/pull/[0-9]+))*$ ]] || { say "--stay-for needs the number of the pull request it waits for, such as 12, or 12,13"; exit 2; }
+      for n in ${2//,/ }; do n=${n##*/}; stay_for+="${stay_for:+ }${n#\#}"; done
+      shift 2 ;;
     --probe) probe=1; shift ;;
     --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2
       echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
@@ -1890,7 +1902,7 @@ while [ $# -gt 0 ]; do
       echo "       gh ouro-pr claim <issue> [--as name] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
       echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
       echo "       gh ouro-pr status <issue-or-pr>"
-      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
+      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>] [--stay-for <pr> | --take-out]"; exit 0 ;;
     -*) extra+=("$1"); shift ;;
     *)
       if [ "$claim_cmd" = release ]; then
@@ -1907,6 +1919,7 @@ done
 
 [ "$command" != merge ] || { [ -n "$merge_pr" ] && [[ $merge_pr != -* ]]; } || { say "merge needs a pull request before its options"; exit 2; }
 [ "$command" != wait ] || { [ -n "$wait_pr" ] && [[ $wait_pr != -* ]]; } || { say "wait needs a pull request before its options"; exit 2; }
+[ -z "$stay_for" ] || [ "$take_out" = 0 ] || { say "--stay-for leaves it in the merge queue and --take-out takes it out, so give one of them."; exit 2; }
 [ -z "$wait_pr" ] || [ -n "$wait_for" ] || { say "wait needs what it waits on and why"; exit 2; }
 if [ -n "$selected_repo" ]; then
   if [ -n "$claim_repo" ] || [[ ${merge_pr:-$wait_pr} == https://* ]]; then
