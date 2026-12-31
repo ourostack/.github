@@ -1466,6 +1466,43 @@ check "it carries the marker for the new session" logged "<!-- ouro-claim: sessi
 check "it says so" outputs "took #7 over from session-a."
 check "the branch is pushed" pushed "$work/t1" feature
 check "the PR is opened" logged "pr create"
+# ourostack/poopalz#467, 31 December: the branch was pushed, GitHub refused the pull request, and nobody tried again (#1252).
+creates() { [ "$(grep -c '^pr create --base' "$work/stub/log")" = "$1" ]; }
+for error in "pull request create failed: GraphQL: was submitted too quickly (createPullRequest)" "HTTP 403: You have exceeded a secondary rate limit and have been temporarily blocked from content creation."; do
+  new_repo "$work/t2"
+  stub "$(claim7 session-b)"; echo "$error" >"$work/stub/create-error"; echo 2 >"$work/stub/create-fails"
+  OURO_PR_CREATE_SECONDS=0 expect 0 "a pull request GitHub refuses for now is opened once it takes posts again: ${error:0:40}" ouro "$work/t2/clone" session-b --body-file "$body"
+  check "it asked until it was taken" creates 3
+  check "it says that it waits, once" test "$(grep -c "tries again every" "$work/out")" = 1
+  check "it goes on with the link it got" outputs "https://github.com/ourostack/example/pull/9"
+done
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo 9 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 OURO_PR_CREATE_TRIES=3 expect 1 "it gives up in the end" ouro "$work/t2/clone" session-b --body-file "$body"
+check "after as many tries as it has" creates 3
+check "it says there's no pull request" outputs "there's no pull request yet"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo "a pull request for branch \"feature\" already exists" >"$work/stub/create-error"; echo 1 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 expect 1 "any other failure ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "at the first try" creates 1
+check "with what GitHub said" outputs "already exists"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo "pull request update failed: You have exceeded a secondary rate limit" >"$work/stub/create-error"; echo 1 >"$work/stub/create-fails"
+OURO_PR_CREATE_SECONDS=0 expect 1 "a refusal over its labels, once it's open, ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "at the first try too" creates 1
+meanwhile() { printf '[{"url":"https://github.com/ourostack/example/pull/8","title":"T","body":"Fixes #%s","createdAt":"%s"}]\n' "$1" "$2" >"$work/stub/opened-meanwhile"; }
+echo "HTTP 403: secondary rate limit" >"$work/stub/create-error"
+new_repo "$work/t2"
+stub "$(claim7 session-b)"; echo 2 >"$work/stub/create-fails"; meanwhile 7 2099-01-01T00:00:00Z
+OURO_PR_CREATE_SECONDS=0 expect 1 "another pull request for the issue, opened during the wait, ends it" ouro "$work/t2/clone" session-b --body-file "$body"
+check "it names that one" outputs "https://github.com/ourostack/example/pull/8 opened meanwhile"
+for one in "71 2099-01-01T00:00:00Z" "7 2020-01-01T00:00:00Z"; do
+  new_repo "$work/t2"
+  stub "$(claim7 session-b)"; echo 2 >"$work/stub/create-fails"; meanwhile ${one% *} "${one#* }"
+  OURO_PR_CREATE_SECONDS=0 expect 0 "one for another issue, or from before, doesn't: $one" ouro "$work/t2/clone" session-b --body-file "$body"
+done
+rm -f "$work/stub/opened-meanwhile"
+rm -f "$work/stub/create-fails" "$work/stub/create-error"
 new_repo "$work/t3"
 stub "$(claim7 session-a)"; refuse 'POST .*/assignees'
 expect 0 "a refused assignment doesn't stop the publish" ouro "$work/t3/clone" session-b --take-over "stopped" --body-file "$body"
