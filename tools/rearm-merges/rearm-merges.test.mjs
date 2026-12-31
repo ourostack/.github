@@ -2004,14 +2004,14 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
 
 test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
   const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
-  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
+  const tests = "node --test tools/rearm-merges/*.test.mjs";
   // red-main-tests is a required check, so it has to start on every pull request.
   const audit = workflow("brand-audit.yml");
   const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
   assert.ok(job.includes(`run: ${tests}\n`));
   assert.doesNotMatch(job, /^ {4}if:/m);
   assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
-  assert.ok(!workflow("rearm-merges.yml").includes(tests));
+  for (const name of ["rearm-merges.yml", "fixed-on-main.yml"]) assert.doesNotMatch(workflow(name), /node --test/);
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {

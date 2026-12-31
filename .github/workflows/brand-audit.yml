@@ -255,7 +255,7 @@ jobs:
         run: node --test tools/red-main/red-main.test.mjs tools/red-main/auto-revert.test.mjs tools/red-main/release-runs.test.mjs tools/red-main/callers.test.mjs tools/red-main/watched.test.mjs tools/red-main/never-starts.test.mjs
       # Required: a broken merge keeper stops finished pull requests in every ourostack repository.
       - name: Test the merge keeper
-        run: node --test tools/rearm-merges/rearm-merges.test.mjs
+        run: node --test tools/rearm-merges/*.test.mjs
       - name: Test which repositories pin an older version of a shared tool
         run: node --test tools/pins/*.test.mjs
       - name: Test the read-only slow-step scanner

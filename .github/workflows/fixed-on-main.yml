@@ -1,0 +1,93 @@
+name: Run red pull requests again once main is fixed
+
+# A pull request that failed on something main has since fixed stays red until somebody merges main into it (#1261). Every ten
+# minutes this finds the ones with auto-merge on whose failed required checks have all passed on a newer main, and merges main in,
+# which starts their checks again. How often it does that to one that keeps failing: the top of tools/rearm-merges/fixed-on-main.mjs.
+#
+# It signs in the way the merge keeper does (rearm-merges.yml), and is a job of its own so that neither holds up the other.
+# Another organization calls it from a scheduled workflow in one of its repositories, with its own app:
+#
+#   jobs:
+#     update:
+#       uses: ourostack/.github/.github/workflows/fixed-on-main.yml@main
+#       with:
+#         org: <organization>
+#         client-id: <the app's client ID>
+#       secrets:
+#         MERGE_KEEPER_PRIVATE_KEY: ${{ secrets.<the app's private key> }}
+#
+# The app needs contents and pull requests write there, and its login in RETRIERS (tools/rearm-merges/rearm-merges.mjs).
+#
+# Its tests run in brand-audit.yml's red-main-tests, which is required. They don't run here: a broken test would stop the job.
+on:
+  schedule:
+    - cron: "4-59/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: "Only say what it would do."
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      org:
+        type: string
+        required: true
+      client-id:
+        type: string
+        required: true
+      dry-run:
+        type: boolean
+        default: false
+    secrets:
+      MERGE_KEEPER_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fixed-on-main-${{ inputs.org || 'ourostack' }}
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          repository: ourostack/.github
+          ref: main
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          repository: ourostack/.github
+          ref: main
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Sign in as the organization's app
+        id: app
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ inputs.client-id || 'Iv23lieT9cDMxqkJuA11' }}
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ${{ inputs.org || 'ourostack' }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Merge main into what main has fixed
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REARM_ORG: ${{ inputs.org || 'ourostack' }}
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+        shell: bash
+        run: node tools/rearm-merges/fixed-on-main.mjs $DRY_RUN 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
