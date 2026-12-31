@@ -738,7 +738,8 @@ issue_events() {
   status=$(printf '%s\n%s\n' "$events" "$pushes" | claim_status "$now" "$claim_lapse_seconds")
   # The branches of open pull requests here, whose pushes were just read.
   known=$(awk -F'|' -v repo="$name" '$1 == "checked" && tolower($3) == tolower(repo) { print $2 }' <<<"$pushes")
-  case "$status" in "live|"*)
+  # One made for a worker still to start is anybody's once nobody has begun (unstarted_since), so its links are looked up while it's live.
+  case "$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds" "" worker)/$status" in "1||"*) ;; *"/live|"*)
     while IFS= read -r names; do
       for raw in $names; do
         ref=$(branch_called "$raw") && grep -qxF -- "$ref" <<<"$known" && continue 2
@@ -1135,7 +1136,7 @@ post_claim() {
 }
 
 # When the claim that stands in the events on standard input was made for a worker who still hasn't started, or nothing when one has or may have,
-# or when it waits for something. A push since then to a pull request that names the issue may be that worker's, whatever was renewed after it.
+# or when it waits for something. A push since then to a pull request that names the issue, or to a branch linked on it, may be that worker's, whatever was renewed after it.
 # A pull request's claim never counts, because it's often for a cloud agent, which works without ever claiming.
 unstarted_since() {
   local events says begun first since last

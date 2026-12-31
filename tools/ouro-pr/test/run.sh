@@ -834,6 +834,16 @@ for push in read unread; do
   same "with nothing posted" 2 "$(jq length "$work/stub/comments")"
 done
 rm "$work/stub/open-pulls"
+# Or in a push to the branch linked on the issue. One last pushed before the hand-out is what the worker is to build on, so it settles nothing.
+for push in 40 unread 90; do
+  stub ""; { said7 50 "$run_claims"; said7 45 "Its branch: $tree/lane/a"; } | said
+  jq -n --arg at "$(at7 $((NOW - ${push/unread/40} * 60)))" '{"lane/a": [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
+  [ "$push" != unread ] || refuse "example/activity"
+  if [ "$push" = 90 ]; then want=0 posts=3; else want=1 posts=2; fi
+  expect "$want" "one with a linked branch asks for its last push ($push)" ouro "$work/c1/clone" session-b claim 7
+  same "and is taken only when that's older than the hand-out" "$posts" "$(jq length "$work/stub/comments")"
+done
+rm "$work/stub/activity-by-ref"
 for late in "$(said7 0 "$a_claims")" "$(said7 1 $'Stopped.\n\n<!-- ouro-claim-release: session-a -->'; said7 0 "$run_claims")"; do
   stub ""; said7 40 "$run_claims" | said; { said7 40 "$run_claims"; printf '%s\n' "$late"; } | overlaps after-read
   expect 1 "one that's started or handed out anew in the same moment stays" ouro "$work/c1/clone" session-b claim 7
