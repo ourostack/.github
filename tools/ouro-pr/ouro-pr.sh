@@ -1349,6 +1349,59 @@ say_holds() {
   done <<<"$2"
 }
 
+# The pull requests and issues that text $2, written in repository $1, names as #6, owner/repo#6 or a link: each once, as
+# owner/repo#6 in small letters. As on GitHub, _#6_ names one, and the colour #6b6b6b, step_#6 and #6th don't. Another site's
+# address is passed over whole, with any #6 in it.
+named_in() {
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -nr --arg repo "$1" --arg text "$2" '
+    "[^\\s<>()\\[\\]\"]*" as $to_its_end
+    | [$text | ascii_downcase
+     | scan("(?:(?<![a-z0-9.-])(?:https?://)?(?:www\\.)?github\\.com/([a-z0-9_-]+/[a-z0-9._-]+)/(?:pull|issues)/|(?<![a-z0-9])([a-z0-9][a-z0-9_-]*/[a-z0-9._-]+)#|(?<![a-z0-9&])(?<![a-z0-9]_)(?<![a-z0-9]__)#)([0-9]+)(?!_*[a-z0-9])|https?://" + $to_its_end + "|(?<![a-z0-9])(?:[a-z0-9-]+\\.)+[a-z]{2,}/" + $to_its_end)
+     | select(.[2]) | "\(.[0] // .[1] // ($repo | ascii_downcase))#\(.[2])"] | unique[]'
+}
+# Says which open pull requests named in the wait $2 on pull request $1 have a standing wait that names $1 too (#1147). It only
+# tells, since two waits can name each other without being stuck, and passes over whatever can't be read.
+say_mutual_waits() {
+  local repo this ref url held label
+  repo=${1#https://github.com/}; repo=${repo%/pull/*}
+  this=$(named_in "$repo" "#${1##*/}")
+  for ref in $(named_in "$repo" "$2" || true); do
+    [ "$ref" != "$this" ] || continue
+    url="https://github.com/${ref%#*}/pull/${ref##*#}"
+    [ "$(rest_pull "$url" .state || true)" = open ] || continue
+    held=$(holds "$url" 2>/dev/null) || continue
+    # The whole of each wait: what ends it is often below its first line.
+    held=$(sed -nE 's/^is [^ ]+ [^ ]+ //p' <<<"$held" | jq -r . 2>/dev/null) || continue
+    named_in "${ref%#*}" "$held" | grep -xF -- "$this" >/dev/null || continue
+    label=$ref; [ "${ref%#*}" != "${this%#*}" ] || label="#${ref##*#}"
+    say "The wait on $label names this pull request too, so neither may be able to go first. If each waits for the other, decide which goes first, and move the other's condition to it: $url"
+  done
+}
+# The same, for 30 seconds at most, however this command ends: the look has its own process group with its own timer in it, and
+# what it finds goes through a file, so it never holds this command's output open.
+look_for_mutual_waits() {
+  local pid found status=0
+  found=$(mktemp "${TMPDIR:-/tmp}/ouro-pr.XXXXXX") || return 0
+  set -m
+  {
+    set +m
+    # shellcheck disable=SC2016 # the inner sh's parent: this group's number, which bash 3.2 has no name for. Copilot refuses kill 0.
+    pid=$(exec sh -c 'echo "$PPID"')
+    (sleep "${OURO_PR_MUTUAL_WAIT:-30}"; rm -f "$found"; kill -- "-$pid") &
+    say_mutual_waits "$1" "$2"
+  } </dev/null >/dev/null 2>"$found" &
+  pid=$!
+  set +m
+  exec 7<"$found"
+  wait "$pid" 2>/dev/null || status=$?
+  kill -- "-$pid" 2>/dev/null || true
+  cat <&7 >&2
+  exec 7<&-
+  rm -f "$found"
+  [ "$status" = 0 ] || say "ran out of time seeing whether every pull request it names waits for this one."
+}
+
 # Match an explicit hold on this PR, not ordinary uses of "wait" or quoted examples. It reads a sentence at a time, because a
 # description wraps its lines and explains other holds beside its own.
 description_waits() {
@@ -1634,6 +1687,8 @@ post_wait() {
     say "If the merge queue runs this test and a required check enforces it, queue the pull request instead of waiting for a separate run."
   fi
   say "Keep this wait if it can end before the merge, such as a test of a build of this branch. If it needs a release made after the merge, it can never end. Then write \"Relates to #n\" in the description, not \"Fixes #n\", say on that issue what to try, and run: gh ouro-pr merge $url --done-waiting \"it needs a release, so the issue stays open for that\""
+  # Once it is written, since nothing read here may hold it up.
+  look_for_mutual_waits "$url" "$text"
   [ "$stopped" = 0 ]
 }
 
@@ -2084,6 +2139,7 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
   Turns auto-merge off, takes it out of a merge queue and comments that it waits. Back in the queue later, it starts from
   the end, so for an extra to a change that's right, open a second pull request instead (gh ouro-pr --help says how).
   It fails if the pull request may still merge or has merged already. gh ouro-pr merge refuses until somebody ends the wait with --done-waiting.
+  If a pull request it names has a wait that names this one, it says so and still writes the wait.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
@@ -2823,7 +2879,8 @@ no_workflows_for_pr() (
       raise "invalid events" unless events.is_a?(Hash)
       events.each do |trigger, options|
         event = trigger.to_s
-        next if %w[pull_request pull_request_target schedule workflow_dispatch].include?(trigger)
+        # workflow_run only follows a run of another workflow, and every workflow is read here.
+        next if %w[pull_request pull_request_target schedule workflow_dispatch workflow_run].include?(trigger)
         if trigger == "push" && options.is_a?(Hash) && (options.keys - %w[branches branches-ignore paths paths-ignore]).empty?
           branches = options["branches"]
           ignored = options["branches-ignore"]

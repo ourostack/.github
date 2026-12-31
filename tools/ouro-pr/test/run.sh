@@ -2291,6 +2291,7 @@ new_repo "$work/wait"
 clone="$work/wait/clone"
 said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {id: "IC_\(.key + 101)", authorAssociation: $c[0], body: $c[1], author: (if $c[2] then {login: $c[2]} else null end), url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefName: "feature", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
+target_pr() { jq --argjson comments "$(said "$@")" '.number = 6 | .url = "https://github.com/ourostack/example/pull/6" | .comments = $comments' "$work/stub/pr" >"$work/stub/target-pr"; }
 stub ""; waiting_pr; : >"$work/stub/target-repo"
 for flag in -R --repo; do
   expect 0 "merge resolves a number in the selected repository ($flag)" ouro "$clone" s merge 12 "$flag" other/repo --dry-run
@@ -2508,6 +2509,55 @@ check "it asks who starts the run" outputs "who starts"
 check "it asks for the command" outputs "command"
 check "it says that a wait for a release made after the merge can't end" outputs "it can never end"
 check "it turns auto-merge off" logged "pr merge --disable-auto https://github.com/ourostack/example/pull/5"
+# A wait says when a pull request it names has a wait that names this one too (#1147).
+mutual="names this pull request too"
+needs_6="pull request #6, because its change needs this one"
+for text in "$needs_6" "#6 to merge, because it needs this one" "ourostack/example#6, because it needs this one" \
+  "https://github.com/ourostack/example/pull/6, because it needs this one" "_#6_ to merge, not #6b6b6b, because it needs this one" \
+  "_ourostack/example#6_, because it needs this one" "www.github.com/ourostack/example/pull/6/files, because it needs this one" "#6 (https://github.com/OuroStack/Example/pull/6#issuecomment-9), because it needs this one"; do
+  stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this change"
+  expect 0 "a wait that names one waiting back: $text" ouro "$clone" s wait 5 "$text"
+  same "it says so once: $text" 1 "$(grep -cF "The wait on #6 $mutual" "$work/out")"
+  check "it still writes the wait: $text" logged "pr comment https://github.com/ourostack/example/pull/5"
+done
+for text in $'a run, because the checks don\'t show it.\n\nWhat ends the wait: [the fault](https://github.com/ourostack/example/pull/5#issuecomment-9) is fixed.' \
+  "OUROSTACK/EXAMPLE#5, because it needs this change" "__#5__ to land" "http://github.com/ourostack/example/pull/5" "the colour #5f5f5f and #5." "https://example.com/board/#5, step_#5 and #5."; do
+  stub ""; waiting_pr; target_pr "OWNER|Waiting on $text"
+  expect 0 "a wait that names one waiting back in other words" ouro "$clone" s wait 5 "$needs_6"
+  check "it finds this pull request in: $text" outputs "The wait on #6 $mutual"
+done
+stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"
+echo '{"state": "open"}' >"$work/stub/rest-pull"
+expect 0 "a wait on the other pull request" ouro "$clone" s wait 6 "pull request #5, because its change needs this one"
+check "it says so from the other side" outputs "The wait on #5 $mutual"
+check "it writes the other wait" logged "pr comment https://github.com/ourostack/example/pull/6"
+rm -f "$work/stub/rest-pull"
+expect 0 "a wait written again with --hold" ouro "$clone" s wait 5 "$needs_6" --hold 101
+check "it says so again" outputs "The wait on #6 $mutual"
+check "it rewrites the wait" logged "--method PATCH repos/ourostack/example/issues/comments/101"
+# says_nothing_new <what the other pull request is>: the wait is written, with no word on the other one.
+says_nothing_new() {
+  expect 0 "a wait that names $1" ouro "$clone" s wait 5 "$needs_6"
+  check "it says nothing new about $1" silent "$mutual"
+  check "it writes the wait that names $1" logged "pr comment https://github.com/ourostack/example/pull/5"
+}
+stub ""; waiting_pr; target_pr; says_nothing_new "one with no wait"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #55, other/example#5, the colour #5f5f5f, a #5th try, step_#5 and https://example.com/board/#5"; says_nothing_new "one that waits for something else"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one" "OWNER|No longer waiting: it landed"; says_nothing_new "one whose wait has ended"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one"; echo closed >"$work/stub/target-pr-state"; says_nothing_new "one that has merged or closed"
+rm -f "$work/stub/target-pr-state"; refuse 'pull/6 --json comments'; says_nothing_new "one whose comments can't be read"
+rm -f "$work/stub/refuse"
+for read in "pulls/6 --jq .state" "pull/6 --json comments"; do
+  stub ""; waiting_pr "OWNER|Waiting on #6, because it needs this change"; target_pr "OWNER|Waiting on #5, because it needs this one"; echo "$read" >"$work/stub/stall"
+  for how in "" "--hold 101"; do
+    : >"$work/stub/log"
+    # shellcheck disable=SC2086 # two words, or none
+    OURO_PR_MUTUAL_WAIT=1 expect 0 "GitHub never answers '$read' (${how:-a new wait})" ouro "$clone" s wait 5 "$needs_6" $how
+    check "it says that it ran out of time" outputs "ran out of time seeing whether"
+    check "the wait was written before that read" awk -v read="$read" '/^pr comment |--method PATCH /{ wrote = 1 } index($0, read) && !tried { tried = 1; after = wrote } END { exit !after }' "$work/stub/log"
+  done
+done
+rm -f "$work/stub/stall" "$work/stub/target-pr"; says_nothing_new "one that can't be read at all"
 entry() { echo "{\"data\":{\"resource\":{\"state\":\"$1\",\"isInMergeQueue\":$2,\"autoMergeRequest\":${3:-null},\"id\":\"PR_5\"}}}"; }
 wait_wrong() { ouro "$clone" s wait 5 "a fix, because it deletes the wrong folder" "$@"; }
 check "outside a queue, it takes nothing out of one" lacks "dequeuePullRequest"
@@ -3004,8 +3054,12 @@ check "an unsupported branch pattern names the trigger" outputs "workflow .githu
 printf 'on:\n  push:\n    branches: [main]\n    tags: ["**"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 1 "a tag push could still report a check on the head commit" ouro "$clone" s merge 5
 printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n    types: [completed]\n' >"$work/stub/workflow"
+expect 0 "a workflow that only follows another one puts no check on a pull request" ouro "$clone" s merge 5
+printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n  pull_request:\n' >"$work/stub/workflow"
+expect 1 "following another workflow does not excuse its other triggers" ouro "$clone" s merge 5
+printf 'on: create\n' >"$work/stub/workflow"
 expect 1 "other automatic triggers remain uncertain" ouro "$clone" s merge 5
-check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger workflow_run:"
+check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger create:"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
 expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
