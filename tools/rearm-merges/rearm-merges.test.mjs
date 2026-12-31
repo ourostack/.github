@@ -851,8 +851,10 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.doesNotMatch(text, /--force-with-lease/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
-  assert.match(text, /open one replacement, and don't push to this branch\..*`Replaces #8`.*close this one/);
+  assert.match(text, /open one replacement, and don't push to this branch unless you pushed its last commit yourself\. A commit you only fetched isn't yours, even under our shared account's name/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
+  assert.match(text, /If you did push it, keep this pull request: .*finish the rebase.*`git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>`.*Open a replacement after all if .*refused as stale/, "its own writer keeps the number (ouroboros#4394)");
+  assert.match(text, /If you didn't, never force-push it.*`Replaces #8`.*close this one without a comment/);
+  assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
   const told = and(keeperSaid(text, "2026-12-29T03:05:01Z"));
@@ -1017,7 +1019,11 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.match(text, /stays queued/);
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.match(text, /don't push here/, "GitHub refuses a push to a queued branch");
-  assert.doesNotMatch(text, /force|^Waiting on|Look again by/im);
+  assert.doesNotMatch(text, /^Waiting on|Look again by/im);
+  const [queued, merged] = text.split("**Once #7 has merged:**");
+  assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
+  assert.match(merged, /`Replaces #8`.*close this one without a comment/);
+  assert.match(merged, /If you pushed this pull request's last commit yourself, .*wait until it's out of the queue.*`git push --force-with-lease=<branch>:<the commit you last pushed> origin <other>:<branch>`.*A commit you only fetched isn't yours, even under our shared account's name/);
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
