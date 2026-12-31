@@ -719,7 +719,7 @@ branch_called() {
 
 # What bears on an issue's claim, oldest first: its comments, then the pushes to open PRs that reference it. A failed
 # read of the comments fails the call; a failed read of the PRs or their pushes is said, and is an "unread" line. When the
-# claim would otherwise look lapsed, the pushes to this repository's branches linked since its holder took the issue come last, renewals
+# claim would otherwise look lapsed, or its worker has yet to start, the pushes to this repository's branches linked since its holder took the issue come last, renewals
 # included: a worker links its branch once. The default branch doesn't count, because everybody's merges move it, and deleting a
 # branch is no push, though GitHub lists it as the branch's newest activity. Their lines have "branch" for how, because no pull
 # request is open. Anybody who can write here may link one: every agent has the same login, so nothing shows whose branch it is.
@@ -2188,7 +2188,8 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew 
   Claiming again renews your own claim once it has lapsed: two hours after the claim or the last push to a referencing open
   pull request or to a branch of the same repository, other than its default one, linked in a comment on the issue since you
   first claimed it. Only links from people who can write to the repository count. Linked branches are read only once the claim
-  would otherwise have lapsed, so until then the time this gives, and the last activity from status, can be too early.
+  would otherwise have lapsed, or while nobody has started on it. Where they aren't read, the time this gives, and the last activity
+  from status, can be too early. A push to either since the issue was handed out counts as a start, so nobody takes it for that reason.
   After checking your worker is still working, use claim <issue> --renew to renew your own claim in its last hour, or after it
   lapses. Earlier runs and immediate repeats post nothing, unless the claim says you have yet to start. Editing the claim comment does not renew it; no timer renews it.
 HELP
