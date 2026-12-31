@@ -74,6 +74,37 @@ class Cache(unittest.TestCase):
 
     def notes(self): return [l.split("\t")[1] for f in glob.glob(self.home + "/.cache/gh-cache/calls-*.tsv") for l in open(f)]
 
+    def test_hourly_totals_export_only_observed_rest_counts(self):
+        store = self.home + "/.cache/gh-cache"; os.makedirs(store)
+        with open(store + "/calls-2026-01-01.tsv", "w") as f:
+            f.write("2026-01-01T00:00:00Z\tcharged\tGET\t/repos/example/private\t/private/folder\n")
+            f.write("2026-01-01T00:30:00Z\tcharged\tPOST\t/graphql PullRequestForRun\t/private/folder\n")
+            f.write("2026-01-01T00:31:00Z\tcharged\tPOST\t/graphql?query=x\t/private/folder\n")
+            f.write("2026-01-01T00:32:00Z\tfree\tGET\t/repos/example/private\t/private/folder\n")
+            f.write("2026-01-01T00:33:00Z\tinvoked\tGH\tgh api\t/private/folder\n")
+            f.write("2026-01-01T01:00:00Z\tcharged\tGET\t/repos/example/private\t/private/folder\n")
+        command = [self.home + "/.local/share/gh-cache/bin/gh-cache", "totals", "2026-01-01"]
+        r = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual([json.loads(line) for line in r.stdout.splitlines()], [
+            {"hour": "2026-01-01T00:00:00Z", "observed_rest": 1},
+            {"hour": "2026-01-01T01:00:00Z", "observed_rest": 1},
+        ])
+        self.assertNotIn("private", r.stdout)
+        missing = subprocess.run(command[:-1] + ["2026-01-02"], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, "")
+        for date in ("2026-1-01", "2026-02-30", "../2026-01-01"):
+            invalid = subprocess.run(command[:-1] + [date], env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertEqual(invalid.stdout, "")
+        with open(store + "/calls-2026-01-01.tsv", "a") as f:
+            f.write("2026-01-01T02:00:00Z\tcharged\tGET\t/private")
+        incomplete = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(incomplete.returncode, 0)
+        self.assertEqual(incomplete.stdout, "")
+        self.assertNotIn("private", incomplete.stderr)
+
     def test_second_look_is_free_and_the_same(self):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")
         self.assertIn("answer 200 1 yes 5 first", a); self.assertIn("answer 200 2 yes 5 first", b)

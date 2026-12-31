@@ -116,6 +116,14 @@ cut -f2,5 ~/.cache/gh-cache/calls-$(date -u +%F).tsv | sort | uniq -c | sort -rn
 
 `charged` counted, `free` was unchanged, `kept` was answered on this machine and `refused` means the allowance had run out, and that line also names the counter and when it's full again. `invoked` is not a charge count. These lines are kept for 14 days.
 
+For a shareable summary of the observed REST calls on one UTC date:
+
+```sh
+gh-cache totals 2026-01-01
+```
+
+Each output line is JSON with only an `hour` and an `observed_rest` count. Hours without a charged line are omitted, not asserted to be zero. GraphQL, free, kept, refused and invoked lines are excluded. A missing, unreadable or incomplete log fails rather than reporting zero. The log still misses calls that bypass the cache, including direct clients and some `gh` commands; these counts do not measure all calls on a machine or establish which machine used the most. No totals are shared automatically.
+
 ## When a Python crashes
 
 macOS's crash report gives a process id and a time, and every script of ours is just "Python" there. Each helper is written down with its process id, so you can tell whether it was one:
