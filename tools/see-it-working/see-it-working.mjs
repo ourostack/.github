@@ -11,6 +11,8 @@ const SOURCE_TITLE = "See-it-working may be missing tagged releases";
 const SOURCE_LABEL = "see-it-working-source";
 // When the issues on a list were read. A run takes minutes, and what merges meanwhile isn't on the list it then opens.
 const READ = /<!-- issues read (\S+) -->/;
+/** On every list whose whole issues stand for their fix alone. On the lists before it, one stands for everything linked to it. */
+const FIX_ONLY = "<!-- an issue here stands for what names or closes it -->";
 export const FIXES = "\n\n## Fixes\n\n";
 // One pull request at a time from this moment on: before it, only closed issues were listed, and nobody should get the backlog.
 const PULLS_FROM = "2026-12-26T06:00Z";
@@ -208,7 +210,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
 
   // Every line that ever asked somebody to try something: `#9` whole, `#11 for #9` or `commit/abc for #9`, or `pull request #11`.
   const asked = entries.flatMap((e) => [...e.body.matchAll(/^- (?:(?:(\S+) for )?#(\d+)|pull request #(\d+)) in /gm)]
-    .map(([, part, number, pull]) => ({ at: Date.parse(e.body.match(READ)?.[1] ?? e.createdAt), part, number: Number(number), pull: Number(pull) })));
+    .map(([, part, number, pull]) => ({ at: Date.parse(e.body.match(READ)?.[1] ?? e.createdAt), part, number: Number(number), pull: Number(pull), fixOnly: e.body.includes(FIX_ONLY) })));
   const askedWhole = (issue, after = 0) => asked.some((a) => !a.part && a.number === issue.number && a.at > after);
   const askedAsPart = (c, issue) => asked.some((a) => a.part && a.number === issue.number && [c.ref, c.commit].includes(a.part));
   const askedAlone = (c) => c.repo === repo && asked.some((a) => a.pull === c.pull);
@@ -263,6 +265,13 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     return [...all.values()];
   };
 
+  /** What to try for a whole issue: what names or closes it, or everything linked to it when nothing here does. */
+  const partsOf = (linked) => {
+    const fix = linked.filter((c) => (c.named || (c.closer && c.repo === repo)) && known(c));
+    return fix.length ? fix : linked;
+  };
+  const known = (c) => c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid));
+
   const taken = new Set(), fixes = [], unlinked = [], unshipped = [], elsewhere = [];
   const add = (issue, tags, pull = "") => fixes.push({ number: issue.number, pull, line: `- ${pull && `${pull} for `}#${issue.number} in ${[...new Set(tags)].join(" and ")}` });
   const readAt = new Date(now()).toISOString();
@@ -270,35 +279,26 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   for (const issue of scanned) {
     const isOpen = issue.state === "OPEN";
     if (labelled(issue, LABEL) || (!isOpen && (issue.stateReason !== "COMPLETED" || Date.parse(issue.closedAt) < since || askedWhole(issue, Date.parse(issue.closedAt))))) continue;
-    const linked = changesOf(issue), before = askedWhole(issue), rest = !isOpen && !before && linked.some(askedAlone);
+    const linked = changesOf(issue), before = askedWhole(issue), rest = !isOpen && !before && partsOf(linked).some(askedAlone);
     // An open issue may have more to come, so each change is listed by itself, and still is once the issue closes or if any of it was
     // listed before. Any other closed one is tried whole, once all of it is out. It doesn't wait for another repository's change that never names it.
     const each = isOpen || before || rest || asked.some((a) => a.part && a.number === issue.number);
     // Half of all fixes are closed by hand, so any pull request here that's linked to a closed issue counts, not only one that closed it.
     const all = linked.filter((c) => (!isOpen && c.repo === repo) ||
       ((c.named || (c.closer && (c.repo === repo || each))) && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)));
-    const away = new Set();
     const changes = all.filter((c) => {
       if (askedWhole(issue, c.seen) || askedAsPart(c, issue) || askedAlone(c)) return false;
       // By itself, a link doesn't show that a change fixes the issue. It's enough only for the rest of a fix that was never listed as this issue's.
       if (each && !rest && !((c.named || c.closer) && (before || c.date > Date.parse(pullsFrom)))) return false;
-      if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
+      if (known(c)) return true;
       elsewhere.push(`${c.ref} for #${issue.number}`);
-      away.add(c);
     });
     if (!isOpen && !all.length) unlinked.push(`#${issue.number}`);
-    const outs = new Map(changes.map((c) => [c, outIn(c)]));
-    // What names or closes the issue is its fix, and says whether and where it's out. A change that's only linked says so only when there's no such fix.
-    const fix = all.filter((c) => (c.named || (c.closer && c.repo === repo)) && !away.has(c));
-    const idle = fix.length > 0 && fix.every((c) => outs.get(c)?.length === 0);
-    // One that's only linked to an issue nobody is asked to try can still be listed alone.
-    for (const c of changes) if (!idle || fix.includes(c)) taken.add(c.oid);
-    if (idle) isOpen || unshipped.push(`#${issue.number}`);
-    else if (each) for (const [c, tags] of outs) tags?.length && add(issue, tags, c.ref);
-    else if (outs.size && [...outs.values()].every(Boolean)) {
-      const tags = (fix.length ? fix : changes).flatMap((c) => outs.get(c));
-      tags.length ? add(issue, tags) : unshipped.push(`#${issue.number}`);
-    }
+    // What's left out here can still be listed alone.
+    const ask = each ? changes : partsOf(changes), outs = ask.map(outIn);
+    for (const c of ask) taken.add(c.oid);
+    if (each) ask.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
+    else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
   }
   // A list made before a pull request merged can't be asking anybody to try it.
   const candidates = merged.filter((p) => UNTRIED.test(p.body) && !taken.has(p.mergeCommit.oid) &&
@@ -308,7 +308,13 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   const whole = [...new Set(asked.filter((a) => a.number && !a.part && a.at > oldest).map((a) => a.number))];
   const near = scanned.filter((i) => whole.includes(i.number));
   const far = byNumber("issue", whole.filter((n) => !near.some((i) => i.number === n)), `number createdAt ${TIMELINE.replace("after:$endCursor,", "")}`);
-  const covered = new Set([...near, ...far].flatMap((issue) => changesOf(issue).filter((c) => askedWhole(issue, c.seen)).map((c) => c.oid)));
+  const covered = new Set([...near, ...far].flatMap((issue) => {
+    const linked = changesOf(issue);
+    return asked.filter((a) => !a.part && a.number === issue.number).flatMap((a) => {
+      const then = linked.filter((c) => a.at > c.seen);
+      return (a.fixOnly ? partsOf(then) : then).map((c) => c.oid);
+    });
+  }));
   for (const p of candidates.filter((p) => !covered.has(p.mergeCommit.oid))) {
     const tags = outIn({ repo, oid: p.mergeCommit.oid, pull: p.number });
     if (tags?.length) fixes.push({ number: p.number, alone: true, line: `- pull request #${p.number} in ${[...new Set(tags)].join(" and ")}` });
@@ -318,7 +324,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   if (elsewhere.length) log(`Fixed in another repository, and nothing here says which version of it is used: ${elsewhere.join(", ")}`);
   if (!fixes.length) return log("No new fix in a release.");
 
-  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "") + (fixes.some((f) => f.alone) ? `\n\n${ALONE}` : "") + `\n\n<!-- issues read ${readAt} -->`;
+  const found = fixes.sort((a, b) => a.number - b.number).map((f) => f.line).join("\n") + (fixes.some((f) => f.pull) ? `\n\n${PULLS}` : "") + (fixes.some((f) => f.alone) ? `\n\n${ALONE}` : "") + `\n\n${FIX_ONLY}\n<!-- issues read ${readAt} -->`;
   const open = lists.findLast((l) => l.state === "OPEN" && !l.assignees.totalCount && !labelled(l, "waiting"));
   log(`${open ? `Added to #${open.number}` : "On a new list"}:\n${found}`);
   if (dryRun) return;
