@@ -581,6 +581,18 @@ test("a move that is due waits up to an hour for a moment when the builds it wou
   assert.deepEqual(g.calls, moves, "once the old one has left");
 });
 
+test("the hour ends with the fix that has been due longest, unless that one is already being built", async () => {
+  const old = build(1, 70 * 60_000);
+  for (const [longest, builds, calls] of [
+    [RESTART_MS + PATIENCE_MS, [old], ["out pr7", "front pr7", "out pr8", "front pr8"]],
+    [9 * HOUR, [old, build(9, 70 * 60_000, 7)], []],
+  ]) {
+    const g = github({ fixes: [fix(7, 9, queuedFor(longest)), fix(8, 61, queuedFor(RESTART_MS))], builds });
+    await main([], g.deps);
+    assert.deepEqual(g.calls, calls);
+  }
+});
+
 test("a fix for the queue that is due doesn't wait for younger builds, and takes the other ready fixes along", async () => {
   const fixes = [fix(7, 56, queuedFor(RESTART_MS)), fix(8, 61, { ...queuedFor(60_000), ...forQueue })];
   const g = github({ fixes, builds: [build(1, 70 * 60_000)] });
