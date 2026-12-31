@@ -137,7 +137,7 @@ export function startBudgetMs(env = process.env) {
 }
 
 // A page nobody can see runs at macOS's lowest priority unless these are given. On a full Mac (31 December 2026, load 380)
-// GitHub's sign-in page then hadn't loaded after 14 minutes; with them it was signed in after 6 seconds.
+// GitHub's sign-in page in Chrome hadn't loaded after 14 minutes, and with them it was signed in after 6 seconds (one run each).
 const KEEP_PACE = ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling"];
 
 // One attempt, polled every 100 ms: starting over (a fresh Edge) throws away the startup already paid for.
