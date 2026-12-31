@@ -4,9 +4,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
+import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -205,6 +206,12 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   assert.equal(readyWithoutAutoMerge(long), false, "an unread comment may hold it");
 });
 
+test("a labelled Dependabot PR taken out for its own code waits for a new commit (#1237)", () => {
+  const at = (committedDate) => ({ ...green, mergeStateStatus: "CLEAN", commits: { nodes: [{ commit: { ...green.commits.nodes[0].commit, committedDate } }] }, comments: { nodes: [keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-31T03:00:00Z")] } });
+  assert.equal(readyWithoutAutoMerge(at("2026-12-30T03:00:00Z")), false);
+  assert.equal(readyWithoutAutoMerge(at("2026-12-31T04:00:00Z")), true);
+});
+
 // Commits with the line Copilot's cloud requires, and a description without it (#749).
 const commitsSaying = (...messages) => ({ nodes: messages.map((message) => ({ commit: { message } })) });
 const cloudy = { ...green, title: "T", number: 7, body: "Why.", messages: commitsSaying("Plain", `Fix it\n\n${CLOUD_LINE}`, `More\n\n${CLOUD_LINE}`) };
@@ -353,6 +360,26 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
     ], new Set());
     assert.deepEqual(merged, [["labelled", "sha-labelled", ""]]);
     assert.equal(failed, 0);
+  } finally {
+    setTransport(null);
+  }
+});
+
+test("merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off", () => {
+  const merged = [];
+  setTransport((query, vars) => { if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]); return {}; });
+  const says = "Your checks decide: this pull request merges itself when they pass.";
+  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move } = {}) => ({
+    id, number: 1, title: "Update to Ouro UI", body, mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, author: { login },
+    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+  });
+  try {
+    processPrs([
+      pr("passed"), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
+      pr("held", { body: "Somebody turned auto-merge off, so this pull request waits until somebody turns it back on or merges it." }),
+      pr("turned off", { move: "AutoMergeDisabledEvent" }),
+    ].map((one) => one.id === "no checks" ? { ...one, commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: null } }] } } : one), new Set());
+    assert.deepEqual(merged, [["passed", "sha-passed"]]);
   } finally {
     setTransport(null);
   }
@@ -605,12 +632,13 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   const writes = recordMutations(t, (q) => q.includes("isInMergeQueue") ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "head", baseRefName: "trunk", baseRef: { target: { oid: "base" } } } } : { node: { comments: { nodes: [] } } });
   const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk", baseOid: "base" };
   const checker = { check: () => "conflict", close: () => {} };
-  processQueue([entry(queue, { mergeable: "CONFLICTING", headRefOid: "head" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
+  processQueue([entry(queue, { number: 1, mergeable: "CONFLICTING", headRefOid: "head", headRefName: "fix" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
     ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1`/, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 
@@ -823,8 +851,10 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.doesNotMatch(text, /--force-with-lease/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
-  assert.match(text, /open one replacement, and don't push to this branch\..*`Replaces #8`.*close this one/);
+  assert.match(text, /open one replacement, and don't push to this branch unless you pushed its last commit yourself\. A commit you only fetched isn't yours, even under our shared account's name/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
+  assert.match(text, /If you did push it, keep this pull request: .*finish the rebase.*`git push --force-with-lease=<branch>:<the commit you last pushed there> origin <branch>`.*Open a replacement after all if .*refused as stale/, "its own writer keeps the number (ouroboros#4394)");
+  assert.match(text, /If you didn't push its last commit, never force-push it.*`Replaces #8`.*close this one without a comment/);
+  assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
   const told = and(keeperSaid(text, "2026-12-29T03:05:01Z"));
@@ -895,7 +925,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
 });
 
 test("no more are offered than boxes are taking, urgent ones first, then the newest drop (#1155)", (t) => {
-  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T0${hour}:00:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T07:0${hour}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
   const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
   prs.push(dropped({ id: "urgent", ...at(0), labels: { nodes: [{ name: "priority" }] } }));
   const now = "2026-12-29T09:00:00Z";
@@ -907,6 +937,34 @@ test("no more are offered than boxes are taking, urgent ones first, then the new
   const inRef = { ...out("w3"), number: 80 };
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: inGit([taken.body, taken.createdAt]) }), ["urgent", "h6", "h5"], "the third box's claim is a commit");
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: Object.assign(new Error("x"), { stderr: "HTTP 403" }) }), ["urgent", "h6"], "an offer whose claims can't be read counts as waiting");
+});
+
+test("two places are for the drops that have waited longest, so the newest can't keep the old ones out for ever (#1155)", (t) => {
+  const out = (at) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T${at}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const now = "2026-12-29T20:00:00Z";
+  const given = (list, more) => offers(t, list, { now, ...more }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const fresh = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `new${n}`, ...out(`18:0${n}`) }));
+  const old = [3, 1, 2].map((n) => dropped({ id: `old${n}`, ...out(`0${n}:00`) }));
+  assert.deepEqual(given([...fresh, ...old]), ["old1", "old2", "new6", "new5", "new4"]);
+  assert.deepEqual(given([...fresh, dropped({ id: "urgent", ...out("00:00"), labels: { nodes: [{ name: "priority" }] } }), ...old]), ["urgent", "old1", "old2", "new6", "new5"], "an urgent one still goes first, and uses up neither");
+
+  assert.deepEqual(given([...fresh.slice(4), ...old]), ["old1", "old2", "new6", "new5", "old3"], "they're kept for old ones, not a limit on them");
+
+  const waits = (id, at) => dropped({ id, ...out(at), ...offeredBy("2026-12-29T19:00:00Z") });
+  const four = [1, 2, 3, 4].map((n) => waits(`w${n}`, `17:0${n}`));
+  assert.deepEqual(given([...four, ...fresh, ...old]), ["old1"], "the next place that opens is for it");
+  assert.deepEqual(given([...four.slice(1), waits("long", "04:00"), ...fresh, ...old]), ["old1"], "one old one already waits for a box");
+  assert.deepEqual(given([...four.slice(2), waits("long", "04:00"), waits("long2", "04:00"), ...fresh, ...old]), ["new6"], "two do");
+  assert.deepEqual(given([...four, waits("w5", "17:05"), ...fresh, ...old]), [], "no more wait at once than before");
+  assert.deepEqual(given([...four.slice(1), { ...waits("long", "04:00"), ...and(boxClaim("2026-12-29T19:30:00Z")) }, ...fresh, ...old]), ["old1", "old2"], "a box took the last one");
+
+  assert.deepEqual(given([...fresh, dropped({ id: "six", ...out("14:00") })])[0], "six", "six hours is long");
+  assert.deepEqual(given([...fresh, dropped({ id: "nearly", ...out("14:01") })])[0], "new6", "less isn't");
+  assert.deepEqual(given([...four.slice(2), waits("a", "13:30"), waits("b", "13:30"), ...fresh, ...old]), ["old1"], "those were offered before six hours were up, so they had no place kept");
+
+  const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
+  const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
+  assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
 });
 
 test("a full set of ordinary offers doesn't hold up an urgent one, but five urgent ones do (#1156)", (t) => {
@@ -961,7 +1019,11 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.match(text, /stays queued/);
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.match(text, /don't push here/, "GitHub refuses a push to a queued branch");
-  assert.doesNotMatch(text, /force|^Waiting on|Look again by/im);
+  assert.doesNotMatch(text, /^Waiting on|Look again by/im);
+  const [queued, merged] = text.split("**Once #7 has merged:**");
+  assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
+  assert.match(merged, /Finish the cherry-pick, check that `git diff origin\/main\.\.\.<new branch>` shows this one's whole change and nothing else/, "an unfinished one would leave the pull request empty");
+  assert.match(merged, /If you pushed this pull request's last commit yourself, keep it\.\*\* A commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there> origin <new branch>:<this one's branch>`[^]*If you didn't, or that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
@@ -988,8 +1050,10 @@ test("only a conflict that is worth settling now is offered (#1156)", () => {
   assert.deepEqual([due("q", [4]), due("q", [2, 4])], [undefined, [2]], "a fix for the queue goes past other urgent ones");
   assert.equal(due("a", [3]), undefined, "it goes past an ordinary one, which is redone instead");
   assert.equal(due("a", [7]), undefined, "another repository's");
-  assert.equal(due("plain", [1, 2]), undefined, "it may come to nothing");
-  assert.deepEqual(due("b", [3]), [3], "GitHub couldn't build it");
+  assert.deepEqual(due("plain", [1, 2, 4]), [2], "only the one being built is about to merge");
+  assert.equal(due("plain", [1, 4]), undefined, "neither is being built, so it may come to nothing");
+  assert.equal(due("plain", [7]), undefined, "that one is built in another repository");
+  assert.deepEqual([[3], [2, 3]].map((numbers) => due("b", numbers)), [[3], [2]], "GitHub couldn't build it");
 });
 
 test("a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (#1156)", (t) => {
@@ -1094,7 +1158,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.match(writes[1][1].b, /<!-- ourostack:rearm-merges:offered -->/);
   assert.match(writes[1][1].b, /while this waits in the merge queue/);
-  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\./);
+  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\. If it has left the queue without merging, bring in the others named above that are being built now, and stop if none is\./);
   assert.doesNotMatch(writes[1][1].b, /queue dropped it/);
   assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told by an earlier run, when somebody was on it");
   const issue = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T01:30:00Z")];
@@ -1813,6 +1877,7 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
     "error: test failed, to rerun pass `-p sense-voice --test sense-voice`",
     "##[error]Process completed with exit code 101.",
   ))], ["media_actuator::a_probe_says_so"]);
+  assert.deepEqual([...whatFailed(log("test vault::a_bad_key_panics - should panic ... FAILED"))], ["vault::a_bad_key_panics"]);
   const compile = (slash) => [...whatFailed(log(
     "\u001b[1m\u001b[91merror[E0061]\u001b[0m\u001b[1m: this function takes 9 arguments but 8 arguments were supplied\u001b[0m",
     `   \u001b[1m\u001b[94m--> \u001b[0mcrates${slash}ouro-daemon${slash}src${slash}inner.rs:861:13`,
@@ -1822,6 +1887,8 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
   assert.deepEqual([...whatFailed(log("\u001b[31m FAIL \u001b[39m src/__tests__/a.test.ts > daemon > uses the runner"))], ["src/__tests__/a.test.ts > daemon > uses the runner"]);
   assert.deepEqual([...whatFailed(log('    "failed": 2,', '    "failed_ids": [', '      "AC",', '      "AD"', "    ]", "  },", '  "passed": false'))], ["scenario AC", "scenario AD"]);
   assert.deepEqual([...whatFailed(log("src/a.ts(3,5): error TS2322: Type 'string' is not assignable to type 'number'."))], ["error TS2322 in src/a.ts"]);
+  // As GitHub writes it in the log of a job that knows TypeScript's errors (ouroboros#5364).
+  assert.deepEqual([...whatFailed(log("##[error]src/a.ts(3,5): error TS2304: Cannot find name 'b'."))], ["error TS2304 in src/a.ts"]);
   assert.deepEqual([...whatFailed(log("/w/src/a.ts", "  1:2  warning  Unused  no-unused", "  12:3  error  Unexpected any. Specify a type  @typescript-eslint/no-explicit-any", "", "\u2716 2 problems (1 error, 1 warning)"))], ["@typescript-eslint/no-explicit-any in /w/src/a.ts"]);
 });
 
@@ -1873,6 +1940,86 @@ test("a rerun counts over the run it replaces, even before it starts (#954)", ()
   assert.equal(failsItsOwnTests(repository, /^sim$/), null);
 });
 
+test("a test an open issue shows failing by chance blames nobody, and the next failure is still judged (#954)", () => {
+  // #5150 and #5337 lost their places to a flaky Mac test that #5420 had already reported.
+  const flaky = "hands::messages::tests::an_update_cut_short", own = "one_me::a_line_stays_told";
+  const by = (__typename, body) => ({ author: { __typename }, body });
+  const issue = (body, { bot, title = "Something else", comments = [] } = {}) => ({ number: 5420, title, ...by(bot ? "Bot" : "User", body), comments: { nodes: comments } });
+  const record = (kind, test = flaky) => recordText("o/r", { id: 1, head_branch: `gh-readonly-queue/main/pr-9-${"a".repeat(40)}` }, { id: 7, name: "sim", html_url: "https://example.test/j" }, test, 1, { kind, url: "https://example.test/ok", pullRequest: 8, changed: ["a.rs"] });
+  const run = "https://github.com/o/r/actions/runs/1";
+  const judge = (issues, log = [flaky]) => {
+    const said = [];
+    removeOwnFailures((query) => {
+      if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      if (!query.includes("states:OPEN")) return { repository: queueOf(pass, [2, fail], [3, fail], [4, fail]) };
+      if (!issues) throw new Error("HTTP 403");
+      return { repository: { issues: { nodes: issues, pageInfo: { hasNextPage: false } } } };
+    }, { dryRun: true, log: (m) => said.push(m), readLog: () => log.map((t) => (t.startsWith("error") ? t : `test ${t} ... FAILED`)).join("\n"), queues: { "o/r": /^sim$/ } });
+    return said.join("\n");
+  };
+  const stays = /no queued PR/, goes = /would dequeue o\/r#2/;
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })]), /open issue #5420 shows it fails by chance[^]*no queued PR/);
+  assert.match(judge([issue(`\`${flaky}\` failed once: ${run}`)]), stays, "a person reported it");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance"))] })], [flaky, own]), /would dequeue o\/r#2: .*one_me::a_line_stays_told/);
+  assert.match(judge(null), /::warning[^\n]*HTTP 403[^]*no queued PR/, "it can't tell, so it takes out nobody");
+
+  assert.match(judge([]), goes);
+  assert.match(judge([issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}` })]), goes, "the culprit's own break leaves this record too");
+  // #5579: the recorder's issue was already open, so nobody would file another.
+  const recorded = (...said) => [issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}`, comments: said.map((body) => by("User", body)) })];
+  assert.match(judge(recorded(`**So it's by chance, not repaired:** 3 of 6 failed, such as ${run}`)), stays, "a person says so on the recorder's issue");
+  assert.match(judge(recorded(`This is not by chance, #2 broke it: ${run}`)), goes);
+  assert.match(judge(recorded("It fails by chance.")), goes, "with no failed run to show it");
+  for (const said of ["This is not a flaky test: #2 broke it.", "This isn't a flaky test. #2 broke it.", "This isn’t flaky, #2 broke it", "It never fails by chance. #2 broke it.", "Is this flaky?", "Is it flaky, or did #2 break it?"]) assert.match(judge(recorded(`${said} ${run}`)), goes, said);
+  for (const said of ["The cause is not known but it fails by chance", "This isn't #2's fault and the test fails by chance", "It does not fail every time so it is flaky"]) assert.match(judge(recorded(`${said}: ${run}`)), stays, said);
+  assert.match(judge(recorded(`> say "fails by chance" and link ${run}\n\n#2 broke this test every time.`)), goes, "only quoted");
+  // The recorder also writes on issues people opened, which may give a short name or no run (#4710).
+  const theirs = (body, comments) => [issue(body, { comments })];
+  const notKnown = by("Bot", record("not known")), chance = (which = "") => by("User", `Fails by chance ${which}: ${run}`);
+  for (const body of [`\`${flaky}\` fails on Windows`, "an_update_cut_short fails on Windows"]) {
+    assert.match(judge(theirs(body, [notKnown])), goes, body);
+    assert.match(judge(theirs(body, [notKnown, chance()])), stays, body);
+    assert.match(judge(theirs(body, [notKnown, chance()]), [own]), goes, "another test");
+  }
+  const both = [notKnown, by("Bot", record("not known", own))];
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)])), stays);
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)]), [own]), goes, "the comment is about the other one");
+  const odd = (name, other) => {
+    const asked = { number: 1, title: "", ...by("Bot", record("not known", name)), comments: { nodes: [chance()] } };
+    assert.deepEqual([saysChance(asked, name), saysChance(asked, other)], [true, false], name);
+  };
+  odd("a.test.ts > shows `x` when off", "a.test.ts > shows 'x' when off");
+  odd("a.test.ts > off — then on", "a.test.ts > off   then on");
+  odd(`a.test.ts > ${"long ".repeat(60)}one`, `a.test.ts > ${"long ".repeat(60)}two`);
+  assert.match(judge(recorded(`Fails by chance: ${run}`), [own]), goes, "another test");
+  assert.match(judge([issue(`\`error::tests::codes\` failed: ${run}`)], ["error::tests::codes"]), stays, "a module called error");
+  assert.match(judge([issue("", { comments: [by("User", record("chance"))] })]), goes, "only the recorder's own words count");
+  assert.match(judge([issue("", { comments: [by("Bot", record("chance", own))] })]), goes, "another test's record");
+  assert.match(judge([issue(`Failing tests first: \`${flaky}\``)]), goes, "an issue that only plans the test");
+  assert.match(judge([issue(`\`${flaky}_twice\` and \`other::${flaky}\` failed: ${run}`)]), goes, "other tests with longer names");
+  const compile = "error[E0061]: this function takes 9 arguments\n   --> crates/a/src/b.rs:1:2";
+  assert.match(judge([issue(`error[E0061] in crates/a/src/b.rs ${run}`)], [compile]), goes, "a compile error is never chance");
+});
+
+test("an issue about a lived-in scenario excuses that one, however it's written (#954)", () => {
+  const says = (body) => saysChance({ number: 1, title: "", body: `${body}: https://github.com/o/r/actions/runs/1`, author: { __typename: "User" }, comments: { nodes: [] } }, "scenario J");
+  assert.equal(says("Scenario J fails now and then"), true);
+  assert.equal(says("scenario J failed"), true);
+  assert.equal(says("Scenario JK failed, and J is fine"), false);
+});
+
+test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
+  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
+  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
+  // red-main-tests is a required check, so it has to start on every pull request.
+  const audit = workflow("brand-audit.yml");
+  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.ok(job.includes(`run: ${tests}\n`));
+  assert.doesNotMatch(job, /^ {4}if:/m);
+  assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
+  assert.ok(!workflow("rearm-merges.yml").includes(tests));
+});
+
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
   let left = true, late = false, answer = () => ({});
   // Main's pass is on its second page of checks.
@@ -1881,6 +2028,7 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   const gql = (query, vars) => {
     if (query.includes("{isInMergeQueue}")) return { node: { isInMergeQueue: !left } };
     if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+    if (query.includes("states:OPEN")) return { repository: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } };
     if (query.includes("object(oid")) return { repository: { object: { statusCheckRollup: { contexts: { nodes: main.nodes, pageInfo: { hasNextPage: false } } } } } };
     if (!query.startsWith("mutation")) {
       const repository = queueOf({}, [2, fail], [3, fail], [4, fail]);

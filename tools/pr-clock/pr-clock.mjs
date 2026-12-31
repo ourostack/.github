@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The PR clock: every open pull request in our orgs that has been open past 30 minutes,
 // with what is holding it and who most likely owns it, and every repository whose default
-// branch is red at its last commit with a result (a red main holds every PR behind it). The rule and what to do about each
+// branch is red at its last commit with a result (a red main holds every PR behind it), and how long changes take to go live
+// (go-live.mjs). The rule and what to do about each
 // blocker: agents/prs-merge-within-30-minutes.md.
 //
 //   node tools/pr-clock/pr-clock.mjs                 # print the issue body
@@ -12,6 +13,7 @@
 // (see .github/workflows/pr-clock.yml) also covers private ones.
 
 import { hoursToClear, isSlow, keepIssues, paceQuery, readPace, WINDOW_H } from "./queue-pace.mjs";
+import { readAllGoLive, renderGoLive } from "./go-live.mjs";
 import { pathToFileURL } from "node:url";
 import { readSeats, seatLine } from "./seat-guard.mjs";
 import { redNow } from "../red-main/red-main.mjs";
@@ -200,7 +202,7 @@ export function stalledQueues(mains, now) {
 
 const CLOCKS = ["🕛", "🕐", "🕑", "🕒", "🕓", "🕔", "🕕", "🕖", "🕗", "🕘", "🕙", "🕚"];
 
-export function render(allPrs, now, seats, allMains = []) {
+export function render(allPrs, now, seats, allMains = [], goLive = []) {
   // This issue is public: a private repository's PR is counted, never named.
   const prs = allPrs.filter((pr) => !pr.repository?.isPrivate);
   const hidden = late(allPrs.filter((pr) => pr.repository?.isPrivate), now).length;
@@ -246,6 +248,7 @@ export function render(allPrs, now, seats, allMains = []) {
   }
   if (hiddenSlow) out.push(`🔒 Finished work isn't landing in ${hiddenSlow} private repositor${hiddenSlow === 1 ? "y" : "ies"}, not named here.`, "");
   if (hiddenStalls) out.push(`🔒 ${hiddenStalls} stalled merge queue${hiddenStalls === 1 ? "" : "s"} in private repositories, not named here.`, "");
+  out.push(...renderGoLive(goLive));
   if (!rows.length && hidden) {
     out.push(`## 🔒 Only private repositories have late PRs`);
   } else if (!rows.length && (reds.length || hiddenReds || stalls.length || hiddenStalls || everySlow.length)) {
@@ -328,14 +331,15 @@ export async function gh(path, { method = "GET", body, token = process.env.GH_TO
   return json;
 }
 
-// Every repository the token can see under each owner that might hold an open PR.
+// Every repository the token can see under each owner that might hold an open PR. One named throwaway-* is a trial whose
+// PRs are made up: on 31 December 2026 this report told people to merge six of ourostack/throwaway-merge-queue-setting-trial's.
 export async function listRepos(owners = OWNERS) {
   const repos = [];
   for (const owner of owners) {
     const base = owner === ARI ? `/users/${owner}/repos?type=owner` : `/orgs/${owner}/repos?type=all`;
     for (let page = 1; ; page++) {
       const batch = await gh(`${base}&per_page=100&page=${page}`);
-      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0).map((r) => r.full_name));
+      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0 && !r.full_name.includes("/throwaway-")).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
   }
@@ -478,7 +482,7 @@ async function explainRemovals(prs, stalls, now, run, rules) {
       }
       if (methods.get(path) !== "REBASE") continue;
       const base = pr.baseRefName.replace(/`/g, "'").replace(/\|/g, "\\|");
-      pr.replay = `REBASE can skip the merge that resolved the conflict. Reapply the intended diff as one commit on a fresh branch from the latest \`${base}\` and retest.`;
+      pr.replay = `REBASE can skip the merge that resolved the conflict. Whoever pushed its last commit makes the branch one commit on the latest \`${base}\` and retests; anyone else opens a replacement ([how](${RULE_URL}#a-conflict-keeps-its-pull-request)).`;
       const removal = stalled.get(repo)?.removals?.find((r) => r.number === pr.number && r.createdAt === event.createdAt && r.reason === event.reason);
       if (removal && minutesBetween(pr.createdAt, now) < LIMIT_MIN) removal.advice = `[${repo}#${pr.number}](${pr.url}) is MERGEABLE. ${pr.replay}`;
     }
@@ -605,7 +609,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const { prs, mains } = await fetchState();
     const seats = await readSeats((path) => gh(path, { token: process.env.SEAT_TOKEN || process.env.GH_TOKEN }));
     console.error(seatLine(seats));
-    const view = render(prs, now, seats, mains);
+    const goLive = await readAllGoLive(async (query) => (await gh("/graphql", { method: "POST", body: { query } })).data, now);
+    const view = render(prs, now, seats, mains, goLive);
     if (process.argv.includes("--json"))
       console.log(JSON.stringify({
         prs: view.rows.map((r) => ({ pr: r.pr.url, age: r.age, blocker: r.block, owner: r.owner })),

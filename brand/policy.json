@@ -149,7 +149,7 @@
       "id": "agents/prs-merge-within-30-minutes.md#queue-fixes-first",
       "file": "agents/prs-merge-within-30-minutes.md",
       "find": "### A fix for the queue or a red main goes first",
-      "reviewed": "2026-12-30",
+      "reviewed": "2026-12-31",
       "everyDays": 90,
       "truth": [
         {
@@ -167,6 +167,23 @@
       "file": "agents/claim-before-building.md",
       "find": "4. **Release when you stop.",
       "reviewed": "2026-12-30",
+      "everyDays": 90,
+      "truth": [
+        {
+          "repo": "ourostack/.github",
+          "paths": [
+            "tools/ouro-pr/ouro-pr.sh",
+            "tools/ouro-pr/test/"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "agents/claim-before-building.md#same-files",
+      "file": "agents/claim-before-building.md",
+      "find": "## Open pull requests on the same files",
+      "reviewed": "2026-12-31",
       "everyDays": 90,
       "truth": [
         {
