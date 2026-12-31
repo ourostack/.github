@@ -728,7 +728,9 @@ export function failedRuns(pr) {
   return required(pr).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
     .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
 }
-export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c)).map(([name, { c }]) => ({ name, testedAt: testedAt(c) }));
+export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c))
+  .map(([name, { c }]) => ({ name, startedAt: Date.parse(c.startedAt ?? c.checkSuite?.createdAt ?? c.createdAt) }));
+export const passedRuns = (pr) => required(pr).filter(([, { c }]) => (c.conclusion ?? c.state) === "SUCCESS").map(([name]) => name);
 
 export const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
 // Whether a required check has yet to finish. Without per-check detail, the rollup's state stands in.

@@ -6,7 +6,7 @@
 // A pass on a newer main doesn't prove the fault is fixed: a test that fails by chance passes there too, and so does one that this
 // pull request breaks. So a failed check gets one new run at first, and another only after 3 hours, then 12, then 48 and so on,
 // counted again from the start once it passes or the author pushes. A real failure costs one extra run in its first hours and few
-// after that, and there is always a later one for a fix that lands late.
+// after that. When main itself fails the check and is fixed again, the next run doesn't wait.
 //
 // The comment that explains a run is written before main is merged in, and names the commit it's merged into. So a run that stops
 // halfway is neither lost nor counted twice, and the merge keeper can tell this run from a pull request's turn.
@@ -21,7 +21,7 @@ import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
-  errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, rest, unfinishedRuns, withRequiredContexts,
+  errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
 } from "./rearm-merges.mjs";
 import { RETRIERS, isExtraRun, isOurMerge, isRetryCommit, retryMarker, retryNote } from "./retry-note.mjs";
 
@@ -55,10 +55,10 @@ const DETAIL = `query($id:ID!){node(id:$id){... on PullRequest{id number url sta
 // Some repositories run a required check on main's commits (or on the merge queue's, which become them), others only on pull requests.
 const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt}}}} status{context(name:$check){state createdAt}}`;
 // Ten commits a page: GitHub refuses a larger question in a repository with many checks.
-const PAGES = 3;
+const PAGES = 20;
 const history = (of) => `query($owner:String!,$name:String!,$ref:String!,$check:String!,$after:String){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{
   history(first:10,after:$after){pageInfo{hasNextPage endCursor} nodes{oid ${of}}}}}}}}`;
-const ON_BASE = history(`committedDate ${SUITES} associatedPullRequests(first:1){nodes{mergedAt}}`);
+const ON_BASE = history(`committedDate parents(first:1){nodes{oid}} ${SUITES} associatedPullRequests(first:1){nodes{mergedAt}}`);
 const ON_MERGED = history(`associatedPullRequests(first:1){nodes{commits(last:1){nodes{commit{${SUITES}}}}}}`);
 const ON_COMMIT = `query($owner:String!,$name:String!,$oid:GitObjectID!,$check:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{${SUITES}}}}}`;
 
@@ -66,7 +66,7 @@ const UPDATE = `mutation($id:ID!,$head:GitObjectID!){updatePullRequestBranch(inp
 const ADD = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){commentEdge{node{id}}}}`;
 const EDIT = `mutation($id:ID!,$b:String!){updateIssueComment(input:{id:$id,body:$b}){clientMutationId}}`;
 const DELETE = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
-const NEWEST = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:5){nodes{commit{${COMMIT}}}}}}}`;
+const NEWEST = `query($id:ID!){node(id:$id){... on PullRequest{state headRefOid isInMergeQueue autoMergeRequest{enabledAt} commits(last:5){nodes{commit{${COMMIT}}}}}}}`;
 
 export function candidates() {
   const all = [];
@@ -98,59 +98,68 @@ const landedAt = (commit) => Date.parse(commit.associatedPullRequests?.nodes?.[0
 
 // When main last got to where this check passes, so that a pull request tested before then may pass now, and when that began (null
 // if these commits don't show it). `at` is NaN while main fails it, or when nothing says it passes. Newest commit first; `merged`
-// has the checks each commit's pull request passed before it merged, for commits on which main didn't run this one.
+// has the checks each commit's pull request passed before it merged, for commits on which main didn't run this one. `more` says
+// that an older commit could still change the answer.
 export function passesOn(commits, merged, now) {
   const said = commits.map((commit) => ({ landed: landedAt(commit), ...verdict(commit) }));
   const mainRuns = said.some((it) => it.passed || it.failed || it.going);
-  const passes = [];
   const from = said.findIndex((it) => it.failed);
+  // When main broke: the oldest of its failures since it last passed.
+  const passed = said.findIndex((it, i) => i > from && it.passed);
+  const broke = from < 0 ? NaN : said.slice(from, passed < 0 ? undefined : passed).filter((it) => it.failed).at(-1).landed;
+  const passes = [];
+  let more = false;
   for (const [i, it] of said.slice(0, from < 0 ? undefined : from).entries()) {
     if (it.passed) passes.push(it.landed);
     else if (!it.going && !(mainRuns && now - it.landed < MAIN_STARTS_MS)) {
-      // It passed as a pull request. After a failure on main, that counts only if it was tested with that main.
+      // It passed as a pull request. After main broke, that counts only if it was tested with a main that was broken.
       const own = verdict(merged.get(commits[i].oid));
-      if (own.passed && !(from >= 0 && own.testedAt < said[from].landed)) passes.push(it.landed);
+      if (!own.passed) continue;
+      if (own.testedAt < broke) more ||= passed < 0;
+      else passes.push(it.landed);
     }
   }
-  return { at: passes[0] ?? NaN, since: from >= 0 && passes.length ? passes.at(-1) : null };
+  return { at: passes[0] ?? NaN, since: from >= 0 && passes.length ? passes.at(-1) : null, first: passes.at(-1), broken: from >= 0, more };
+}
+
+// The commits main itself went through. A merge commit brings a pull request's own commits into the history too.
+function ownLine(commits) {
+  const byOid = new Map(commits.map((commit) => [commit.oid, commit]));
+  const line = [];
+  for (let commit = commits[0]; commit; commit = byOid.get(commit.parents.nodes[0]?.oid)) line.push(commit);
+  return line;
 }
 
 function mainReader(now) {
   const known = new Map();
-  const reader = (query, vars) => {
-    let after = null;
-    let more = true;
-    return () => {
-      if (!more) return null;
-      const page = gql(query, { ...vars, ...(after ? { after } : {}) }).repository?.ref?.target?.history;
-      after = page?.pageInfo?.endCursor;
-      more = Boolean(page?.pageInfo?.hasNextPage);
-      return page?.nodes ?? [];
-    };
-  };
-  // Reads no more pages than the answer takes, or all of them to find when the check began to pass.
-  return (repo, base, check, whole = false) => {
-    const key = `${repo} ${base} ${check} ${whole}`;
-    if (known.has(key)) return known.get(key);
+  // Reads back until it knows whether the check passes on a main newer than `until`. With `whole`, it also finds out whether main
+  // broke and was fixed again after `until`.
+  return (repo, base, check, until, whole = false) => {
+    const key = `${repo} ${base} ${check}`;
+    if (!known.has(key)) known.set(key, { pages: [], merged: new Map() });
+    const { pages, merged } = known.get(key);
     const [owner, name] = repo.split("/");
-    const vars = { owner, name, ref: `refs/heads/${base}`, check };
-    const commits = [];
-    const nextBase = reader(ON_BASE, vars);
-    let pages = 0;
-    for (let page; pages < PAGES && (page = nextBase()); pages++) {
-      commits.push(...page);
-      if (page.some((commit) => { const it = verdict(commit); return it.failed || (it.passed && !whole); })) { pages++; break; }
+    const ask = (query, after) => gql(query, { owner, name, ref: `refs/heads/${base}`, check, ...(after ? { after } : {}) }).repository?.ref?.target?.history;
+    for (let count = 1; ; count++) {
+      if (count > pages.length) {
+        const after = pages.at(-1)?.pageInfo.endCursor;
+        const page = ask(ON_BASE, after);
+        if (!page) return passesOn([], merged, now);
+        pages.push({ ...page, after });
+      }
+      const commits = ownLine(pages.slice(0, count).flatMap(({ nodes }) => nodes));
+      const page = pages[count - 1];
+      const verdicts = commits.map(verdict);
+      const end = verdicts.findIndex((it) => it.failed || (it.passed && !whole));
+      const silent = (end < 0 ? commits : commits.slice(0, end)).filter((_, i) => !verdicts[i].passed && !verdicts[i].going);
+      if (!page.asked && page.nodes.some((commit) => silent.includes(commit))) {
+        for (const commit of ask(ON_MERGED, page.after)?.nodes ?? []) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
+        page.asked = true;
+      }
+      const answer = passesOn(commits, merged, now);
+      const settled = whole ? answer.broken || answer.first < until : answer.broken || answer.at > 0 || landedAt(commits.at(-1)) < until;
+      if ((settled && !answer.more) || !page.pageInfo.hasNextPage || count >= PAGES) return answer;
     }
-    const merged = new Map();
-    const nextMerged = reader(ON_MERGED, vars);
-    const isSilent = (commit) => { const it = verdict(commit); return !it.passed && !it.failed && !it.going; };
-    // Main's own answer on its newest commit needs no other.
-    if (commits.length && isSilent(commits[0])) {
-      for (let i = 0, page; i < pages && (page = nextMerged()); i++) for (const commit of page) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
-    }
-    const answer = passesOn(commits, merged, now);
-    known.set(key, answer);
-    return answer;
   };
 }
 
@@ -163,19 +172,18 @@ function passedOn(pr, oid, check) {
   return verdict(gql(ON_COMMIT, { owner, name, oid, check }).repository?.object).passed;
 }
 
-// How many new runs each failed check has had without passing since, and when the last one began (null if it never did).
+// How many new runs each check has had since it last passed, and when the last one began (null if the next needn't wait for it).
 export function triesSoFar(pr) {
   const note = retryNote(pr);
   if (note?.commit !== authorsCommit(pr)) return { tries: {}, at: null };
   const commits = branch(pr);
   const first = commits.findIndex((commit) => isRetryCommit(commit, note));
-  const refused = note.outcome === "refused";
-  if (first < 0 && !refused) return { tries: note.before, at: null };
+  if (first < 0 && note.outcome === "updated") return { tries: note.before, at: null };
   // A later merge of main starts every check again, so ask the commits before it whether the check passed there.
   const earlier = first < 0 ? [] : commits.slice(first, -1);
-  const tries = Object.fromEntries(failedRuns(pr).filter(({ name }) => note.tries[name])
-    .map(({ name }) => [name, earlier.some(({ oid }) => passedOn(pr, oid, name)) ? 0 : note.tries[name]]));
-  return { tries, at: refused && !note.github ? null : note.at };
+  const passed = passedRuns(pr);
+  const tries = Object.fromEntries(Object.entries(note.tries).filter(([name]) => !passed.includes(name) && !earlier.some(({ oid }) => passedOn(pr, oid, name))));
+  return { tries, at: note.outcome === "failed" || (note.outcome === "refused" && !note.github) ? null : note.at };
 }
 
 // Every workflow file it changes, moved ones by both names.
@@ -213,31 +221,33 @@ export function whyNot(pr, passes, now) {
   const failed = failedRuns(pr);
   if (!failed.length) return "no required check failed";
   const pushed = Date.parse(pr.commits.nodes[0].commit.committedDate);
-  const going = unfinishedRuns(pr).filter(({ testedAt }) => now - (testedAt || pushed) < STUCK_MS);
+  const going = unfinishedRuns(pr).filter(({ startedAt }) => now - (startedAt || pushed) < STUCK_MS);
   if (going.length) return `${going.map(({ name }) => name).join(", ")} hasn't ended yet`;
   if (now - Math.max(...failed.map(({ endedAt }) => endedAt)) < GRACE_MS) return "it failed less than half an hour ago, and its author may be on it";
-  const on = (name, whole) => passes(pr.repository.nameWithOwner, pr.baseRefName, name, whole);
-  const unfixed = failed.filter(({ name, testedAt }) => !(on(name).at > testedAt));
+  const passesSince = (name, until, whole) => passes(pr.repository.nameWithOwner, pr.baseRefName, name, until, whole);
+  const unfixed = failed.filter(({ name, testedAt }) => !(passesSince(name, testedAt).at > testedAt));
   if (unfixed.length) return `${unfixed.map(({ name }) => name).join(", ")} hasn't passed on a newer ${pr.baseRefName}`;
   pr.soFar = triesSoFar(pr);
   const { tries, at } = pr.soFar;
+  const fixedSince = (name, time) => passesSince(name, time, true).since > time;
   const most = Math.max(...failed.map(({ name }) => tries[name] ?? 0));
   const next = at + waitAfter(most);
-  if (at && most && now < next) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
+  if (at && most && now < next && !failed.some(({ name }) => tries[name] && fixedSince(name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
   pr.obstacle = obstacle(pr);
   const note = retryNote(pr);
-  if (pr.obstacle && note?.outcome === "refused" && note.commit === authorsCommit(pr)
-    && !failed.some(({ name }) => !note.checks.includes(name) || on(name, true).since > note.at)) return "this app can't update it, and its owner was told";
-  return null;
+  pr.told = note?.outcome === "refused" && note.commit === authorsCommit(pr) && !failed.some(({ name }) => !note.checks.includes(name) || fixedSince(name, note.toldAt));
+  return pr.obstacle && pr.told ? "this app can't update it, and its owner was told" : null;
 }
 
-function noteText(pr, note, obstacle) {
+function noteText(pr, note, why) {
   const base = `\`${pr.baseRefName}\``;
   const checks = note.checks.map((name) => `\`${name}\``).join(", ");
   const most = Math.max(...note.checks.map((name) => note.tries[name] ?? 0));
-  const said = note.outcome === "refused"
-    ? `**This failed ${checks}, which now passes on ${base}. Merge ${base} into it to run its checks again**, and once that's pushed, run \`gh ouro-pr merge ${pr.url}\`. ${obstacle}`
-    : `**This failed ${checks}, which now passes on ${base}, so the merge keeper merges ${base} in to run its checks again.** Pull before you push here.\n\nIf it still fails, the cause may be in this change, so look at the failure. It gets another run ${waitAfter(most) / HOUR} hours after this one, if it's still red by then and nobody has pushed.`;
+  const said = {
+    refused: `**This failed ${checks}, which now passes on ${base}. Merge ${base} into it to run its checks again**, and once that's pushed, run \`gh ouro-pr merge ${pr.url}\`. ${why}`,
+    failed: `**This failed ${checks}, which now passes on ${base}, but the merge keeper couldn't merge ${base} in.** It tries again every ten minutes. Merge it in yourself if you don't want to wait. GitHub said: \`${why}\``,
+    updated: `**This failed ${checks}, which now passes on ${base}, so the merge keeper merges ${base} in to run its checks again.** Pull before you push here.\n\nIf it still fails, the cause may be in this change, so look at the failure. It gets another run ${waitAfter(most) / HOUR} hours after this one, or sooner if ${base} breaks and is fixed again, as long as it's still red and nobody has pushed.`,
+  }[note.outcome];
   return `${said}\n\n${retryMarker(note)}`;
 }
 
@@ -247,38 +257,58 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
   const checks = failedRuns(pr).map(({ name }) => name);
   const names = checks.join(", ");
   const before = pr.soFar.tries;
-  const tries = Object.fromEntries(checks.map((name) => [name, (before[name] ?? 0) + 1]));
+  const tries = { ...before, ...Object.fromEntries(checks.map((name) => [name, (before[name] ?? 0) + 1])) };
   const old = retryNote(pr);
   const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before };
   if (dryRun) {
     log(`would ${pr.obstacle ? "tell the owner of" : "merge main into"} ${label(pr)}: ${names} has since passed on main`);
     return !pr.obstacle;
   }
+  const add = (body) => gql(ADD, { id: pr.id, b: body }).addComment.commentEdge.node.id;
+  // Always a new comment, because GitHub tells nobody about an edited one.
+  const tell = (why, rest) => {
+    add(noteText(pr, { ...note, outcome: "refused", toldAt: now, ...rest }, why));
+    log(`told the owner of ${label(pr)} to merge main in: ${why}`);
+  };
   if (pr.obstacle) {
-    // A new comment, because GitHub tells nobody about an edited one.
-    gql(ADD, { id: pr.id, b: noteText(pr, { ...note, outcome: "refused", tries: before }, pr.obstacle) });
-    log(`told the owner of ${label(pr)} to merge main in: ${pr.obstacle}`);
+    tell(pr.obstacle, { tries: before });
+    return false;
+  }
+  // The keeper merges main in too, for the one whose turn it is, and this read the pull request a while ago.
+  const newest = gql(NEWEST, { id: pr.id }).node;
+  if (newest?.state !== "OPEN" || newest.headRefOid !== pr.headRefOid || newest.isInMergeQueue || !newest.autoMergeRequest) {
+    log(`left ${label(pr)} alone: it has changed since it was read`);
     return false;
   }
   const body = noteText(pr, note);
-  const id = old?.id ?? gql(ADD, { id: pr.id, b: body }).addComment.commentEdge.node.id;
+  const id = old?.id ?? add(body);
   if (old) gql(EDIT, { id, b: body });
+  const putBack = () => (old ? gql(EDIT, { id, b: old.body }) : gql(DELETE, { id }));
   try {
     gql(UPDATE, { id: pr.id, head: pr.headRefOid });
   } catch (err) {
     // GitHub may have merged it and still answered with an error.
     if (!madeBy(pr, note)) {
-      const text = errorText(err);
-      const refused = NO_WORKFLOW_SCOPE.test(text);
-      if (refused) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "refused", github: true }, NOT_ALLOWED) });
-      else if (old) gql(EDIT, { id, b: old.body });
-      else gql(DELETE, { id });
-      if (!refused && !ALREADY_CURRENT.test(text) && !HEAD_MOVED.test(text)) throw err;
-      log(refused ? `told the owner of ${label(pr)} to merge main in: GitHub refused` : `left ${label(pr)} alone: somebody got there first`);
-      return false;
+      const text = errorText(err).trim();
+      if (NO_WORKFLOW_SCOPE.test(text)) {
+        if (pr.told) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "refused", github: true, toldAt: old.toldAt }, NOT_ALLOWED) });
+        else {
+          tell(NOT_ALLOWED, { github: true });
+          putBack();
+        }
+        return false;
+      }
+      if (ALREADY_CURRENT.test(text) || HEAD_MOVED.test(text)) {
+        putBack();
+        log(`left ${label(pr)} alone: somebody got there first`);
+        return false;
+      }
+      // After a timeout it may still turn out merged, so the comment stays as it is, and the branch says whether the run counts.
+      if (!TRANSIENT.test(text) && !QUOTA_OUT.test(text)) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "failed", tries: before }, text.split("\n")[0]) });
+      throw err;
     }
   }
-  log(`merged main into ${label(pr)}: ${names} has since passed on main (run ${Math.max(...Object.values(tries))})`);
+  log(`merged main into ${label(pr)}: ${names} has since passed on main (run ${Math.max(...checks.map((name) => tries[name]))})`);
   return true;
 }
 
@@ -327,7 +357,7 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
     if (why) log(`left ${label(it)} alone: ${why}`);
     return why ? null : pr;
   })).filter(Boolean);
-  const triesOf = (pr) => Math.max(0, ...Object.values(pr.soFar.tries));
+  const triesOf = (pr) => Math.max(0, ...failedRuns(pr).map(({ name }) => pr.soFar.tries[name] ?? 0));
   ready.sort((a, b) => triesOf(a) - triesOf(b) || isUrgent(b) - isUrgent(a) || Date.parse(a.createdAt) - Date.parse(b.createdAt));
   const running = new Map();
   // One it can't read may still be going, so it counts.
