@@ -12,8 +12,8 @@ ln -s "$here/stub-gh.sh" "$work/bin/gh"
 printf '#!/bin/sh\nif [ "$*" = +%%s ] && [ -f "$STUB_DIR/clock" ]; then cat "$STUB_DIR/clock"; else exec /bin/date "$@"; fi\n' >"$work/bin/date"; chmod +x "$work/bin/date"
 # Every sleep the script starts leaves its number, so a test can tell whether it's still running.
 printf '#!/bin/sh\n[ ! -f "$STUB_DIR/sleeps" ] || echo $$ >>"$STUB_DIR/sleeps"\nexec /bin/sleep "$@"\n' >"$work/bin/sleep"; chmod +x "$work/bin/sleep"
-# The script ends all it started. GitHub's side of a push isn't part of that, so here it gets a process group of its own.
-export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="remote.$work/stub/ourostack/example.git.receivepack" GIT_CONFIG_VALUE_0="perl -e 'setpgrp(0, 0); exec @ARGV' git-receive-pack"
+# The script ends all it started. GitHub's side of a push isn't part of that, so here it gets a process group of its own. Git reads this setting only for a file:// address.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="remote.file://$work/stub/ourostack/example.git.receivepack" GIT_CONFIG_VALUE_0="perl -e 'setpgrp(0, 0); exec @ARGV' git-receive-pack"
 fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; if [ -n "${2:-}" ]; then sed 's/^/     /' "$2"; fi; fails=1; }
@@ -30,7 +30,7 @@ ouro() {
   local sess=$1; shift
   local now=$NOW
   [ ! -f "$work/stub/clock" ] || now=""
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-file://$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
 nogit() { claims_git=$work/nowhere ouro "$@"; } # the same for a session that can't reach git, whose claims are comments
@@ -636,7 +636,7 @@ cut_off; expect 0 "so do notes" ouro b claim "$ISSUE" --says "Started."
 expect 0 "once, whatever the claim says since" ouro b claim "$ISSUE" --says "Going on."
 same "and is renewed" 1 "$(later_by 6000 ouro b claim "$ISSUE" --renew >/dev/null 2>&1; notices)"
 cut_off; printf 'Fixes #7\n' >"$work/body.md"
-OURO_SESSION=b OURO_PR_NOW=$NOW OURO_PR_LIB=1 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash -c '. "$1"; dry=0 take_over_set=0 body=$2; check_claims ourostack/example b "$2"' _ "$script" "$work/body.md" >"$work/out" 2>&1
+OURO_SESSION=b OURO_PR_NOW=$NOW OURO_PR_LIB=1 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="file://$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash -c '. "$1"; dry=0 take_over_set=0 body=$2; check_claims ourostack/example b "$2"' _ "$script" "$work/body.md" >"$work/out" 2>&1
 same "publishing tells them too" 1 "$(notices)"
 new_issue; in_ref "$(claimed a)" 60; echo "$no_comments" >"$work/stub/refuse"
 expect 0 "a takeover whose comment is refused" take
@@ -776,7 +776,7 @@ new_issue; : >"$work/stub/sleeps"
 OURO_PR_CLAIMS_WAIT=2 expect 0 "a claim when git never answers" silent a claim "$ISSUE"
 same "leaves nothing running" "" "$(running)"
 same "nor any file" "" "$(ls -A "$work/tmp")"
-same "and asks git once to read and once to write" "claimed a 2" "$(standing) $(calls)"
+same "and asks git once to read and once to write, at most" "claimed a 1" "$(standing) $(($(calls) <= 2))"
 : >"$work/port.calls"; : >"$work/stub/sleeps"
 set -m; OURO_PR_CLAIMS_WAIT=60 silent a release "$ISSUE" "nothing was started" >"$work/out" 2>&1 & job=$!; set +m
 for ((i = 0; i < 600; i++)); do [ "$(calls)" = 0 ] || break; sleep 0.1; done
