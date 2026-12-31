@@ -443,6 +443,10 @@ same "is in the name of the account that makes it" "alice alice@users.noreply.gi
 has "and assigns that one" "assigned #7 to alice"
 expect 0 "a release from there" ouro a release "$ISSUE" "nothing was started"
 has "takes it off again" "unassigned alice from #7"
+git init -q "$work/mine"; git -C "$work/mine" config remote.origin.url git@example.test:me/mine.git
+GIT_DIR="$work/mine/.git" expect 0 "a claim from a Git hook, which names the caller's repository" ouro a claim "$ISSUE"
+same "leaves that repository's origin alone" git@example.test:me/mine.git "$(git -C "$work/mine" config remote.origin.url)"
+same "and is made" "claimed a" "$(standing)"
 
 # An account that may not use git there is told so once, and its other reads don't ask again.
 printf '#!/bin/sh\ncase "$*" in *" fetch "*) echo >>"$STUB_DIR/fetches"; echo "remote: Repository not found." >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"; chmod +x "$work/bin/git"
@@ -699,6 +703,9 @@ same "a wait in them keeps the claim, and a claim's marks in them do nothing" "c
 same "the notes before are gone" 0 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Branch: x')"
 expect 1 "another session can't add any" ouro b claim "$ISSUE" --says "mine"
 same "and nothing is written" 3 "$(commits)"
+new_issue; in_ref "$(claimed a)" 40
+expect 0 "notes copied from a claim whose worker had yet to start are added" ouro a claim "$ISSUE" --says "Claimed by z: being handed to a worker, which has yet to say it has started."
+expect 1 "and don't let somebody else take the issue" ouro b claim "$ISSUE"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "notes copied from a claim that was handed on are added" ouro a claim "$ISSUE" --says $'Handed on by a at 2027-01-15T07:55:00Z: yours\r\nBranch: x'
 same "and change neither who has it nor since when" "claimed a since 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"

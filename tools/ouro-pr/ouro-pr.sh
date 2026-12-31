@@ -1328,8 +1328,9 @@ say_on_claim() {
   [ -n "$sha" ] || { say "your claim on #$n is a comment, so edit it there instead: $url"; exit 1; }
   mark="<!-- ouro-claim: $session -->"
   kept=$(commit_claims "$name" "$n") || { say "could not read #$n's claims, so nothing was changed."; exit 1; }
-  # Notes copied from an older claim can hold its marks or its "Handed on by" lines, which would change who has the issue, or since when.
-  text=$(printf '%s' "${text//<!-- ouro-claim/<!-- ouro claim}" | tr -d '\r' | sed 's/^Handed on by /Was handed on by /')
+  # Notes copied from an older claim can hold its marks, its "Handed on by" lines or its words that nobody has started, which would change who has the issue,
+  # since when, or whether others may take it.
+  text=$(printf '%s' "${text//<!-- ouro-claim/<!-- ouro claim}" | tr -d '\r' | sed -E -e 's/^Handed on by /Was handed on by /' -e "s/^((Claimed by [A-Za-z0-9._-]+: b|B)$not_begun)/Before: \1/")
   for url in $links; do
     if [[ $url != */commit/* ]]; then continue; fi
     said=$(jq -r --arg sha "${url##*/}" '.[] | select(.sha == $sha).body' <<<"$kept")
@@ -1400,8 +1401,10 @@ read_user() {
   local dir
   [ -z "$user_login" ] || return 0
   dir=$(claims_dir) || return 0
-  { git init -q "$dir" && git -C "$dir" config remote.origin.url "https://github.com/$1.git"; } 2>/dev/null || true
-  user_login=$(cd "$dir" && gh api user --jq .login 2>/dev/null) || user_login=""
+  # A Git hook sets GIT_DIR to the caller's own repository, and this must not write there.
+  user_login=$(unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE; cd "$dir" || exit 1
+    { git init -q . && git config --local remote.origin.url "https://github.com/$1.git"; } >/dev/null 2>&1 || true
+    gh api user --jq .login 2>/dev/null) || user_login=""
   rm -rf "$dir"
 }
 assign_user() {
@@ -2679,7 +2682,7 @@ watch_them() {
 }
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
-if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
+if [ "${1:-}" = watch ]; then shift; in_place="exec"; leave; watch_them "$@"; exit $?; fi
 # Says who has a claim on pull request $1 (its link), apart from how it merges: a claim kept in git shows nowhere on its page. Fails when it can't tell.
 say_pull_claim() {
   local name n events claim_state=unread who="" since url read
