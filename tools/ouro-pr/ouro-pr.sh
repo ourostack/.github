@@ -1731,7 +1731,6 @@ whole_help() {
 }
 COMMANDS="merge wait claim release unclaim watch status help"
 OWN_FLAGS="--title --body-file --base --dry-run --as --take-over --probe --help"
-OTHER_FLAGS="-h --hold --done-waiting --to --from --renew" # and those of its other commands
 # The one of $2... that $1 is at most two slips from: a letter missing, added, changed or swapped with the next.
 nearest() {
   local typed=$1; shift
@@ -1768,8 +1767,8 @@ read_create_help() {
     { say "could not read which flags gh pr create takes, so $1 is not checked and nothing was pushed."; exit 2; }
 }
 # How gh pr create takes the flag $1, by the help of the gh that will run it: "value" when the next word is its value, "alone"
-# when it isn't, "draft" when it asks for one, and nothing when it has no such flag. The help reads "-l, --label name" for a value, and "--fill[=true|false]"
-# or, in an older gh, "--fill   Use ..." for none.
+# when it isn't, "draft" when it asks for one, and nothing when it has no such flag. The help reads "-l, --label name" for a
+# value, and "--fill[=true|false]" or, in an older gh, "--fill   Use ..." for none.
 create_help=""
 create_flag() {
   local letters name=${1%%=*} line answer=alone
@@ -1794,17 +1793,15 @@ create_flag() {
   done
   echo $answer
 }
-# Refuses the flag $1 when what follows it, $2, is missing or is itself a flag, so its own value was left out. A value that only
-# looks like one, such as -wip, is a value.
+# Refuses the flag $1 when what follows it, $2, is missing, starts like a long flag (even a misspelled one) or is a short flag, so
+# its own value was left out. Anything else is the value, such as -wip or "- one".
 needs_value() {
-  if [ $# -ge 2 ]; then
+  if [ $# -ge 2 ] && ! [[ $2 =~ ^--([A-Za-z][A-Za-z-]*(=.*)?)?$ ]] && [ "$2" != -h ]; then
     [[ $2 == -?* && $2 != *[[:space:]]* ]] || return 0
-    if [[ " $OWN_FLAGS $OTHER_FLAGS " != *" ${2%%=*} "* ]]; then
-      read_create_help "$2"
-      [ -n "$(create_flag "$2")" ] || return 0
-    fi
+    read_create_help "$2"
+    [ -n "$(create_flag "$2")" ] || return 0
   fi
-  say "$1 needs a value. Nothing was pushed."
+  say "$1 needs a value${2:+, and \"$2\" looks like another flag}. Nothing was pushed."
   exit 2
 }
 # gh ouro-pr watch ...: runs watch.sh, this clone's in a clone and main's otherwise. The alias runs this script from the shared
