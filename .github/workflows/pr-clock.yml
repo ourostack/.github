@@ -43,7 +43,7 @@ jobs:
         with:
           sparse-checkout: tools
       - name: Test the clock
-        run: node --test tools/pr-clock/pr-clock.test.mjs tools/pr-clock/red-owner.test.mjs tools/pr-clock/loop.test.mjs tools/pr-clock/seat-guard.test.mjs tools/infra/infra.test.mjs tools/github-browser/browser.test.mjs tools/github-browser/passkey.test.mjs tools/github-browser/sudo.test.mjs
+        run: node --test tools/pr-clock/pr-clock.test.mjs tools/pr-clock/queue-pace.test.mjs tools/pr-clock/red-owner.test.mjs tools/pr-clock/loop.test.mjs tools/pr-clock/go-live.test.mjs tools/pr-clock/seat-guard.test.mjs tools/infra/infra.test.mjs tools/github-browser/browser.test.mjs tools/github-browser/passkey.test.mjs tools/github-browser/sudo.test.mjs
       # Optional: a read-only GitHub App (pull requests, checks, statuses, contents, actions)
       # installed on arimendelow lets the clock count late PRs in its private repositories; the
       # issue is public, so it never names them. Without it the workflow token reads every public

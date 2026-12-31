@@ -11,6 +11,12 @@
     "ouro-work-substrate",
     "ouro-ui-core",
     "ouro-ui-apple",
-    ".github"
+    ".github",
+    "ouro-ui",
+    "butler",
+    "hackamore",
+    "flow-review",
+    "apple-distribution-kit",
+    "factory"
   ]
 }

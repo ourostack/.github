@@ -135,7 +135,7 @@
       "id": "agents/eng-system.md#13",
       "file": "agents/eng-system.md",
       "find": "13. **Keep loop telemetry live and route every flake to a fix.",
-      "reviewed": "2026-12-25",
+      "reviewed": "2026-12-30",
       "everyDays": 45
     },
     {
@@ -167,6 +167,23 @@
       "file": "agents/claim-before-building.md",
       "find": "4. **Release when you stop.",
       "reviewed": "2026-12-30",
+      "everyDays": 90,
+      "truth": [
+        {
+          "repo": "ourostack/.github",
+          "paths": [
+            "tools/ouro-pr/ouro-pr.sh",
+            "tools/ouro-pr/test/"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
+      "id": "agents/claim-before-building.md#same-files",
+      "file": "agents/claim-before-building.md",
+      "find": "## Open pull requests on the same files",
+      "reviewed": "2026-12-31",
       "everyDays": 90,
       "truth": [
         {
