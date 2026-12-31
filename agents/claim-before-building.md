@@ -80,7 +80,7 @@ gh ouro-pr --take-over "<reason>"           # when publishing the PR
 gh ouro-pr claim <issue> --take-over "<reason>" --from <holder>
 ```
 
-The reason is required, and so is a session name. For `claim`, `--from` names the holder you intend to replace: if the claim has changed or is gone, nothing is claimed and the command exits nonzero, saying who holds it and since when if there is a holder. Without `--from`, a takeover replaces the current holder. The issue gets a comment (or, while GitHub refuses comments, [a commit with the claims](#where-a-claim-is-kept)), `Taken over by <session> from <claimant>: <reason>`, with the marker for the new session, so the issue is now claimed by the session that took it over. Then publishing goes on. A dry run only prints the comment.
+The reason is required, and so is a session name. For `claim`, `--from` names the holder you intend to replace: if the claim has changed or is gone, nothing is claimed and the command exits nonzero, saying who holds it and since when if there is a holder. Without `--from`, a takeover replaces the current holder. The issue gets a comment (or, while GitHub refuses comments, [a commit with the claims](#where-a-claim-is-kept)), `Taken over by <session> from <claimant>: <reason>`, with the marker for the new session, so the issue is now claimed by the session that took it over. Then publishing goes on. A holder who claims the issue again before the takeover is confirmed keeps it, and the takeover stops and says so. A dry run only prints the comment.
 
 Use it deliberately: the comment is the record that the claimant was overridden, and the reason is what the claimant reads when it comes back.
 

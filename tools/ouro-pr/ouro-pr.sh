@@ -856,10 +856,10 @@ confirm_claim() {
 # Takes back what session $3 just claimed on issue $2, because another session has it: the one that $6 names (claims_it_missed), or
 # the holder that $5, the issue's events, gives. $4 is who was assigned before. Then it reads the issue again. The other session may have
 # given way at the same time, and whichever of the two finishes last finds that nobody has the issue, or only who had it before: the holder
-# this run takes it over from, or this session's own older claim. Returns 3 then, for another go, so
+# this run takes it over from, with no newer claim than the one it took over, or this session's own older claim. Returns 3 then, for another go, so
 # one of them ends up with it, however slow either is. Returns 0 if this run's claim couldn't be taken back and now stands. Else this says who has it, and stops this run (exit 1).
 give_way() {
-  local name=$1 n=$2 session=$3 before=$4 events=$5 missed=$6 url try claim_state="" who="" since="" at="" holder read="" when="first" late=$unsure
+  local name=$1 n=$2 session=$3 before=$4 events=$5 missed=$6 url try claim_state="" who="" since="" at="" holder seen said read="" when="first" late=$unsure ours=$posted both=""
   if [ -n "$missed" ]; then
     when="at the same moment"
     IFS='|' read -r who since at <<<"$missed"
@@ -876,25 +876,33 @@ give_way() {
   if [ -n "$late" ] && [[ $'\n'$events$'\n' != *"|$late"$'\n'* ]]; then undo_claim "$name" "$n" "$late" || true; fi
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
-    events=$(standing_events "$name" "$n") || continue
-    read=1
+    seen=$(standing_events "$name" "$n") || continue
+    read=1 both="" events=$seen
     IFS='|' read -r claim_state who since at _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
-    break
+    if [ "$claim_state" != live ] || [ "$who" = "$session" ] || [ "$who" = "$replaces" ]; then break; fi
+    # Only a claim in git and one in a comment can each give way to the other, and GitHub can list one for a moment after it was taken back.
+    case "$ours $at" in *"/commit/"*"#issuecomment-"*|*"#issuecomment-"*"/commit/"*) both=1 ;; *) break ;; esac
+    if [[ $at == *"#issuecomment-"* ]]; then
+      said=$(gh api "repos/$name/issues/comments/${at##*#issuecomment-}" --jq .id 2>&1) || case $said in *"HTTP 404"*) gone="$gone $at" ;; esac
+    fi
   done
   if [ -z "$read" ]; then
     say "another session claimed #$n too, so your claim was taken back, and then #$n couldn't be read. See who has it: gh ouro-pr status https://github.com/$name/issues/$n."
     exit 1
   fi
   if [ "$who|$claim_state" = "$session|live" ] && [[ " $mine " == *" $at "* ]]; then return 0; fi
-  if [ -z "$who" ] || [ "$claim_state" != live ] || [ "$who" = "$session" ] || [ "$who" = "$replaces" ]; then return 3; fi
+  if [ -z "$who" ] || [ "$claim_state" != live ] || [ "$who" = "$session" ] || [ "$who|$at" = "$replaces|$replaces_at" ]; then return 3; fi
   # The claim assigned this run's user before it knew. It stays when it was there before, or is the holder's too.
   holder=$(claimant_user "$who" "$events")
   if [ -n "$user_login" ] && [ -n "$holder" ] && [ "$holder" != "$user_login" ] && [[ ",$before," != *",$user_login,"* ]]; then unassign_user "$name" "$n" "$session"; fi
   if [ "${renew_claim:-0}" = 1 ]; then
     say "$who holds #$n ($since, $at) after your renewal was posted. Leave it to them; there is nothing to release."
+  elif [ "$who" = "$replaces" ]; then
+    say "$who still has #$n: they claimed it again ($since, $at). Leave it to them and take another issue; there is nothing to release."
   else
     say "$who claimed #$n $when ($since, $at), so your claim was taken back. Leave it to them and take another issue; there is nothing to release."
   fi
+  [ -z "$both" ] || say "If they gave way to you too, nobody has #$n. In a minute, see who does: gh ouro-pr status https://github.com/$name/issues/$n."
   exit 1
 }
 
@@ -1173,7 +1181,7 @@ say_assigned() {
 # The assignment is the very next call after the comment. Reading the claim back can take a minute on a busy machine, and a
 # run cut off in it left an issue claimed that looked free to everyone who searches for one (ourostack/desk#3843).
 mine=""
-replaces="" # the holder this run takes the issue over from
+replaces="" replaces_at="" # the holder this run takes the issue over from, and the link of the claim it takes over
 post_claim() {
   local name=$1 n=$2 session=$3 round got rest="nobody has it"
   if [ "$dry" = 1 ]; then
@@ -1214,7 +1222,7 @@ take_over_issue() {
       exit 1
     fi
   fi
-  replaces=$from
+  replaces=$from replaces_at=$url
   post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned" "$([ -n "$handed" ] || echo comment)"
   replaces=""
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
@@ -1988,12 +1996,17 @@ case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
 # Says who has a claim on pull request $1 (its link), apart from how it merges: a claim kept in git shows nowhere on its page.
 say_pull_claim() {
-  local name n events claim_state who since url
+  local name n events claim_state who since url read
   [[ $1 =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+) ]] || return 0
   name=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
-  events=$(claim_events "$name" "$n") || { say "could not read #$n's claims, so whether somebody has it is unknown."; return 0; }
-  IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+  # The pushes, which take more calls to read, matter only to a claim that looks lapsed.
+  for read in claim_events issue_events; do
+    events=$("$read" "$name" "$n") || { say "could not read #$n's claims, so whether somebody has it is unknown."; return 0; }
+    IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+    [ "$claim_state" = lapsed ] || break
+  done
   case $claim_state in
+    unknown) say "$who claimed #$n at $since and may still be on it ($url)." ;;
     live) say "#$n is claimed by $who since $since ($url)." ;;
     lapsed) say "the claim on #$n by $who since $since lapsed ($url)." ;;
   esac
