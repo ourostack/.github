@@ -28,6 +28,7 @@ import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mj
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
+import { isExtraRun } from "./retry-note.mjs";
 
 export const ORG = process.env.REARM_ORG ?? "ourostack";
 export const KEEPER = "ouro-merge-keeper";
@@ -86,7 +87,7 @@ const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
 const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
 // The kinds that go first under agents/prs-merge-within-30-minutes.md, "A fix for the queue or a red main goes first".
 // GitHub gives null for a linked issue this app may not read.
-const isUrgent = (pr) => labelled(pr, URGENT)
+export const isUrgent = (pr) => labelled(pr, URGENT)
   || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
 const headCommit = (pr) => pr.commits?.nodes?.[0]?.commit;
 const isOverdue = (pr, now) => now - Date.parse(headCommit(pr)?.committedDate) >= TURN_MS;
@@ -104,7 +105,7 @@ export function isLanding(pr, now = Date.now()) {
   const commit = headCommit(pr);
   const contexts = commit?.statusCheckRollup?.contexts?.nodes;
   if (contexts && !contexts.some(isUnfinished)) return false;
-  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now)
+  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now) && !isExtraRun(pr)
     && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
 }
 
@@ -281,7 +282,7 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
-    commits(last:1){nodes{commit{oid committedDate statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
+    commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
 export const TRANSIENT = /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[0234]\b|\b50[0234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN|unexpected end of JSON input/i;
@@ -291,7 +292,7 @@ export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000];
 const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // What went wrong, without the command: Node's "Command failed: gh ..." repeats the commit body, which may quote these very failures.
-const errorText = (err) => String(err.stderr || String(err.message ?? "").replace(/^Command failed: [^]*/, "gh failed and gave no reason"));
+export const errorText = (err) => String(err.stderr || String(err.message ?? "").replace(/^Command failed: [^]*/, "gh failed and gave no reason"));
 
 export function withRetry(call, { delays = RETRY_DELAYS_MS, sleep = sleepSync, log = console.error } = {}) {
   for (let attempt = 0; ; attempt++) {
@@ -352,7 +353,7 @@ export function gql(query, vars) {
   });
 }
 
-function rest(path) {
+export function rest(path) {
   if (transport) return transport(`GET ${path}`, {});
   return withRetry(() => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })));
 }
@@ -388,7 +389,7 @@ const HEAD_CHECKS = `query($id:ID!){node(id:$id){... on PullRequest{commits(last
 const DISABLE = `mutation($id:ID!){disablePullRequestAutoMerge(input:{pullRequestId:$id}){clientMutationId}}`;
 const ENABLE = `mutation($id:ID!,$m:PullRequestMergeMethod!,$h:String!,$b:String!){enablePullRequestAutoMerge(input:{pullRequestId:$id,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 // $o is the commit whose checks were read: GitHub refuses the merge if anything was pushed since.
-const HEAD_MOVED = /head (branch|sha).*(modified|match)/i;
+export const HEAD_MOVED = /head (branch|sha).*(modified|match)/i;
 const MERGE = `mutation($id:ID!,$o:GitObjectID,$m:PullRequestMergeMethod!,$h:String!,$b:String!){mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$o,mergeMethod:$m,commitHeadline:$h,commitBody:$b}){clientMutationId}}`;
 
 const REREAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue autoMergeRequest{mergeMethod commitHeadline commitBody}}}}`;
@@ -410,7 +411,7 @@ export function settledAfterFailure(pr) {
   return Boolean(now.autoMergeRequest) && !needsRearm({ ...pr, autoMergeRequest: now.autoMergeRequest });
 }
 
-const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
+export const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 
 // This app may not write workflow files, so GitHub refuses it a merge that makes a new version of one (new-workflow.mjs).
 // GitHub can't be asked: while auto-merge is on it always says yes, and turning it off first may lose it. A queue replays or
@@ -666,10 +667,10 @@ const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){reposit
 // A head can carry more contexts than one page holds (a run cancelled by concurrency stays beside its replacement),
 // so read every page.
 const REQUIRED_QUERY = `query($id:ID!,$n:Int!,$after:String){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state
-  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt isRequired(pullRequestNumber:$n)}
+  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt completedAt checkSuite{createdAt} isRequired(pullRequestNumber:$n)}
     ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
 
-function withRequiredContexts(pr) {
+export function withRequiredContexts(pr) {
   const nodes = [];
   let after = null;
   let rollup;
@@ -715,12 +716,23 @@ const FAILED = new Set(["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_F
 // one kept a green PR out (gatefold#491's Shots). Without per-check detail, the rollup's state stands in.
 export function failedChecks(pr) {
   const rollup = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
-  const contexts = rollup?.contexts?.nodes;
-  if (!contexts) return ["FAILURE", "ERROR"].includes(rollup?.state) ? ["required checks"] : [];
-  return newestRequired(contexts).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state)).map(([name]) => name);
+  if (!rollup?.contexts?.nodes) return ["FAILURE", "ERROR"].includes(rollup?.state) ? ["required checks"] : [];
+  return failedRuns(pr).map(({ name }) => name);
 }
 
-const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
+// The same checks, each with when it ended and when GitHub started its run. Running a job again tests the same merge again, so
+// the second is when that main was the current one.
+const required = (pr) => newestRequired(headCommit(pr)?.statusCheckRollup?.contexts?.nodes ?? []);
+const testedAt = (c) => Date.parse(c.checkSuite?.createdAt ?? c.startedAt ?? c.createdAt);
+export function failedRuns(pr) {
+  return required(pr).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
+    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
+}
+export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c))
+  .map(([name, { c }]) => ({ name, startedAt: Date.parse(c.startedAt ?? c.checkSuite?.createdAt ?? c.createdAt) }));
+export const passedRuns = (pr) => required(pr).filter(([, { c }]) => (c.conclusion ?? c.state) === "SUCCESS").map(([name]) => name);
+
+export const isUnfinished = (c) => Boolean(c) && ["PENDING", "EXPECTED"].includes(c.conclusion ?? c.state ?? "PENDING");
 // Whether a required check has yet to finish. Without per-check detail, the rollup's state stands in.
 function hasUnfinishedChecks(pr) {
   const rollup = headCommit(pr)?.statusCheckRollup;
@@ -765,7 +777,7 @@ const comesBack = ({ pullRequest: pr, queueMethod, repo, base }) => {
 
 const DEQUEUE = `mutation($id:ID!){dequeuePullRequest(input:{id:$id}){clientMutationId}}`;
 const COMMENTS = `query($id:ID!){node(id:$id){... on PullRequest{comments(last:50){nodes{body}}}}}`;
-const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
+export const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){clientMutationId}}`;
 const QUEUED_HEAD = `query($id:ID!){node(id:$id){... on PullRequest{state isInMergeQueue mergeQueueEntry{state} headRefOid baseRefName baseRef{target{oid}}}}}`;
 
 function queueOrder(entries, now) {
@@ -992,7 +1004,7 @@ const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
 const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
-const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
+export const HOLD_LABEL = /^(hold|on-hold|waiting|blocked|probe)\b/i;
 // Notes that scripts leave on a PR. They say what is wrong, not that anybody is on it.
 const SCRIPT_NOTE = /<!-- (pr-route |ouro-drain-status)/;
 const boxRepos = () => JSON.parse(readFileSync(new URL("../dev-box/repositories.json", import.meta.url), "utf8")).repositories.map((name) => `${ORG}/${name}`);
