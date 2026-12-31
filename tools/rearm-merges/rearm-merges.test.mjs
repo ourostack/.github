@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { addsTest, blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -2686,6 +2686,33 @@ test("a failure that may not be the PR's own keeps it in the queue (#954)", () =
   assert.equal(culprit(fail, [2, fail], [3, fail], [4, fail]), null, "main fails it too");
   assert.equal(culprit({}, [2, fail], [3, fail], [4, fail]), null, "main never ran it");
   assert.equal(culprit({ gate: "SUCCESS" }, ...[2, 3, 4].map((n) => [n, { gate: "FAILURE" }])), null, "a job that isn't listed");
+});
+
+test("a test the PR adds is its own, even when the build ahead stopped before saying (ouroboros#5854)", () => {
+  const stopped = { sim: "CANCELLED" }, by = (number) => (pr, failed) => pr.number === number && failed === "a_test";
+  const judge = (adds, groups, { main = {}, removed = () => false } = {}) => judgeQueue(queueOf(main, ...groups), /^sim$/, sameTest, removed, () => false, adds)?.pullRequest.number ?? null;
+  const queue = [[1, pass], [2, stopped], [3, fail], [4, stopped], [5, fail], [6, fail]];
+  assert.equal(judge(by(3), queue), 3);
+  assert.equal(judge(by(3), queue.slice(1), { main: pass }), 3, "main's own pass counts");
+  assert.equal(judge(by(3), queue.slice(1)), null, "the job passed nowhere ahead, so it may fail for everybody");
+  assert.equal(judge(by(3), queue, { removed: () => true }), null, "one was taken out since that pass");
+  assert.equal(judge(by(9), queue), null, "nobody ahead can be ruled out for a test that was there before");
+  assert.equal(judge(by(3), [...queue.slice(0, 5)]), null, "one repeat can be chance");
+  assert.equal(judge(by(3), [...queue, [7, pass]]), null, "it passed with the change in it");
+  assert.match(whyItLeft({ pullRequest: {}, again: [5, 6], what: "a_test", own: true }), /This change adds that test, and it failed again in 2 builds on top of this one \(#5, #6\)/);
+});
+
+test("a diff says whether it adds a test, moves it or may only rename one (ouroboros#5854)", () => {
+  const file = (path, ...lines) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n${lines.join("\n")}\n`;
+  const added = "+    pub(crate) fn a_new_one() {";
+  assert.equal(addsTest(file("crates/c/src/update.rs", added), "update::tests::a_new_one"), true);
+  assert.equal(addsTest(file("crates/c/src/update/tests.rs", added), "update::tests::a_new_one"), true);
+  assert.equal(addsTest(file("crates/c/src/lib.rs", added), "tests::a_new_one"), true);
+  assert.equal(addsTest(file("crates/c/src/other.rs", added), "update::tests::a_new_one"), false, "another test of that name");
+  assert.equal(addsTest(file("crates/c/src/update.rs", "     fn a_new_one() {"), "update::tests::a_new_one"), false, "it was there before");
+  assert.equal(addsTest(file("crates/c/src/old.rs", "-fn a_new_one() {") + file("crates/c/src/update.rs", added), "update::a_new_one"), false, "it was moved");
+  assert.equal(addsTest(file("crates/c/src/update.rs", "-    fn its_old_name() {", added), "update::tests::a_new_one"), false, "it may have been renamed");
+  assert.deepEqual(["scenario AC", "src/a.test.ts > a_new_one", "a_new_one"].map((t) => addsTest(file("crates/c/src/update.rs", added), t)), [false, false, false]);
 });
 
 test("builds on top that fail the same job on something else don't blame the PR (#954)", () => {
