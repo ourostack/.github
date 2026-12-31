@@ -951,7 +951,7 @@ const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){reposit
 // A head can carry more contexts than one page holds (a run cancelled by concurrency stays beside its replacement),
 // so read every page.
 const REQUIRED_QUERY = `query($id:ID!,$n:Int!,$after:String){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{statusCheckRollup{state
-  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt completedAt checkSuite{createdAt} isRequired(pullRequestNumber:$n)}
+  contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name conclusion startedAt completedAt detailsUrl checkSuite{createdAt} isRequired(pullRequestNumber:$n)}
     ... on StatusContext{context state createdAt isRequired(pullRequestNumber:$n)}}}}}}}}}}`;
 
 export function withRequiredContexts(pr) {
@@ -1010,7 +1010,7 @@ const required = (pr) => newestRequired(headCommit(pr)?.statusCheckRollup?.conte
 const testedAt = (c) => Date.parse(c.checkSuite?.createdAt ?? c.startedAt ?? c.createdAt);
 export function failedRuns(pr) {
   return required(pr).filter(([, { c }]) => FAILED.has(c.conclusion ?? c.state))
-    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt) }));
+    .map(([name, { c }]) => ({ name, testedAt: testedAt(c), endedAt: Date.parse(c.completedAt ?? c.startedAt ?? c.createdAt), ...(c.detailsUrl && { detailsUrl: c.detailsUrl }) }));
 }
 export const unfinishedRuns = (pr) => required(pr).filter(([, { c }]) => isUnfinished(c))
   .map(([name, { c }]) => ({ name, startedAt: Date.parse(c.startedAt ?? c.checkSuite?.createdAt ?? c.createdAt) }));

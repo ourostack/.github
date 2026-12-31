@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AT_ONCE, run } from "./fixed-on-main.mjs";
+import { AT_ONCE, run, testResults } from "./fixed-on-main.mjs";
 import { isLanding, setTransport } from "./rearm-merges.mjs";
 import { retryMarker, retryNote } from "./retry-note.mjs";
 
@@ -13,7 +13,7 @@ const authors = (oid) => ({ oid, author: { name: "Somebody" }, parents: { totalC
 const merge = (oid, parent, name = BOT) => ({ oid, author: { name }, parents: { totalCount: 2, nodes: [{ oid: parent }] } });
 const UPDATED = [authors(AUTHOR), merge(MERGE, AUTHOR)];
 
-const suites = (runs) => ({ checkSuites: { nodes: runs.map(([conclusion, at]) => ({ createdAt: at, checkRuns: { nodes: [{ conclusion, startedAt: at }] } })) }, status: null });
+const suites = (runs) => ({ checkSuites: { nodes: runs.map(([conclusion, at]) => ({ createdAt: at, checkRuns: { nodes: [{ conclusion, startedAt: at, detailsUrl: "https://github.com/example/project/actions/runs/1/job/1" }] } })) }, status: null });
 let oid = 0;
 // One of main's commits: what this check said on it, and on the pull request it came from.
 const landed = (at, runs, headRuns = []) => ({ oid: `${++oid}`, committedDate: at, ...suites(runs), associatedPullRequests: { nodes: [{ mergedAt: at, commits: { nodes: [{ commit: suites(headRuns) }] } }] } });
@@ -33,7 +33,7 @@ const pageOf = (commits, after) => {
 };
 
 // A pull request that failed "Tests" three hours ago; main was fixed an hour ago and passes it.
-function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {} } = {}) {
+function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, readJobLog = () => "" } = {}) {
   const calls = [];
   const lines = [];
   const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), ...rest }, i) => ({
@@ -80,7 +80,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
     if (query.includes("isRequired")) {
       return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: state(pr), contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true, suite = started]) => (
-        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
+        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: "https://github.com/example/project/actions/runs/2/job/2", checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
     }
     if (seen.has(pr)) beforeUpdate(pr, act);
     seen.add(pr);
@@ -91,7 +91,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     clock = 0;
     seen.clear();
     const before = process.exitCode;
-    const result = run({ dryRun: false, now: at, log: (line) => lines.push(line), clock: () => clock });
+    const result = run({ dryRun: false, now: at, log: (line) => lines.push(line), clock: () => clock, readJobLog });
     process.exitCode = before;
     return { names: calls.map(([name]) => name), calls: [...calls], ...result, minutes: clock / 60_000 };
   };
@@ -99,6 +99,49 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
 }
 const RAN = ["addComment", "updatePullRequestBranch"];
 const RAN_AGAIN = ["updateIssueComment", "updatePullRequestBranch"];
+
+test("a named test absent from the passing base job does not get another run", () => {
+  const failed = "Test Case '-[ExampleTests.EditorTests testKeepsTheLine]' failed (7.0 seconds).";
+  const base = "Test Case '-[ExampleTests.EditorTests testAnotherLine]' passed (1.0 seconds).";
+  const result = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base });
+  assert.deepEqual(result.names, ["addComment"]);
+  assert.match(result.lines.join("\n"), /testKeepsTheLine/);
+  assert.match(result.calls[0][1].b, /testKeepsTheLine/);
+  assert.deepEqual(result.again().names, [], "the owner is told only once for this head and test");
+});
+
+test("the same named test passing on base permits a retry; a pre-test failure needs no base log", () => {
+  const name = "ExampleTests.EditorTests testKeepsTheLine";
+  const line = (result) => `Test Case '-[${name}]' ${result} (1.0 seconds).`;
+  assert.deepEqual(world({ readJobLog: (url) => line(url.endsWith("/2") ? "failed" : "passed") }).names, RAN);
+  const read = [];
+  assert.deepEqual(world({ readJobLog: (url) => { read.push(url); return "release version is too old"; } }).names, RAN);
+  assert.equal(read.length, 1);
+});
+
+test("missing logs never authorize a retry", () => {
+  const result = world({ readJobLog: () => { throw new Error("log unavailable"); } });
+  assert.deepEqual(result.names, []);
+  assert.equal(result.failed, 1);
+});
+
+test("test result parsing keeps complete identities and distinguishes passes", () => {
+  const result = testResults([
+    "2026-12-31T09:00:00.123Z Test Case '-[ExampleTests.EditorTests testLine]' failed (1.0 seconds).",
+    "Test Case '-[ExampleTests.OtherTests testLine]' passed (1.0 seconds).",
+    "test module::test_one ... FAILED",
+    "test module::test_two - should panic ... ok",
+    "tests/example.py::test_a PASSED",
+    "FAILED tests/example.py::test_b - assertion",
+    "--- FAIL: TestOne/subtest (0.00s)",
+    "--- PASS: TestTwo (0.00s)",
+    "    --- FAIL: TestOne/new_subtest (0.00s)",
+    " FAIL  test/example.test.ts > suite > example",
+    " ✓ test/example.test.ts > suite > other 12ms",
+  ].join("\n"));
+  assert.deepEqual([...result.failed], ["ExampleTests.EditorTests testLine", "module::test_one", "tests/example.py::test_b", "TestOne/subtest", "TestOne/new_subtest", "test/example.test.ts > suite > example"]);
+  assert.deepEqual([...result.passed], ["ExampleTests.OtherTests testLine", "module::test_two", "tests/example.py::test_a", "TestTwo", "test/example.test.ts > suite > other"]);
+});
 
 test("main is merged in once every failed required check has passed on a newer main, and the pull request says so", () => {
   const { calls, names, open } = world();

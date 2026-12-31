@@ -19,6 +19,7 @@
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
+import { jobLog, plain } from "./own-tests.mjs";
 import {
   ALREADY_CURRENT, HEAD_MOVED, HOLD_LABEL, NO_WORKFLOW_SCOPE, ORG, QUOTA_OUT, TRANSIENT,
   errorText, failedRuns, gql, isUnfinished, isUrgent, label, main, passedRuns, rest, unfinishedRuns, withRequiredContexts,
@@ -53,7 +54,7 @@ const DETAIL = `query($id:ID!){node(id:$id){... on PullRequest{id number url sta
   commits(last:1){nodes{commit{committedDate ${COMMIT} statusCheckRollup{state}}}}}}}`;
 
 // Some repositories run a required check on main's commits (or on the merge queue's, which become them), others only on pull requests.
-const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt}}}} status{context(name:$check){state createdAt}}`;
+const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt detailsUrl}}}} status{context(name:$check){state createdAt}}`;
 // Ten commits a page: GitHub refuses a larger question in a repository with many checks.
 const PAGES = 20;
 // The workflow stops this job after 9 minutes, and one question can take all those pages. So every pull request first gets a quick
@@ -92,11 +93,11 @@ export function candidates() {
 // What a commit says about a check: whether it ran at all, and its newest finished run. A skipped one says nothing.
 function verdict(commit) {
   const runs = (commit?.checkSuites?.nodes ?? []).flatMap((suite) => (suite?.checkRuns?.nodes ?? [])
-    .map((run) => ({ said: run.conclusion, startedAt: Date.parse(run.startedAt), testedAt: Date.parse(suite.createdAt) })));
+    .map((run) => ({ said: run.conclusion, startedAt: Date.parse(run.startedAt), testedAt: Date.parse(suite.createdAt), detailsUrl: run.detailsUrl })));
   const status = commit?.status?.context;
   if (status) runs.push({ said: status.state, startedAt: Date.parse(status.createdAt), testedAt: Date.parse(status.createdAt) });
   const ended = runs.filter(({ said }) => said && !["SKIPPED", "NEUTRAL", "STALE", "CANCELLED", "PENDING", "EXPECTED"].includes(said)).sort((a, b) => b.startedAt - a.startedAt)[0];
-  return { going: runs.some(({ said }) => !said || ["PENDING", "EXPECTED"].includes(said)), passed: ended?.said === "SUCCESS", failed: Boolean(ended) && ended.said !== "SUCCESS", testedAt: ended?.testedAt };
+  return { going: runs.some(({ said }) => !said || ["PENDING", "EXPECTED"].includes(said)), passed: ended?.said === "SUCCESS", failed: Boolean(ended) && ended.said !== "SUCCESS", testedAt: ended?.testedAt, detailsUrl: ended?.detailsUrl };
 }
 
 const landedAt = (commit) => Date.parse(commit.associatedPullRequests?.nodes?.[0]?.mergedAt ?? commit.committedDate);
@@ -163,7 +164,7 @@ function mainReader(now, look) {
     // What a commit's pull request said before it merged, where main ran nothing. After main broke, a pass counts only if it was
     // tested with a main that was broken. Main's own run gets an hour to start, if main runs this check at all.
     const passedBefore = (it, mainRuns, broke) => {
-      if (it.passed || it.going || (mainRuns && now - it.landed < MAIN_STARTS_MS)) return it.passed;
+      if (it.passed || it.going || (mainRuns && now - it.landed < MAIN_STARTS_MS)) return it.passed ? it : null;
       if (!merged.has(it.oid)) {
         const page = pages.find(({ nodes }) => nodes.some(({ oid }) => oid === it.oid));
         for (const { oid } of page.nodes) merged.set(oid, undefined);
@@ -171,7 +172,7 @@ function mainReader(now, look) {
         for (const commit of asked) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
       }
       const own = verdict(merged.get(it.oid));
-      return own.passed && !(own.testedAt < broke);
+      return own.passed && !(own.testedAt < broke) ? own : null;
     };
     return { readTo, brokeAt, passedBefore };
   };
@@ -183,7 +184,11 @@ function mainReader(now, look) {
       const newer = line.slice(0, end < 0 ? undefined : end + 1).filter((it) => it.landed > time && !it.failed);
       if (!newer.length) return false;
       const broke = line[end]?.failed ? brokeAt(end) : NaN;
-      return newer.some((it) => passedBefore(it, end >= 0 || line.some(({ going }) => going), broke));
+      for (const it of newer) {
+        const passed = passedBefore(it, end >= 0 || line.some(({ going }) => going), broke);
+        if (passed) return passed;
+      }
+      return null;
     },
     // Whether main itself failed the check, and a fix came after this.
     fixedSince(repo, base, check, time) {
@@ -255,8 +260,65 @@ function offLimits(pr) {
   return null;
 }
 
+// Only completed, individually named tests prove that the passing job actually ran the same test.
+export function testResults(log) {
+  const passed = new Set(), failed = new Set();
+  for (const raw of log.split("\n")) {
+    const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+    const swift = /Test Case '-\[([\w.]+) ([\w]+)\]' (passed|failed) \(/.exec(line);
+    const rust = /^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED)$/.exec(line);
+    const python = /^(\S+::\S+) (PASSED|FAILED)(?:\s|$)/.exec(line);
+    const summary = /^FAILED (\S+::\S+)(?:\s|$)/.exec(line);
+    const go = /^\s*--- (PASS|FAIL): ([\w/]+)(?:\s|$)/.exec(line);
+    const vitest = /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
+    const vitestPass = /^\s*[✓✔]\s+(\S.* > .+?)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?$/.exec(line);
+    if (swift) (swift[3] === "passed" ? passed : failed).add(`${swift[1]} ${swift[2]}`);
+    if (rust) (rust[2] === "ok" ? passed : failed).add(rust[1]);
+    if (python) (python[2] === "PASSED" ? passed : failed).add(python[1]);
+    if (summary) failed.add(summary[1]);
+    if (go) (go[1] === "PASS" ? passed : failed).add(go[2]);
+    if (vitest) failed.add(vitest[1]);
+    if (vitestPass) passed.add(vitestPass[1]);
+  }
+  return { passed, failed };
+}
+
+const ACTION_JOB = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/job\/\d+$/;
+function ownFailure(failed, passing, readJobLog) {
+  if (!ACTION_JOB.test(failed.detailsUrl ?? "")) return null;
+  const { failed: tests } = testResults(readJobLog(failed.detailsUrl));
+  if (!tests.size) return null;
+  if (!ACTION_JOB.test(passing.detailsUrl ?? "")) return { unknown: true };
+  const { passed } = testResults(readJobLog(passing.detailsUrl));
+  const test = [...tests].find((name) => !passed.has(name));
+  return test ? { test, url: failed.detailsUrl } : null;
+}
+
+function tellOwnTest(pr, dryRun, log) {
+  const { test, url } = pr.ownTest;
+  const marker = `<!-- ourostack:fixed-on-main:own-test ${pr.headRefOid} ${encodeURIComponent(test)} -->`;
+  if ((pr.comments?.nodes ?? []).some((c) => RETRIERS.includes(c.author?.login) && c.body?.includes(marker))) return;
+  if (dryRun) {
+    log(`would tell ${label(pr)} about ${plain(test)}`);
+    return;
+  }
+  const newest = gql(DETAIL, { id: pr.id }).node;
+  if (!newest || newest.headRefOid !== pr.headRefOid || offLimits(newest)) return;
+  const body = `**The merge keeper left this red:** [The failed job](${url}) failed \`${plain(test).replaceAll("@", " ")}\`, and the passing base job didn't pass that test. Please fix or investigate the test before retrying.\n\n${marker}`;
+  gql(ADD, { id: pr.id, b: body });
+}
+
 // Why this one gets no new run now, or null. Leaves what it found out on the pull request.
-export function whyNot(pr, main, now) {
+function readLog(url) {
+  try {
+    return jobLog(url);
+  } catch (err) {
+    if (!process.env.READ_TOKEN) throw err;
+    return jobLog(url, { readToken: null });
+  }
+}
+
+export function whyNot(pr, main, now, readJobLog = readLog) {
   if (offLimits(pr)) return offLimits(pr);
   if (pr.mergeable !== "MERGEABLE") return "GitHub doesn't say yet whether it has a conflict";
   const failed = failedRuns(pr);
@@ -268,8 +330,21 @@ export function whyNot(pr, main, now) {
   const where = [pr.repository.nameWithOwner, pr.baseRefName];
   const names = failed.map(({ name }) => name);
   const testedAt = Object.fromEntries(failed.map((it) => [it.name, it.testedAt]));
-  const unfixed = find(names, (name) => !main.passesSince(...where, name, testedAt[name]));
+  const passing = new Map();
+  const unfixed = find(names, (name) => {
+    const result = main.passesSince(...where, name, testedAt[name]);
+    if (result) passing.set(name, result);
+    return !result;
+  });
   if (unfixed) return `${unfixed} hasn't passed on a newer ${pr.baseRefName}`;
+  for (const check of failed) {
+    const own = ownFailure(check, passing.get(check.name), readJobLog);
+    if (own?.unknown) return `can't compare ${check.name}'s failing tests with the passing job`;
+    if (own) {
+      pr.ownTest = { ...own, check: check.name };
+      return `${check.name} failed ${plain(own.test)}, which the passing ${pr.baseRefName} job didn't pass`;
+    }
+  }
   pr.soFar ??= triesSoFar(pr);
   const { tries, at } = pr.soFar;
   const most = Math.max(...names.map((name) => tries[name] ?? 0));
@@ -380,7 +455,7 @@ function isGoing(pr, now) {
   return isExtraRun(pr) && (contexts.length ? age < STUCK_MS && contexts.some(isUnfinished) : age < NEW_RUN_STARTS_MS);
 }
 
-export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now } = {}) {
+export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now, readJobLog = readLog } = {}) {
   const started = clock();
   const look = { clock };
   const { open, red, updated: ours } = candidates();
@@ -444,8 +519,11 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
       try {
         each(it, () => {
           const pr = whole(it);
-          const why = pr ? whyNot(pr, passing, now) : "it's gone";
-          if (why) log(`left ${label(it)} alone: ${why}`);
+          const why = pr ? whyNot(pr, passing, now, readJobLog) : "it's gone";
+          if (why) {
+            log(`left ${label(it)} alone: ${why}`);
+            if (pr?.ownTest) tellOwnTest(pr, dryRun, log);
+          }
           else ready.push(pr);
         });
         return false;

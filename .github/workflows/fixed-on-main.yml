@@ -44,6 +44,7 @@ on:
         required: true
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -82,11 +83,13 @@ jobs:
           client-id: ${{ inputs.client-id || 'Iv23lieT9cDMxqkJuA11' }}
           private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
           owner: ${{ inputs.org || 'ourostack' }}
+          permission-actions: read
           permission-contents: write
           permission-pull-requests: write
       - name: Merge main into what main has fixed
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }}
           REARM_ORG: ${{ inputs.org || 'ourostack' }}
           DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
         shell: bash
