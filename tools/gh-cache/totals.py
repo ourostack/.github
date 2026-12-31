@@ -16,7 +16,7 @@ def main():
         counts = collections.Counter()
         for line in source:
             fields = line.rstrip("\n").split("\t", 4)
-            if len(fields) != 5 or not line.endswith("\n"):
+            if len(fields) != 5 or not all(fields) or not line.endswith("\n"):
                 raise ValueError("the call log contains an incomplete line")
             when = datetime.datetime.strptime(fields[0], "%Y-%m-%dT%H:%M:%SZ")
             if when.date() != day or when.strftime("%Y-%m-%dT%H:%M:%SZ") != fields[0]:

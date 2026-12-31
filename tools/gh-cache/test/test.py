@@ -104,6 +104,11 @@ class Cache(unittest.TestCase):
         self.assertNotEqual(incomplete.returncode, 0)
         self.assertEqual(incomplete.stdout, "")
         self.assertNotIn("private", incomplete.stderr)
+        with open(store + "/calls-2026-01-01.tsv", "w") as f:
+            f.write("2026-01-01T00:00:00Z\tcharged\tGET\t\t/private\n")
+        malformed = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(malformed.returncode, 0)
+        self.assertEqual(malformed.stdout, "")
 
     def test_second_look_is_free_and_the_same(self):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")
