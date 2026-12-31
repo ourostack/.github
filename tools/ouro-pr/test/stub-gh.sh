@@ -14,9 +14,7 @@ echo "$*" >>"$STUB_DIR/log"
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
-# $STUB_DIR/racing file is a comment another run posts just before an edit, a
-# "slow" file the seconds an edit takes, with a
-# "lost-answer" file its answer fails, with a "lost-comment" file a new comment's does, and an "edits-left" file says how many more it makes.
+# "lost-comment" file makes the answer to a new comment fail.
 # An "on-list" file is run before each list of them, and can set list to an older one.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
@@ -31,14 +29,7 @@ if [ -f "$STUB_DIR/comments" ]; then
       jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
       jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
-      if [ -f "$STUB_DIR/edits-left" ]; then
-        left=$(cat "$STUB_DIR/edits-left"); [ "$left" -gt 0 ] || { echo "HTTP 403" >&2; exit 1; }
-        echo $((left - 1)) >"$STUB_DIR/edits-left"
-      fi
-      if [ -f "$STUB_DIR/racing" ]; then save --slurpfile other "$STUB_DIR/racing" '. + $other'; rm "$STUB_DIR/racing"; fi
-      if [ -s "$STUB_DIR/slow" ]; then at=$(jq -nr --argjson s "$(cat "$STUB_DIR/slow")" '(env.OURO_PR_NOW | tonumber) + $s | todateiso8601'); fi
       save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .body = ($body | ltrimstr("body=")) | .updated_at = $at else . end)'
-      if [ -f "$STUB_DIR/lost-answer" ]; then echo "HTTP 502" >&2; exit 1; fi
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
