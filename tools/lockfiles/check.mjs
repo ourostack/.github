@@ -6,7 +6,7 @@
 //
 //   node tools/lockfiles/check.mjs <folder>   # a git checkout
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -89,7 +89,12 @@ export function check(root) {
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  const { files, wrong } = check(process.argv[2] ?? ".");
+  const root = process.argv[2] ?? ".";
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    console.error(`No such folder: ${root}`);
+    process.exit(1);
+  }
+  const { files, wrong } = check(root);
   for (const line of wrong) console.log(`::error::${line}`);
   if (wrong.length) {
     console.log("To fix it: https://github.com/ourostack/.github/blob/main/tools/lockfiles/README.md#fix-a-lockfile");
