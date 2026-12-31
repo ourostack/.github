@@ -8118,6 +8118,34 @@ test("an issue of unknown cause closes when a newer commit's run ran and passed 
   }
 });
 
+// ouroboros's rust-v2 and rust-v2-sim skip their closing job when everything passed (ourostack/ouroboros#5627).
+test("a closing job's failure is over once a green run skips it, and an ordinary job's isn't", async () => {
+  const yml = (says) => ["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", "    if: always() && needs.changes.result != 'success'", "    steps:", "      - name: npm test", "        env:", `          RESULT: ${says}`, "        run: ./verdict"].join("\n");
+  const judged = async (says, { said = "##[error]Process completed with exit code 1.", later = "skipped", change = () => {} } = {}) => {
+    const over = { read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml(says) : null) };
+    const world = (how) => {
+      const c = nobodyCase({ tries: ["failure", "failure"], minutes: 90, later: how });
+      const log = [said];
+      return withLogs(c, { [c.red.id * 100 + 1]: log, [c.red.id * 100 + 2]: log });
+    };
+    const first = world(null);
+    const { opened, lines } = await nobodyTick(first, { over });
+    assert.equal(opened.length, 1, lines);
+    const c = world(later);
+    // The same red run in both worlds.
+    const text = JSON.parse(JSON.stringify(opened[0]).replaceAll(String(first.red.id), String(c.red.id)));
+    change(c);
+    return nobodyTick(openNow(c, filedIssue(text)), { over });
+  };
+  const gate = "${{ needs.changes.result }}";
+  for (const said of [undefined, "##[error]connect ECONNRESET 10.0.0.1:443"]) {
+    const over = await judged(gate, { said });
+    assert.equal(over.closed.length, 1, `${said}\n${over.lines}`);
+  }
+  assert.deepEqual((await judged("none")).closed, [], "an ordinary job skipped");
+  assert.deepEqual((await judged(gate, { change: (c) => { c.later.status = "in_progress"; c.later.conclusion = null; } })).closed, [], "the run that skipped it isn't done");
+});
+
 test("a culprit found later comments on its pull request and uses the issue of unknown cause, not a second one (#1086)", async () => {
   const c = nobodyCase();
   const issue = filedIssue((await nobodyTick(c)).opened[0]);

@@ -1236,8 +1236,12 @@ export const gateStep = (block) => READS_NEEDS.test(String(block ?? "").split("\
 
 // Whether a top-level run job is a gate over its needs: its failing step (in its own steps, never another job's) reads them.
 export function isGate(yml, name, step) {
-  const own = name.includes(" / ") || !step ? null : jobOf(jobBlocks(yml), name);
-  return Boolean(own) && gateStep(stepBlock(stepsOf(yml, own), step));
+  return Boolean(step) && readsNeeds(yml, name, step);
+}
+// The same of a job stopped before any step failed: whether any of its steps does.
+function readsNeeds(yml, name, step) {
+  const own = name.includes(" / ") ? null : jobOf(jobBlocks(yml), name);
+  return Boolean(own) && gateStep(step ? stepBlock(stepsOf(yml, own), step) : stepsOf(yml, own));
 }
 
 // The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
@@ -1427,7 +1431,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       infra.push(`job "${original.name}" not run: this main run had already failed`);
       continue;
     }
-    stopped.push({ job: jobKey(original.name), step: (original.steps ?? []).find((s) => s.conclusion === "failure")?.name });
+    const broke = (original.steps ?? []).find((s) => s.conclusion === "failure")?.name;
+    stopped.push({ job: jobKey(original.name), step: broke, ...(yml && readsNeeds(yml, original.name, broke) ? { gate: true } : {}) });
     // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
     // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
     const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
@@ -1527,7 +1532,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     const lost = said.some(([p]) => /\/.*\.swift$/.test(p) && !mentions(p, files).length);
     const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? (lost ? [] : [...files]).filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
     const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(yml && isGate(yml, j.name, step) ? { gate: true } : {}), ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -2862,7 +2867,8 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
 
 // Whether run `r` ran failure `f` and passed it: every job of its name (`same` maps a job's name to the job it counts as)
 // ended passed or skipped, one at least passed, and, for a test, a passing job's log shows the test passing (passedIn); for a
-// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass.
+// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass. A gate
+// (isGate) can be written to be skipped when all it needs passed, so a green run that skipped it passed it.
 export const ranAndPassed = async (repo, r, f, opts) => (await passIn(repo, r, f, opts)) === "passed";
 // "passed", "skipped" (every job of its name skipped: one that runs only on push, in a dispatched run) or "missing".
 // `also`: the other failures being judged against the same run, answered from the same log read and kept in cache.passes,
@@ -2872,7 +2878,7 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
   let jobs = await allJobs(a, cache, repo, r);
   if (asOf) jobs = jobs.map((j) => (j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
   const js = jobs.filter((j) => same(jobKey(j.name)) === same(f.job));
-  if (js.length && js.every((j) => j.status === "completed" && j.conclusion === "skipped")) return "skipped";
+  if (js.length && js.every((j) => j.status === "completed" && j.conclusion === "skipped")) return f.gate && r.conclusion === "success" && jobs.every((j) => j.status === "completed") ? "passed" : "skipped";
   if (!js.length || !js.every((j) => j.status === "completed" && ["success", "skipped"].includes(j.conclusion)) || !js.some((j) => j.conclusion === "success")) return "missing";
   const passed = js.filter((x) => x.conclusion === "success");
   if (!f.test && f.step) await jobSteps(a, passed);
@@ -4256,7 +4262,7 @@ export const unknownTitle = (workflow) => `Main red: main's ${workflow} keeps fa
 const RECORD = "red-main failures: ";
 const linksRun = (text, id) => new RegExp(`/actions/runs/${id}(?![0-9])`).test(text);
 const recordOf = (run, xs) => {
-  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra }));
+  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra, gate: f.gate }));
   const { id, head_sha, run_number, created_at, workflow_id, name, path } = run;
   // Escaped, so a test's name can't end the comment.
   return `<!-- ${RECORD}${JSON.stringify({ run: { id, head_sha, run_number, created_at, workflow_id, name, path }, more: Math.max(0, xs.length - REPORT_MAX), failures }).replace(/[<>]/g, (c) => (c === "<" ? "\\u003c" : "\\u003e"))} -->`;
