@@ -23,7 +23,8 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
 import { COMMITS_PAGE, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
-import { BUILDING, baseConflictChecker } from "./base-conflicts.mjs";
+import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
+import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
 import { comparePath, hasNewVersion, isWorkflow, versionsQuery } from "./new-workflow.mjs";
 
@@ -639,13 +640,13 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
   nodes{nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
   mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
@@ -782,7 +783,7 @@ function ensureQueueChecks(pr, log, name, { checkAttempts = 3, checkWaitMs = 500
   return "restarted";
 }
 
-export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, checker = baseConflictChecker(entries), checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
+export function processQueue(entries, { dryRun = false, now = Date.now(), log = console.log, onBase = new Set(), checker = baseConflictChecker(entries, { onBase }), checkAttempts = 3, checkWaitMs = 5000, sleep = sleepSync } = {}) {
   let dequeued = 0;
   let failed = 0;
   const skipped = [];
@@ -797,7 +798,7 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
       if (why === "failed-checks") {
         // Required check failures have their existing independent removal path.
       } else if (entry.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(pr.mergeable)) {
-        if (BUILDING.has(entry.state)) continue;
+        if (BUILDING.has(entry.state) || isKnownClean(entry, onBase)) continue;
         const repairable = entry.state === "UNMERGEABLE" && !blocker;
         let verdict;
         try {
@@ -880,7 +881,8 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
     checker.close();
   }
   const building = new Set(entries.filter((e) => BUILDING.has(e.state)).map((e) => e.pullRequest?.id));
-  return { dequeued, failed, skipped, clashes, building };
+  const unbuilt = new Set(entries.filter((e) => e.state === "UNMERGEABLE").map((e) => e.pullRequest?.id));
+  return { dequeued, failed, skipped, clashes, building, unbuilt };
 }
 
 // One comment per PR is enough: a PR that was already told stays quiet.
@@ -917,6 +919,9 @@ function clashText(pr, numbers) {
   ].join("\n\n") + `\n\n${CLASH(numbers)}`;
 }
 
+// GitHub blocks an app that posts too much at once, and the first look at a long queue finds dozens (47 of 139 on 30 December 2026).
+const TELL_AT_ONCE = 20;
+
 // Tells each PR once about each one ahead that it conflicts with. Returns those that were just told of one.
 export function sayClashes(prs, clashes, { dryRun = false, log = console.log } = {}) {
   const told = new Set();
@@ -926,6 +931,10 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log } =
     if (!numbers || !pr.isInMergeQueue) continue;
     const known = clashNotes(pr).flatMap((c) => CLASHES.exec(c.body)?.[1].split(",").map(Number) ?? []);
     if (numbers.every((n) => known.includes(n))) continue;
+    if (told.size >= TELL_AT_ONCE) {
+      log(`${TELL_AT_ONCE} PRs were told what they conflict with; the next tick tells the others`);
+      break;
+    }
     try {
       if (!dryRun) gql(COMMENT, { id: pr.id, b: clashText(pr, numbers) });
       told.add(pr.id);
@@ -993,8 +1002,10 @@ function lies(pr, now) {
 
 // Told of a conflict with one ahead of it in the queue. It's offered at once: the wait after a drop is for a writer who hasn't heard yet,
 // and whoever is still there shows in the claim on its issue.
-function clashesNow(pr, told, now) {
-  if (!pr.isInMergeQueue || !told) return false;
+// An urgent one is offered wherever it stands, since boxes are slow to start. Another one waits until GitHub has failed to build it: a third
+// of these conflicts come to nothing (#1156), and boxes have other work.
+function clashesNow(pr, told, unbuilt, now) {
+  if (!pr.isInMergeQueue || !told || !(isUrgent(pr) || unbuilt.has(pr.id))) return false;
   return isFree(pr, Date.parse(pr.lastMove?.nodes?.[0]?.createdAt), told, now);
 }
 
@@ -1098,8 +1109,9 @@ function clashOffer(pr) {
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
-// clashes: the queued PRs that conflict with one ahead, told: those that heard of it in this run, building: those GitHub is building now.
-export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set() } = {}) {
+// clashes: the queued PRs that conflict with one ahead, told: those that heard of it in this run, building: those GitHub is building now,
+// clear: those that conflict with nothing ahead any more, unbuilt: those GitHub couldn't build.
+export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set(), clear = new Set(), unbuilt = new Set() } = {}) {
   const offered = [];
   let failed = 0;
   let spent = false;
@@ -1145,8 +1157,8 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
-  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all.
-  const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
+  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or that one has left.
+  const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   for (const pr of offers.filter(isOver)) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
@@ -1160,7 +1172,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
   const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove.nodes[0].createdAt);
-  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
+  const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), unbuilt, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
   for (const pr of lying) {
     if (spent) break;
     if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
@@ -1199,6 +1211,13 @@ export function main(work = run, log = console.log) {
   }
 }
 
+// For one GitHub couldn't build, processQueue has looked too, and may know of a conflict that the look at the whole queue leaves out.
+export function bothLooks(whole, unbuilt) {
+  const clashes = new Map(whole.clashes);
+  for (const [id, numbers] of unbuilt) clashes.set(id, [...new Set([...(clashes.get(id) ?? []), ...numbers])]);
+  return { clashes, clear: new Set([...whole.clear].filter((id) => !clashes.has(id))) };
+}
+
 function printSkipped(skipped) {
   if (!skipped?.length) return;
   console.log(`\nSkipped ${skipped.length} PR(s) the token may not update:`);
@@ -1220,7 +1239,14 @@ function run() {
     }
   }
   const entries = queueEntries();
-  const queued = processQueue(entries, opts);
+  let whole = { clashes: new Map(), clear: new Set(), onBase: new Set() };
+  try {
+    whole = queueClashes(entries, { first: (e) => isUrgent(e.pullRequest) });
+  } catch (err) {
+    console.log(`::warning::couldn't test the queues for conflicts: ${errorText(err).trim().split("\n")[0]}; the next tick tries again`);
+  }
+  const queued = processQueue(entries, { ...opts, onBase: whole.onBase });
+  const { clashes, clear } = bothLooks(whole, queued.clashes);
   if (queued.failed > 0) process.exitCode = 1;
   // Orphaned merge-group runs are cancelled by each repository with its own token (tools/orphan-runs).
   printSkipped(queued.skipped);
@@ -1230,8 +1256,8 @@ function run() {
   if (failed > 0) process.exitCode = 1;
   console.log(`${prs.length} open PRs checked, ${acted} needed action.`);
   printSkipped(skipped);
-  const said = sayClashes(prs, queued.clashes, opts);
-  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes: queued.clashes, building: queued.building }).failed > 0) process.exitCode = 1;
+  const said = sayClashes(prs, clashes, opts);
+  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes, building: queued.building, clear, unbuilt: queued.unbuilt }).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
     for (const pr of unmergeable) {
