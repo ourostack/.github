@@ -2845,8 +2845,7 @@ refuse 'contents\?ref=base1'
 expect 1 "a refused root listing cannot prove workflows are absent" ouro "$clone" s merge 5
 rm -f "$work/stub/workflows-missing" "$work/stub/root-contents" "$work/stub/github-contents" "$work/stub/refuse"
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]' >"$work/stub/workflows"
-for yaml in 'on: [' 'on: &events [workflow_dispatch]
-copy: *events' 'on: !ruby/object:Object {}'; do
+for yaml in 'on: [' 'on: *events' 'on: !ruby/object:Object {}'; do
   printf '%s\n' "$yaml" >"$work/stub/workflow"; : >"$work/stub/log"
   expect 1 "malformed or unsafe YAML cannot permit a checkless merge: $yaml" ouro "$clone" s merge 5
   check "the parse refusal names the workflow" outputs "workflow .github/workflows/ci.yml, trigger unknown:"
@@ -2960,6 +2959,8 @@ printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths: ["src/**
 expect 0 "a push limited to another branch does not hold a checkless merge" ouro "$clone" s merge 5
 printf 'on:\n  push:\n    branches: main\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 0 "one branch written without a list is still a branch limit" ouro "$clone" s merge 5
+printf 'on:\n  push:\n    branches: [main]\n    paths: &paths ["src/**"]\n  pull_request:\n    paths: *paths\n' >"$work/stub/workflow"
+expect 0 "a filter written once and named again is read like one written twice" ouro "$clone" s merge 5
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"cccccccccccccccccccccccccccccccccccccccc"}]' >"$work/stub/workflows-head"
 printf 'on: push\n' >"$work/stub/workflow-head"; : >"$work/stub/log"
 expect 1 "an older copy on the head branch without the branch limit still holds the merge" ouro "$clone" s merge 5

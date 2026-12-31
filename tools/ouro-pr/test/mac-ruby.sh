@@ -39,7 +39,8 @@ merges "nor one for pushes to another branch" 0 "no checks run on this pull requ
 merges "a workflow for these files may run" 1 "trigger pull_request: workflow may run" 'on:\n  pull_request:\n    paths: ["*.md"]\n'
 merges "one with no filter may run" 1 "trigger pull_request: unfiltered event" 'on: [pull_request]\n'
 merges "one that isn't YAML can't be read" 1 "trigger unknown: the only Ruby found here ($version) is too old to read every valid workflow" 'on: [\n'
-merges "one with an alias can't be read" 1 "trigger unknown: Unknown alias" 'on: &a [workflow_dispatch]\ncopy: *a\n'
+merges "a filter written once and named again is read" 0 "no checks run on this pull request" 'on:\n  pull_request:\n    paths: &paths ["src/**"]\n  push:\n    branches: [main]\n    paths: *paths\n'
+merges "such a filter for these files may run" 1 "trigger pull_request: workflow may run" 'on:\n  push:\n    branches: [main]\n    paths: &paths ["*.md"]\n  pull_request:\n    paths: *paths\n'
 
 filter='on:\n  pull_request:\n    paths: ["src/**"]\n'
 job='jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: [{ run: "true" }]\n'
@@ -50,7 +51,8 @@ newer_reads() { # newer_reads <where the newer one is>
   merges "$1: a first line with the YAML version" 0 "no checks run on this pull request" "%%YAML 1.2\n---\n$filter$job"
   merges "$1: a workflow for these files still may run" 1 "trigger pull_request: workflow may run" 'on: { pull_request: { paths: ["*.md"] } }\nenv: { U: https://example.com/a }\n'
   merges "$1: one that isn't YAML still can't be read" 1 "trigger unknown: (" 'on: [\n'
-  merges "$1: one with an alias still can't be read" 1 "trigger unknown: Alias" 'on: &a [workflow_dispatch]\ncopy: *a\n'
+  merges "$1: a filter written once and named again is read" 0 "no checks run on this pull request" 'on:\n  pull_request:\n    paths: &paths ["src/**"]\n  push:\n    branches: [main]\n    paths: *paths\n'
+  merges "$1: such a filter for these files may run" 1 "trigger pull_request: workflow may run" 'on:\n  push:\n    branches: [main]\n    paths: &paths ["*.md"]\n  pull_request:\n    paths: *paths\n'
 }
 merges "with only the Mac's Ruby, the message blames that Ruby" 1 "so this file may be fine. Install a newer one (on a Mac: brew install ruby)" "$filter$job    container: { image: node:20 }\n"
 braces="$filter$job    container: { image: node:20 }\n" mac_only=$path
