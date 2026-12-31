@@ -262,7 +262,8 @@ function offLimits(pr) {
 
 // Only completed, individually named tests prove that the passing job actually ran the same test.
 export function testResults(log) {
-  const passed = new Set(), failed = new Set();
+  const passed = new Set(), failed = new Set(), unscoped = new Set();
+  let goTests = [];
   for (const raw of log.split("\n")) {
     const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
     const swift = /Test Case '-\[([\w.]+) ([\w]+)\]' (passed|failed) \(/.exec(line);
@@ -270,17 +271,23 @@ export function testResults(log) {
     const python = /^(\S+?::.+?) (PASSED|FAILED|ERROR)(?:\s|$)/.exec(line);
     const summary = /^(?:FAILED|ERROR) (\S+?::.+?)(?:\s+-\s+|$)/.exec(line);
     const go = /^\s*--- (PASS|FAIL): (\S+)(?:\s|$)/.exec(line);
+    const goPackage = /^(?:ok|FAIL)\s+(\S+)(?:\s|$)/.exec(line);
     const vitest = /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
     const vitestPass = /^\s*[✓✔]\s+(\S.* > .+?)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?$/.exec(line);
     if (swift) (swift[3] === "passed" ? passed : failed).add(`${swift[1]} ${swift[2]}`);
     if (rust) (rust[2] === "ok" ? passed : failed).add(rust[1]);
     if (python) (python[2] === "PASSED" ? passed : failed).add(python[1]);
     if (summary) failed.add(summary[1]);
-    if (go) (go[1] === "PASS" ? passed : failed).add(go[2]);
+    if (go) goTests.push({ name: go[2], passed: go[1] === "PASS" });
+    if (goPackage) {
+      for (const result of goTests) (result.passed ? passed : failed).add(`${goPackage[1]}::${result.name}`);
+      goTests = [];
+    }
     if (vitest) failed.add(vitest[1]);
     if (vitestPass) passed.add(vitestPass[1]);
   }
-  return { passed, failed };
+  for (const result of goTests) if (!result.passed) unscoped.add(result.name);
+  return { passed, failed, unscoped };
 }
 
 const ACTION_JOB = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+\/job\/\d+$/;
@@ -288,12 +295,13 @@ function ownFailure(failed, passing, readJobLog, repository) {
   const failedRepo = ACTION_JOB.exec(failed.detailsUrl ?? "")?.[1];
   if (!failedRepo) return null;
   if (failedRepo.toLowerCase() !== repository.toLowerCase()) return { unknown: true };
-  const { failed: tests } = testResults(readJobLog(failed.detailsUrl));
-  if (!tests.size) return null;
+  const failedResults = testResults(readJobLog(failed.detailsUrl));
+  if (!failedResults.failed.size && !failedResults.unscoped.size) return null;
   const passingRepo = ACTION_JOB.exec(passing.detailsUrl ?? "")?.[1];
   if (!passingRepo || passingRepo.toLowerCase() !== repository.toLowerCase()) return { unknown: true };
+  if (failedResults.unscoped.size) return { unknown: true };
   const { passed } = testResults(readJobLog(passing.detailsUrl));
-  const test = [...tests].find((name) => !passed.has(name));
+  const test = [...failedResults.failed].find((name) => !passed.has(name));
   return test ? { test, url: failed.detailsUrl } : null;
 }
 

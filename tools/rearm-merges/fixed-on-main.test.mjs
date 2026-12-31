@@ -120,8 +120,8 @@ test("the same named test passing on base permits a retry; a pre-test failure ne
 });
 
 test("a passing parent does not hide a new failing subtest", () => {
-  const failed = "--- FAIL: TestParent (0.00s)\n    --- FAIL: TestParent/new (0.00s)";
-  const base = "--- PASS: TestParent (0.00s)\n    --- PASS: TestParent/old (0.00s)";
+  const failed = "--- FAIL: TestParent (0.00s)\n    --- FAIL: TestParent/new (0.00s)\nFAIL\nFAIL example.com/project/pkg 0.00s";
+  const base = "--- PASS: TestParent (0.00s)\n    --- PASS: TestParent/old (0.00s)\nPASS\nok example.com/project/pkg 0.00s";
   const result = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base });
   assert.deepEqual(result.names, ["addComment"]);
   assert.match(result.calls[0][1].b, /TestParent\/new/);
@@ -150,7 +150,7 @@ test("a foreign Actions log is not read to authorize a retry", () => {
 });
 
 for (const [format, failed, base, name] of [
-  ["Go subtests with punctuation", "--- FAIL: TestParent/new-case (0.00s)", "--- PASS: TestParent/old-case (0.00s)", "TestParent/new-case"],
+  ["Go subtests with punctuation", "--- FAIL: TestParent/new-case (0.00s)\nFAIL\nFAIL example.com/project/pkg 0.00s", "--- PASS: TestParent/old-case (0.00s)\nPASS\nok example.com/project/pkg 0.00s", "example.com/project/pkg::TestParent/new-case"],
   ["pytest parameters with spaces", "FAILED tests/example.py::test_case[value new] - assertion", "tests/example.py::test_case[value old] PASSED", "tests/example.py::test_case[value new]"],
 ]) {
   test(`${format} keep their identities`, () => {
@@ -161,6 +161,14 @@ for (const [format, failed, base, name] of [
     assert.deepEqual(passing.names, RAN);
   });
 }
+
+test("Go tests with the same name in different packages are not treated as the same test", () => {
+  const failed = "--- FAIL: TestAdded/subtest (0.00s)\nFAIL\nFAIL example.com/new/pkg 0.00s";
+  const base = "--- PASS: TestAdded/subtest (0.00s)\nPASS\nok example.com/old/pkg 0.00s";
+  const result = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base });
+  assert.deepEqual(result.names, ["addComment"]);
+  assert.match(result.lines.join("\n"), /TestAdded\/subtest/);
+});
 
 test("missing logs never authorize a retry", () => {
   const result = world({ readJobLog: () => { throw new Error("log unavailable"); } });
@@ -178,13 +186,16 @@ test("test result parsing keeps complete identities and distinguishes passes", (
     "FAILED tests/example.py::test_b - assertion",
     "ERROR tests/example.py::test_setup[missing fixture] - fixture not found",
     "--- FAIL: TestOne/subtest (0.00s)",
-    "--- PASS: TestTwo (0.00s)",
     "    --- FAIL: TestOne/new_subtest (0.00s)",
+    "FAIL\nFAIL example.com/project/pkg 0.00s",
+    "--- PASS: TestTwo (0.00s)",
+    "ok example.com/other/pkg 0.00s",
     " FAIL  test/example.test.ts > suite > example",
     " ✓ test/example.test.ts > suite > other 12ms",
   ].join("\n"));
-  assert.deepEqual([...result.failed], ["ExampleTests.EditorTests testLine", "module::test_one", "tests/example.py::test_b", "tests/example.py::test_setup[missing fixture]", "TestOne/subtest", "TestOne/new_subtest", "test/example.test.ts > suite > example"]);
-  assert.deepEqual([...result.passed], ["ExampleTests.OtherTests testLine", "module::test_two", "tests/example.py::test_a", "TestTwo", "test/example.test.ts > suite > other"]);
+  assert.deepEqual([...result.failed], ["ExampleTests.EditorTests testLine", "module::test_one", "tests/example.py::test_b", "tests/example.py::test_setup[missing fixture]", "example.com/project/pkg::TestOne/subtest", "example.com/project/pkg::TestOne/new_subtest", "test/example.test.ts > suite > example"]);
+  assert.deepEqual([...result.passed], ["ExampleTests.OtherTests testLine", "module::test_two", "tests/example.py::test_a", "example.com/other/pkg::TestTwo", "test/example.test.ts > suite > other"]);
+  assert.deepEqual([...result.unscoped], []);
 });
 
 test("main is merged in once every failed required check has passed on a newer main, and the pull request says so", () => {
