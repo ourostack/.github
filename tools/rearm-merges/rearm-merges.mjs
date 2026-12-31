@@ -311,8 +311,9 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
+    unlabelled:timelineItems(last:5,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
-    commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
+    commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} checkSuites(first:1){nodes{createdAt}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
 // A GitHub 5xx or a dropped connection is retried with backoff; anything else (a rejected mutation, a 4xx) fails at once.
 export const TRANSIENT = /Something went wrong while executing your query|secondary rate limit|abuse detection|\bHTTP 50[0234]\b|\b50[0234] (Bad Gateway|Service Unavailable|Gateway Time-?out)\b|ETIMEDOUT|ECONNRESET|EAI_AGAIN|unexpected end of JSON input/i;
@@ -1292,8 +1293,8 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log, du
 
 // ---- A PR dropped over a conflict: by then its writer has mostly gone, so somebody else is asked to finish it (#1155). ----
 
-// One that nobody has is offered at once: most drops come hours after the last push, when the writer has gone. A push, a comment or a
-// change to its auto-merge in the last hour shows somebody who may still be there, so then it's left with them until the hour is up.
+// One that nobody has is offered at once: most drops come hours after the last push, when the writer has gone. A push, a comment or
+// turning auto-merge on in the last hour shows somebody who may still be there, so then it's left with them until the hour is up.
 export const QUIET_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
@@ -1333,16 +1334,19 @@ const isTalkedOf = (said, from, now) => said.some((c) => Date.parse(c.createdAt)
 // From when a plain comment shows that somebody is on it: since it joined the queue, or in the last hour once it's out.
 const signsFrom = (pr, now) => pr.isInMergeQueue ? Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) : now - QUIET_MS;
 
+// Dependabot and Ouro Current settle their own conflicts, and leave a branch alone once somebody else pushed to it. A push to
+// ourostack/ouroboros#5506 came 48 minutes after its drop, so one the queue dropped gets an hour, and one that was never queued is theirs.
+const settlesItself = (pr) => isDependabot(pr) || pr.author?.login === "ouro-current";
+
 // With auto-merge on, a PR that conflicts looks as if it needs nothing, but GitHub never queues it: a writer settled one conflict, turned
 // auto-merge back on and left, and then main moved again (ourostack/ouroboros#5776).
-// Dependabot settles its own.
-const isShutOut = (pr) => !isDependabot(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
+const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
 
-// When its writer last did something to it: a push, or turning auto-merge on, which the keeper does too. A drop is never their doing.
-// A force push may carry an old commit, so its own time counts too.
+// When its writer last did something to it: a push, or turning auto-merge on, unless the keeper did that. A commit can be older than its
+// push, so its first checks and a force push count as well.
 function touchedAt(pr) {
   const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
-  const times = [headCommit(pr)?.committedDate, pr.forcePushed?.nodes?.[0]?.createdAt, armed?.createdAt];
+  const times = [headCommit(pr)?.committedDate, headCommit(pr)?.checkSuites?.nodes?.[0]?.createdAt, pr.forcePushed?.nodes?.[0]?.createdAt, armed?.createdAt];
   return Math.max(...times.filter(Boolean).map((at) => Date.parse(at)));
 }
 
@@ -1350,10 +1354,11 @@ function touchedAt(pr) {
 // that stops an offer. takenHere looks for a claim, because one may be kept as a commit, which takes a read of its own.
 function lies(pr, now) {
   if (pr.mergeable !== "CONFLICTING" || !(leftToKeeper(pr, now) || isShutOut(pr))) return false;
-  const touched = touchedAt(pr);
-  if (now - touched < QUIET_MS) return false;
-  // A push or a drop since the last offer is news, so it may be offered again.
-  return isFree(pr, signsFrom(pr, now), Math.max(touched, Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0), now);
+  const touched = touchedAt(pr), moved = Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) || 0;
+  if (now - (settlesItself(pr) ? Math.max(touched, moved) : touched) < QUIET_MS) return false;
+  // What makes it news since the last offer: a push, a drop, auto-merge turned on, or the keeper ending that offer because the conflict was gone.
+  const ended = (pr.unlabelled?.nodes ?? []).findLast((e) => e?.label?.name === BOX_LABEL && e.actor?.login === KEEPER);
+  return isFree(pr, signsFrom(pr, now), Math.max(touched, moved, Date.parse(ended?.createdAt) || 0), now);
 }
 
 // Which queued PRs with a conflict are worth a worker's time now. A third of these conflicts come to nothing (#1156), so one waits until
@@ -1585,7 +1590,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
         }
       }
       offered.push(pr);
-      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : `out of the queue${pr.autoMergeRequest ? " with auto-merge on" : ""} since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
+      log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
   if (lying.length) log(`${lying.length} PR(s) wait for somebody to settle a conflict; ${waiting.length + offered.length} wait for a box.`);
