@@ -184,7 +184,7 @@
       "id": "agents/claim-before-building.md#release",
       "file": "agents/claim-before-building.md",
       "find": "4. **Release when you stop.",
-      "reviewed": "2026-12-30",
+      "reviewed": "2026-12-31",
       "everyDays": 90,
       "truth": [
         {
