@@ -823,6 +823,7 @@ same "and asks git once to read and once to write, at most" "claimed a 1" "$(sta
 signalled() { # signalled <signal> <exit> <which call of git> <name> <session> <args...>, on the issue as it is
   local signal=$1 want=$2 nth=$3 name=$4 wait=60 before job got i left; shift 4
   [ "$nth" = 1 ] || wait=8
+  rm -rf "$work/tmp"; mkdir "$work/tmp"
   : >"$work/port.calls"; : >"$work/stub/sleeps"; before="$(standing) $(comments) $(commits)"
   set -m; OURO_PR_CLAIMS_WAIT=$wait silent "$@" >"$work/out" 2>&1 & job=$!; set +m
   for ((i = 0; i < 1200; i++)); do [ "$(calls)" -lt "$nth" ] || break; sleep 0.1; done
