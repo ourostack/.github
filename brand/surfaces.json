@@ -67,6 +67,13 @@
       "homepage": "https://github.com/ourostack"
     },
     {
+      "id": "about:brand",
+      "kind": "github-about",
+      "repo": "ourostack/brand",
+      "family": "home",
+      "homepage": ""
+    },
+    {
       "id": "about:ouroboros-website",
       "kind": "github-about",
       "repo": "ourostack/ouroboros-website",
@@ -453,6 +460,12 @@
       "header": "headers/ourostack.webp"
     },
     {
+      "id": "readme:brand",
+      "kind": "github-readme",
+      "repo": "ourostack/brand",
+      "header": "headers/ourostack.webp"
+    },
+    {
       "id": "readme:cmux",
       "kind": "github-readme",
       "repo": "ourostack/cmux",
@@ -696,6 +709,12 @@
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
+      "image": "social/ourostack.jpg"
+    },
+    {
+      "id": "social:brand",
+      "kind": "github-social-preview",
+      "repo": "ourostack/brand",
       "image": "social/ourostack.jpg"
     },
     {
