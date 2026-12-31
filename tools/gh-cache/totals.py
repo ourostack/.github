@@ -1,4 +1,4 @@
-import collections, datetime, json, os, stat, sys
+import collections, datetime, json, os, re, stat, sys
 
 
 def main():
@@ -16,7 +16,10 @@ def main():
         counts = collections.Counter()
         for line in source:
             fields = line.rstrip("\n").split("\t", 4)
-            if len(fields) != 5 or not all(fields) or not line.endswith("\n"):
+            if (len(fields) != 5 or not all(fields) or not fields[4].split("\t", 1)[0] or not line.endswith("\n")
+                    or fields[1] not in ("charged", "free", "kept", "refused", "invoked")
+                    or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", fields[2])
+                    or (fields[1] != "invoked" and not fields[3].startswith("/"))):
                 raise ValueError("the call log contains an incomplete line")
             when = datetime.datetime.strptime(fields[0], "%Y-%m-%dT%H:%M:%SZ")
             if when.date() != day or when.strftime("%Y-%m-%dT%H:%M:%SZ") != fields[0]:

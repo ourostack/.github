@@ -104,11 +104,21 @@ class Cache(unittest.TestCase):
         self.assertNotEqual(incomplete.returncode, 0)
         self.assertEqual(incomplete.stdout, "")
         self.assertNotIn("private", incomplete.stderr)
-        with open(store + "/calls-2026-01-01.tsv", "w") as f:
-            f.write("2026-01-01T00:00:00Z\tcharged\tGET\t\t/private\n")
-        malformed = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
-        self.assertNotEqual(malformed.returncode, 0)
-        self.assertEqual(malformed.stdout, "")
+        for fields in ("charged\tGET\t\t/private", "charged\tGET\t/repos/example\t\tcore",
+                       "unknown\tGET\t/repos/example\t/private", "charged\tbad method\t/repos/example\t/private",
+                       "charged\tGET\tnot-a-path\t/private"):
+            with open(store + "/calls-2026-01-01.tsv", "w") as f:
+                f.write("2026-01-01T00:00:00Z\t" + fields + "\n")
+            malformed = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+            self.assertNotEqual(malformed.returncode, 0)
+            self.assertEqual(malformed.stdout, "")
+
+    def test_hourly_totals_reads_a_real_cache_log(self):
+        self.gh("api", "/thing")
+        command = [self.home + "/.local/share/gh-cache/bin/gh-cache", "totals", time.strftime("%Y-%m-%d", time.gmtime())]
+        r = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(sum(json.loads(line)["observed_rest"] for line in r.stdout.splitlines()), 1)
 
     def test_second_look_is_free_and_the_same(self):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")
