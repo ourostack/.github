@@ -11,6 +11,9 @@
 # gh issue comment take --body-file - too. If you need a file, make its folder with mktemp -d. It ends with the title and
 # first line GitHub now has, so you can spot another session's text.
 #
+# Any other flag of gh pr create, such as --label bug, is passed on. A word or flag that neither it nor this script knows is
+# refused before anything is pushed (#1208). gh ouro-pr help prints this, and gh ouro-pr help <command> that command's help.
+#
 # Run from a clone (bash <clone>/tools/ouro-pr/ouro-pr.sh [flags]), it runs main's copy all the same: it fetches it
 # first and runs the local copy only when GitHub cannot be reached, with a warning that says how old that copy is.
 # Merge a PR opened some other way, with the same message rules:   gh ouro-pr merge <number-or-url> [-R owner/repo]
@@ -1648,7 +1651,7 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 selected_repo="" command=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1712,6 +1715,68 @@ HELP
       ;;
     *) return 1 ;;
   esac
+}
+usage() {
+  echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
+  echo "       gh ouro-pr claim <issue> [--as name] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
+  echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
+  echo "       gh ouro-pr status <issue-or-pr>"
+  echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"
+  echo "       gh ouro-pr help [<command>]"
+}
+whole_help() {
+  sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
+  usage
+}
+COMMANDS="merge wait claim release unclaim watch status help"
+OWN_FLAGS="--title --body-file --base --dry-run --as --take-over --probe --help"
+# The one of $2... that $1 is at most two slips from: a letter missing, added, changed or swapped with the next.
+nearest() {
+  local typed=$1; shift
+  printf '%s\n' "$@" | TYPED=$typed awk '
+    function min(a, b) { return a < b ? a : b }
+    BEGIN { t = tolower(ENVIRON["TYPED"]); n = length(t); best = 3 }
+    { m = length($0)
+      for (i = 0; i <= n; i++) d[i, 0] = i
+      for (j = 0; j <= m; j++) d[0, j] = j
+      for (i = 1; i <= n; i++) for (j = 1; j <= m; j++) {
+        a = substr(t, i, 1); b = substr($0, j, 1)
+        d[i, j] = min(min(d[i-1, j], d[i, j-1]) + 1, d[i-1, j-1] + (a != b))
+        if (i > 1 && j > 1 && a == substr($0, j-1, 1) && b == substr(t, i-1, 1)) d[i, j] = min(d[i, j], d[i-2, j-2] + 1)
+      }
+      if (d[n, m] < best && d[n, m] < n) { best = d[n, m]; name = $0 } }
+    END { if (name != "") print name }'
+}
+# Refuses $1, naming the one of $2... it is nearest to.
+unknown() {
+  local typed=$1 near; shift
+  near=$(nearest "$typed" "$@")
+  say "I don't know \"$typed\".${near:+ Did you mean $near?} Nothing was pushed. A value with spaces goes in quotes."
+  usage >&2
+  exit 2
+}
+# How gh pr create takes the flag $1, by the help of the gh that will run it: "value" when the next word is its value, "alone"
+# when it isn't, and nothing when it has no such flag. The help reads "-l, --label name" for a value, and "--fill[=true|false]"
+# or, in an older gh, "--fill   Use ..." for none.
+create_help=""
+create_flag() {
+  local letters name=${1%%=*} line
+  if [[ $1 == --* ]]; then
+    line=$(grep -E -- "^ +(-[A-Za-z], )?$name( |\[|\$)" <<<"$create_help") || return 0
+    if [[ $1 != *=* ]] && [[ $line =~ $name\ [^\ ] ]]; then echo value; else echo alone; fi
+    return
+  fi
+  letters=${1#-}
+  while [ -n "$letters" ]; do
+    line=$(grep -E -- "^ +-${letters:0:1}, --" <<<"$create_help") || return 0
+    letters=${letters:1}
+    if [[ $line =~ --[a-z-]+\ [^\ ] ]]; then
+      if [ -n "$letters" ]; then echo alone; else echo value; fi
+      return
+    fi
+    case $letters in =*) break ;; esac
+  done
+  echo alone
 }
 # gh ouro-pr watch ...: runs watch.sh, this clone's in a clone and main's otherwise. The alias runs this script from the shared
 # temp folder, where a watch.sh beside it would be somebody else's. The raw address costs no API call. When $in_place says exec, the
@@ -1809,13 +1874,21 @@ while [ $# -gt 0 ]; do
     --probe) probe=1; shift ;;
     --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2
       echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
-    -h|--help) sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]:-/dev/null}" 2>/dev/null || true
-      echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-      echo "       gh ouro-pr claim <issue> [--as name] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
-      echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
-      echo "       gh ouro-pr status <issue-or-pr>"
-      echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>]"; exit 0 ;;
-    -*) extra+=("$1"); shift ;;
+    -h|--help) whole_help; exit 0 ;;
+    -*)
+      [ -n "$create_help" ] || create_help=$(gh pr create --help 2>/dev/null) ||
+        { say "could not read which flags gh pr create takes, so $1 is not checked and nothing was pushed."; exit 2; }
+      takes=""
+      if [[ $1 =~ ^(--[a-z][a-z-]*(=.*)?|-[A-Za-z].*)$ ]]; then takes=$(create_flag "$1"); fi
+      case $takes in
+        value)
+          [ $# -ge 2 ] && ! [[ $2 =~ ^--?[A-Za-z][A-Za-z-]*$ ]] || { say "$1 needs a value. Nothing was pushed."; exit 2; }
+          extra+=("$1" "$2"); shift 2 ;;
+        alone) extra+=("$1"); shift ;;
+        *)
+          # shellcheck disable=SC2046 # one flag a word
+          unknown "$1" $OWN_FLAGS $(grep -oE -- '^ +(-[A-Za-z], )?--[a-z-]+' <<<"$create_help" | grep -oE -- '--[a-z-]+') ;;
+      esac ;;
     *)
       if [ "$claim_cmd" = release ]; then
         [ -n "${1//[[:space:]]/}" ] && [ -z "$left" ] || { echo "ouro-pr: release takes one issue, then what is left in quotes: gh ouro-pr release $claim_issue \"nothing was started\"" >&2; exit 2; }
@@ -1824,7 +1897,17 @@ while [ $# -gt 0 ]; do
         wait_for=$1
       elif [ -n "$command" ]; then
         say "$command does not take the extra argument: $1"; exit 2
-      else extra+=("$1"); fi
+      elif [ "$1" = help ]; then
+        if [ $# -lt 2 ] || [[ $2 == -* ]]; then whole_help; exit 0; fi
+        if command_help "$2"; then exit 0; fi
+        # shellcheck disable=SC2086 # one command a word
+        unknown "$2" $COMMANDS
+      elif [[ " $COMMANDS " == *" $1 "* ]]; then
+        say "$1 goes first: gh ouro-pr $1 ... Nothing was pushed."; exit 2
+      else
+        # shellcheck disable=SC2086 # one command a word
+        unknown "$1" $COMMANDS
+      fi
       shift ;;
   esac
 done
