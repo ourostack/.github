@@ -410,6 +410,13 @@
       "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
     },
     {
+      "id": "about:throwaway-merge-queue-setting-trial",
+      "kind": "github-about",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "family": "apps",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29): the family is a guess, so its owner checks it, adds the ourostack topic to the ones it has and sets family=apps or the right one, adds its line to profile/README.md, then drops this hold."
+    },
+    {
       "id": "profile",
       "kind": "github-readme",
       "repo": "ourostack/.github",
@@ -679,6 +686,13 @@
       "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/visual-proof-probe adds the header block, then this hold goes."
     },
     {
+      "id": "readme:throwaway-merge-queue-setting-trial",
+      "kind": "github-readme",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "header": "headers/ourostack.webp",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's header as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points header at it, and a README-only pull request in ourostack/throwaway-merge-queue-setting-trial adds the header block, then this hold goes."
+    },
+    {
       "id": "social:.github",
       "kind": "github-social-preview",
       "repo": "ourostack/.github",
@@ -916,6 +930,13 @@
       "repo": "ourostack/visual-proof-probe",
       "image": "social/ourostack.jpg",
       "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/visual-proof-probe.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
+    },
+    {
+      "id": "social:throwaway-merge-queue-setting-trial",
+      "kind": "github-social-preview",
+      "repo": "ourostack/throwaway-merge-queue-setting-trial",
+      "image": "social/ourostack.jpg",
+      "held": "Registered by brand/tools/register.mjs (repository created 2026-12-29) with no scene of its own yet, so this entry carries the profile's card as a placeholder. If it needs no art, list it under excluded with the reason instead. Otherwise its scene is drawn with the prompt chain in brand/provenance.json and approved by Ari; the pull request that ships it points image at social/throwaway-merge-queue-setting-trial.jpg and drops this hold, and Shepherd's brand social previews job uploads it."
     },
     {
       "id": "npm:@ouro.bot/cli",

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
-import { failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -771,7 +771,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -779,7 +779,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
 // #1155: a PR the queue dropped over a conflict at 02:00, which nobody has touched since.
 const dropped = (over = {}) => takenOut({
   mergeable: "CONFLICTING", headRefName: "lane/fix", body: "Relates to #5", labels: { nodes: [] }, repository: { nameWithOwner: "o/r" }, createdAt: "2026-12-28T12:00:00Z",
-  mergeQueue: { configuration: { mergeMethod: "REBASE" } },
+  mergeQueue: { configuration: { mergeMethod: "REBASE" } }, joined: { nodes: [{ createdAt: "2026-12-29T01:00:00Z" }] },
   commits: { nodes: [{ commit: { oid: "abc123", committedDate: "2026-12-28T12:00:00Z" } }] },
   ...over,
 });
@@ -918,8 +918,14 @@ test("a full set of ordinary offers doesn't hold up an urgent one, but five urge
 
 test("a dropped PR that heard of its conflict while it was queued is offered at once, with the settled branch in mind (#1156)", (t) => {
   const told = and(clashNote("7", "2026-12-29T01:30:00Z"));
-  assert.match(offers(t, dropped(told), { now: "2026-12-29T02:05:00Z" })[1][1].b, /named in a comment here as already settled/);
+  const soon = { now: "2026-12-29T02:05:00Z" };
+  assert.match(offers(t, dropped(told), soon)[1][1].b, /already settled, and it was made from this pull request's newest commit/);
   assert.doesNotMatch(offers(t, dropped())[1][1].b, /already settled/);
+  assert.match(offers(t, dropped({ ...told, mergeQueue: { configuration: { mergeMethod: "MERGE" } } }), soon)[1][1].b, /already settled, its last commit shows how/);
+  assert.deepEqual(offers(t, dropped(and(clashNote("7", "2026-12-29T00:30:00Z"))), soon), [], "told in an earlier stay, so its writer hasn't had the hour");
+  const busy = (at) => dropped(and(clashNote("7", "2026-12-29T01:30:00Z"), writer("Settling this now.", at)));
+  assert.deepEqual(offers(t, busy("2026-12-29T01:50:00Z"), soon), [], "the writer answered while it was still queued");
+  assert.equal(offers(t, busy("2026-12-29T01:20:00Z"), soon).length, 2, "said before the conflict was known");
 });
 
 test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
@@ -932,7 +938,7 @@ test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t)
 // #1156: #8 joined the queue at 02:00, behind #7, which it conflicts with. The keeper says so at 03:05.
 const behindOne = (over = {}) => dropped({
   mergeable: "UNKNOWN", isInMergeQueue: true, comments: { totalCount: 0, nodes: [] },
-  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
+  lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, joined: { nodes: [{ createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
 });
 const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]) });
 const clashNote = (numbers = "7", at = "2026-12-29T03:05:01Z") => keeperSaid(`<!-- ourostack:rearm-merges:clash:${numbers} -->`, at);
@@ -1791,4 +1797,17 @@ test("it takes out one PR a queue and says why; a dry run only says so (#954)", 
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [["addComment", "P2"], ["dequeuePullRequest", "P2"], ["deleteIssueComment", "C9"]], "no comment says it left when it didn't");
   late = true;
   assert.equal(run(), 1, "GitHub may take a moment to show that it left");
+});
+
+// The checks as GitHub gave them on 31 December 2026 in a trial of ouroboros's Mac tests (ourostack/ouroboros#5604).
+test("own tests: a build a Mac has blamed is taken out, and one it only failed isn't", () => {
+  const build = (number, ...checks) => ({ baseCommit: { oid: `b${number}` }, headCommit: { oid: `h${number}`, statusCheckRollup: { contexts: { nodes: checks } } }, pullRequest: { id: `P${number}`, number, url: `https://github.com/o/r/pull/${number}` } });
+  const mac = (conclusion, summary = "- `a::broken`") => ({ name: "rust-v2 on macOS", conclusion, title: "Failed, cause not known yet", summary, detailsUrl: "https://example.test/mac" });
+  const whole = (conclusion, title) => ({ name: "rust-v2", conclusion, title, summary: "", detailsUrl: "https://example.test/whole" });
+  const queue = (...nodes) => ({ mergeQueue: { entries: { nodes } } });
+  assert.equal(blamedByAMac(queue(build(1), build(2, mac("NEUTRAL")), build(3, whole("SUCCESS", "Linux and Windows passed"), mac("SUCCESS", "Passed")), build(4, whole("FAILURE", "Linux or Windows didn't pass")))), null);
+  const found = blamedByAMac(queue(build(1, mac("NEUTRAL")), build(2, mac("NEUTRAL"), whole("FAILURE", "The Mac tests fail with this change"))));
+  assert.deepEqual([found.pullRequest.number, found.what, found.url], [2, "a::broken", "https://example.test/mac"]);
+  assert.match(whyItLeft(found), /rust-v2 on macOS.*`a::broken`\. The tests passed without it, and failed twice with it\.[^]*gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/2/);
+  assert.equal(blamedByAMac({}), null);
 });
