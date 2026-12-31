@@ -1289,12 +1289,14 @@ function readIf(text) {
     const op = ["==", "!=", "<", ">", "<=", ">="].find(is);
     if (!op) return l;
     const r = not();
+    // A list of results is known here only by what one of them is.
+    if (l.all || r.all) fail();
     if (!["==", "!="].includes(op)) return { run: (w) => w.value(`${l.said} ${op} ${r.said}`) };
     return { run: (w) => alike(l.run(w), r.run(w)) === (op === "==") };
   };
   const not = () => {
     if (is("!")) { const x = not(); return { run: (w) => !x.run(w), said: `!${x.said}` }; }
-    if (is("(")) { const x = either(); if (!is(")")) fail(); return { run: x.run, said: x.said }; }
+    if (is("(")) { const x = either(); if (!is(")")) fail(); return { run: x.run, said: x.said, all: x.all }; }
     const t = tokens[i++];
     if (!t || t.op) fail();
     if (t.text !== undefined) return { run: () => t.text, text: t.text, said: `'${t.text}'` };
@@ -1314,8 +1316,9 @@ function readIf(text) {
     const said = `${t.name}(${tokens.slice(from, i).map((x) => x.op ?? x.name ?? x.number ?? `'${x.text}'`).join(" ")}`;
     const name = t.name.toLowerCase();
     if (["always", "success", "failure", "cancelled"].includes(name)) return { run: (w) => name === "always" || name === ({ success: "success", failure: "failure", cancelled: "cancelled" })[w.result], said };
-    if (["join", "tojson"].includes(name) && args[0]?.all) return { run: (w) => w.result, said, all: true };
-    if (name === "contains" && args[0]?.all && args[1]?.text !== undefined) return { run: (w) => alike(w.result, args[1].text), said };
+    if (["join", "tojson"].includes(name) && args[0]?.all) return { run: (w) => w.result, said, all: true, joined: true };
+    if (name === "contains" && args[0]?.joined && !/^[a-z]*$/i.test(args[1]?.text ?? "")) fail();
+    if (name === "contains" && args[0]?.all && args[1]?.text !== undefined) return { run: (w) => (args[0].joined ? w.result.includes(args[1].text.toLowerCase()) : alike(w.result, args[1].text)), said };
     return { run: (w) => w.value(said), said };
   };
   try {
@@ -1323,8 +1326,8 @@ function readIf(text) {
     if (i < tokens.length) return null;
     // GitHub puts success() before a condition that asks for no status itself.
     const asks = tokens.some((t, n) => /^(?:always|success|failure|cancelled)$/i.test(t.name ?? "") && tokens[n + 1]?.op === "(");
-    // Each text and number in the condition, wherever it stands, or something else.
-    const any = [...new Set([true, false, "true", "false", "", "something else", ...tokens.flatMap((t) => t.text ?? t.number ?? [])])];
+    // Each text and number in the condition, wherever it stands, what a needed job comes to when it passes, or something else.
+    const any = [...new Set([true, false, "true", "false", "", "success", "something else", ...tokens.flatMap((t) => t.text ?? t.number ?? [])])];
     // An output of a needed job that is only ever compared with 'true' or 'false' is one of those two.
     const flagAt = (n) => [1, -1].some((d) => ["==", "!="].includes(tokens[n + d]?.op) && ["true", "false"].includes(tokens[n + 2 * d]?.text));
     const isFlag = (name) => /^needs\.[\w-]+\.outputs\.[\w-]+$/i.test(name) && tokens.every((t, n) => t.name !== name || flagAt(n));

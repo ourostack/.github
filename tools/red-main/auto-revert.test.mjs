@@ -8157,6 +8157,13 @@ test("a closing job is one its own `if:` skips whenever what it needs passed", (
     "failure() || (needs.changes.outputs.mode != 'a' && needs.changes.outputs.mode != 'b')",
     "failure() || !needs.changes.outputs.app",
     "failure() || (needs.changes.outputs.app != 'true' && needs.changes.outputs.app)",
+    // Each of these can be true when all it needs passed.
+    "failure() || join(needs.*.result, ',') == 'success,success'",
+    "failure() || (join(needs.*.result, ',')) == 'success,success'",
+    "failure() || contains(join(needs.*.result, ','), 'success,success')",
+    "failure() || contains(join(needs.*.result, ','), 'succ')",
+    "failure() || contains(toJSON(needs.*.result), '\"success\"')",
+    "failure() || inputs.expect == needs.changes.result",
     "failure() || (inputs.a == '1' && inputs.b == '2' && inputs.c == '3' && inputs.d == '4' && inputs.e == '5')",
   ]) assert.equal(says(cond), false, String(cond));
 });
