@@ -239,6 +239,7 @@ case "$*" in
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;
+  "pr create --help") cat "$STUB_DIR/create-help" ;;
   "pr create "*)
     while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
     echo "https://github.com/ourostack/example/pull/9" ;;
