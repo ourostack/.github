@@ -5,6 +5,9 @@
 // for each run, which is live when that job ends, so end the job only once the live address answers with the new commit
 // (ourostack/poopalz's deploy-workers.yml does). `paths` are what that deploy ships.
 //
+// One that publishes releases instead gives `releases`, how their tags start. A change is then live once a release with it is
+// published. What that leaves out is the time until people's own machines have installed it.
+//
 // The time starts when a pull request was last marked ready, or when it was opened. A change that goes out in the same
 // pull request as something slower counts at its real time.
 import { firstParents, liveTimes, percentile } from "./loop.mjs";
@@ -15,16 +18,22 @@ export const GOES_LIVE = [
   // Every merge to these two deploys, so every path counts.
   { repo: "ourostack/theonlywaytocook", what: "theonlywaytocook.com", environment: "production", paths: [""] },
   { repo: "ourostack/ouroboros-website", what: "ouroboros.bot", environment: "production", paths: [""] },
+  // What the binaries are built from, as in its rust-v2-release.yml.
+  { repo: "ourostack/ouroboros", what: "ouro-v2 releases", releases: "v2-", paths: ["engine/Cargo.", "engine/rust-toolchain.toml", "engine/build-commit.rs", "engine/crates/", "engine/senses/", "engine/.cargo/", ".cargo/"] },
 ];
 const SHOWN = 10;
 
 const PULL = `number title url createdAt files(first:100){totalCount nodes{path}} timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}`;
-export const goLiveQuery = ({ repo, environment }) => {
+export const goLiveQuery = ({ repo, environment, releases }) => {
   const [owner, name] = repo.split("/").map((part) => JSON.stringify(part));
+  // GitHub sorts releases by their commit's date, which a rebase keeps, so the newest one can be well down the list.
+  const shipped = releases
+    ? "releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft publishedAt tagCommit{oid}}}"
+    : `deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}`;
   return `query{repository(owner:${owner},name:${name}){isPrivate
   merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{${PULL} mergedAt mergeCommit{oid}}}
   open:pullRequests(states:OPEN,first:50,orderBy:{field:CREATED_AT,direction:ASC}){nodes{${PULL} isDraft}}
-  deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}
+  ${shipped}
   defaultBranchRef{target{... on Commit{oid history(first:100){nodes{oid parents(first:1){nodes{oid}}}}}}}}}`;
 };
 
@@ -33,12 +42,14 @@ const minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;
 /**
  * { changes, open } from that answer, newest first: each merged change those paths are in with its `total` minutes from ready,
  * its age so far when it isn't live yet, and those still open past the limit. Changes from before the first deployment
- * GitHub kept are left out, because nothing says when they went live.
+ * GitHub kept, or the oldest release read, are left out, because nothing says when they went live.
  */
-export function readGoLive({ paths }, repository, now) {
+export function readGoLive({ paths, releases }, repository, now) {
   const ships = (pull) => pull.files.totalCount > pull.files.nodes.length || pull.files.nodes.some(({ path }) => paths.some((start) => path.startsWith(start)));
   const ready = (pull) => pull.timelineItems.nodes[0]?.createdAt ?? pull.createdAt;
-  const deployments = repository.deployments.nodes.map((d) => ({ oid: d.commitOid, environment: d.environment, createdAt: d.createdAt, liveAt: d.statuses.nodes.filter((s) => s.state === "SUCCESS").map((s) => s.createdAt).sort()[0] ?? null }));
+  const deployments = releases
+    ? repository.releases.nodes.filter((r) => r.tagName.startsWith(releases) && !r.isDraft && r.tagCommit).map((r) => ({ oid: r.tagCommit.oid, liveAt: r.publishedAt })).sort((a, b) => b.liveAt.localeCompare(a.liveAt))
+    : repository.deployments.nodes.map((d) => ({ oid: d.commitOid, environment: d.environment, createdAt: d.createdAt, liveAt: d.statuses.nodes.filter((s) => s.state === "SUCCESS").map((s) => s.createdAt).sort()[0] ?? null }));
   const tip = repository.defaultBranchRef.target;
   const line = firstParents(tip.history.nodes.map((c) => ({ oid: c.oid, parent: c.parents.nodes[0]?.oid })), tip.oid);
   const first = line.findIndex((c) => c.oid === deployments.at(-1)?.oid);

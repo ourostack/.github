@@ -48,6 +48,17 @@ test("a repository that can't be read says so, and the others are still read", a
   assert.match(renderGoLive(read).join("\n"), /A repository couldn't be read this time/);
 });
 
+test("where releases are published, a change is live once one with it is out", () => {
+  const how = { repo: "ourostack/x", what: "releases", releases: "v2-", paths: ["engine/"] };
+  assert.match(goLiveQuery(how), /releases\(first:100/);
+  assert.doesNotMatch(goLiveQuery(how), /deployments/);
+  const release = (number, tagName, published, more = {}) => ({ tagName, isDraft: false, publishedAt: published && at(published), tagCommit: { oid: `c${number}` }, ...more });
+  const repo = repository([pull(2, { opened: "10:00", merged: "10:05", path: "engine/a.rs" }), pull(4, { opened: "11:00", merged: "11:05", path: "engine/b.rs" }), pull(3, { opened: "10:00", merged: "10:06", path: "docs/a.md" })], []);
+  // Another program's release, a draft and one whose tag is gone say nothing about these.
+  repo.releases = { nodes: [release(5, "v0.1.0", "11:10"), release(5, "v2-9", null, { isDraft: true }), release(5, "v2-8", "11:12", { tagCommit: null }), release(1, "v2-6", "09:00"), release(3, "v2-7", "10:30")] };
+  assert.deepEqual(readGoLive(how, repo, NOW).changes.map((c) => [c.number, c.toMerge, c.toLive, c.live]), [[4, 5, 55, false], [2, 5, 25, true]]);
+});
+
 test("an unfinished change isn't a green row or part of the median, and a private repository is not named", async () => {
   const read = readGoLive(HOW, repository([pull(2, { opened: "11:58", merged: "11:59" })], [deploy(2, null)]), NOW);
   const text = renderGoLive([{ ...HOW, ...read }]).join("\n");
