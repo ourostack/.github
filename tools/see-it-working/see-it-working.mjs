@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Lists the fixes a release has just put in people's hands, on one open issue that asks an agent who made none of them to
 // see each working. Why, and how to call it: README.md beside this file.
-// Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [SHIPS=$'v2- engine/\nv0. src/'] node see-it-working.mjs [--dry-run]
+// Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [SHIPS=$'v2- engine/\nv0. src/'] node see-it-working.mjs [--dry-run] [--help]
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const LABEL = "see-it-working";
 const DAY = 24 * 60 * 60 * 1000;
@@ -335,6 +338,24 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
   log(call(["issue", "create", "-R", repo, "--title", "See these fixes working in the release", "--label", LABEL, "--body", BODY + FIXES + found]));
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) {
-  run({ repo: process.env.GITHUB_REPOSITORY, ships: process.env.SHIPS, from: process.env.FROM, dryRun: process.argv.includes("--dry-run") });
+const USAGE = "Usage: node tools/see-it-working/see-it-working.mjs [--dry-run] [--help]";
+
+export function main(argv = process.argv.slice(2), { run: execute = run, env = process.env, log = console.log, error = console.error } = {}) {
+  const unknown = argv.find((argument) => !["--dry-run", "--help"].includes(argument));
+  if (unknown !== undefined) {
+    error(`Unknown argument: ${unknown}\n${USAGE}`);
+    return 2;
+  }
+  if (argv.includes("--help")) {
+    log(USAGE);
+    return 0;
+  }
+  execute({ repo: env.GITHUB_REPOSITORY, ships: env.SHIPS, from: env.FROM, dryRun: argv.includes("--dry-run") });
+  return 0;
 }
+
+let isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (process.argv[1] && !isMain) {
+  try { isMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; } catch {}
+}
+if (isMain) process.exitCode = main();
