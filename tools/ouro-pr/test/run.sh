@@ -620,8 +620,22 @@ begins "a run still looking after two hours" "$run_claims" --handing-out $((NOW 
 begins "a run that renews for a worker still to start" "$run_claims" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$run_claims")
 begins "a run that renews for a worker that has started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$a_claims")
 stub ""; said7 5 "$run_claims" | said; refuse "$posts7"
-expect 1 "a first claim GitHub refuses" ouro "$work/c1/clone" session-a claim 7
-check "says the issue is the worker's all the same" outputs "The issue is yours all the same"
+expect 0 "a first claim GitHub refuses is still the worker's" ouro "$work/c1/clone" session-a claim 7
+check "and says so" outputs "#7 is yours all the same"
+check "and it's assigned" logged "--method POST repos/ourostack/example/issues/7/assignees"
+# A cloud agent has started by the time it's handed the issue, and never claims.
+handed_started() { ouro "$work/c1/clone" session-a release 7 --to session-b --building "a cloud agent is building it"; }
+stub ""; said7 5 "$run_claims" | said
+expect 0 "a run hands it to one that has started" handed_started
+same "and the claim says it's being built" "Claimed by session-b: building this now." "$(newest7 | sed -n 1p)"
+same "and holds the issue for it" "live|session-b" "$(holds7 "$NOW")"
+stub ""; said7 5 "$b_is_given" | jq '.body |= gsub("session-b"; "session-x") | .body |= gsub("session-a"; "session-b") | .body |= gsub("session-x"; "session-a")' | said
+expect 0 "and one the run had taken over" handed_started
+check "loses the words that nobody has started" bash -c "! jq -r '.[-1].body' '$work/stub/comments' | grep -q 'has yet to say it has started'"
+stub ""; said7 70 "$run_claims" | said
+expect 0 "and one whose claim is over an hour old" handed_started
+check "says nothing of a worker to come" bash -c "! jq -r '.[-1].body' '$work/stub/comments' | grep -q 'has yet to say it has started'"
+expect 2 "--building goes with release only" ouro "$work/c1/clone" session-a claim 7 --building
 # Handed on, by an edit or in a comment, nobody has started again.
 stub ""; said7 5 "$run_claims" | said
 expect 0 "the run hands it to a worker with a name of its own" hand session-a session-b
@@ -701,6 +715,10 @@ check "takes nothing" lacks "$posts7"
 stub ""; said7 5 "$a_claims" | said
 expect 0 "a hand-on whose reason quotes those words" hand session-a session-b "its claim said: b${not_begun#b}"
 same "still says that nobody has started" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
+# Callers take these words for somebody else's claim, so none about our own may have them.
+stub ""; echo '[]' >"$work/stub/comments"; said7 0 "$a_claims" | overlaps before-post; : >"$work/stub/ignore-assignee"
+expect 1 "a run whose worker claimed at once, and isn't assigned" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "isn't told that somebody else has it" bash -c "! grep -qE '[^ ]+ claimed #[0-9]+ (first|at) ' '$work/out'"
 # After a lapse, --renew is for the worker that had it and --handing-out alone for the next one.
 begins "a run that renews a lapsed claim whose worker had started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 130 "$a_claims")
 begins "a run that hands a lapsed claim out afresh" "$run_claims" --handing-out $((NOW + 7200)) < <(said7 130 "$a_claims")
