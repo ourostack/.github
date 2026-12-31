@@ -5,7 +5,7 @@ name: Fixes for the queue or a red main go first
 # Every 10 minutes this finds queued pull requests that are such a fix. While one waits it looks every 20 seconds
 # for the queue to restart, as it does when an entry at the front fails, and moves the fix to the front then:
 # once, and once more if it's queued again after its build failed there or it stepped aside for a pull request that has
-# merged since (#1192). A fix that has been queued for two hours goes without a restart (#1144), unless this job moved one
+# merged since (#1192). A fix that has been queued for two to three hours goes without a restart (#1144, #1237), unless this job moved one
 # in the same queue in the last two hours.
 # One labelled `fixes-the-queue` goes in front of the others, which wait while it's on its way in (#1025).
 # GitHub starts scheduled runs up to half an hour late, and a restart lasts 3 minutes, so a run that ends while a fix
@@ -71,6 +71,7 @@ jobs:
         if: github.event_name != 'push' && github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
+          READ_TOKEN: ${{ github.token }} # The app may not read job logs.
         shell: bash
         run: node tools/queue-fixes-first/queue-fixes-first.mjs --minutes 9 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       # It waits for this run to end, then starts. A scheduled run that already waits does as well.

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readAllGoLive, readGoLive, renderGoLive } from "./go-live.mjs";
+import { goLiveQuery, readAllGoLive, readGoLive, renderGoLive } from "./go-live.mjs";
 
 const at = (time) => `2026-12-31T${time}:00Z`;
 const NOW = at("12:00");
@@ -64,4 +64,8 @@ test("a change past the first hundred files counts, rather than being missed", (
   const p = pull(2, { opened: "10:00", merged: "10:04", path: "App/a.swift" });
   p.files.totalCount = 120;
   assert.equal(readGoLive(HOW, repository([p], [deploy(2, "10:07")]), NOW).changes.length, 1);
+});
+
+test("it asks for the newest deployments, or a change drops off as soon as another goes live", () => {
+  assert.match(goLiveQuery(HOW), /deployments\([^)]*direction:DESC/);
 });

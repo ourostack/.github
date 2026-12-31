@@ -10,7 +10,12 @@
 import { firstParents, liveTimes, percentile } from "./loop.mjs";
 
 export const LIVE_MIN = 10;
-export const GOES_LIVE = [{ repo: "ourostack/poopalz", what: "server and sites", environment: "production", paths: ["api/", "sites/"] }];
+export const GOES_LIVE = [
+  { repo: "ourostack/poopalz", what: "server and sites", environment: "production", paths: ["api/", "sites/"] },
+  // Every merge to these two deploys, so every path counts.
+  { repo: "ourostack/theonlywaytocook", what: "theonlywaytocook.com", environment: "production", paths: [""] },
+  { repo: "ourostack/ouroboros-website", what: "ouroboros.bot", environment: "production", paths: [""] },
+];
 const SHOWN = 10;
 
 const PULL = `number title url createdAt files(first:100){totalCount nodes{path}} timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}`;
@@ -19,7 +24,7 @@ export const goLiveQuery = ({ repo, environment }) => {
   return `query{repository(owner:${owner},name:${name}){isPrivate
   merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{${PULL} mergedAt mergeCommit{oid}}}
   open:pullRequests(states:OPEN,first:50,orderBy:{field:CREATED_AT,direction:ASC}){nodes{${PULL} isDraft}}
-  deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:ASC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}
+  deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}
   defaultBranchRef{target{... on Commit{oid history(first:100){nodes{oid parents(first:1){nodes{oid}}}}}}}}}`;
 };
 
