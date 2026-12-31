@@ -46,7 +46,7 @@ This works without a session name too, but then `gh ouro-pr` can't tell whether 
 
 ### When a claim lapses
 
-A claim lapses when nothing has happened on it for two hours. Something has happened if the session that holds it has renewed it, or if an open PR that references the issue has been pushed to since. It references the issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
+A claim lapses when nothing has happened on it for two hours. Something has happened if the session that holds it has renewed it, or if an open PR that references the issue has been pushed to since. A claim on an open pull request also counts pushes to that pull request itself. A PR references an issue when its body says `Close`, `Fix`, `Resolve` (in any tense), `Refs`, `Relates to` or `Part of` before it, as `#n`, `owner/repo#n` or a link. `Part of #n` closes nothing, so use it for a pull request that builds some of an issue; publishing one never takes over or comments on that issue. For a lapsed claim, `gh ouro-pr` says so in one line and tells nobody:
 
 ```
 ouro-pr: the claim on #<issue> by <session> lapsed (no activity since <last activity>).

@@ -678,4 +678,34 @@ new_issue; in_comment "$(claimed a)" 10
 expect 1 "notes for a claim in a comment go there" ouro a claim "$ISSUE" --says "Branch: x"
 has "and it gives the comment" "https://example.test/7#issuecomment-1"
 
+# A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
+own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago
+  new_issue; in_ref "$(claimed b)" 180
+  jq -n --arg n "$2" --arg body "${3:-Fixes #5}" '[{html_url: "https://github.com/ourostack/example/pull/\($n)", body: $body, head: {ref: "fix", repo: {full_name: "ourostack/example"}}}]' >"$work/stub/open-pulls"
+  jq -nr --argjson at $((NOW - $1 * 60)) '"\($at)|\($at | todateiso8601)"' >"$work/stub/pushed-at"
+}
+own_push 10 7
+same "a push to the claimed pull request itself keeps the claim" "claimed b since 2027-01-15T05:00:00Z last-activity 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4,7-)"
+expect 1 "and another session is refused it" ouro a claim "$ISSUE"
+own_push 170 7
+same "an old push doesn't" "lapsed b" "$(standing)"
+expect 0 "so another session gets it" ouro a claim "$ISSUE"
+own_push 10 7; echo /activity >"$work/stub/refuse"
+expect 1 "when that push can't be read, status doesn't say the claim lapsed" ouro "" status "$ISSUE"
+same "but that it's unknown" 1 "$(grep -c 'has lapsed is unknown' "$work/out")"
+expect 1 "and another session is refused it then too" ouro a claim "$ISSUE"
+same "because b may still be on it" 1 "$(grep -c 'b claimed #7 .* may still be on it' "$work/out")"
+own_push 10 7; jq '.[0].body = null' "$work/stub/open-pulls" >"$work/new" && mv "$work/new" "$work/stub/open-pulls"
+same "a pull request without a description is no different" "claimed b" "$(standing)"
+own_push 10 7; echo '[]' >"$work/stub/open-pulls"
+same "a pull request that isn't open keeps nothing" "lapsed b" "$(standing)"
+echo closed >"$work/stub/state"
+expect 2 "and can't be claimed" ouro a claim "$ISSUE"
+own_push 10 77
+same "a push to a pull request whose number only ends in the same digit doesn't count" "lapsed b" "$(standing)"
+same "and isn't read" 0 "$(grep -c /activity "$work/stub/log")"
+own_push 10 7; in_comment "Ready for review: https://github.com/ourostack/example/commit/0123456789abcdef0123456789abcdef01234567" 170
+expect 0 "a claimed pull request with saved work" ouro b claim "$ISSUE"
+same "isn't called another pull request for itself" 0 "$(grep -c 'example/pull/7' "$work/out")"
+
 exit $fails
