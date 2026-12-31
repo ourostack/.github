@@ -16,7 +16,7 @@ on:
         description: Say what it would do for another commit of ouroboros, and change nothing
         default: ""
   pull_request:
-    paths: ["tools/npm-advisories/**", ".github/workflows/npm-advisories.yml"]
+    paths: ["tools/npm-advisories/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/npm-advisories.yml"]
 
 permissions:
   contents: read

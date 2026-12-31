@@ -13,6 +13,7 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } fr
 import { tmpdir } from "node:os"
 import { basename, join } from "node:path"
 import { pathToFileURL } from "node:url"
+import { isOurMerge } from "../rearm-merges/retry-note.mjs"
 
 const BRANCH_PREFIX = "npm-advisories/"
 const ISSUE_TITLE = "npm advisories on main that need a person"
@@ -220,7 +221,7 @@ export async function fix(dir, open, isOpen) {
 /** Open pull requests that change the lockfile. */
 function lockfilePullRequests(repo) {
   const [owner, name] = repo.split("/")
-  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){totalCount nodes{commit{committer{email}statusCheckRollup{state}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
+  const query = `query($owner:String!,$name:String!,$endCursor:String){repository(owner:$owner,name:$name){pullRequests(states:OPEN,first:50,after:$endCursor){pageInfo{hasNextPage endCursor}nodes{number url title headRefName headRefOid mergeable isInMergeQueue isCrossRepository author{login}autoMergeRequest{enabledAt}commits(last:1){nodes{commit{statusCheckRollup{state}}}}made:commits(first:20){totalCount nodes{commit{author{name}committer{email}parents{totalCount}}}}timelineItems(first:1,itemTypes:[AUTO_MERGE_ENABLED_EVENT,ADDED_TO_MERGE_QUEUE_EVENT]){nodes{__typename}}files(first:100){nodes{path}}}}}}`
   const pages = JSON.parse(run("gh", ["api", "graphql", "--paginate", "--slurp", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${name}`]))
   return pages.flatMap((page) => page.data.repository.pullRequests.nodes)
     .filter((pr) => pr.files.nodes.some(({ path }) => LOCKS.includes(path)))
@@ -273,8 +274,11 @@ function reportUnfixable(repo, left, apply) {
   else console.log(run("gh", ["issue", "create", "-R", repo, "--title", ISSUE_TITLE, "--body", body]).trim())
 }
 
-/** Whether somebody else has pushed to one of the job's branches: it makes one commit, and an amended one has a new committer. */
-export const pushedTo = (pr) => pr.commits.totalCount > 1 || !pr.commits.nodes[0]?.commit.committer?.email?.endsWith("+ouro-merge-keeper[bot]@users.noreply.github.com")
+/** Whether somebody else has pushed to one of the job's branches: it makes one commit, and an amended one has a new committer. Our app also merges main in. */
+export function pushedTo({ made }) {
+  const others = made.nodes.map(({ commit }) => commit).filter((commit) => !isOurMerge(commit))
+  return made.totalCount > made.nodes.length || others.length !== 1 || !others[0].committer?.email?.endsWith("+ouro-merge-keeper[bot]@users.noreply.github.com")
+}
 
 /** Closes the job's own pull requests. A branch somebody else has pushed to stays. */
 function closeOurs(repo, prs, why) {
