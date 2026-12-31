@@ -2107,5 +2107,8 @@ test("own tests: a build a Mac has blamed is taken out, and one it only failed i
   const found = blamedByAMac(queue(build(1, mac("NEUTRAL")), build(2, mac("NEUTRAL"), whole("FAILURE", "The Mac tests fail with this change"))));
   assert.deepEqual([found.pullRequest.number, found.what, found.url], [2, "a::broken", "https://example.test/mac"]);
   assert.match(whyItLeft(found), /rust-v2 on macOS.*`a::broken`\. The tests passed without it, and failed twice with it\.[^]*gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/2/);
+  const piece = (n, conclusion, summary) => ({ ...mac(conclusion, summary), name: "rust-v2 on macOS, in pieces", detailsUrl: `https://example.test/${n}` });
+  const shared = blamedByAMac(queue(build(1, piece(1, "SUCCESS", "Piece 1/8 passed"), piece(2, "NEUTRAL"), piece(3, "SUCCESS", "Piece 3/8 passed"), whole("FAILURE", "The Mac tests fail with this change"))));
+  assert.deepEqual([shared.what, shared.url], ["a::broken", "https://example.test/2"], "of the Macs that shared a build, the one that failed");
   assert.equal(blamedByAMac({}), null);
 });
