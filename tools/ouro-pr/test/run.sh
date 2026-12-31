@@ -752,6 +752,7 @@ check "with nothing posted then either" lacks "--method POST repos/ourostack/exa
 stub ""; { said7 20 "$a_claims"; said7 10 "a question"; } | said
 expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
 check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/comments/1"
+check "and makes none" lacks "--method"
 # A branch named in a hand-on's reason is the new holder's, whether the hand-on edits the claim or posts one (#1102).
 later7() { # later7 <branch pushed to>: status two and a half hours on, ten minutes after a push to that branch alone
   jq -n --arg ref "$1" --arg at "$(at7 $((NOW + 8400)))" '{($ref): [{activity_type: "push", timestamp: $at}]}' >"$work/stub/activity-by-ref"
@@ -779,7 +780,6 @@ for ago in 30 70; do
   check "and isn't read" lacks "/activity"
 done
 rm -f "$work/stub/activity-by-ref" "$work/stub/comments"
-check "and makes none" lacks "--method"
 # A hand-out claims an issue before it has a worker, so its claim says nobody has started until the worker claims it (#1179).
 not_begun="being handed to a worker, which has yet to say it has started."
 run_claims=$'Claimed by session-a: '"$not_begun"$'\n\n<!-- ouro-claim: session-a -->'
@@ -939,6 +939,18 @@ stub ""; said7 130 "$a_claims" | said; refuse '/pulls\?'
 expect 1 "a run can't tell whether the worker's claim lapsed" ouro "$work/c1/clone" session-a claim 7 --handing-out
 check "so it says so" outputs "may still be on it"
 same "and changes nothing" "$a_claims" "$(newest7)"
+linked_claim=$(printf 'Claimed by session-a: building this on %s/lane/a.\n\n<!-- ouro-claim: session-a -->' "$tree")
+stub ""; said7 180 "$linked_claim" | said; refuse '/activity'
+expect 1 "nor when it's the linked branch that can't be read" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "and blames no pull request" lacks_out "pull requests couldn't be read"
+same "and changes nothing then" "$linked_claim" "$(newest7)"
+stub ""; said7 110 "$linked_claim" | said
+expect 0 "a run that asks about a worker whose claim is nearly over" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "hears that a push may keep it longer" outputs "until at least $(jq -nr "$NOW + 600 | strftime(\"%H:%M\")") UTC, and its claim says it's being built"
+same "and nothing is posted" "$linked_claim" "$(newest7)"
+stub ""; said7 0 "$(waits_claim)" | said
+expect 0 "a run that asks about one that waits" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "hears the exact time" lacks_out "at least"
 # Whoever publishes has started.
 publishes() { # publishes <name> <option>..., with the comments on standard input
   local name=$1; shift; rm -rf "$work/begun"; new_repo "$work/begun"

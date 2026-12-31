@@ -1784,7 +1784,7 @@ what_next() {
 # This session's own live claim is left alone unless --renew is requested in its last hour, or it says its worker has yet to start: then
 # this is the worker, so it posts one that says it's building. --handing-out claims an issue for a worker still to be found, and leaves those words.
 do_claim() {
-  local name=$1 n=$2 session=$3 refused="nothing was claimed" now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder handing="" begun="" opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 refused="nothing was claimed" now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder handing="" begun="" plus="" opening="Claimed by $session: building this now."
   [ "$handing_out" != 1 ] || opening="Claimed by $session: b$not_begun"
   [ "$handing_out" != 1 ] || must_show=1 again="gh ouro-pr claim https://github.com/$name/issues/$n --as $session --handing-out"
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
@@ -1850,7 +1850,8 @@ do_claim() {
         return 0
       else
         if [ -z "$handing" ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ]; then
-          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC, and its claim says it's being built, so nothing was changed. If nobody is building it any more, release it and claim it again."
+          plus="at least "; [ -z "$waits" ] || plus="" # a push can only make it later than a claim's own two hours
+          say "#$n is already claimed by $session, until ${plus}$(utc_when "$ends" "$now") UTC, and its claim says it's being built, so nothing was changed. If nobody is building it any more, release it and claim it again."
         elif [ "$renew_claim" = 1 ]; then
           say "#$n is yours until at least $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
@@ -1872,7 +1873,7 @@ do_claim() {
     fi
     if [ "$who" = "$session" ] && [ "$claim_state" != live ]; then
       if [ "$claim_state" = unknown ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ] && [ -n "$begun" ]; then
-        say "#$n has been $session's since $since ($url), and its worker may still be on it: its pull requests couldn't be read. So nothing was changed. Try again in a few minutes."
+        say "#$n has been $session's since $since ($url), and its worker may still be on it: its activity couldn't be read. So nothing was changed. Try again in a few minutes."
         exit 1
       fi
       # Once it has lapsed, only a renewal is about the worker that had it: --handing-out is for the next one.
