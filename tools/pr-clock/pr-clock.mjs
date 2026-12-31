@@ -338,7 +338,8 @@ export async function gh(path, { method = "GET", body, token = process.env.GH_TO
   return json;
 }
 
-// Every repository the token can see under each owner that might hold an open PR. One named throwaway-* is a trial whose
+// Every non-archived repository the token can see under each owner, even with nothing open: its default branch can be red.
+// One named throwaway-* is a trial whose
 // PRs are made up: on 31 December 2026 this report told people to merge six of ourostack/throwaway-merge-queue-setting-trial's.
 export async function listRepos(owners = OWNERS) {
   const repos = [];
@@ -346,7 +347,7 @@ export async function listRepos(owners = OWNERS) {
     const base = owner === ARI ? `/users/${owner}/repos?type=owner` : `/orgs/${owner}/repos?type=all`;
     for (let page = 1; ; page++) {
       const batch = await gh(`${base}&per_page=100&page=${page}`);
-      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0 && !r.full_name.includes("/throwaway-")).map((r) => r.full_name));
+      repos.push(...batch.filter((r) => !r.archived && !r.full_name.includes("/throwaway-")).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
   }
@@ -572,7 +573,7 @@ export async function fetchState(repoList, run = async (query) => (await gh("/gr
   await Promise.all(mains.map(async (main) => { main.red = await redNow(main.repository.nameWithOwner, main.name, rules); }));
   await explainRemovals(prs, stalls, now, run, rules);
   await findOwners(redMains(mains.filter((m) => !m.repository.isPrivate), now).map((r) => r.main), prs, now, run, rules);
-  console.error(`read ${repos.length} repositories with open issues or PRs, ${prs.length} open PRs, ${mains.length} default branches`);
+  console.error(`read ${repos.length} repositories, ${prs.length} open PRs, ${mains.length} default branches`);
   return { prs, mains };
 }
 

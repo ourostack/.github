@@ -517,13 +517,13 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   const comments = [];
   const checks = {};
   setTransport((query, { id, b }) => {
-    if (query.includes("addComment")) comments.push(b);
+    if (query.includes("addComment")) comments.push({ id, body: b });
     if (query.includes("updatePullRequestBranch")) {
       if (id === refused) throw Object.assign(new Error("x"), { stderr: "refusing to allow a GitHub App to create or update workflow without `workflows` permission" });
       writes.push(id);
     }
     if (query.includes("isRequired")) return { node: { commits: { nodes: [{ commit: { statusCheckRollup: checks[id] } }] } } };
-    return { node: { comments: { nodes: [] } } };
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
   });
   t.after(() => setTransport(null));
   const updated = (...prs) => {
@@ -580,7 +580,807 @@ test("where PRs must be up to date and there is no queue, only the PR that lands
   refused = "P1";
   comments.length = 0;
   assert.deepEqual(updated(workflow, pr(2), pr(3)), ["P2"], "one GitHub won't let this update doesn't use up the turn");
-  assert.match(comments[0], /changes a workflow file/, "and its owner hears so");
+  assert.match(comments[0].body, /changes a workflow file/, "and its owner hears so");
+});
+
+test("a workflow branch needing another manual update gets a new notice and a protected turn", (t) => {
+  let now = Date.parse("2026-12-29T18:00:00Z");
+  const comments = [];
+  const updates = [];
+  // How many of the base's commits each head has.
+  const has = { a: 1, a2: 1, b: 2, b2: 2, c: 3, d: 4, e: 5 };
+  const workflow = (sha, state = "BEHIND") => ({
+    ...racing, id: "P1", number: 1, url: "https://example.test/1", createdAt: "2026-12-29T01:00:00Z",
+    baseRefName: "main", mergeQueue: null, isInMergeQueue: false, mergeable: "MERGEABLE", mergeStateStatus: state,
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: sha, committedDate: new Date(now).toISOString(), statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: comments.filter((c) => c.id === "P1") },
+  });
+  const other = (number, state = "BEHIND") => ({
+    ...workflow(`other${number}`), id: `P${number}`, number, createdAt: `2026-12-29T0${number}:00:00Z`,
+    mergeStateStatus: state, files: { nodes: [] }, comments: { nodes: [] },
+  });
+  setTransport((q, { id, b, head }) => {
+    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: { behindBy: 9 - has[head] } } } };
+    if (q.includes("updatePullRequestBranch")) {
+      if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      updates.push(id);
+    }
+    if (q.includes("addComment")) comments.push({ id, body: b, createdAt: new Date(now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
+  });
+  t.after(() => setTransport(null));
+  const tick = (...prs) => processPrs(prs, new Set(), { now, log: () => {} });
+
+  tick(workflow("a"), other(2), other(3));
+  assert.deepEqual(updates, ["P2"], "an inactive owner does not stop another PR");
+  tick(workflow("a"), other(2, "BLOCKED"));
+  assert.equal(comments.length, 1, "the same refusal is not repeated");
+  tick(workflow("a"), other(7));
+  assert.deepEqual(updates, ["P2", "P7"], "an owner who does nothing continues to hold nobody up");
+  assert.equal(comments.length, 1);
+  now += 60_000;
+  tick(workflow("a2"), other(8));
+  assert.equal(comments.length, 1, "a push that doesn't update the branch is no new reason to tell its owner");
+  assert.deepEqual(updates.splice(2), ["P8"], "and holds nobody up");
+  assert.doesNotMatch(comments[0].body, /keeps its turn/);
+  tick(workflow("b"), other(3));
+  assert.equal(comments.length, 2, "a branch that was updated and fell behind again needs another notice");
+  assert.match(comments[1].body, /keeps its turn for 30 minutes/);
+  assert.deepEqual(updates, ["P2", "P7"], "the owner gets a chance to update without another PR taking the turn");
+  tick(workflow("b"), other(3));
+  assert.equal(comments.length, 2, "the second notice is also sent only once");
+  tick(workflow("b"), { ...other(4), labels: { nodes: [{ name: "priority" }] } });
+  assert.deepEqual(updates, ["P2", "P7", "P4"], "an urgent fix still goes first");
+  now += 25 * 60_000;
+  tick(workflow("b2"), other(3));
+  assert.equal(comments.length, 2);
+  assert.deepEqual(updates, ["P2", "P7", "P4"], "another push keeps the turn it has");
+  tick(workflow("c", "BLOCKED"), other(3));
+  assert.deepEqual(updates, ["P2", "P7", "P4"], "the manually updated PR runs its checks first");
+  tick(other(3));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3"], "the next PR advances after it lands");
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3"], "another owner update earns a follow-up turn");
+  assert.match(comments.at(-1).body, /keeps its turn for 1 hour/, "twice as long as the one before");
+  now += 59 * 60_000;
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3"]);
+  now += 60_000;
+  tick(workflow("d"), other(5));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3", "P5"], "an abandoned follow-up turn expires");
+  assert.equal(comments.length, 3, "expiry does not repeat the notice");
+  const stopped = () => ({ ...workflow("e"), reviewDecision: "CHANGES_REQUESTED" });
+  tick(stopped());
+  assert.doesNotMatch(comments.at(-1).body, /keeps its turn/, "a stopped PR is not promised a turn");
+  tick(stopped(), other(6));
+  assert.deepEqual(updates, ["P2", "P7", "P4", "P3", "P5", "P6"], "a PR waiting on review does not hold a turn");
+});
+
+test("a workflow PR lands after a few others however long its owner takes, up to three hours, and one whose owner does nothing holds nobody (#1130)", (t) => {
+  t.after(() => setTransport(null));
+  // One busy lane: another PR is always waiting, its checks take 10 minutes, and the keeper looks every 5.
+  const othersBefore = (answerMinutes, hours = 48) => {
+    const comments = [];
+    let base = 1;
+    let branch = { has: 0, at: 0 };
+    let landing = null;
+    let others = 0;
+    let updated = null;
+    const has = { "P1-0": 0 };
+    setTransport((q, { id, b, head }) => {
+      if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: base } }, compare: { behindBy: base - has[head] } } } };
+      if (q.includes("updatePullRequestBranch")) {
+        if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+        updated = id;
+      }
+      if (q.includes("addComment")) comments.push({ body: b, at: minute, createdAt: iso(minute), author: { login: "ouro-merge-keeper" } });
+      return { node: { comments: { nodes: comments } } };
+    });
+    const iso = (m) => new Date(T0 + m * 60_000).toISOString();
+    let minute = 0;
+    for (; minute < hours * 60; minute += 5) {
+      if (branch.has === base && minute - branch.at >= 10) return { others, comments: comments.length };
+      if (landing !== null && minute - landing >= 10) {
+        landing = null;
+        others++;
+        base++;
+      }
+      if (branch.has < base && comments.length && minute - comments.at(-1).at >= answerMinutes && comments.at(-1).at >= branch.at) {
+        branch = { has: base, at: minute };
+        has[`P1-${minute}`] = base;
+      }
+      const pr = (id, current, at) => ({
+        ...racing, id, number: Number(id.slice(1)), baseRefName: "main", createdAt: iso(Number(id.slice(1)) - 9), mergeQueue: null, isInMergeQueue: false,
+        mergeable: "MERGEABLE", mergeStateStatus: current ? "BLOCKED" : "BEHIND", autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+        files: { nodes: id === "P1" ? [{ path: ".github/workflows/ci.yml" }] : [] }, comments: { nodes: id === "P1" ? comments : [] },
+        commits: { nodes: [{ commit: { oid: `${id}-${at}`, committedDate: iso(at), statusCheckRollup: { state: "PENDING" } } }] },
+      });
+      updated = null;
+      processPrs([pr("P1", branch.has === base, branch.at), pr("P2", landing !== null, landing ?? minute)], new Set(), { now: T0 + minute * 60_000, log: () => {} });
+      if (updated) landing = minute;
+    }
+    return { others, comments: comments.length, landed: false };
+  };
+  for (const minutes of [5, 25, 40, 90, 175]) {
+    const { others, comments, landed } = othersBefore(minutes);
+    assert.notEqual(landed, false, `an owner who takes ${minutes} minutes lands`);
+    assert.ok(comments <= 5, `after ${comments} notices`);
+    assert.ok(others <= 5 * Math.ceil(minutes / 10) + 5, `and ${others} others, at ${minutes} minutes`);
+  }
+  const idle = othersBefore(Infinity, 24);
+  assert.equal(idle.comments, 1);
+  assert.ok(idle.others >= 140, `${idle.others} of the 144 the lane has room for`);
+});
+
+test("a workflow PR whose message only its owner can fix is told once, and takes no turn (#1130)", (t) => {
+  const comments = [];
+  const updates = [];
+  const armings = [];
+  const now = Date.parse("2026-12-29T18:00:00Z");
+  let baseChanged = true;
+  let unread = null;
+  const pr = (id, over = {}) => ({
+    ...racing, id, number: Number(id.slice(1)), url: `https://example.test/${id}`, baseRefName: "main",
+    createdAt: `2026-12-29T0${id.slice(1)}:00:00Z`, mergeQueue: null, isInMergeQueue: false,
+    mergeable: "MERGEABLE", mergeStateStatus: "BEHIND",
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: id, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: comments.filter((c) => c.id === id) }, ...over,
+  });
+  setTransport((q, { id, b }) => {
+    if (unread && q.startsWith("GET ")) throw Object.assign(new Error("unread"), { stderr: unread });
+    const versions = aboutWorkflow({ baseChanged })(q);
+    if (versions) return versions;
+    if (q.includes("behindBy")) return { node: { baseRef: { target: { history: { totalCount: 9 } }, compare: { behindBy: 1 } } } };
+    if (q.includes("enablePullRequestAutoMerge")) armings.push(id);
+    if (q.includes("updatePullRequestBranch")) {
+      if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      updates.push(id);
+    }
+    if (q.includes("addComment")) comments.push({ id, body: b, createdAt: new Date(now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: comments.filter((c) => c.id === id) } } };
+  });
+  t.after(() => setTransport(null));
+  const messages = (message) => ({ nodes: [{ commit: { message } }] });
+  const bad = (over = {}) => pr("P1", {
+    mergeStateStatus: "BLOCKED", files: { nodes: [{ path: CI }] }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+    messages: messages("fix\n\nCo-authored-by: example[bot] <bot@example.test>"), ...over,
+  });
+  const tick = (...prs) => processPrs(prs, new Set(), { now, log: () => {} });
+  tick(bad(), pr("P2"));
+  assert.deepEqual(updates, ["P2"], "its running checks don't hold the lane");
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /gh ouro-pr merge/);
+  tick(bad(), pr("P3"));
+  assert.deepEqual(updates, ["P2", "P3"]);
+  assert.equal(comments.length, 1, "the same message gets one notice");
+  tick(bad({ lastArmed: { nodes: [{ createdAt: "2026-12-29T18:01:00Z" }] } }));
+  assert.equal(comments.length, 2, "the same bad message needs a new notice if auto-merge was enabled again");
+  tick(bad({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)", commitBody: "Co-authored-by: example[bot] <bot@example.test>" }, lastArmed: { nodes: [{ createdAt: "2026-12-29T18:02:00Z" }] } }));
+  assert.equal(comments.length, 3, "an explicitly rejected message also needs a notice");
+  assert.deepEqual(processPrs([bad({ mergeable: "CONFLICTING" })], new Set(), { now, log: () => {} }).unmergeable, ["o/r#1"], "one that also conflicts is still listed");
+
+  tick(bad({ messages: messages("fix") }), pr("P4"));
+  assert.equal(comments.length, 3, "GitHub's own message is fine when nothing in it breaks the rule");
+  assert.deepEqual(updates, ["P2", "P3"], "so that one lands first");
+
+  comments.length = 0;
+  tick(bad({ mergeStateStatus: "BEHIND" }));
+  assert.equal(comments.length, 1);
+  assert.match(comments[0].body, /Merge the base branch/, "one that is behind too hears only that");
+  assert.deepEqual(armings, []);
+  baseChanged = false;
+  tick(bad());
+  assert.deepEqual(armings, ["P1"], "because this app may write the message once the branch is updated");
+  assert.equal(comments.length, 1);
+
+  unread = "HTTP 502: Bad Gateway";
+  tick(bad());
+  assert.equal(comments.length, 1, "nobody is told while GitHub is briefly down");
+  unread = "HTTP 404: Not Found";
+  tick(bad());
+  assert.equal(comments.length, 2, "one GitHub won't say anything about needs its owner");
+});
+
+// A repository without a queue, where GitHub refuses the keeper an update of the PRs named in `refused`.
+function ownerLane(t, { versions = aboutWorkflow({ baseChanged: true }), refused = ["P1"] } = {}) {
+  const seen = { comments: [], updates: [], armings: [], reopened: [], reads: 0, waited: 0, versions, heads: {}, moved: 0, behindBy: 1, down: null, now: Date.parse("2026-12-29T18:00:00Z") };
+  setTransport((q, vars, delays) => {
+    const { id, b } = vars;
+    const wait = () => (seen.waited += delays.reduce((sum, ms) => sum + ms, 0));
+    if (seen.down?.(q, id)) {
+      seen.reads++;
+      wait();
+      throw Object.assign(new Error("down"), { stderr: seen.refusal ?? "HTTP 502: Bad Gateway" });
+    }
+    const answer = seen.versions(q);
+    if (answer) return answer;
+    if (seen.gone && [seen.gone].flat().includes(vars.head)) {
+      wait();
+      throw new Error("gh: Something went wrong while executing your query. Please include `ABCD` when reporting this issue.");
+    }
+    if (q.includes("behindBy")) {
+      const behind = seen.behindBy === null ? null : seen.heads[vars.head] + seen.moved;
+      return { node: { baseRef: { target: { history: { totalCount: 9 + seen.moved } }, compare: Number.isFinite(behind) ? { behindBy: behind } : null } } };
+    }
+    if (q.includes("deleteIssueComment")) seen.comments = seen.comments.filter((c) => c.id !== id);
+    if (q.includes("enablePullRequestAutoMerge")) seen.armings.push(vars);
+    if (q.includes("reopenPullRequest")) seen.reopened.push(id);
+    if (q.includes("updatePullRequestBranch")) {
+      if (refused.includes(id)) throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      seen.updates.push(id);
+    }
+    if (q.includes("addComment")) seen.comments.push({ id: `C${seen.comments.length}-${seen.now}`, pr: id, body: b, createdAt: new Date(seen.now).toISOString(), author: { login: "ouro-merge-keeper" } });
+    return { node: { comments: { nodes: seen.comments.filter((c) => c.pr === id) } } };
+  });
+  t.after(() => setTransport(null));
+  // Its owner updates a branch by changing behindBy, which gives it a new head.
+  let updated;
+  const headed = (pr) => {
+    const { commit } = pr.commits.nodes[0];
+    updated = seen.behindBy ?? updated ?? 1;
+    const oid = commit.oid === `head${pr.number}` ? `${commit.oid}-${updated}` : commit.oid;
+    if (!(oid in seen.heads)) seen.heads[oid] = updated;
+    return { ...pr, commits: { nodes: [{ commit: { ...commit, oid } }] } };
+  };
+  seen.pr = (number, over = {}) => headed({
+    ...racing, id: `P${number}`, number, url: `https://example.test/${number}`, baseRefName: "main", createdAt: `2026-12-29T0${number}:00:00Z`,
+    mergeQueue: null, isInMergeQueue: false, mergeable: "MERGEABLE", mergeStateStatus: "BEHIND",
+    files: { nodes: refused.includes(`P${number}`) ? [{ path: CI }] : [] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "" },
+    commits: { nodes: [{ commit: { oid: `head${number}`, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] },
+    comments: { nodes: seen.comments.filter((c) => c.pr === `P${number}`) }, ...over,
+  });
+  seen.tick = (...prs) => processPrs(prs, new Set(), { now: seen.now, log: () => {} });
+  return seen;
+}
+const CREDIT = "Co-authored-by: example[bot] <bot@example.test>";
+
+test("updating the branch is all an owner has to do when the keeper can then write the message (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const armed = (body, headline = "Words") => ({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: headline, commitBody: body } });
+  lane.tick(lane.pr(1, armed(`Why\n\n${CREDIT}`)));
+  assert.match(lane.comments[0].body, /Merge the base branch/);
+  lane.versions = aboutWorkflow();
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", ...armed(`Why\n\n${CREDIT}`) }), lane.pr(2));
+  assert.deepEqual(lane.armings.map(({ h, b }) => [h, b]), [["Words", "Why"]], "a message somebody wrote keeps its words and loses the credit");
+  assert.deepEqual(lane.updates, [], "and the PR has its turn");
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", ...armed("Why") }));
+  assert.equal(lane.armings.length, 1, "a clean one is left alone");
+  assert.equal(lane.comments.length, 1);
+  lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", title: CREDIT, ...armed("Why", CREDIT) }), lane.pr(2));
+  assert.equal(lane.armings.length, 1);
+  assert.match(lane.comments[1].body, /Take the credit out of its title, then run/, "the keeper won't rewrite a title");
+  assert.deepEqual(lane.updates, ["P2"]);
+});
+
+test("only what would land counts as a bad message, and checks that never started are still started (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const body = `Why\n\n${CREDIT}`;
+  const messages = (message) => ({ nodes: [{ commit: { message } }] });
+  const rebase = (message) => lane.pr(1, { mergeStateStatus: "BLOCKED", body, messages: messages(message), autoMergeRequest: { mergeMethod: "REBASE", commitHeadline: "T" } });
+  lane.tick(rebase("fix"), lane.pr(2));
+  assert.deepEqual([lane.comments.length, lane.updates], [0, []], "a rebase doesn't land the description");
+  lane.tick(rebase(CREDIT));
+  assert.equal(lane.comments.length, 1);
+
+  lane.comments = [];
+  lane.versions = (q) => { if (q.startsWith("GET ")) throw Object.assign(new Error("x"), { stderr: "HTTP 404: Not Found" }); };
+  const renamed = (state) => lane.pr(1, { mergeStateStatus: "BLOCKED", body, files: { nodes: [{ path: "a.md", changeType: "RENAMED" }] }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null },
+    commits: { nodes: [{ commit: { oid: "head1", committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: state } }] } });
+  lane.tick(renamed({ state: "PENDING", contexts: { totalCount: 1 } }));
+  assert.match(lane.comments[0].body, /because GitHub didn't say whether it changes a workflow file/, "it doesn't claim more than it knows");
+  lane.comments = [];
+  lane.tick(renamed(null));
+  assert.deepEqual(lane.reopened, ["P1"]);
+  assert.equal(lane.comments.length, 1, "only the restart is told");
+  assert.deepEqual(lane.armings.map((v) => v.b), ["Why"], "because turning auto-merge on again gives it a clean message");
+});
+
+test("a message problem that comes back is told again, and an unrelated edit isn't a new one (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const tick = (body) => lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", body, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } }));
+  tick(`Why\n\n${CREDIT}`);
+  const [first] = lane.comments;
+  tick(`Why, in more words\n\n${CREDIT}`);
+  assert.deepEqual(lane.comments, [first]);
+  tick("Why");
+  assert.deepEqual(lane.comments, [], "the notice goes once the message is fixed");
+  lane.now += 60_000;
+  tick(`Why\n\n${CREDIT}`);
+  assert.equal(lane.comments.length, 1);
+  tick("Why\n\nCo-authored-by: other[bot] <other@example.test>");
+  assert.equal(lane.comments.length, 2, "another credit is another thing to fix");
+  const old = { comments: { totalCount: 101, nodes: [] }, mergeStateStatus: "BLOCKED", autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } };
+  lane.tick(lane.pr(1, { ...old, body: "Why" }));
+  assert.deepEqual(lane.comments, [], "however many comments came after it");
+});
+
+test("a message notice says where the credit is when the command wouldn't remove it (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.versions = aboutWorkflow();
+  const told = (over, mergeMethod = "SQUASH") => {
+    lane.comments = [];
+    lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", autoMergeRequest: { mergeMethod, commitHeadline: null }, ...over }), lane.pr(2));
+    return lane.comments[0]?.body;
+  };
+  assert.match(told({ body: `- ${CREDIT}` }), /Take the credit out of its description, then run/);
+  assert.match(told({ title: CREDIT, body: `- ${CREDIT}` }), /Take the credit out of its title and description, then run/);
+  lane.versions = aboutWorkflow({ baseChanged: true });
+  assert.match(told({ body: `- ${CREDIT}`, author: { login: "dependabot" } }), /out of its description, then run/, "the command keeps Dependabot's description too");
+  lane.versions = aboutWorkflow();
+  assert.equal(told({ body: CREDIT }), undefined, "the keeper removes a line of its own itself");
+  assert.match(told({ messages: { nodes: [{ commit: { message: CREDIT } }] } }, "REBASE"), /because a rebase lands its commits' own messages\. Run `gh ouro-pr merge/);
+});
+
+test("not knowing where a branch is never counts as its owner updating it (#1130)", (t) => {
+  const lane = ownerLane(t);
+  for (const [behindBy, other] of [[1, 2], [null, 3], [1, 4]]) {
+    lane.behindBy = behindBy;
+    lane.tick(lane.pr(1), lane.pr(other));
+  }
+  assert.equal(lane.comments.length, 1);
+  assert.deepEqual(lane.updates, ["P2", "P3", "P4"]);
+  lane.behindBy = 0;
+  lane.tick(lane.pr(1), lane.pr(5));
+  assert.equal(lane.comments.length, 2, "a real update that fell behind again is told");
+  assert.deepEqual(lane.updates.splice(0), ["P2", "P3", "P4"], "and keeps the turn");
+
+  lane.comments = [];
+  lane.behindBy = 1;
+  const unplaced = lane.pr(1);
+  lane.behindBy = null;
+  lane.tick(unplaced);
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.equal(lane.comments.length, 1, "a first notice sent without knowing isn't repeated either");
+  assert.deepEqual(lane.updates, ["P2"]);
+});
+
+test("an urgent fix never waits for the owner of another PR, urgent or not (#1130)", (t) => {
+  const lane = ownerLane(t, { refused: ["P1", "P5"] });
+  const priority = { labels: { nodes: [{ name: "priority" }] } };
+  for (const number of [1, 5]) {
+    lane.comments = [];
+    lane.behindBy = 2;
+    lane.tick(lane.pr(number, priority));
+    lane.behindBy = 1;
+    lane.tick(lane.pr(number, priority), lane.pr(2));
+    assert.deepEqual(lane.updates.splice(0), [], "the turn is kept");
+    lane.tick(lane.pr(number, priority), lane.pr(2), lane.pr(3, priority), lane.pr(4, priority));
+    assert.deepEqual(lane.updates.splice(0), ["P3"], `the oldest urgent fix it can update goes ahead of #${number}`);
+  }
+});
+
+test("when GitHub can't answer about owners, other PRs still get their turn and the notice follows later (#1130)", (t) => {
+  const lane = ownerLane(t, { refused: ["P1", "P2", "P3"] });
+  const all = () => [lane.pr(1), lane.pr(2), lane.pr(3), lane.pr(4)];
+  lane.down = (q) => /behindBy|comments\(|viewer/.test(q);
+  assert.equal(lane.tick(...all()).failed, 0, "an outage isn't the PRs' failure");
+  assert.equal(lane.reads, 2, "and is checked and waited out once, not for each PR");
+  assert.deepEqual(lane.updates, ["P4"]);
+  lane.down = null;
+  lane.tick(...all());
+  lane.tick(...all());
+  assert.equal(lane.comments.length, 3);
+});
+
+const squash = (commitBody) => ({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody } });
+
+test("a message only its owner can fix costs nobody a turn, even where the keeper may update the branch (#1130)", (t) => {
+  for (const [body, updates, told] of [[`- ${CREDIT}`, ["P2", "P2", "P2", "P2"], 1], [CREDIT, ["P1", "P1", "P1", "P1"], 0]]) {
+    const lane = ownerLane(t, { refused: [] });
+    const files = { nodes: [{ path: CI }] };
+    for (let round = 0; round < 4; round++) {
+      lane.now += 60_000;
+      lane.tick(lane.pr(1, { files, body, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } }), lane.pr(2));
+    }
+    assert.deepEqual([lane.updates, lane.comments.length], [updates, told], body);
+  }
+});
+
+test("no turn is kept or promised for an owner whose message can't merge (#1130)", (t) => {
+  for (const [body, updates] of [[`- ${CREDIT}`, ["P2"]], ["", []]]) {
+    const lane = ownerLane(t);
+    lane.behindBy = 2;
+    lane.tick(lane.pr(1));
+    lane.behindBy = 1;
+    lane.tick(lane.pr(1, { ...squash(body), body }), lane.pr(2));
+    assert.deepEqual(lane.updates, updates);
+    assert.equal(/keeps its turn/.test(lane.comments.at(-1).body), !body);
+  }
+});
+
+test("an owner isn't asked to fix a message the keeper fixes once the branch is up to date (#1130)", (t) => {
+  for (const over of [{ mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN" }, { mergeStateStatus: "DIRTY", mergeable: "CONFLICTING" }]) {
+    const lane = ownerLane(t);
+    lane.tick(lane.pr(1, { ...squash(CREDIT), ...over }));
+    assert.deepEqual(lane.comments, []);
+    lane.tick(lane.pr(1, squash(CREDIT)));
+    lane.versions = aboutWorkflow();
+    lane.tick(lane.pr(1, { ...squash(CREDIT), mergeStateStatus: "BLOCKED" }));
+    assert.equal(lane.comments.length, 1);
+    assert.match(lane.comments[0].body, /Merge the base branch/);
+    assert.equal(lane.armings.length, 1);
+  }
+});
+
+test("more commits with the same credit aren't a new message problem (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const tick = (...messages) => lane.tick(lane.pr(1, { mergeStateStatus: "BLOCKED", messages: { nodes: messages.map((message) => ({ commit: { message } })) }, autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: null } }));
+  for (let commits = 1; commits <= 4; commits++) tick(...Array(commits).fill(`fix\n\n${CREDIT}`));
+  assert.equal(lane.comments.length, 1);
+  tick(`fix\n\n${CREDIT}`, "Co-authored-by: other[bot] <other@example.test>");
+  assert.equal(lane.comments.length, 2);
+});
+
+test("a merge commit lands its commits' messages too, and the notice says how to change them (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const pr = (message, squashMergeAllowed) => lane.pr(1, {
+    mergeStateStatus: "BLOCKED", messages: { nodes: [{ commit: { message } }] }, repository: { ...racing.repository, squashMergeAllowed },
+    autoMergeRequest: { mergeMethod: "MERGE", commitHeadline: "T", commitBody: "" },
+  });
+  lane.tick(pr("fix", false), lane.pr(2));
+  assert.deepEqual([lane.comments.length, lane.updates], [0, []], "clean commits have their turn");
+  lane.tick(pr(CREDIT, false), lane.pr(2));
+  assert.match(lane.comments[0].body, /a merge commit brings its commits along.*Take the credit out of its commits' messages, then run/);
+  assert.deepEqual(lane.updates, ["P2"]);
+  lane.comments = [];
+  lane.tick(pr(CREDIT, true));
+  assert.match(lane.comments[0].body, /own messages\. Run `gh ouro-pr merge/, "the command squashes them away where it may");
+});
+
+test("a promised turn outlasts an unclear answer, but not its own time (#1130)", (t) => {
+  const done = { commits: { nodes: [{ commit: { oid: "head1", committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "SUCCESS" } } }] } };
+  const outages = {
+    "a state GitHub is still working out": [{ mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN" }],
+    "an unread position": [{}, (lane) => { lane.behindBy = null; }],
+    "a failed read": [{}, (lane) => { lane.down = (q) => q.includes("behindBy"); }],
+    "a failed update": [{}, (lane) => { lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1"; }],
+  };
+  for (const [name, [over, outage]] of Object.entries(outages)) {
+    const lane = ownerLane(t);
+    const look = (...others) => lane.tick(lane.pr(1, { ...done, ...over }), ...others);
+    outage?.(lane);
+    look(lane.pr(2));
+    assert.deepEqual(lane.updates.splice(0), ["P2"], `${name} makes no turn`);
+    lane.down = null;
+    lane.comments = [];
+    lane.behindBy = 2;
+    lane.tick(lane.pr(1, done));
+    lane.behindBy = 1;
+    lane.tick(lane.pr(1, done));
+    assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+    outage?.(lane);
+    look(lane.pr(2), lane.pr(3, { baseRefName: "other" }));
+    assert.deepEqual(lane.updates.splice(0), ["P3"], `${name} keeps the turn, in its own lane only`);
+    look(lane.pr(2), lane.pr(4, { labels: { nodes: [{ name: "priority" }] } }));
+    assert.deepEqual(lane.updates.splice(0), ["P4"], `an urgent fix doesn't wait through ${name}`);
+    lane.now += 31 * 60_000;
+    look(lane.pr(2));
+    assert.deepEqual(lane.updates, ["P2"], `${name} doesn't lengthen it`);
+  }
+});
+
+// P1's owner has updated it once and it fell behind again, so it has 30 minutes.
+function promised(t, options) {
+  const lane = ownerLane(t, options);
+  lane.behindBy = 2;
+  lane.tick(lane.pr(1));
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  return lane;
+}
+const withCredit = (body = `Why\n\n${CREDIT}`) => ({ autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: body } });
+const failedCheck = { commits: { nodes: [{ commit: { oid: "head1", committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 1 } } } }] } };
+
+test("one too big for GitHub to list gets no turn while its message is bad, and is told once (#1130)", (t) => {
+  for (const refused of [["P1"], []]) {
+    const lane = ownerLane(t, { refused });
+    const files = { totalCount: 300, nodes: [{ path: "a" }] };
+    for (const mergeStateStatus of ["BEHIND", "BLOCKED", "UNKNOWN", "BEHIND"]) {
+      lane.tick(lane.pr(1, { mergeStateStatus, files, ...withCredit() }), lane.pr(2));
+      lane.now += 10 * 60_000;
+    }
+    assert.deepEqual(lane.updates, ["P2", "P2", "P2", "P2"]);
+    assert.equal(lane.comments.length, 1);
+    assert.match(lane.comments[0].body, /at most 300 of its files.*gh ouro-pr merge/);
+    lane.updates.length = 0;
+    lane.tick(lane.pr(1, { files }), lane.pr(2));
+    assert.deepEqual(lane.updates, refused.length ? ["P2"] : ["P1"], "with a clean message it takes its turn like any other");
+  }
+});
+
+test("a promised turn outlasts not knowing which checks are required, and a required failure ends it (#1130)", (t) => {
+  const lane = promised(t);
+  const required = (isRequired) => (q) => q.includes("isRequired") ? { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { pageInfo: {}, nodes: [{ __typename: "CheckRun", name: "c", status: "COMPLETED", conclusion: "FAILURE", isRequired }] } } } }] } } } : undefined;
+  lane.down = (q) => q.includes("isRequired");
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), [], "unread, so it may be an optional one");
+  lane.tick(lane.pr(1, { ...failedCheck, reviewDecision: "CHANGES_REQUESTED" }), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "a review ends it all the same");
+  lane.down = null;
+  lane.versions = required(false);
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), [], "read, and optional");
+  lane.versions = required(true);
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "read, and required");
+  lane.down = (q) => q.includes("isRequired");
+  lane.now += 31 * 60_000;
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "it ends when it said it would");
+  lane.comments = [];
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  lane.tick(lane.pr(1, failedCheck), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2", "P2"], "one that was promised nothing holds nobody up");
+});
+
+test("the keeper turning auto-merge on again is no reason to repeat a notice (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const armed = (...logins) => ({ mergeStateStatus: "BLOCKED", ...withCredit(`Why ${CREDIT}`), lastArmed: { nodes: logins.map((login, i) => ({ createdAt: `2026-12-29T17:0${i}:00Z`, actor: { login } })) } });
+  lane.versions = aboutWorkflow({ baseChanged: true });
+  lane.tick(lane.pr(1, armed("someone")));
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper")));
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper", "ouro-merge-keeper")));
+  assert.equal(lane.comments.length, 1);
+  lane.tick(lane.pr(1, armed("someone", "ouro-merge-keeper", "someone")));
+  assert.equal(lane.comments.length, 2, "somebody turning it on with the same message hears again");
+});
+
+test("the rule about credit is only for the default branch (#1130)", (t) => {
+  const lane = ownerLane(t);
+  const pr = (name) => lane.pr(1, { mergeStateStatus: "BLOCKED", ...withCredit(), repository: { ...racing.repository, defaultBranchRef: { name } } });
+  lane.tick(pr("trunk"));
+  assert.equal(lane.comments.length, 0);
+  lane.tick(pr("main"));
+  assert.equal(lane.comments.length, 1);
+  lane.tick(pr("trunk"));
+  assert.equal(lane.comments.length, 0, "moved to another base, its notice is wrong");
+});
+
+test("a description counts only where GitHub's own message carries it (#1130)", (t) => {
+  const pr = (lane, mergeMethod, setting, over) => lane.pr(1, {
+    mergeStateStatus: "BLOCKED", title: "T", body: CREDIT, autoMergeRequest: { mergeMethod, commitHeadline: null },
+    repository: { ...racing.repository, [mergeMethod === "MERGE" ? "mergeCommitMessage" : "squashMergeCommitMessage"]: setting }, ...over,
+  });
+  for (const [method, setting, notices] of [["MERGE", "PR_TITLE", 0], ["MERGE", "PR_BODY", 1], ["SQUASH", "COMMIT_MESSAGES", 0], ["SQUASH", "BLANK", 0], ["SQUASH", "PR_BODY", 1], ["SQUASH", undefined, 1]]) {
+    const lane = ownerLane(t);
+    lane.tick(pr(lane, method, setting));
+    assert.equal(lane.comments.length, notices, `${method} ${setting}`);
+  }
+  // What this app then writes must not bring in what GitHub's message left out.
+  const lane = ownerLane(t);
+  lane.tick(pr(lane, "MERGE", "PR_TITLE", { body: "See Co-authored-by: example[bot]\nCo-authored-by: example[bot] <bot@example.test> twice", files: { nodes: [] } }));
+  assert.equal(lane.armings.length, 1);
+  assert.doesNotMatch(lane.armings[0].b, /Co-authored-by/);
+});
+
+const PENDING = (oid) => ({ commits: { nodes: [{ commit: { oid, committedDate: "2026-12-29T17:00:00Z", statusCheckRollup: { state: "PENDING" } } }] } });
+
+test("an update counts even if the first notice was written while GitHub couldn't place the branch (#1130)", (t) => {
+  const first = () => {
+    const lane = ownerLane(t);
+    lane.behindBy = null;
+    lane.tick(lane.pr(1, PENDING("one")));
+    assert.match(lane.comments[0].body, /workflow-update:one -->/);
+    return lane;
+  };
+  const lane = first();
+  lane.heads.one = 3;
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1, PENDING("pushed")));
+  assert.equal(lane.comments.length, 1, "a push that updates nothing isn't told again");
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  assert.deepEqual(lane.updates, []);
+
+  // What GitHub says about a commit that's gone.
+  const gone = first();
+  gone.gone = "one";
+  gone.behindBy = 1;
+  gone.tick(gone.pr(1, PENDING("two")), gone.pr(2));
+  assert.equal(gone.comments.length, 2);
+  assert.doesNotMatch(gone.comments.at(-1).body, /keeps its turn/, "a head GitHub can't place is no sign of an update");
+  assert.deepEqual(gone.updates, ["P2"]);
+});
+
+test("one PR GitHub can't answer about doesn't silence other owners (#1130)", (t) => {
+  const lane = ownerLane(t, { refused: ["P1", "P2", "P3"] });
+  lane.gone = "bad";
+  const elsewhere = { repository: { ...racing.repository, nameWithOwner: "o/other" } };
+  for (let look = 0; look < 3; look++) lane.tick(lane.pr(1, PENDING("bad")), lane.pr(2), lane.pr(3, elsewhere));
+  assert.deepEqual(lane.comments.map((c) => c.pr), ["P2", "P3"]);
+});
+
+test("however many branches or old notices GitHub can't place, the other owners hear and the run doesn't wait for them (#1130)", (t) => {
+  const ids = [1, 2, 3, 4, 5, 6];
+  const lane = ownerLane(t, { refused: [...ids, 7].map((n) => `P${n}`) });
+  lane.gone = ids.map((n) => `bad${n}`);
+  const elsewhere = { repository: { ...racing.repository, nameWithOwner: "o/other" } };
+  for (let look = 0; look < 3; look++) lane.tick(...ids.map((n) => lane.pr(n, PENDING(`bad${n}`))), lane.pr(7, elsewhere));
+  assert.deepEqual(lane.comments.map((c) => c.pr), ["P7"]);
+  assert.equal(lane.waited, 0);
+
+  const old = ownerLane(t);
+  for (const head of ["a", "b", "c", "d"]) {
+    old.behindBy = null;
+    old.tick(old.pr(1, PENDING(head)));
+    old.comments.at(-1).id = head;
+    old.comments.at(-1).body = `x <!-- ourostack:rearm-merges:workflow-update:${head} -->`;
+  }
+  old.gone = ["a", "b", "c", "d"];
+  old.behindBy = 1;
+  old.tick(old.pr(1, PENDING("now")), old.pr(2));
+  assert.equal(old.waited, 0);
+  assert.deepEqual(old.updates, ["P2"]);
+});
+
+test("no turn is kept for an owner who can't be told about it, and it starts in full once they can (#1130)", (t) => {
+  for (const refusal of ["HTTP 502: Bad Gateway", "HTTP 403: Resource not accessible by integration"]) {
+    const lane = ownerLane(t);
+    const settling = () => {
+      const pr = lane.pr(1, { mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN" });
+      pr.commits.nodes[0].commit.statusCheckRollup.state = "SUCCESS";
+      return pr;
+    };
+    lane.behindBy = 3;
+    lane.tick(lane.pr(1));
+    lane.behindBy = 1;
+    lane.down = (q) => q.includes("addComment");
+    lane.refusal = refusal;
+    lane.tick(settling(), lane.pr(2));
+    assert.deepEqual(lane.updates.splice(0), ["P2"], refusal);
+    lane.down = null;
+    lane.tick(settling(), lane.pr(2));
+    assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+    lane.now += 29 * 60_000;
+    lane.down = (q) => q.includes("comments(");
+    lane.tick(settling(), lane.pr(2));
+    assert.deepEqual(lane.updates, [], "a turn already announced outlasts an outage");
+    assert.equal(lane.comments.length, 2);
+  }
+});
+
+test("an update that keeps failing holds nobody until its owner has been told (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1));
+  lane.behindBy = 1;
+  lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1";
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"]);
+  lane.down = null;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  lane.now += 29 * 60_000;
+  lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1";
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates, [], "a turn already announced survives it");
+  lane.now += 2 * 60_000;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2"], "until its time is up");
+  assert.equal(lane.comments.length, 2);
+});
+
+test("a promised turn lasts its time even when an older notice's commit can't be placed (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.behindBy = null;
+  lane.tick(lane.pr(1, PENDING("one")));
+  lane.heads.one = 3;
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  lane.gone = "one";
+  lane.now += 29 * 60_000;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.deepEqual(lane.updates, []);
+  lane.now += 2 * 60_000;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2"]);
+  assert.equal(lane.comments.length, 2);
+});
+
+test("an owner who updated keeps the turn even if GitHub hasn't settled the branch at each look after a merge (#1130)", (t) => {
+  const unsettled = { mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN", ...squash("Why") };
+  const lane = ownerLane(t);
+  // Its checks have passed, so only the turn holds the lane for it.
+  const settling = () => {
+    const pr = lane.pr(1, unsettled);
+    pr.commits.nodes[0].commit.statusCheckRollup.state = "SUCCESS";
+    return pr;
+  };
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1));
+  lane.tick(settling(), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "not updated, so nobody waits");
+  lane.behindBy = 1;
+  lane.tick(settling(), lane.pr(2));
+  assert.deepEqual(lane.updates, []);
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  lane.now += 31 * 60_000;
+  lane.tick(settling(), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"], "and it still ends");
+  lane.behindBy = 0;
+  lane.tick(settling(), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2"], "one that is up to date needs no turn");
+  assert.equal(lane.comments.length, 2);
+});
+
+test("commits the branch already had don't make an update when they land (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1, PENDING("one")));
+  lane.moved = 3; // The base grew by three commits, and this branch already had two of them.
+  lane.heads.one = 1;
+  lane.tick(lane.pr(1, PENDING("one")), lane.pr(2));
+  assert.equal(lane.comments.length, 1);
+  assert.deepEqual(lane.updates.splice(0), ["P2"]);
+  lane.heads.pushed = 1;
+  lane.tick(lane.pr(1, PENDING("pushed")), lane.pr(2));
+  assert.equal(lane.comments.length, 1, "nor does a push after that");
+  assert.deepEqual(lane.updates.splice(0), ["P2"]);
+  lane.heads.updated = -2;
+  lane.tick(lane.pr(1, PENDING("updated")), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  assert.deepEqual(lane.updates, []);
+});
+
+test("owner notices look through older comment pages and ignore comments from others", (t) => {
+  const comments = [];
+  const pages = [];
+  const pr = {
+    ...racing, id: "P1", number: 1, url: "https://example.test/1", mergeQueue: null,
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] },
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T", commitBody: "Co-authored-by: example[bot] <bot@example.test>" },
+  };
+  setTransport((q, { b, before }) => {
+    const versions = aboutWorkflow({ baseChanged: true })(q);
+    if (versions) return versions;
+    if (q.includes("addComment")) comments.push({ body: b, author: { login: "ouro-merge-keeper" } });
+    if (q.includes("comments(")) {
+      pages.push(before);
+      return { node: { comments: before
+        ? { nodes: comments, pageInfo: { hasPreviousPage: false } }
+        : { nodes: comments.map((c) => ({ ...c, author: { login: "someone-else" } })), pageInfo: { hasPreviousPage: true, startCursor: "older" } } } };
+    }
+    return {};
+  });
+  t.after(() => setTransport(null));
+  processPrs([pr], new Set(), { log: () => {} });
+  processPrs([pr], new Set(), { log: () => {} });
+  assert.equal(comments.length, 1);
+  assert.deepEqual(pages, [undefined, "older", undefined, "older"]);
+});
+
+test("a failed owner-notice read does not stop another PR", (t) => {
+  const updates = [];
+  const logs = [];
+  const base = {
+    ...racing, mergeQueue: null, isInMergeQueue: false, baseRefName: "main", mergeStateStatus: "BEHIND",
+    autoMergeRequest: { mergeMethod: "SQUASH", commitHeadline: "T (#1)" },
+    commits: { nodes: [{ commit: { oid: "head", statusCheckRollup: { state: "SUCCESS" } } }] },
+  };
+  const blocked = { ...base, id: "P1", number: 1, createdAt: "2026-12-29T01:00:00Z",
+    files: { nodes: [{ path: ".github/workflows/ci.yml" }] }, comments: { totalCount: 101, nodes: [] } };
+  const other = { ...base, id: "P2", number: 2, createdAt: "2026-12-29T02:00:00Z" };
+  setTransport((q, { id }) => {
+    if (q.includes("comments(")) throw new Error("comments unavailable");
+    if (q.includes("updatePullRequestBranch")) {
+      if (id === "P1") throw Object.assign(new Error("refused"), { stderr: "without `workflows` permission" });
+      updates.push(id);
+    }
+    return {};
+  });
+  t.after(() => setTransport(null));
+  const result = processPrs([blocked, other], new Set(), { log: (line) => logs.push(line) });
+  assert.equal(result.failed, 1);
+  assert.deepEqual(updates, ["P2"]);
+  assert.ok(logs.some((line) => line.includes("couldn't tell")));
 });
 
 test("a forbidden queue field is not evidence that the PR has no queue", (t) => {
@@ -831,13 +1631,14 @@ function readRef(query, refs) {
   if (!refs[n]) throw Object.assign(new Error("x"), { stderr: "gh: Not Found (HTTP 404)" });
   return refs[n].slice((page - 1) * 100, page * 100);
 }
-// What offerDropped wrote, as [operation, variables]. issue: what #5 has. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
-function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], labelId = "L", ...opts } = {}) {
+// What offerDropped wrote, as [operation, variables]. issue: what #5 has. prs: the PRs that mention #5. refs: the claims kept as commits, by number. mentions: the PRs that mention this one.
+function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, mentions = [], prs: forIssue = [], labelId = "L", ...opts } = {}) {
   const writes = recordMutations(t, (query, vars) => {
     if (query.startsWith("GET ")) return readRef(query, refs);
     if (query.includes("label(name")) return { repository: { label: labelId && { id: labelId } } };
     if (!query.includes("issue(number")) return { node: { timelineItems: { nodes: mentions.map((source) => ({ source: { number: 9, state: "OPEN", title: "T", repository: { nameWithOwner: "o/r" }, ...source } })) } } };
     assert.equal(vars.n, 5);
+    if (query.includes("CROSS_REFERENCED")) return { repository: { issue: { timelineItems: { nodes: forIssue.map((source) => ({ source: { number: 9, state: "OPEN", body: "Fixes #5", updatedAt: "2026-12-29T02:00:00Z", repository: { nameWithOwner: "o/r" }, ...source } })) } } } };
     if (issue instanceof Error) throw issue;
     return { repository: { issue: { comments: { nodes: issue } } } };
   });
@@ -869,6 +1670,7 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
 test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box couldn't take it (#1155)", (t) => {
   const claim = (name) => `Claimed by ${name}: building this now.\n\n<!-- ouro-claim: ${name} -->`;
   const released = (name) => `Released by ${name}.\n\n<!-- ouro-claim-release: ${name} -->`;
+  const inLine = (name, more = "") => `Claimed by ${name}: being handed to a worker, which has yet to say it has started.\n\n${more}<!-- ouro-claim: ${name} -->`;
   const labels = (name) => ({ labels: { nodes: [{ name }] } });
   for (const [why, over, opts] of [
     ["no conflict", { mergeable: "MERGEABLE" }],
@@ -899,6 +1701,10 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["its own claims can't be read", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue's claims can't be read", {}, { refs: { 5: Object.assign(new Error("x"), { stderr: "gh: Resource not accessible by integration (HTTP 403)" }) } }],
     ["its issue has a live claim", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z")] }],
+    ["its issue was handed out minutes ago", {}, { issue: [writer(inLine("a"), "2026-12-29T02:50:00Z")] }],
+    ["the worker its issue was handed to has started", {}, { issue: [writer(inLine("a"), "2026-12-29T01:20:00Z"), writer(claim("a"), "2026-12-29T01:30:00Z")] }],
+    ["its issue's claim waits for something", {}, { issue: [writer(inLine("a", "Waiting for a decision.\nLook again by: 2026-12-30T01:00Z\n\n"), "2026-12-29T01:30:00Z")] }],
+    ["the worker its issue was handed to never claimed, but has a pull request", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z")], prs: [{}] }],
     ["its issue's claim was just handed on", {}, { issue: [{ ...writer(`Claimed by b: building this now.\n\nHanded on by a at 2026-12-29T02:40:00Z: one worker has both\n\n<!-- ouro-claim: b -->`, "2026-12-28T12:00:00Z"), updatedAt: "2026-12-29T02:40:00Z" }] }],
     ["an open PR replaces it", {}, { mentions: [{ body: "Replaces #8, on current main." }] }],
     ["one that replaces two", {}, { mentions: [{ body: "This is a replacement for pull requests #7 and #8." }] }],
@@ -916,6 +1722,9 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["a repository without commits", {}, { refs: { 8: Object.assign(new Error("x"), { stderr: "gh: Git Repository is empty. (HTTP 409)" }) } }],
     ["its issue doesn't exist", {}, { issue: Object.assign(new Error("x"), { stderr: "gh: Could not resolve to an Issue with the number of 5." }) }],
     ["an old claim on its issue", {}, { issue: [writer(claim("a"), "2026-12-28T12:00:00Z")] }],
+    ["its issue's worker still waits in line, however often its claim is renewed", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z"), writer(inLine("a"), "2026-12-29T02:45:00Z")] }],
+    ["its issue's worker still waits in line, and no other pull request moved since", {}, { issue: [writer(inLine("a"), "2026-12-29T01:30:00Z")], prs: [{ number: 8 }, { state: "CLOSED" }, { body: "See #5" }, { updatedAt: "2026-12-29T01:00:00Z" }] }],
+    ["its issue's worker still waits in line since the hand-on", {}, { issue: [{ ...writer(inLine("b", "Handed on by a at 2026-12-29T02:00:00Z: yours\n\n"), "2026-12-29T01:30:00Z"), updatedAt: "2026-12-29T02:00:00Z" }] }],
     ["its issue was released", {}, { issue: [writer(claim("a"), "2026-12-29T01:30:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-29T01:40:00Z")] }],
     ["a time that has passed", and(writer("Look again by: 2026-12-29T01:00Z", "2026-12-28T13:00:00Z"))],
     ["a closed replacement", {}, { mentions: [{ state: "CLOSED", body: "Replaces #8" }] }],
@@ -1658,7 +2467,7 @@ test("a workflow-scope refusal comments once, is skipped not failed, and a genui
         assert.equal(added.length, failed ? 0 : 1);
         if (!failed) {
           assert.match(added[0], /workflow/);
-          prior = [{ body: added[0] }];
+          prior = [{ body: added[0], author: { login: "ouro-merge-keeper" } }];
           run();
           assert.equal(added.length, 1);
         }
@@ -2107,5 +2916,8 @@ test("own tests: a build a Mac has blamed is taken out, and one it only failed i
   const found = blamedByAMac(queue(build(1, mac("NEUTRAL")), build(2, mac("NEUTRAL"), whole("FAILURE", "The Mac tests fail with this change"))));
   assert.deepEqual([found.pullRequest.number, found.what, found.url], [2, "a::broken", "https://example.test/mac"]);
   assert.match(whyItLeft(found), /rust-v2 on macOS.*`a::broken`\. The tests passed without it, and failed twice with it\.[^]*gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/2/);
+  const piece = (n, conclusion, summary) => ({ ...mac(conclusion, summary), name: "rust-v2 on macOS, in pieces", detailsUrl: `https://example.test/${n}` });
+  const shared = blamedByAMac(queue(build(1, piece(1, "SUCCESS", "Piece 1/8 passed"), piece(2, "NEUTRAL"), piece(3, "SUCCESS", "Piece 3/8 passed"), whole("FAILURE", "The Mac tests fail with this change"))));
+  assert.deepEqual([shared.what, shared.url], ["a::broken", "https://example.test/2"], "of the Macs that shared a build, the one that failed");
   assert.equal(blamedByAMac({}), null);
 });

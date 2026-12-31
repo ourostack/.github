@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { goLiveQuery, readAllGoLive, readGoLive, renderGoLive } from "./go-live.mjs";
+import { GOES_LIVE, goLiveQuery, readAllGoLive, readGoLive, renderGoLive } from "./go-live.mjs";
 
 const at = (time) => `2026-12-31T${time}:00Z`;
 const NOW = at("12:00");
@@ -24,6 +24,14 @@ test("only changes the deploy ships count, and none from before GitHub kept depl
   const repo = repository([pull(4, { opened: "10:00", merged: "10:05", path: "App/a.swift" }), pull(1, { opened: "08:00", merged: "08:05" })], [deploy(4, "10:08"), deploy(2, "09:08")]);
   assert.deepEqual(readGoLive(HOW, repo, NOW).changes, []);
   assert.deepEqual(readGoLive(HOW, repository([pull(1, { opened: "08:00", merged: "08:05" })], []), NOW).changes, []);
+});
+
+test("Poopalz's web app isn't timed by the deploy of its server and sites, which leaves it out", () => {
+  const poopalz = GOES_LIVE.find((one) => one.repo === "ourostack/poopalz");
+  const counts = (...paths) => readGoLive(poopalz, repository([{ ...pull(2, { opened: "10:00", merged: "10:04" }), files: { nodes: paths.map((path) => ({ path })) } }], [deploy(2, "10:07")]), NOW).changes.length;
+  assert.equal(counts("sites/app/src/main.tsx", "sites/README.md"), 0);
+  for (const path of ["sites/com/a.astro", "sites/tsconfig.json", "sites/new/a.ts", "api/a.ts"]) assert.equal(counts(path), 1, path);
+  assert.equal(counts("sites/app/src/main.tsx", "sites/com/a.astro"), 1);
 });
 
 test("an open change past the limit is named, unless it's a draft or still young", () => {
