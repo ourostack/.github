@@ -331,14 +331,15 @@ export async function gh(path, { method = "GET", body, token = process.env.GH_TO
   return json;
 }
 
-// Every repository the token can see under each owner that might hold an open PR.
+// Every repository the token can see under each owner that might hold an open PR. One named throwaway-* is a trial whose
+// PRs are made up: on 31 December 2026 this report told people to merge six of ourostack/throwaway-merge-queue-setting-trial's.
 export async function listRepos(owners = OWNERS) {
   const repos = [];
   for (const owner of owners) {
     const base = owner === ARI ? `/users/${owner}/repos?type=owner` : `/orgs/${owner}/repos?type=all`;
     for (let page = 1; ; page++) {
       const batch = await gh(`${base}&per_page=100&page=${page}`);
-      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0).map((r) => r.full_name));
+      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0 && !r.full_name.includes("/throwaway-")).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
   }
@@ -481,7 +482,7 @@ async function explainRemovals(prs, stalls, now, run, rules) {
       }
       if (methods.get(path) !== "REBASE") continue;
       const base = pr.baseRefName.replace(/`/g, "'").replace(/\|/g, "\\|");
-      pr.replay = `REBASE can skip the merge that resolved the conflict. Reapply the intended diff as one commit on a fresh branch from the latest \`${base}\` and retest.`;
+      pr.replay = `REBASE can skip the merge that resolved the conflict. Whoever pushed its last commit makes the branch one commit on the latest \`${base}\` and retests; anyone else opens a replacement ([how](${RULE_URL}#a-conflict-keeps-its-pull-request)).`;
       const removal = stalled.get(repo)?.removals?.find((r) => r.number === pr.number && r.createdAt === event.createdAt && r.reason === event.reason);
       if (removal && minutesBetween(pr.createdAt, now) < LIMIT_MIN) removal.advice = `[${repo}#${pr.number}](${pr.url}) is MERGEABLE. ${pr.replay}`;
     }

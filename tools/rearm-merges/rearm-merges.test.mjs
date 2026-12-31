@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -37,7 +37,7 @@ import {
   main,
 } from "./rearm-merges.mjs";
 
-// The keeper runs these tests in each of its jobs, where GitHub would show a made-up pull request's "::error" as a real one.
+// GitHub would show a made-up pull request's "::error" as a real one.
 mock.method(console, "log", () => {});
 
 const green = { commits: { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS" } } }] } };
@@ -365,6 +365,26 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
   }
 });
 
+test("merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off", () => {
+  const merged = [];
+  setTransport((query, vars) => { if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]); return {}; });
+  const says = "Your checks decide: this pull request merges itself when they pass.";
+  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move } = {}) => ({
+    id, number: 1, title: "Update to Ouro UI", body, mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, author: { login },
+    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+  });
+  try {
+    processPrs([
+      pr("passed"), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
+      pr("held", { body: "Somebody turned auto-merge off, so this pull request waits until somebody turns it back on or merges it." }),
+      pr("turned off", { move: "AutoMergeDisabledEvent" }),
+    ].map((one) => one.id === "no checks" ? { ...one, commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: null } }] } } : one), new Set());
+    assert.deepEqual(merged, [["passed", "sha-passed"]]);
+  } finally {
+    setTransport(null);
+  }
+});
+
 test("queues a green Dependabot PR where the branch has a merge queue that doesn't squash, and gives up after two rejections", () => {
   const calls = [];
   setTransport((query, vars) => (calls.push([/\{(\w+)\(input/.exec(query)?.[1], vars]), {}));
@@ -612,12 +632,13 @@ test("only confirmed base conflicts leave a REBASE queue, without suggesting a m
   const writes = recordMutations(t, (q) => q.includes("isInMergeQueue") ? { node: { state: "OPEN", isInMergeQueue: true, headRefOid: "head", baseRefName: "trunk", baseRef: { target: { oid: "base" } } } } : { node: { comments: { nodes: [] } } });
   const queue = { queueMethod: "REBASE", state: "UNMERGEABLE", base: "trunk", baseOid: "base" };
   const checker = { check: () => "conflict", close: () => {} };
-  processQueue([entry(queue, { mergeable: "CONFLICTING", headRefOid: "head" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
+  processQueue([entry(queue, { number: 1, mergeable: "CONFLICTING", headRefOid: "head", headRefName: "fix" }), entry(queue, { id: "P2", ...failing })], { checker, log: () => {} });
   assert.deepEqual(writes.map(([op, v]) => [op, v.id]), [
     ["dequeuePullRequest", "P1"], ["addComment", "P1"], ["dequeuePullRequest", "P2"], ["addComment", "P2"],
   ]);
   assert.match(writes[1][1].b, /rebase onto `trunk`/i);
   assert.doesNotMatch(writes[1][1].b, /or merge|merge `trunk`/i);
+  assert.match(writes[1][1].b, /If you pushed this branch's last commit yourself, keep this pull request: .*--force-with-lease=fix:<the commit you last pushed> origin fix`\. If you only fetched that commit, open a replacement that says `Replaces #1`/, "its writer keeps the number (ouroboros#4394)");
   assert.match(writes[3][1].b, /required checks failed/);
 });
 
@@ -830,8 +851,10 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
-  assert.doesNotMatch(text, /--force-with-lease/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
-  assert.match(text, /open one replacement, and don't push to this branch\..*`Replaces #8`.*close this one/);
+  assert.match(text, /open one replacement, and don't push to this branch unless you pushed its last commit yourself\. A commit you only fetched isn't yours, even under our shared account's name/, "a worker who inherits a branch may not rewrite it (ouroboros#5169, #5294)");
+  assert.match(text, /If you did push it, keep this pull request: .*finish the rebase.*`git push --force-with-lease=<branch>:<the commit you last pushed there> origin <branch>`.*Open a replacement after all if .*refused as stale/, "its own writer keeps the number (ouroboros#4394)");
+  assert.match(text, /If you didn't push its last commit, never force-push it.*`Replaces #8`.*close this one without a comment/);
+  assert.doesNotMatch(text, /origin HEAD/, "in a stopped rebase that would empty the pull request");
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.doesNotMatch(text, /^Waiting on|Look again by/im, "it must not read as a hold");
   const told = and(keeperSaid(text, "2026-12-29T03:05:01Z"));
@@ -996,7 +1019,11 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.match(text, /stays queued/);
   assert.match(text, /gh ouro-pr claim https:\/\/github\.com\/o\/r\/issues\/8/);
   assert.match(text, /don't push here/, "GitHub refuses a push to a queued branch");
-  assert.doesNotMatch(text, /force|^Waiting on|Look again by/im);
+  assert.doesNotMatch(text, /^Waiting on|Look again by/im);
+  const [queued, merged] = text.split("**Once #7 has merged:**");
+  assert.doesNotMatch(queued, /force/, "nobody pushes to it while it's queued");
+  assert.match(merged, /Finish the cherry-pick, check that `git diff origin\/main\.\.\.<new branch>` shows this one's whole change and nothing else/, "an unfinished one would leave the pull request empty");
+  assert.match(merged, /If you pushed this pull request's last commit yourself, keep it\.\*\* A commit you only fetched isn't yours, even under our shared account's name\. Wait until it's out of the queue.*`git push --force-with-lease=<this one's branch>:<the commit you last pushed there> origin <new branch>:<this one's branch>`[^]*If you didn't, or that push is refused as stale,.*settle it again from this pull request's newest commit.*`Replaces #8`.*close this one without a comment/, "keeping it comes before replacing it");
   assert.match(tell(behindOne(), [5, 6, 7]).writes[0][1].b, /conflicts with #5, #6 and #7, ahead of it.*one of them merges/);
   assert.deepEqual(tell(behindOne(says(clashNote()))).writes, []);
   assert.deepEqual(tell(behindOne(says(clashNote("6,7")))).writes, []);
@@ -1850,6 +1877,7 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
     "error: test failed, to rerun pass `-p sense-voice --test sense-voice`",
     "##[error]Process completed with exit code 101.",
   ))], ["media_actuator::a_probe_says_so"]);
+  assert.deepEqual([...whatFailed(log("test vault::a_bad_key_panics - should panic ... FAILED"))], ["vault::a_bad_key_panics"]);
   const compile = (slash) => [...whatFailed(log(
     "\u001b[1m\u001b[91merror[E0061]\u001b[0m\u001b[1m: this function takes 9 arguments but 8 arguments were supplied\u001b[0m",
     `   \u001b[1m\u001b[94m--> \u001b[0mcrates${slash}ouro-daemon${slash}src${slash}inner.rs:861:13`,
@@ -1980,16 +2008,46 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
   assert.equal(says("Scenario JK failed, and J is fine"), false);
 });
 
-test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
-  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
-  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
-  // red-main-tests is a required check, so it has to start on every pull request.
+test("no pull request merges with a failing test of a scheduled job, and a failing test never stops one (#1251, #1263)", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  const workflow = (name) => readFileSync(new URL(name, dir), "utf8").replace(/^\s*#.*\n/gm, "");
+  // A workflow, and those in this repository that it calls.
+  const whole = (name) => [workflow(name), ...[...workflow(name).matchAll(/uses: (?:\.|ourostack\/\.github)\/\.github\/workflows\/([\w-]+\.yml)/g)].map(([, called]) => workflow(called))].join("\n");
+  // red-main-tests is a required check, so it has to start on every pull request, run every step and fail when one does.
   const audit = workflow("brand-audit.yml");
-  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
-  assert.ok(job.includes(`run: ${tests}\n`));
-  assert.doesNotMatch(job, /^ {4}if:/m);
+  const required = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.doesNotMatch(required, /^ {4}(if|continue-on-error):/m);
   assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
-  assert.ok(!workflow("rearm-merges.yml").includes(tests));
+  const testing = required.split(/\n(?= {6}- )/).filter((step) => /--test |\/test\/run\.sh/.test(step));
+  // GitHub takes the last command of a pipe at its word, unless the step asks for bash by name or sets pipefail.
+  const pipes = (step) => /[^|]\|[^|]/.test(step.replace(/run: \|/, "")) && !/shell: bash$|pipefail/m.test(step);
+  assert.deepEqual(testing.filter((step) => /^ +(- )?(if|continue-on-error):|\|\|/m.test(step) || pipes(step)), [], "a failing test here doesn't fail the check");
+
+  // brand-audit.yml is scheduled too, but its tests are jobs of their own that nothing waits for.
+  assert.doesNotMatch(audit, /^ {4}needs:/m);
+  const scheduled = readdirSync(dir).filter((name) => /\.ya?ml$/.test(name) && name !== "brand-audit.yml" && /^ {2}schedule:/m.test(workflow(name)));
+  assert.ok(scheduled.length >= 15, scheduled.join(", "));
+  const TESTS = /--test\b|\/test\/|\.test\.|_test\.|\b(npm|pnpm|yarn|bun|go|cargo|swift) (run )?(test|t)\b|\b(pytest|unittest|vitest|jest)\b/;
+  assert.deepEqual(scheduled.filter((name) => TESTS.test(whole(name))), [], "these run tests before their work");
+
+  // The folders of the tools they start, and of all the code those import.
+  const list = (at) => (existsSync(new URL(at, import.meta.url)) ? readdirSync(new URL(at, import.meta.url)) : []);
+  const tools = new Set(scheduled.flatMap((name) => [...whole(name).matchAll(/(?<![\w-])tools\/([\w-]+)\/[\w./-]+\.\w+/g)].map(([, tool]) => tool)));
+  for (const tool of tools) {
+    for (const file of list(`../${tool}/`).filter((name) => /\.m?js$/.test(name) && !name.includes(".test."))) {
+      for (const [, other] of readFileSync(new URL(`../${tool}/${file}`, import.meta.url), "utf8").matchAll(/(?:from |import\()"\.\.\/([\w-]+)\//g)) tools.add(other);
+    }
+  }
+  assert.ok(tools.size >= 15, [...tools].join(", "));
+  const suitesOf = (tool) => {
+    const node = ["", "test/"].flatMap((sub) => list(`../${tool}/${sub}`).filter((name) => name.endsWith(".test.mjs")).map((name) => `tools/${tool}/${sub}${name}`));
+    // Where there are none of these, the shell script has the tests.
+    return node.length ? node : list(`../${tool}/test/`).filter((name) => name === "run.sh").map((name) => `tools/${tool}/test/${name}`);
+  };
+  assert.deepEqual([...tools].filter((tool) => !suitesOf(tool).length), [], "a scheduled job runs these tools, and they have no tests");
+  const commands = testing.join("\n").split(/\s+/);
+  const runs = (suite) => commands.includes(suite) || commands.includes(suite.replace(/[^/]+$/, "*.test.mjs"));
+  assert.deepEqual([...tools].flatMap(suitesOf).filter((suite) => !runs(suite)), [], "no required check runs these");
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
