@@ -300,7 +300,7 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     // What's left out here can still be listed alone.
     const ask = each ? changes : partsOf(changes), outs = ask.map(outIn);
     for (const c of ask) taken.add(c.oid);
-    if (each && together && ask.some((c, i) => !outs[i] && (c.named || c.repo === repo))) continue;
+    if (each && together && ask.some((c, i) => !outs[i] && (c.named || c.repo === repo) && partsOf(all).includes(c))) continue;
     if (each) ask.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
     else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat(), "", ask.map((c) => c.oid)) : unshipped.push(`#${issue.number}`);
   }

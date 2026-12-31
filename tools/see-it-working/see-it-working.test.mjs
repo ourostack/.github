@@ -229,6 +229,15 @@ test("a pull request listed alone after its issue closed doesn't let half of the
   assert.deepEqual(repo({ ...early, lists: [list(50, "- pull request #11 in v2", { createdAt: new Date(closed - 1000).toISOString() })] }).wrote[0]?.fixes, ["- #13 for #1 in v2"]);
 });
 
+test("after one was listed alone, a fix waits for its other parts and for nothing that's only linked", () => {
+  const linked = (...nodes) => [issue(1, [], { timelineItems: { nodes } })], link = (source) => ({ source }), pkg = { nameWithOwner: "o/pkg" };
+  const pins = { "v2:Package.resolved": '"location" : "https://github.com/o/pkg", "state" : { "revision" : "p1", "version" : "1.2.0" }' };
+  const fixes = (...nodes) => repo({ lists: [list(50, "- pull request #11 in v2")], pins, issues: linked(...nodes, link(pr(13, { body: "Fixes #1" }))), inside: { v2: ["c11", "c13"] } }).wrote[0]?.fixes;
+  assert.deepEqual(fixes(link(pr(11, { body: "Part of #1" })), link(pr(12))), ["- #13 for #1 in v2"]);
+  assert.equal(fixes(link(pr(11)), link(pr(21, { repository: pkg, body: "Fixes o/r#1" }))), undefined);
+  assert.deepEqual(fixes(link(pr(11)), { closer: { oid: "abc", committedDate: at(8), repository: pkg } }), ["- #13 for #1 in v2"]);
+});
+
 test("after a pull request linked to an issue was listed alone, the rest is still asked about", () => {
   const untried = pr(11, { body: "Nobody has tried it on a real phone." }), linked = (...prs) => issue(1, [], { timelineItems: { nodes: prs.map((source) => ({ source })) } });
   const there = (over) => pr(21, { repository: { nameWithOwner: "o/pkg" }, body: "Fixes o/r#1", ...over });
