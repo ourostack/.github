@@ -20,6 +20,7 @@
 // explicit message, with the cloud's line where a commit has it, is left alone.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
@@ -65,10 +66,33 @@ export function messageFor(pr) {
   return { headline: `${pr.title} (#${pr.number})`, body: needsCloudLine(pr) ? withCloudLine(body) : body };
 }
 
-// Auto-merge is on and will use GitHub's default message, or one written before a commit brought the cloud's line.
+// What the keeper arms a PR with. A message somebody wrote themselves keeps its words, but not a credit the rule rejects.
+function armedMessage(pr) {
+  const armed = pr.autoMergeRequest;
+  if (!armed?.commitHeadline) {
+    const message = messageFor(pr);
+    // GitHub's own message leaves this description out, so what's wrong in it mustn't be written into ours.
+    return !landsDescription(pr) && rejected(message).length ? messageFor({ ...pr, body: "" }) : message;
+  }
+  const body = cleanBody(armed.commitBody);
+  return { headline: armed.commitHeadline, body: needsCloudLine(pr) ? withCloudLine(body) : body };
+}
+// Whether GitHub's own message carries the description. The repository's settings say; one that can't be read counts as yes.
+function landsDescription(pr) {
+  const { mergeMethod } = pr.autoMergeRequest ?? {};
+  const setting = mergeMethod === "MERGE" ? pr.repository?.mergeCommitMessage : pr.repository?.squashMergeCommitMessage;
+  return !setting || setting === "PR_BODY";
+}
+const rejected = (message) => Object.keys(message).filter((part) => RULESET.test(message[part]));
+const canClean = (pr) => !rejected(armedMessage(pr)).length;
+
+// Auto-merge is on and will use GitHub's default message, one written before a commit brought the cloud's line, or one the
+// rule rejects.
 export function needsRearm(pr) {
   const a = pr.autoMergeRequest;
-  return Boolean(a) && (!a.commitHeadline || (needsCloudLine(pr) && !hasCloudLine(a.commitBody)));
+  if (!a) return false;
+  if (!a.commitHeadline || (needsCloudLine(pr) && !hasCloudLine(a.commitBody))) return true;
+  return a.mergeMethod !== "REBASE" && [a.commitHeadline, a.commitBody].some((part) => RULESET.test(part ?? "")) && canClean(pr);
 }
 
 // With "require branches to be up to date" (rulesets/) GitHub waits for the branch to catch up.
@@ -82,6 +106,9 @@ export function needsUpdate(pr) {
 // has the turn. The branch still has to be up to date to merge, so each change is tested on the main it lands on.
 // A PR whose checks take longer than this loses its turn.
 export const TURN_MS = 3 * 60 * 60 * 1000;
+// How long the turn is kept for an owner who updated their branch and saw it fall behind again. It doubles each time that
+// happens, up to TURN_MS, so somebody who takes longer than this to answer still lands (#1130).
+export const OWNER_TURN_MS = 30 * 60 * 1000;
 const lane = (pr) => `${pr.repository.nameWithOwner} ${pr.baseRefName}`;
 const URGENT = ["fixes-the-queue", "fixes-main", "red-main-fix", "priority"];
 const labelled = (it, names) => (it.labels?.nodes ?? []).some((l) => names.includes(l?.name));
@@ -91,13 +118,14 @@ export const isUrgent = (pr) => labelled(pr, URGENT)
   || (pr.closingIssuesReferences?.nodes ?? []).some((issue) => issue && (aboutRedMain(issue) || labelled(issue, ["priority"])));
 const headCommit = (pr) => pr.commits?.nodes?.[0]?.commit;
 const isOverdue = (pr, now) => now - Date.parse(headCommit(pr)?.committedDate) >= TURN_MS;
+const waitsForReview = (pr) => ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
+  || (pr.reviewThreads?.nodes ?? []).some((thread) => thread && !thread.isResolved);
 // It won't land by itself: a required check failed or never ends, or somebody has to answer a review first.
 function isStopped(pr, now) {
-  return failedChecks(pr).length > 0
-    || (isOverdue(pr, now) && hasUnfinishedChecks(pr))
-    || ["REVIEW_REQUIRED", "CHANGES_REQUESTED"].includes(pr.reviewDecision)
-    || (pr.reviewThreads?.nodes ?? []).some((thread) => thread && !thread.isResolved);
+  return failedChecks(pr).length > 0 || (isOverdue(pr, now) && hasUnfinishedChecks(pr)) || waitsForReview(pr);
 }
+// Whether that ends a turn its owner was promised. A failed check that may be an optional one doesn't.
+const endsPromise = (pr, now) => (pr.requiredUnread ? waitsForReview(pr) : isStopped(pr, now));
 
 // It's up to date, and merges as soon as the checks that are running pass. One whose checks have all ended would have
 // merged by now: it waits for a check that never started.
@@ -105,7 +133,7 @@ export function isLanding(pr, now = Date.now()) {
   const commit = headCommit(pr);
   const contexts = commit?.statusCheckRollup?.contexts?.nodes;
   if (contexts && !contexts.some(isUnfinished)) return false;
-  return Boolean(pr.autoMergeRequest) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now) && !isExtraRun(pr)
+  return Boolean(pr.autoMergeRequest) && !workflowNeedsMessage(pr) && !needsUpdate(pr) && !isUnmergeable(pr) && !isStopped(pr, now) && !isExtraRun(pr)
     && commit?.statusCheckRollup?.state !== "SUCCESS" && now - Date.parse(commit?.committedDate) < TURN_MS;
 }
 
@@ -122,15 +150,15 @@ function withTurnChecks(pr, now, log) {
     return withRequiredContexts(pr);
   } catch (err) {
     log(`couldn't read which checks of ${label(pr)} are required (${errorText(err).trim().split("\n")[0]}), so all of them count`);
-    return pr;
+    return { ...pr, requiredUnread: true };
   }
 }
 
 // Whether another PR lands before this one. One that changes a workflow file waits too: GitHub lets this app update some of
-// those, which restarts their checks like any other's.
-function waitsForTurn(pr, turn, now) {
+// those, which restarts their checks like any other's. An urgent fix never waits for another PR's owner to act.
+function waitsForTurn(pr, turn, now, forOwner) {
   if (pr.mergeQueue !== null || !turn) return false;
-  return !isUrgent(pr) || isStopped(pr, now) || isUrgent(turn);
+  return !isUrgent(pr) || isStopped(pr, now) || (isUrgent(turn) && !forOwner);
 }
 
 // Green, nothing but the merge itself holding it, and nobody turned auto-merge on.
@@ -271,16 +299,17 @@ const QUERY = `query($q:String!,$after:String){search(query:$q,type:ISSUE,first:
   pageInfo{hasNextPage endCursor}
   nodes{... on PullRequest{id number title body url createdAt baseRefName isDraft isCrossRepository isInMergeQueue mergeQueue{configuration{mergeMethod}} mergeable mergeStateStatus reviewDecision
     author{login} labels(first:20){nodes{name}} assignees(first:1){totalCount}
-    repository{nameWithOwner}
+    repository{nameWithOwner squashMergeAllowed mergeCommitMessage squashMergeCommitMessage defaultBranchRef{name}}
     closingIssuesReferences(first:5){nodes{title labels(first:20){nodes{name}}}}
     reviewThreads(last:50){nodes{isResolved}}
     files(first:100){totalCount nodes{path changeType}}
     comments(last:100){totalCount nodes{id body authorAssociation author{login} url createdAt updatedAt}}
-    messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message}}}
+    messages:commits(first:100){pageInfo{hasNextPage endCursor} nodes{commit{message author{name email}}}}
     autoMergeRequest{mergeMethod commitHeadline commitBody}
     timelineItems(last:2,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT]){nodes{... on RemovedFromMergeQueueEvent{createdAt}}}
     joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT]){nodes{... on AddedToMergeQueueEvent{createdAt}}}
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
+    lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
     commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
@@ -339,8 +368,8 @@ export function readableData(stdout, log = console.error) {
   return body.data;
 }
 
-export function gql(query, vars) {
-  if (transport) return transport(query, vars);
+export function gql(query, vars, { delays = RETRY_DELAYS_MS } = {}) {
+  if (transport) return transport(query, vars, delays);
   const args = ghArgs(query, vars);
   return withRetry(() => {
     try {
@@ -350,7 +379,7 @@ export function gql(query, vars) {
       if (data) return data;
       throw err;
     }
-  });
+  }, { delays });
 }
 
 export function rest(path) {
@@ -358,7 +387,7 @@ export function rest(path) {
   return withRetry(() => JSON.parse(execFileSync("gh", ["api", path], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 })));
 }
 
-const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message}}}}}}`;
+const MESSAGES = `query($id:ID!,$after:String!){node(id:$id){... on PullRequest{messages:commits(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{commit{message author{name email}}}}}}}`;
 
 // Any commit may bring the cloud's line, so read every one GitHub lists: a PR's newest 250.
 function withAllMessages(pr) {
@@ -417,14 +446,17 @@ export const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 // GitHub can't be asked: while auto-merge is on it always says yes, and turning it off first may lose it. A queue replays or
 // batches commits, so there a branch with the base merged into it counts as new too. Returns why, or null, and
 // throws when it can't tell.
+const MOST_FILES = 300;
+// GitHub says this about a commit that is gone, every time, and in passing about anything else.
+const UNANSWERABLE = /something went wrong while executing/i;
 const passes = (err) => TRANSIENT.test(errorText(err)) || QUOTA_OUT.test(errorText(err));
 const UNREAD_WORKFLOW = "it changes a workflow file, and GitHub didn't say whether this app may merge it";
 const NEW_WORKFLOW = "its base has changed a workflow file that it changes too, and this app may not write those";
 const checkedWorkflows = new WeakMap();
+// A rename may have moved a workflow file away, and only the comparison below names where a file came from.
+const mayChangeWorkflow = (pr) => Boolean(pr.files?.totalCount > 100 || pr.files?.nodes?.some((f) => isWorkflow(f.path) || f.changeType === "RENAMED"));
 function newWorkflow(pr) {
-  // A rename may have moved a workflow file away, and only the comparison below names where a file came from.
-  const mayChange = pr.files?.totalCount > 100 || pr.files?.nodes?.some((f) => isWorkflow(f.path) || f.changeType === "RENAMED");
-  if (!mayChange) return null;
+  if (!mayChangeWorkflow(pr)) return null;
   if (!checkedWorkflows.has(pr)) checkedWorkflows.set(pr, readNewWorkflow(pr));
   return checkedWorkflows.get(pr);
 }
@@ -432,7 +464,7 @@ function readNewWorkflow(pr) {
   const repo = pr.repository.nameWithOwner;
   const head = pr.headRefOid ?? headCommit(pr)?.oid;
   const { base_commit: base, merge_base_commit: start, total_commits: total, commits, files } = rest(comparePath(repo, pr.baseRefName, head));
-  if (files.length >= 300) throw new Error("GitHub lists at most 300 of its files");
+  if (files.length >= MOST_FILES) throw new Error(`GitHub lists at most ${MOST_FILES} of its files`);
   const paths = [...new Set(files.flatMap((f) => [f.filename, f.previous_filename]).filter(isWorkflow))];
   if (!paths.length) return null;
   if (pr.mergeQueue !== null) {
@@ -451,15 +483,199 @@ function whyNotArm(pr) {
   }
 }
 
+// The lines the rule rejects in what would land. A rebase lands the commits as they are, and a merge commit brings them along.
+// Otherwise it's only the message auto-merge was given, or GitHub's own, built from the title, the description, the commits' messages and their authors.
+const creditLines = (parts) => [...new Set(parts.flatMap((part) => String(part ?? "").split(/\r?\n/)).filter((line) => RULESET.test(line)))].sort();
+const commitMessages = (pr) => (pr.messages?.nodes ?? []).map((n) => n.commit.message);
+const landsCommits = (pr) => ["REBASE", "MERGE"].includes(pr.autoMergeRequest.mergeMethod);
+const creditInCommits = (pr) => landsCommits(pr) && creditLines(commitMessages(pr)).length > 0;
+function rejectedLines(pr) {
+  const armed = pr.autoMergeRequest;
+  const authors = (pr.messages?.nodes ?? []).map(({ commit: { author } }) => author && `Co-authored-by: ${author.name} <${author.email}>`);
+  return creditLines([
+    ...(landsCommits(pr) || !armed.commitHeadline ? commitMessages(pr) : []),
+    ...(armed.mergeMethod === "REBASE" ? [] : armed.commitHeadline ? [armed.commitHeadline, armed.commitBody] : [pr.title, landsDescription(pr) ? pr.body : ""]),
+    ...(landsCommits(pr) || armed.commitHeadline ? [] : authors),
+  ]);
+}
+
+// Why only its owner can fix the message it would merge with, or null. Some of these last however up to date the branch is.
+// The other, a workflow file the base changed too, ends once the branch is updated or its conflict settled, and then this app
+// writes the message. So that one counts only for a branch GitHub says is neither behind nor in conflict.
+const messageNeeded = new WeakMap();
+function workflowNeedsMessage(pr) {
+  if (!messageNeeded.has(pr)) messageNeeded.set(pr, readMessageNeeded(pr));
+  return messageNeeded.get(pr);
+}
+// The organization's rule covers only a repository's default branch.
+const isRuled = (pr) => (pr.repository.defaultBranchRef?.name ?? pr.baseRefName) === pr.baseRefName;
+const messageIsFine = (pr) => !isRuled(pr) || (!rejectedLines(pr).length && !(pr.autoMergeRequest.commitHeadline && needsRearm(pr)));
+function lastingMessageProblem(pr) {
+  if (creditInCommits(pr)) return pr.autoMergeRequest.mergeMethod === "REBASE" ? "a rebase lands its commits' own messages" : "a merge commit brings its commits along with their own messages";
+  if (!canClean(pr)) return "it only removes a credit that's a line of its own";
+  // newWorkflow can't answer for one this big, and no update makes it smaller.
+  return pr.files?.totalCount >= MOST_FILES ? `GitHub lists at most ${MOST_FILES} of its files, so it can't tell whether one is a workflow file that this app may not write` : null;
+}
+const isSettled = (pr) => !needsUpdate(pr) && !isUnmergeable(pr) && pr.mergeable !== "UNKNOWN" && pr.mergeStateStatus !== "UNKNOWN" && pr.mergeStateStatus !== "DIRTY";
+function readMessageNeeded(pr) {
+  if (pr.mergeQueue !== null || !pr.autoMergeRequest || !mayChangeWorkflow(pr) || messageIsFine(pr)) return null;
+  const lasting = lastingMessageProblem(pr);
+  if (lasting || !isSettled(pr)) return lasting;
+  try {
+    return newWorkflow(pr);
+  } catch (err) {
+    // Briefly unable to say: the next look may read it.
+    return passes(err) ? null : "GitHub didn't say whether it changes a workflow file that this app may not write";
+  }
+}
+
+const OWNER_COMMENTS = `query($id:ID!,$before:String){node(id:$id){... on PullRequest{comments(last:100,before:$before){pageInfo{hasPreviousPage startCursor} nodes{id body createdAt author{login}}}}}}`;
+const OWNER_UPDATE = "<!-- ourostack:rearm-merges:workflow-update:";
+const ownerMarker = (kind, key) => `<!-- ourostack:rearm-merges:${kind}:${key} -->`;
+
+function ownerComments(pr) {
+  const comments = [];
+  let before;
+  for (;;) {
+    const page = gql(OWNER_COMMENTS, { id: pr.id, ...(before ? { before } : {}) }).node?.comments;
+    comments.push(...(page?.nodes ?? []).filter((c) => c.author?.login === KEEPER));
+    if (!page?.pageInfo?.hasPreviousPage) return comments;
+    before = page.pageInfo.startCursor;
+  }
+}
+
+// When somebody last turned auto-merge on. The keeper does it too when it restarts the checks, and that's no news to an owner.
+const lastArmedAt = (pr) => pr.lastArmed?.nodes?.filter((armed) => armed && armed.actor?.login !== KEEPER).at(-1)?.createdAt;
+const MESSAGE_NOTICE = "<!-- ourostack:rearm-merges:workflow-message:";
+function sayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
+  const key = createHash("sha256").update(JSON.stringify([rejectedLines(pr), needsCloudLine(pr), lastArmedAt(pr)])).digest("hex");
+  const marker = ownerMarker("workflow-message", key);
+  if (ownerComments(pr).some((c) => c.body?.includes(marker))) return;
+  // The command builds the message from these two, and removes only a credit that's a line of its own.
+  const places = rejected({ title: pr.title, description: cleanBody(pr.body) });
+  // It squashes where the repository allows that. Elsewhere the commits land as they are, so the credit has to leave them first.
+  if (creditInCommits(pr) && pr.repository.squashMergeAllowed === false) places.push("commits' messages");
+  const run = places.length ? `Take the credit out of its ${places.join(" and ")}, then run` : "Run";
+  if (!dryRun) gql(COMMENT, { id: pr.id, b: `This PR can't merge: its auto-merge message would break the organization's rule about AI credit, or lacks the credit line Copilot's cloud requires. The merge keeper can't fix it, because ${workflowNeedsMessage(pr)}. ${run} \`gh ouro-pr merge ${pr.url}\` with a token that can update workflows. That sets a clean message and turns auto-merge on again.\n\n${marker}` });
+  log(`${dryRun ? "would tell" : "told"} ${label(pr)} to fix its auto-merge message`);
+}
+
+// Once the message is fixed the notice is wrong, and while it's there the same problem coming back would not be told.
+function unsayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
+  if (pr.mergeQueue !== null || !pr.autoMergeRequest) return;
+  if (!messageIsFine(pr)) return;
+  const all = pr.comments?.totalCount > 100 && mayChangeWorkflow(pr) ? ownerComments(pr) : keeperSaid(pr, MESSAGE_NOTICE);
+  const said = all.filter((c) => c.body?.includes(MESSAGE_NOTICE));
+  if (!said.length) return;
+  for (const c of said) if (!dryRun) gql(UNSAY, { id: c.id });
+  log(`${dryRun ? "would delete" : "deleted"} the comment that says the auto-merge message of ${label(pr)} needs fixing: it's fixed`);
+}
+
+// How many of the base's commits the branch has, and how many it lacks. The first grows when the branch is updated, so a push
+// that leaves the branch behind isn't a new reason to tell its owner.
+const BASE_POSITION = `query($id:ID!,$head:String!){node(id:$id){... on PullRequest{baseRef{target{... on Commit{history{totalCount}}} compare(headRef:$head){behindBy}}}}}`;
+const positions = new WeakMap();
+const UNPLACED = new WeakSet(); // the failures of this question
+const headOid = (pr) => headCommit(pr)?.oid ?? "unknown";
+function basePosition(pr, head = headOid(pr)) {
+  if (!positions.has(pr)) positions.set(pr, new Map());
+  const known = positions.get(pr);
+  if (!known.has(head)) {
+    // Asked once a look and never retried: for a commit that's gone GitHub gives the same error every time, and a wait for each
+    // old notice could use up the whole run. The next look asks again.
+    try {
+      const base = gql(BASE_POSITION, { id: pr.id, head }, { delays: [] }).node?.baseRef;
+      const behind = base?.compare?.behindBy;
+      const at = base?.target?.history?.totalCount - behind;
+      known.set(head, Number.isFinite(at) ? { at: `base-${at}`, behind } : null);
+    } catch (failure) {
+      UNPLACED.add(failure);
+      known.set(head, { failure });
+    }
+  }
+  const { failure } = known.get(head) ?? {};
+  if (failure) throw failure;
+  return known.get(head);
+}
+
+const ownerTurnMs = (updates) => (updates ? Math.min(OWNER_TURN_MS * 2 ** (updates - 1), TURN_MS) : 0);
+const turnWords = (ms) => (ms < 3_600_000 ? `${ms / 60_000} minutes` : ms === 3_600_000 ? "1 hour" : `${ms / 3_600_000} hours`);
+// How long a turn a notice promised, by its own words.
+function promisedMs(note) {
+  const [, count, unit] = /keeps its turn for (\d+) (minutes|hours?)/.exec(note.body) ?? [];
+  return count ? Number(count) * (unit === "minutes" ? 60_000 : 3_600_000) : 0;
+}
+
+// Whether the turn its last notice promised still runs, by the notices alone, for a look when GitHub can't say where the
+// branch is. It ends when the notice said, so an outage never makes a turn or lengthens one.
+function wasPromised(pr, notes, now) {
+  const last = [...notes].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)).at(-1);
+  return Boolean(last) && !endsPromise(pr, now) && now - Date.parse(last.createdAt) < promisedMs(last);
+}
+
+// Where the head a notice was written for is now. Its base's count can grow with no update, when a pull request this branch was
+// built on lands with a merge commit, so the count it had then is used only when GitHub can't place that head any more.
+function noticePosition(pr, note, position) {
+  // "base-N:<head>", or one half: "base-N" from before heads were recorded, "<head>" when GitHub couldn't place it.
+  const key = note.body.split(OWNER_UPDATE)[1].split(" ")[0].split(":");
+  const recorded = key[0].startsWith("base-") ? key.shift() : null;
+  const [oid] = key;
+  if (recorded === position || oid === headOid(pr)) return position;
+  if (!oid) return recorded;
+  try {
+    return basePosition(pr, oid)?.at ?? recorded;
+  } catch (err) {
+    if (passes(err) && !UNANSWERABLE.test(errorText(err))) throw err;
+    return recorded; // That commit is gone, which is no sign of an update.
+  }
+}
+
+// The notice for where the branch is now, and how long the turn is kept for its owner: not at all until they have updated it
+// once, so an owner who does nothing holds up nobody. When GitHub doesn't say where it is, that's no sign of an update.
+function ownerTurn(pr, comments, now) {
+  const notes = comments.filter((c) => c.body?.includes(OWNER_UPDATE));
+  const { at: position, behind } = basePosition(pr) ?? {};
+  if (!position) return { marker: ownerMarker("workflow-update", headOid(pr)), told: notes.at(-1), keptMs: 0, open: wasPromised(pr, notes, now) };
+  const placed = notes.map((note) => ({ note, at: noticePosition(pr, note, position) }));
+  const told = placed.find(({ at }) => at === position)?.note;
+  const updates = new Set(placed.map(({ at }) => at).filter((at) => at && at !== position)).size;
+  // At least what the notice for here promised, even when an older notice's commit can't be placed at this look.
+  const promised = told && !endsPromise(pr, now) ? promisedMs(told) : 0;
+  const keptMs = isStopped(pr, now) ? promised : Math.max(ownerTurnMs(updates), promised);
+  return { marker: ownerMarker("workflow-update", `${position}:${headOid(pr)}`), behind, told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
+}
+
+// Tells the owner once each time the branch falls behind. True while the turn is kept for them.
+function sayUpdateProblem(pr, { now, log = console.log }) {
+  const { marker, told, keptMs, open } = ownerTurn(pr, ownerComments(pr), now);
+  if (!told) {
+    const kept = keptMs ? ` The keeper keeps its turn for ${turnWords(keptMs)}: update it in that time and it's next.` : "";
+    gql(COMMENT, { id: pr.id, b: `This PR is behind its base and changes a workflow file, which the merge keeper's token may not update. Merge the base branch into it with a token that can update workflows; auto-merge then continues once green.${kept} If something else, such as an urgent fix, merges before its checks pass, you'll be told here to update it again, and get longer to do it.\n\n${marker}` });
+    log(`told ${label(pr)} to update its branch`);
+  }
+  return open;
+}
+
+// Whether the turn is kept for this PR's owner now. While GitHub hasn't worked out whether the branch can merge, that
+// takes a notice for where it is, or one for where it was before they updated it and commits it lacks now.
+const isUnclear = (pr) => Boolean(pr.autoMergeRequest) && !isUnmergeable(pr) && (pr.mergeStateStatus === "UNKNOWN" || pr.mergeable === "UNKNOWN");
+const ownerCouldTurn = (pr, now) => pr.mergeQueue === null && (needsUpdate(pr) || isUnclear(pr)) && mayChangeWorkflow(pr) && !workflowNeedsMessage(pr) && !endsPromise(pr, now);
+function ownerTurnPending(pr, now) {
+  if (!ownerCouldTurn(pr, now)) return false;
+  const comments = pr.comments?.totalCount > 100 ? ownerComments(pr) : keeperSaid(pr, OWNER_UPDATE);
+  if (!comments.some((c) => c.body?.includes(OWNER_UPDATE))) return false;
+  const { told, behind, open } = ownerTurn(pr, comments, now);
+  return open && (needsUpdate(pr) || Boolean(told) || behind > 0);
+}
+
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
   const armed = pr.autoMergeRequest;
-  // A message somebody wrote themselves keeps its words, and gains the line it lacks.
-  const { headline, body } = armed?.commitHeadline ? { headline: armed.commitHeadline, body: withCloudLine(cleanBody(armed.commitBody)) } : messageFor(pr);
+  const { headline, body } = armedMessage(pr);
   const method = armed?.mergeMethod ?? "SQUASH";
   // Turning auto-merge off and then being refused left it off for good (ourostack/ouro-ui#4830), so it isn't touched.
   const refused = whyNotArm(pr);
   if (refused) {
-    return log(`left ${label(pr)} as it is: ${refused}. ${armed?.commitHeadline ? "Its squash message lacks the credit line Copilot's cloud requires, so before it merges" : "If it's stuck,"} its owner runs: gh ouro-pr merge ${pr.url}`);
+    return log(`left ${label(pr)} as it is: ${refused}. ${armed?.commitHeadline ? "Its merge message breaks the rule about AI credit or lacks the credit line Copilot's cloud requires, so before it merges" : "If it's stuck,"} its owner runs: gh ouro-pr merge ${pr.url}`);
   }
   if (dryRun) return log(`would re-arm ${label(pr)} (${method}) as "${headline}"`);
   gql(DISABLE, { id: pr.id });
@@ -551,7 +767,7 @@ export function restartChecks(pr, { dryRun = false, log = console.log } = {}) {
   const armed = pr.autoMergeRequest ? "without auto-merge" : "without a comment";
   halfway(pr, armed, () => gql(COMMENT, { id: pr.id, b: `Reopened to start PR checks on \`${sha.slice(0, 7)}\`, which had no check runs (ourostack/ouro-ui#5599).${refused ? ` That turned auto-merge off, and the merge keeper left it off, because ${refused}. To turn it on again, run \`gh ouro-pr merge ${pr.url}\`.` : ""}\n\n${marker}` }));
   if (pr.autoMergeRequest && !refused) {
-    const { headline, body } = messageFor(pr);
+    const { headline, body } = pr.autoMergeRequest.commitHeadline ? messageFor(pr) : armedMessage(pr);
     const method = pr.autoMergeRequest.mergeMethod ?? "SQUASH";
     try {
       gql(ENABLE, { id: pr.id, m: method, h: headline, b: body });
@@ -573,9 +789,62 @@ export function processPrs(open, args, opts = {}) {
   const skipped = [];
   const now = opts.now ?? Date.now();
   const prs = open.map((pr) => withTurnChecks(pr, now, log));
+  // Most failed calls are retried for most of a minute, so in an outage the rest of the owners' notices wait for the next look, and
+  // the other PRs still get theirs. PRs GitHub can't answer about aren't an outage, and mustn't silence every other owner: asking
+  // where a branch is costs no wait, so however many of those fail, only the calls that waited count towards the limit.
+  let noticesDown = false;
+  let waited = 0;
+  const seen = new Set();
+  const isOutage = (err) => {
+    if (seen.has(err)) return false;
+    seen.add(err);
+    if (!UNPLACED.has(err) && ++waited >= 5) return true;
+    try {
+      gql("query{viewer{login}}", {});
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const aboutOwner = (pr, what, step) => {
+    if (noticesDown) return false;
+    try {
+      return step();
+    } catch (err) {
+      log(`couldn't ${what} ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
+      if (!passes(err)) return null;
+      noticesDown = isOutage(err);
+      return false;
+    }
+  };
+  // The answer from GitHub, or what the owner was already promised when it can't say.
+  const keepsTurn = (pr, what, read) => {
+    let kept = null;
+    const answer = aboutOwner(pr, what, () => (kept = read()));
+    return { kept: kept ?? (ownerCouldTurn(pr, now) && wasPromised(pr, keeperSaid(pr, OWNER_UPDATE), now)), failed: answer === null };
+  };
+  const ownerTurns = new Set(prs.filter((pr) => keepsTurn(pr, "read owner notices for", () => ownerTurnPending(pr, now)).kept));
+  // One whose owner was promised the turn isn't stopped, even while GitHub can't say whether its failed check is required.
+  const stopped = (pr) => isStopped(pr, now) && !ownerTurns.has(pr);
+  const goesFirst = (pr) => !isUrgent(pr) && ownerTurns.has(pr);
+  const keptForOwner = new Set();
   const turns = new Map();
   for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, now)) turns.set(lane(pr), pr);
-  for (const pr of [...prs].sort(byTurn(now))) {
+  // One GitHub hasn't settled yet gets no update below, so its owner's turn is kept here.
+  const mayKeep = (pr) => (turns.get(lane(pr)) ?? pr) === pr;
+  const keepFor = (pr) => {
+    if (!mayKeep(pr)) return;
+    turns.set(lane(pr), pr);
+    keptForOwner.add(pr);
+  };
+  for (const pr of ownerTurns) {
+    if (needsUpdate(pr) || !mayKeep(pr)) continue;
+    // Told first, because the turn runs from the notice: one kept for an owner who can't be told would never run out.
+    const { kept, failed: untold } = opts.dryRun ? { kept: true } : keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log }));
+    if (untold) failed++;
+    if (kept) keepFor(pr);
+  }
+  for (const pr of [...prs].sort((a, b) => stopped(a) - stopped(b) || isUrgent(b) - isUrgent(a) || goesFirst(b) - goesFirst(a) || byTurn(now)(a, b))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
       : queueUpdateBlocker(pr.mergeQueue?.configuration?.mergeMethod);
@@ -583,14 +852,23 @@ export function processPrs(open, args, opts = {}) {
       sayTurnedOff(pr, { ...opts, log });
       sayQueueIt(pr, { ...opts, log });
       unsayLeft(pr, { ...opts, log });
+      aboutOwner(pr, "take back a notice on", () => unsayMessageProblem(pr, { ...opts, log }));
+      const needsMessage = workflowNeedsMessage(pr);
+      if (needsMessage && needsChecksRestart(pr, opts.now) && restartChecks(pr, opts)) {
+        acted++; // That turns auto-merge on again with a clean message, or tells the owner to.
+        continue;
+      }
+      if (needsMessage && aboutOwner(pr, "tell the owner of", () => (sayMessageProblem(pr, { ...opts, log }), true)) === null) failed++;
       if (isUnmergeable(pr)) {
         unmergeable.push(label(pr));
+      } else if (needsMessage) {
+        continue;
       } else if (blocker && needsUpdate(pr)) {
         log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} alone: ${blocker}`);
       } else if (blocker && pr.isInMergeQueue) {
         // Don't undo the queue pass by toggling auto-merge or closing and reopening a queued PR.
         continue;
-      } else if (needsUpdate(pr) && waitsForTurn(pr, turns.get(lane(pr)), now)) {
+      } else if (needsUpdate(pr) && waitsForTurn(pr, turns.get(lane(pr)), now, keptForOwner.has(turns.get(lane(pr))))) {
         log(`${opts.dryRun ? "would leave" : "left"} ${label(pr)} behind until its turn: ${label(turns.get(lane(pr)))} lands first`);
         if (needsRearm(pr)) {
           acted++;
@@ -631,9 +909,15 @@ export function processPrs(open, args, opts = {}) {
       } else if (NO_WORKFLOW_SCOPE.test(msg)) {
         skipped.push(`${label(pr)} (behind its base and changes a workflow file; the token lacks the workflow scope)`);
         const action = blocker ? "Rebase onto the base branch" : "Merge the base branch into it";
-        if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
+        if (!opts.dryRun && pr.mergeQueue === null && !pr.isInMergeQueue) {
+          const { kept, failed: untold } = keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log }));
+          if (untold) failed++;
+          if (kept) keepFor(pr);
+        } else if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
       } else if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
+        // Only a turn already announced, because one nobody was told about has no end.
+        if (ownerTurns.has(pr) && !pr.isInMergeQueue && wasPromised(pr, keeperSaid(pr, OWNER_UPDATE), now)) keepFor(pr);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, queued, already armed or disarmed by someone else, so nothing to do`);
       } else {
