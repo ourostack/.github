@@ -964,6 +964,11 @@ const SIGN_MS = 2 * 60 * 60 * 1000;
 // An urgent one waits only for other urgent ones, since a person is waiting for it.
 // One that no box has claimed after two hours stays offered but no longer counts, so it can't keep the next ones out.
 const OFFERS_OUT = 5;
+// After the urgent ones, two of those places are for the drops that have waited longest, once they have waited this long. The queue drops
+// PRs faster than boxes claim them (about 2.6 claims an hour on 30 December 2026), so with the newest always first, an old one never got its turn: at 02:35Z on the
+// 31st, ten that nobody had were 11 to 55 hours out of the queue and had not been offered since.
+const LONG_WAITS_OUT = 2;
+const LONG_WAIT_MS = 6 * 60 * 60 * 1000;
 const OFFER_COUNTS_MS = 2 * 60 * 60 * 1000;
 const BOX_LABEL = "dev-box";
 const OFFERED_MARKER = "<!-- ourostack:rearm-merges:offered -->";
@@ -1187,13 +1192,20 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const unclaimed = offers.filter((pr) => !isOver(pr) && !isClaimed(pr));
   const waiting = unclaimed.filter((pr) => now - offeredAt(pr) < OFFER_COUNTS_MS);
   if (unclaimed.length > waiting.length) log(`${unclaimed.length - waiting.length} offer(s) no box has claimed in two hours: ${unclaimed.filter((pr) => now - offeredAt(pr) >= OFFER_COUNTS_MS).map(label).join(", ")}`);
-  // The newest drop first: least has changed under it, and it's the likeliest still to be wanted. Older ones go when no new one waits.
+  // The newest drop first: least has changed under it, and it's the likeliest still to be wanted.
   // A conflict with one ahead dates from when the PR was told of it.
   const toldAt = (pr) => told.has(pr.id) ? now : clashes.has(pr.id) ? Date.parse(clashNotes(pr).at(-1)?.createdAt) : NaN;
-  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove.nodes[0].createdAt);
+  const since = (pr) => pr.isInMergeQueue ? toldAt(pr) : Date.parse(pr.lastMove?.nodes?.[0]?.createdAt);
   const lying = prs.filter((pr) => repos.includes(pr.repository?.nameWithOwner) && (lies(pr, now) || clashesNow(pr, toldAt(pr), due, now))).sort((a, b) => isUrgent(b) - isUrgent(a) || since(b) - since(a));
-  for (const pr of lying) {
+  // The longest waits go before the newest, until as many as have a place kept wait for a box. When one is taken elsewhere, the next is tried.
+  const waitedLong = (pr, at = now) => !pr.isInMergeQueue && !isUrgent(pr) && at - since(pr) >= LONG_WAIT_MS;
+  const kept = LONG_WAITS_OUT - waiting.filter((pr) => waitedLong(pr, offeredAt(pr))).length;
+  const longest = lying.filter((pr) => waitedLong(pr)).reverse();
+  const tried = new Set();
+  for (const [pr, forLongest] of [...lying.filter(isUrgent).map((pr) => [pr]), ...longest.map((pr) => [pr, true]), ...lying.map((pr) => [pr])]) {
     if (spent) break;
+    if (tried.has(pr) || (forLongest && offered.filter((other) => longest.includes(other)).length >= kept)) continue;
+    tried.add(pr);
     if ([...waiting, ...offered].filter((other) => other.isInMergeQueue === pr.isInMergeQueue && (!isUrgent(pr) || isUrgent(other))).length >= OFFERS_OUT) continue;
     tryOn(pr, () => {
       const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
