@@ -1981,6 +1981,7 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
 });
 
 test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
+  assert.fail("probe for #1251: this test fails on purpose");
   const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
   const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
   // red-main-tests is a required check, so it has to start on every pull request.
