@@ -180,6 +180,23 @@
       ]
     },
     {
+      "id": "agents/claim-before-building.md#same-files",
+      "file": "agents/claim-before-building.md",
+      "find": "## Open pull requests on the same files",
+      "reviewed": "2026-12-31",
+      "everyDays": 90,
+      "truth": [
+        {
+          "repo": "ourostack/.github",
+          "paths": [
+            "tools/ouro-pr/ouro-pr.sh",
+            "tools/ouro-pr/test/"
+          ],
+          "threshold": 1
+        }
+      ]
+    },
+    {
       "id": "agents/new-app-stack.md",
       "file": "agents/new-app-stack.md",
       "find": "## The open one",
