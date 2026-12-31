@@ -158,7 +158,7 @@ expect 0 "a new wait that can't stay takes it out" wait5 "a reader, because nobo
 check "at once" logged "dequeuePullRequest"
 
 # Out of the queue, no standing wait says it's in one.
-in_queue; waiting_pr "OWNER|$left" "OWNER|Waiting on a reader, because nobody read it" "OWNER|Waiting on $flaky <!-- ouro-stays -->" "OWNER|No longer waiting <!-- ouro-hold-ended: 103 -->"
+in_queue; waiting_pr "OWNER|$left" "OWNER|Waiting on a reader, because nobody read it" "OWNER|Waiting on $flaky <!-- ouro-stays -->" "OWNER|No longer waiting: it merged. <!-- ouro-hold-ended: 103 -->"
 expect 0 "the printed way out takes it out" wait5 "a fix, because it deletes the wrong folder" --take-out
 check "and the earlier wait is corrected" logged "--method PATCH repos/ourostack/example/issues/comments/101"
 check "it says it left" logged "It left the merge queue after this was written."
