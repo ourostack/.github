@@ -279,8 +279,8 @@ jobs:
         run: bash tools/no-ai-trailer/test/run.sh
       - name: Test which repositories pin an older version of a shared tool
         run: node --test tools/pins/*.test.mjs
-      - name: Test the read-only slow-step scanner
-        run: node --test tools/red-main/slow-steps.test.mjs tools/red-main/slow-steps-read.test.mjs tools/red-main/slow-steps-scan.test.mjs tools/red-main/slow-steps-report.test.mjs
+      - name: Test the slow-step scanner and the slow-check finder
+        run: node --test tools/red-main/slow-steps.test.mjs tools/red-main/slow-steps-read.test.mjs tools/red-main/slow-steps-scan.test.mjs tools/red-main/slow-steps-report.test.mjs tools/red-main/slow-checks.test.mjs
       - name: Check every auto-revert caller grants what the shared job asks for
         env:
           GITHUB_TOKEN: ${{ github.token }}

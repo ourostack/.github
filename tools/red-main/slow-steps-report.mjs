@@ -8,6 +8,7 @@ import { makeGet, QuotaFloor } from "./red-main.mjs";
 import { readRecords } from "./slow-steps-read.mjs";
 import { detect } from "./slow-steps.mjs";
 import { saveCache } from "./slow-steps-scan.mjs";
+import { reportAll } from "./slow-checks.mjs";
 import { ORGS, call, updateIssue, watched } from "./watched.mjs";
 
 const DAY = 86400000;
@@ -103,7 +104,7 @@ export async function reconcile(repo, events, { get, send, search, publicRepos =
   for (const group of groups) {
     const id = sectionId(repo, group.step);
     const has = (issue) => String(issue.body).includes(`<!-- red-main-slow:${id}:start -->`);
-    const linked = (issue) => group.incidents.some((event) => String(issue.body).includes(event.url));
+    const linked = (issue) => !String(issue.body).includes("<!-- slow-checks:") && group.incidents.some((event) => String(issue.body).includes(event.url));
     const existing = issues.find(has) ?? issues.find(linked);
     if (!group.qualifies && !existing) continue;
     let related = relatedCache.get(group.step);
@@ -170,7 +171,13 @@ async function listPublicRepos(get) {
 // `state` says where to start and when each repository was last read in full. What was read of each is kept apart from it, and
 // only one repository's is in memory at a time.
 export async function runMonitor({ get, send, search, state = {}, open = () => ({}), keep = () => {}, now = Date.now(), maxReads = 6000, log = console.log, canWrite = () => true }) {
-  const { publicRepos, watchedRepos: all } = await listPublicRepos(get);
+  let lists;
+  try { lists = await listPublicRepos(get); } catch (error) {
+    if (!(error instanceof QuotaFloor || /Stopped at/.test(error.message))) throw error;
+    log(`PARTIAL: ${error.message}; no repository was read`);
+    return { partial: true, completed: 0, failed: 0, repos: 0 };
+  }
+  const { publicRepos, watchedRepos: all } = lists;
   const watchedRepos = all.filter(canWrite);
   if (watchedRepos.length < all.length) log(`Not read, because the issue reporter can't write there: ${all.filter((repo) => !canWrite(repo)).join(", ")}`);
   // Start where the last scan stopped, or the last repositories would never be read on busy days.
@@ -236,11 +243,13 @@ export const OVERDUE_ISSUE = {
 };
 
 // Stop reading at the read cap or the time budget, so a long scan ends in order and its cache is kept for the next one.
-export function limited(read, { maxReads, until }, clock = Date.now, wait = sleep) {
+// `spare` is what it leaves of this hour's allowance, which every job of this repository shares: when it's gone, required checks fail (#1364).
+export function limited(read, { maxReads, until, spare = 0 }, clock = Date.now, wait = sleep) {
   const get = async (path) => {
     for (let tries = 1; ; tries++) {
       if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
       if (clock() >= until) throw new Error("Stopped at the time budget");
+      if (read.calls.remaining !== null && read.calls.remaining < spare) throw new Error(`Stopped at ${read.calls.remaining} reads left this hour, kept for this repository's other jobs`);
       try {
         return await read(path);
       } catch (error) {
@@ -330,6 +339,8 @@ async function issueRequest(method, path, data) {
   return response.json();
 }
 
+const SPARE = 3000; // a fifth of the 15,000 an hour, as tools/orphan-runs leaves
+
 export async function main() {
   const dir = process.env.SLOW_STEPS_CACHE ?? ".slow-steps-cache";
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -341,20 +352,36 @@ export async function main() {
   const read = makeGet();
   const maxReads = Number(process.env.SLOW_STEPS_READ_LIMIT) || 6000;
   const minutes = Number(process.env.SLOW_STEPS_MINUTES) || 18;
-  const get = limited(read, { maxReads, until: Date.now() + minutes * 60000 });
+  const limits = (reads) => ({ maxReads: reads, until: Date.now() + minutes * 60000, spare: SPARE });
+  const search = searcher();
+  const canWrite = (repo) => Boolean(writeToken(repo.split("/")[0]));
+  const log = (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); };
+  // First, because the stall scan below often uses up the reads, and with at most a quarter of them. Twice a day is enough for what is slow
+  // every time; in between it goes on with what the last one didn't get to the end of.
+  const { at = 0, left = [], failed = [] } = state.slowChecks ?? {};
+  const due = process.env.GITHUB_EVENT_NAME === "workflow_dispatch" || Date.now() - at >= 11 * 3600000;
+  let failedAgain = false;
+  if (due || left.length) {
+    const slowGet = limited(read, { ...limits(maxReads / 4), spare: SPARE * 1.5 }); // so that it stops before the stall scan has to
+    const place = (repo) => (left.includes(repo) ? left.indexOf(repo) : left.length);
+    const list = async () => (await listPublicRepos(slowGet)).watchedRepos.filter((repo) => canWrite(repo) && (due || left.includes(repo)));
+    const slow = await reportAll(async () => (await list()).sort((a, b) => place(a) - place(b)), { get: slowGet, search, send: issueRequest, log });
+    failedAgain = slow.failed.some((repo) => failed.includes(repo)); // once is often GitHub's own trouble
+    if (slow.left) state.slowChecks = { at: due ? Date.now() : at, left: slow.left, failed: [...new Set([...failed, ...slow.failed])].filter((repo) => slow.left.includes(repo)) };
+    saveCache(stateFile, state);
+  }
+  const stall = limits(maxReads);
+  const get = limited(read, stall);
   const result = await runMonitor({
-    get, search: searcher(), state, send: issueRequest,
+    get, search, state, send: issueRequest, canWrite, log, maxReads: stall.maxReads,
     open: (repo) => readLines(fileFor(repo)),
     keep: (repo, cache) => saveLines(fileFor(repo), cache),
-    canWrite: (repo) => Boolean(writeToken(repo.split("/")[0])),
-    maxReads,
-    log: (line) => { console.log(line); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`); },
   });
   saveCache(stateFile, state);
   console.log(`Slow-step monitor: ${get.calls.total} read(s), ${result.completed}/${result.repos} repositories reconciled${state.next ? `, next scan starts with ${state.next}` : ""}`);
   // With the workflow's own token, past the scan's limits: it matters most when those stopped the scan.
   if (process.env.GITHUB_REPOSITORY) console.log(`Overdue: ${await updateIssue(overdue(state), process.env.GITHUB_REPOSITORY, { get: (path) => call("GET", path), send: call }, OVERDUE_ISSUE)}`);
-  if (result.failed) process.exitCode = 1;
+  if (result.failed || failedAgain) process.exitCode = 1;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
