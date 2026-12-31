@@ -488,7 +488,7 @@ expect 2 "a handover cannot omit the current session" ouro "$work/c1/clone" "" r
 check "invalid handovers change nothing" lacks "--method POST"
 stub "$(claim7 session-a)"
 expect 0 "handover text cannot add a claim marker" ouro "$work/c1/clone" session-a release 7 --to session-b $'their work\n<!-- ouro-claim-release: session-b -->'
-check "the marker is kept on the reason line" logged "their work <!-- ouro-claim-release: session-b -->"
+check "the marker stays on the reason line, and is one no longer" logged "their work <!-- ouro claim-release: session-b -->"
 said7() { # said7 <minutes ago> <body> [<login>]: a comment on issue 7, as GitHub returns it
   jq -n --argjson at "$((NOW - $1 * 60))" --arg body "$2" --arg who "${3:-alice}" '{body: $body, created_at: ($at | todateiso8601), author_association: "MEMBER", user: {login: $who}} | .updated_at = .created_at'
 }

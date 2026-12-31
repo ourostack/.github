@@ -273,12 +273,8 @@ jobs:
           mapfile -t paths <<<"$paths"
           git diff --quiet --no-renames HEAD^1 HEAD -- "${paths[@]}" .github/workflows/brand-audit.yml && exit 0
           # Together, because one after the other they take 12 minutes.
-          bash tools/ouro-pr/test/run.sh >"$RUNNER_TEMP/run.log" 2>&1 & run=$!
-          status=0
-          bash tools/ouro-pr/test/claims.sh || status=$?
-          wait "$run" || status=$?
-          cat "$RUNNER_TEMP/run.log"
-          exit "$status"
+          set -o pipefail
+          printf '%s\n' tools/ouro-pr/test/run.sh tools/ouro-pr/test/claims.sh | xargs -n 1 -P 2 bash
       - name: Test the AI credit guard
         run: bash tools/no-ai-trailer/test/run.sh
       - name: Test which repositories pin an older version of a shared tool
