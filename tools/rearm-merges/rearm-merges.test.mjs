@@ -1626,7 +1626,7 @@ test("reads what putting a PR back needs, on every page (ouro-ui#7606)", () => {
     setTransport(null);
   }
   const [prs, ...queues] = asked;
-  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}"]) assert.ok(prs.includes(field), field);
+  for (const field of ["joined:timelineItems(last:1,itemTypes:[ADDED_TO_MERGE_QUEUE_EVENT])", "lastMove:timelineItems(last:1", "ADDED_TO_MERGE_QUEUE_EVENT", "AUTO_MERGE_ENABLED_EVENT", "AUTO_MERGE_DISABLED_EVENT", "{createdAt actor{login}}", "nodes{id body", "author{login} url createdAt", "AddedToMergeQueueEvent{createdAt}", "isCrossRepository", "comments(last:100){totalCount", "files(first:100){totalCount", "assignees(first:1){totalCount}", "createdAt updatedAt}", "LabeledEvent{createdAt actor{login} label{name}}", "HeadRefForcePushedEvent{createdAt}"]) assert.ok(prs.includes(field), field);
   assert.equal(queues.length, 2);
   for (const query of queues) for (const field of ["title url ", "isCrossRepository", "comments{totalCount}", "files(first:100){totalCount nodes{path changeType}}"]) assert.ok(query.includes(field), field);
 });
@@ -1670,9 +1670,8 @@ function offers(t, prs, { now = "2026-12-29T03:05:00Z", issue = [], refs = {}, m
   return writes;
 }
 
-test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box after an hour, once (#1155)", (t) => {
-  assert.deepEqual(offers(t, dropped(), { now: "2026-12-29T02:55:00Z" }), [], "its writer hears of it first");
-  const writes = offers(t, dropped());
+test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box at once, and only once (#1155)", (t) => {
+  const writes = offers(t, dropped(), { now: "2026-12-29T02:00:30Z" });
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.deepEqual(writes[0][1], { id: "out", l: "L" });
   const { b: text } = writes[1][1];
@@ -1686,6 +1685,7 @@ test("a PR dropped over a conflict that nobody takes up is offered to a Dev Box 
   assert.deepEqual(offers(t, dropped(told), { now: "2026-12-29T09:00:00Z" }), [], "a worker who took the label off had a reason");
   const again = { ...told, lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-29T10:00:00Z", actor: { login: "ouro-merge-keeper" } }] } };
   assert.equal(offers(t, dropped(again), { now: "2026-12-29T11:05:00Z" }).length, 2, "dropped again, so offered again");
+  assert.equal(offers(t, dropped(again), { now: "2026-12-29T10:01:00Z" }).length, 2, "at once that time too");
   assert.deepEqual(offers(t, dropped(), { dryRun: true }), []);
   assert.doesNotMatch(offers(t, dropped({ mergeQueue: { configuration: { mergeMethod: "MERGE" } } }))[1][1].b, /replacement/, "a merge settles it there");
   assert.match(offers(t, dropped({ mergeQueue: { configuration: { mergeMethod: "MERGE" } }, files: { totalCount: 1, nodes: [{ path: ".github/workflows/ci.yml" }] }, ...and(keeperSaid("<!-- ourostack:rearm-merges:queue-it -->", "2026-12-29T02:00:01Z")) }))[1][1].b, /run `gh ouro-pr merge /);
@@ -1700,6 +1700,9 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["no conflict", { mergeable: "MERGEABLE" }],
     ["GitHub doesn't know yet", { mergeable: "UNKNOWN" }],
     ["pushed since", { commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T02:30:00Z" } }] } }],
+    ["pushed less than an hour ago, before the drop", { commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T01:30:00Z" } }] } }, { now: "2026-12-29T02:05:00Z" }],
+    ["an old commit, force-pushed less than an hour ago", { forcePushed: { nodes: [{ createdAt: "2026-12-29T02:30:00Z" }] } }],
+    ["its writer said something less than an hour ago, before the drop", and(writer("Nearly there.", "2026-12-29T01:30:00Z")), { now: "2026-12-29T02:05:00Z" }],
     ["somebody else took it out", { lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z", actor: { login: "somebody" } }] } }],
     ["it failed its own tests", and(keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-29T01:59:58Z"))],
     ["a draft", { isDraft: true }],
@@ -1736,9 +1739,11 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
     ["a merged PR replaced it", {}, { mentions: [{ state: "MERGED", body: "It supersedes https://github.com/o/r/pull/8." }] }],
   ]) assert.deepEqual(offers(t, dropped(over), opts), [], why);
   for (const [why, over, opts] of [
+    ["pushed an hour ago, after the drop, and it conflicts", { commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T02:04:00Z" } }] } }],
+    ["force-pushed an hour ago", { forcePushed: { nodes: [{ createdAt: "2026-12-29T02:04:00Z" }] } }],
     ["a script's note is nobody", and(writer("<!-- pr-route dropped abc -->\nWhoever owns this: fix it.", "2026-12-29T02:10:00Z"))],
     ["a drain's note is nobody", and(writer("Please reconcile.\n<!-- ouro-drain-status -->", "2026-12-29T02:10:00Z"))],
-    ["what its writer said is old", and(writer("Settling this now.", "2026-12-29T02:10:00Z")), { now: "2026-12-29T04:30:00Z" }],
+    ["what its writer said is an hour old", and(writer("Settling this now.", "2026-12-29T02:10:00Z")), { now: "2026-12-29T03:11:00Z" }],
     ["a claim that was released", and(writer(claim("a"), "2026-12-28T12:00:00Z"), writer("Released by a.\n\n<!-- ouro-claim-release: a -->", "2026-12-28T12:30:00Z"))],
     ["a claim in a commit that was released", {}, { refs: { 8: inGit([claim("a"), "2026-12-28T12:00:00Z"], [released("a"), "2026-12-28T12:30:00Z"]) } }],
     ["a claim in a comment that was released in a commit", and(writer(claim("a"), "2026-12-28T12:00:00Z")), { refs: { 8: inGit([released("a"), "2026-12-28T12:30:00Z"]) } }],
@@ -1816,10 +1821,38 @@ test("a dropped PR that heard of its conflict while it was queued is offered at 
   assert.match(offers(t, dropped(told), soon)[1][1].b, /already settled, and it was made from this pull request's newest commit/);
   assert.doesNotMatch(offers(t, dropped())[1][1].b, /already settled/);
   assert.match(offers(t, dropped({ ...told, mergeQueue: { configuration: { mergeMethod: "MERGE" } } }), soon)[1][1].b, /already settled, its last commit shows how/);
-  assert.deepEqual(offers(t, dropped(and(clashNote("7", "2026-12-29T00:30:00Z"))), soon), [], "told in an earlier stay, so its writer hasn't had the hour");
   const busy = (at) => dropped(and(clashNote("7", "2026-12-29T01:30:00Z"), writer("Settling this now.", at)));
   assert.deepEqual(offers(t, busy("2026-12-29T01:50:00Z"), soon), [], "the writer answered while it was still queued");
-  assert.equal(offers(t, busy("2026-12-29T01:20:00Z"), soon).length, 2, "said before the conflict was known");
+  assert.equal(offers(t, busy("2026-12-29T01:04:00Z"), soon).length, 2, "said more than an hour ago");
+});
+
+// Dropped at 02:00, then settled and armed again by its writer at 02:20, and main moved after that (ouroboros#5776).
+const armedAgain = (over = {}) => dropped({
+  autoMergeRequest: { mergeMethod: "REBASE" }, commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T02:15:00Z" } }] },
+  lastMove: { nodes: [{ __typename: "AutoMergeEnabledEvent", createdAt: "2026-12-29T02:20:00Z" }] }, lastArmed: { nodes: [{ createdAt: "2026-12-29T02:20:00Z", actor: { login: "somebody" } }] }, ...over,
+});
+
+test("one that conflicts out of the queue with auto-merge on is offered once nobody has touched it for an hour", (t) => {
+  const late = { now: "2026-12-29T03:21:00Z" };
+  assert.deepEqual(offers(t, armedAgain(), { now: "2026-12-29T03:19:00Z" }), [], "its writer was here less than an hour ago");
+  const writes = offers(t, armedAgain(), late);
+  assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
+  assert.match(writes[1][1].b, /can't get into the merge queue, even with auto-merge on/);
+  assert.doesNotMatch(writes[1][1].b, /queue dropped/, "the queue may never have had it");
+  assert.match(offers(t, armedAgain({ mergeQueue: { configuration: { mergeMethod: "MERGE" } } }), late)[1][1].b, /Auto-merge is on already/);
+  assert.equal(offers(t, armedAgain(and(keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T01:00:00Z"))), late).length, 2, "offered before the last push, which is news");
+  assert.equal(offers(t, armedAgain({ lastArmed: { nodes: [{ createdAt: "2026-12-29T02:20:00Z", actor: { login: "ouro-merge-keeper" } }] } }), { now: "2026-12-29T03:16:00Z" }).length, 2, "the keeper turned it on, which is nobody at work");
+  for (const [why, over, opts] of [
+    ["offered since", and(keeperSaid("<!-- ourostack:rearm-merges:offered -->", "2026-12-29T02:30:00Z"))],
+    ["somebody said something", and(writer("Settling this again.", "2026-12-29T02:50:00Z"))],
+    ["claimed", and(writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T02:10:00Z"))],
+    ["on hold", and(writer("Waiting on a look, because it's new", "2026-12-28T13:00:00Z"))],
+    ["its issue has a live claim", {}, { issue: [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T01:30:00Z")] }],
+    ["no conflict", { mergeable: "MERGEABLE" }],
+    ["a draft", { isDraft: true }],
+    ["a repository without a queue", { mergeQueue: null }],
+    ["Dependabot settles its own", { author: { login: "dependabot" } }],
+  ]) assert.deepEqual(offers(t, armedAgain(over), { ...late, ...opts }), [], why);
 });
 
 test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
