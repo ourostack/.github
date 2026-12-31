@@ -50,7 +50,8 @@ test("a repository that can't be read says so, and the others are still read", a
 
 test("where releases are published, a change is live once one with it is out", () => {
   const how = { repo: "ourostack/x", what: "releases", releases: "v2-", paths: ["engine/"] };
-  assert.match(goLiveQuery(how), /releases\(first:100/);
+  // Oldest first would read releases from months ago.
+  assert.ok(goLiveQuery(how).includes("releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft publishedAt tagCommit{oid}}}"));
   assert.doesNotMatch(goLiveQuery(how), /deployments/);
   const release = (number, tagName, published, more = {}) => ({ tagName, isDraft: false, publishedAt: published && at(published), tagCommit: { oid: `c${number}` }, ...more });
   const repo = repository([pull(2, { opened: "10:00", merged: "10:05", path: "engine/a.rs" }), pull(4, { opened: "11:00", merged: "11:05", path: "engine/b.rs" }), pull(3, { opened: "10:00", merged: "10:06", path: "docs/a.md" })], []);

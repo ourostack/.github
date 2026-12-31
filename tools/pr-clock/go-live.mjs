@@ -26,7 +26,7 @@ const SHOWN = 10;
 const PULL = `number title url createdAt files(first:100){totalCount nodes{path}} timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}`;
 export const goLiveQuery = ({ repo, environment, releases }) => {
   const [owner, name] = repo.split("/").map((part) => JSON.stringify(part));
-  // GitHub sorts releases by their commit's date, which a rebase keeps, so the newest one can be well down the list.
+  // GitHub sorts releases by their commit's date, which the merge queue's rebase keeps, so the newest one can be well down the list.
   const shipped = releases
     ? "releases(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{tagName isDraft publishedAt tagCommit{oid}}}"
     : `deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}`;
