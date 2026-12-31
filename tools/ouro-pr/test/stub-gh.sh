@@ -9,6 +9,10 @@
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
+# Like gh, which answers --jq on one line for each result and with an object's keys sorted, by tojson too.
+gh_jq() { # gh_jq <filter> [file]
+  jq -rcS 'def tojson: walk(if type == "object" then to_entries | sort_by(.key) | from_entries else . end) | @json; '"$@"
+}
 # A $STUB_DIR/clock file holds the time, for a test in which it moves.
 [ ! -f "$STUB_DIR/clock" ] || export OURO_PR_NOW="$(cat "$STUB_DIR/clock")"
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
@@ -24,21 +28,21 @@ if [ -f "$STUB_DIR/comments" ]; then
       list=$STUB_DIR/comments
       # shellcheck disable=SC1091 # a test writes it
       [ ! -f "$STUB_DIR/on-list" ] || . "$STUB_DIR/on-list"
-      jq -r "${@: -1}" "$list"; exit ;;
+      gh_jq "${@: -1}" "$list"; exit ;;
     "api repos/ourostack/example/issues/comments/"*)
       jq -e --arg id "${2##*/}" 'any(.[]; .html_url | endswith("-" + $id))' "$STUB_DIR/comments" >/dev/null || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
+      jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
       save --arg id "${4##*/}" --arg at "$at" --arg body "${*: -1}" 'map(if .html_url | endswith("-" + $id) then .body = ($body | ltrimstr("body=")) | .updated_at = $at else . end)'
       [ "$5" = --jq ] || exit 0
-      jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
+      jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
       # Like GitHub, it never gives a deleted comment's number again.
       deleted=$(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0)
       save --argjson deleted "$deleted" --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + $deleted + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
       if [ -f "$STUB_DIR/lost-comment" ]; then echo "HTTP 502" >&2; exit 1; fi
       echo "https://example.test/7#issuecomment-$(($(jq length "$STUB_DIR/comments") + deleted))"; exit ;;
-    "api --method GET repos/ourostack/example/issues/7/comments "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
+    "api --method GET repos/ourostack/example/issues/7/comments "*) gh_jq "${@: -1}" "$STUB_DIR/comments"; exit ;;
     "api --method DELETE repos/ourostack/example/issues/comments/"*)
       echo $(($(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/deleted"
       save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
@@ -68,9 +72,9 @@ if [ -d "$STUB_DIR/github.git" ]; then
       # A $STUB_DIR/page-2 file holds how the second page of 100 fails, and an empty-repository file makes the first one fail.
       pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' "$tip" | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
       if [ -f "$STUB_DIR/page-2" ]; then
-        jq '.[:100]' <<<"$pages" | jq -r "${@: -1}"; echo '{"message":"No"}'; echo "gh: No ($(cat "$STUB_DIR/page-2"))" >&2; exit 1
+        jq '.[:100]' <<<"$pages" | gh_jq "${@: -1}"; echo '{"message":"No"}'; echo "gh: No ($(cat "$STUB_DIR/page-2"))" >&2; exit 1
       fi
-      jq -r "${@: -1}" <<<"$pages"; exit ;;
+      gh_jq "${@: -1}" <<<"$pages"; exit ;;
   esac
 fi
 case "$*" in
@@ -88,7 +92,7 @@ case "$*" in
   # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
-  "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | jq -r "${@: -1}" ;;
+  "api repos/ourostack/example/commits/"*"/pulls "*) [ ! -f "$STUB_DIR/commit-pulls-refused" ] || exit 1; (cat "$STUB_DIR/commit-pulls" 2>/dev/null || echo '[]') | gh_jq "${@: -1}" ;;
   "api user "*) echo alice ;;
   "api -i rate_limit") printf 'HTTP/2.0 200 OK\r\nDate: %s\r\n\r\n{}\n' "$(jq -nr '(env.OURO_PR_NOW // "1800000000") | tonumber | strftime("%a, %d %b %Y %H:%M:%S GMT")')" ;;
   "api --method GET repos/ourostack/example/activity "*) cat "$STUB_DIR/pushed-at" ;;
@@ -104,7 +108,7 @@ case "$*" in
     echo "https://example.test/7#issuecomment-2" ;;
   "api repos/ourostack/example/issues/comments/"*)
     if [ -f "$STUB_DIR/edited" ]; then echo false; elif [ ! -f "$STUB_DIR/posted" ]; then echo true
-    else jq -Rrs '{created_at: "now", updated_at: "now", body: sub("^body="; "")} | '"${@: -1}" "$STUB_DIR/posted"; fi ;;
+    else jq -Rs '{created_at: "now", updated_at: "now", body: sub("^body="; "")}' "$STUB_DIR/posted" | gh_jq "${@: -1}"; fi ;;
   "api --method DELETE repos/ourostack/example/issues/comments/"*)
     id=${4##*/}; grep -v "#issuecomment-$id\$" "$STUB_DIR/events" >"$STUB_DIR/kept"; mv "$STUB_DIR/kept" "$STUB_DIR/events" ;;
   "api --method POST repos/ourostack/example/issues/"*"/assignees "*) [ -f "$STUB_DIR/ignore-assignee" ] || echo "bob,alice" ;;
@@ -115,12 +119,12 @@ case "$*" in
   "api --paginate repos/ourostack/example/pulls?"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
-    if [ -f "$STUB_DIR/open-pulls" ]; then jq -r "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
+    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
   "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     state=open; case "$*" in *"/issues/22 "*) state=closed ;; esac
-    jq -n --arg state "$state" '{pull_request: {}, state: $state}' | jq -r "${@: -1}" ;;
+    jq -n --arg state "$state" '{pull_request: {}, state: $state}' | gh_jq "${@: -1}" ;;
   "api "*"repos/ourostack/example/issues/"*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     case "$*" in
@@ -144,7 +148,7 @@ case "$*" in
     echo "" ;;
   "pr view "*" --json title,body --jq "*) # the published text, from $STUB_DIR/published
     [ -f "$STUB_DIR/published" ] || exit 1
-    jq -r "${@: -1}" "$STUB_DIR/published" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/published" ;;
   "pr view "*)
     [[ ! "$3" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+$ ]] || exit 1
     if [ -f "$STUB_DIR/target-repo" ] && [[ "$*" == *" --json url --jq .url" ]]; then
@@ -157,7 +161,7 @@ case "$*" in
       exit
     fi
     if [ -f "$STUB_DIR/fork" ] && [ "$3" = reversed ]; then
-      echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | jq -r "${@: -1}"
+      echo '{"number":8,"state":"OPEN","url":"https://github.com/ourostack/example/pull/8","baseRefName":"main"}' | gh_jq "${@: -1}"
       exit
     fi
     [ -f "$STUB_DIR/pr" ] || exit 1
@@ -176,12 +180,12 @@ case "$*" in
       changed=$(cat "$STUB_DIR/changed-files" 2>/dev/null || echo 1)
       jq --argjson changed "$changed" '. + {changedFiles: $changed, statusCheckRollup: (.statusCheckRollup // [])}' "$STUB_DIR/pr"; exit
     fi
-    jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
+    gh_jq "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
   "api repos/ourostack/example/pulls/"[59]" --jq .stack.number"*)
     [ -f "$STUB_DIR/stack-pr" ] || exit 0
-    jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/stack-pr" ;;
   "api repos/ourostack/example/pulls/"[59])
     cat "$STUB_DIR/stack-pr" ;;
   "api repos/ourostack/example/stacks/"*)
@@ -208,7 +212,7 @@ case "$*" in
   "api --paginate repos/ourostack/example/compare/base1...head1?per_page=100 "*)
     [ ! -f "$STUB_DIR/commits-fail" ] || exit 1
     [ -f "$STUB_DIR/commits" ] || exit 0
-    jq -r "${@: -1}" "$STUB_DIR/commits" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/commits" ;;
   "api -i repos/ourostack/example/pulls/"*) printf 'HTTP/2.0 200 OK\r\n\r\nopen|false|clean|head1|false\n' ;;
   "api -i repos/ourostack/example/commits/head1/check-runs"*)
     if [ -f "$STUB_DIR/pending-check" ]; then
@@ -224,7 +228,7 @@ case "$*" in
       [[ "$*" == *"resource(url:"* ]] || exit 1
       echo off; exit 0
     fi
-    jq -r "${@: -1}" "$STUB_DIR/merge-status" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*mergeStateStatus*) # what watch.sh judges a pull request by
     if [ -f "$STUB_DIR/pr-after-checks" ]; then cp "$STUB_DIR/pr-after-checks" "$STUB_DIR/pr"; fi
     how=SUCCESS; [ ! -f "$STUB_DIR/checks-fail" ] || how=FAILURE
@@ -249,15 +253,15 @@ case "$*" in
     if [ -f "$STUB_DIR/truncated-after-first" ] && [ "${n:-0}" -ge 2 ]; then truncated=true; fi
     jq -n --argjson truncated "$truncated" --slurpfile queue <(cat "$STUB_DIR/queue" 2>/dev/null) --slurpfile rules <(cat "$STUB_DIR/rules" 2>/dev/null) '
       {data: {repository: ({squashMergeAllowed: true, autoMergeAllowed: false} + ($queue[0].data.repository // {}) + {ref: {rules: {pageInfo:{hasNextPage:$truncated}, nodes:
-        [$rules[0] // [] | .[] | {type: (.type | ascii_upcase), parameters: {requiredStatusChecks: .parameters.required_status_checks}}]}}})}}' | jq -r "${@: -1}" ;;
+        [$rules[0] // [] | .[] | {type: (.type | ascii_upcase), parameters: {requiredStatusChecks: .parameters.required_status_checks}}]}}})}}' | gh_jq "${@: -1}" ;;
   "api graphql "*)
     [ -f "$STUB_DIR/queue" ] || exit 0
-    jq -r "${@: -1}" "$STUB_DIR/queue" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/queue" ;;
   "api repos/ourostack/example/rules/branches/"*)
     # Like gh, which prints GitHub's error even with --jq.
     if [ -f "$STUB_DIR/rules-fail" ]; then printf '{\n  "message": "API rate limit exceeded",\n  "status": "403"\n}\n'; exit 1; fi
     [ -f "$STUB_DIR/rules" ] || exit 0
-    jq -r "${@: -1}" "$STUB_DIR/rules" ;;
+    gh_jq "${@: -1}" "$STUB_DIR/rules" ;;
   "api repos/ourostack/example/branches/main --jq .protection"*) echo 0 ;;
   "api repos/ourostack/example --jq "*) echo "true --squash" ;;
   "pr merge --auto "*)

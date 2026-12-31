@@ -10,6 +10,10 @@ rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
 printf '#!/bin/sh\nif [ "$*" = +%%s ] && [ -f "$STUB_DIR/clock" ]; then cat "$STUB_DIR/clock"; else exec /bin/date "$@"; fi\n' >"$work/bin/date"; chmod +x "$work/bin/date"
+# Every sleep the script starts leaves its number, so a test can tell whether it's still running.
+printf '#!/bin/sh\n[ ! -f "$STUB_DIR/sleeps" ] || echo $$ >>"$STUB_DIR/sleeps"\nexec /bin/sleep "$@"\n' >"$work/bin/sleep"; chmod +x "$work/bin/sleep"
+# The script ends all it started. GitHub's side of a push isn't part of that, so here it gets a process group of its own.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="remote.$work/stub/ourostack/example.git.receivepack" GIT_CONFIG_VALUE_0="perl -e 'setpgrp(0, 0); exec @ARGV' git-receive-pack"
 fails=0
 ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1"; if [ -n "${2:-}" ]; then sed 's/^/     /' "$2"; fi; fails=1; }
@@ -707,5 +711,85 @@ same "and isn't read" 0 "$(grep -c /activity "$work/stub/log")"
 own_push 10 7; in_comment "Ready for review: https://github.com/ourostack/example/commit/0123456789abcdef0123456789abcdef01234567" 170
 expect 0 "a claimed pull request with saved work" ouro b claim "$ISSUE"
 same "isn't called another pull request for itself" 0 "$(grep -c 'example/pull/7' "$work/out")"
+
+# status on the pull request itself agrees too: 7 is the open pull request.
+open_pull() { # what the stub says of it: it's set to merge
+  : >"$work/stub/is-pull"; echo '{"url": "https://github.com/ourostack/example/pull/7", "comments": []}' >"$work/stub/pr"
+  echo '{"data": {"repository": {"pullRequest": {"state": "OPEN", "isInMergeQueue": false, "mergeQueueEntry": null, "autoMergeRequest": {"enabledAt": "2027-01-15T07:00:00Z"}}}}}' >"$work/stub/merge-status"
+}
+own_push 10 7; open_pull; pull_status
+has "a push to the pull request itself is live to its status" "#7 is claimed by b since"
+expect 0 "which succeeds" ouro "" status "$ISSUE"
+expect 1 "and to claim" ouro a claim "$ISSUE"
+own_push 170 7; open_pull; pull_status
+has "an old push to it has lapsed to its status" "the claim on #7 by b since 2027-01-15T05:00:00Z lapsed"
+own_push 10 7; open_pull; echo /activity >"$work/stub/refuse"
+expect 1 "its status fails when that push can't be read" ouro "" status "$ISSUE"
+has "without saying that the claim lapsed" "b claimed #7 at 2027-01-15T05:00:00Z"
+has "and still says how it merges" "is set to merge once green"
+expect 1 "claim refuses it then" ouro a claim "$ISSUE"
+new_issue; open_pull; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"
+expect 1 "its status fails when its claims can't be read" nogit "" status "$ISSUE"
+has "and says so" "could not read #7's claims"
+has "and how it merges" "is set to merge once green"
+echo closed >"$work/stub/state"
+expect 0 "a closed pull request's claims don't matter" nogit "" status "$ISSUE"
+same "so nothing is said about them" 0 "$(grep -c "7's claims" "$work/out")"
+
+# GitHub takes a push whose answer never comes, and then git can't be read either. GitHub's list of commits has it, so it's done and nothing more is written.
+landed() { # landed <name> <exit> <who has it then> <commits then> <comments it tries> <session> <args...>
+  local name=$1 want=$2 holder=$3 count=$4 tries=$5; shift 5
+  printf '#!/bin/sh\n[ "$(git rev-list --count refs/ouro-claims/7)" != %s ] || { rm -f "%s"; sleep 12; }\n' "$count" "$work/stub/ourostack/example.git" >"$work/stub/github.git/hooks/post-receive"
+  chmod +x "$work/stub/github.git/hooks/post-receive"; echo "$no_comments" >"$work/stub/refuse"
+  OURO_PR_CLAIMS_WAIT=${TAKES:-5} expect "$want" "$name that git took is done, though its answer got lost and git can't be read" ouro "$@"
+  same "and nothing more is written ($name)" "$holder $count $tries" "$(standing) $(commits) $(grep -c "$no_comments" "$work/stub/log")"
+}
+new_issue; landed "a claim" 0 "claimed a" 1 0 a claim "$ISSUE"
+new_issue; in_ref "$(claimed a)" 90; landed "a renewal" 0 "claimed a" 2 0 a claim "$ISSUE" --renew
+new_issue; in_ref "$(claimed a)" 10; landed "a note" 0 "claimed a" 2 0 a claim "$ISSUE" --says "Branch: x"
+new_issue; in_ref "$(claimed b)" 60; landed "a takeover" 0 "claimed a" 2 1 a claim "$ISSUE" --take-over "it stopped" --from b
+has "but for telling the holder" "GitHub refused the comment that tells b"
+new_issue; in_ref "$(claimed a)" 10; landed "a hand-on" 0 "claimed b" 2 0 a release "$ISSUE" --to b "it's theirs"
+new_issue; in_ref "$(claimed a)" 10; landed "a release" 0 "free released-by" 2 0 a release "$ISSUE" "nothing was started"
+new_issue; elsewhere in_comment "$(claimed b)" -1; landed "taking a claim back" 1 "claimed b" 2 0 a claim "$ISSUE"
+has "in words boxes read" "so your claim was taken back"
+
+# Nothing a command started still runs when it returns.
+running() { # what is left of what the script started, a moment later
+  local pid
+  sleep 0.5
+  while read -r pid; do if kill -0 "$pid" 2>/dev/null; then echo "sleep $pid"; fi; done <"$work/stub/sleeps"
+  ps -Ao pid=,args= | grep -F "127.0.0.1:${port:-none}/" | grep -vF 'grep -F'
+}
+new_issue; : >"$work/stub/sleeps"
+OURO_PR_CLAIMS_WAIT=60 expect 0 "a claim that git takes at once" ouro a claim "$ISSUE"
+same "leaves nothing running" "" "$(running)"
+# A server that takes each connection and never answers. It ends itself after ten minutes.
+perl -MIO::Socket::INET -e 'alarm 600; $s = IO::Socket::INET->new(Listen => 50, LocalAddr => "127.0.0.1") or die; open F, ">", "$ARGV[0].new"; print F $s->sockport; close F; rename "$ARGV[0].new", $ARGV[0];
+  while ($c = $s->accept) { push @c, $c; open L, ">>", "$ARGV[0].calls"; print L "x\n"; close L }' "$work/port" &
+server=$!; trap 'kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
+for ((i = 0; i < 300; i++)); do [ ! -f "$work/port" ] || break; sleep 0.1; done
+port=$(cat "$work/port"); mkdir "$work/tmp"; : >"$work/port.calls"
+calls() { grep -c x "$work/port.calls"; }
+silent() { TMPDIR=$work/tmp claims_git=http://127.0.0.1:$port ouro "$@"; }
+new_issue; : >"$work/stub/sleeps"
+OURO_PR_CLAIMS_WAIT=2 expect 0 "a claim when git never answers" silent a claim "$ISSUE"
+same "leaves nothing running" "" "$(running)"
+same "nor any file" "" "$(ls -A "$work/tmp")"
+same "and asks git once to read and once to write" "claimed a 2" "$(standing) $(calls)"
+: >"$work/port.calls"; : >"$work/stub/sleeps"
+set -m; OURO_PR_CLAIMS_WAIT=60 silent a release "$ISSUE" "nothing was started" >"$work/out" 2>&1 & job=$!; set +m
+for ((i = 0; i < 600; i++)); do [ "$(calls)" = 0 ] || break; sleep 0.1; done
+kill -INT -- "-$job"; wait "$job" 2>/dev/null
+same "a command that's stopped with Ctrl-C leaves nothing running either" "" "$(running)"
+kill "$server"; wait "$server" 2>/dev/null
+
+# A read that takes git 6 seconds, as on a busy machine, is waited for.
+printf '#!/bin/sh\ncase "$*" in *" fetch "*) sleep 6 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"; chmod +x "$work/bin/git"
+new_issue; in_ref "$(claimed b)" 5; echo git/ref/ouro-claims >"$work/stub/refuse"; : >"$work/stub/sleeps"
+expect 0 "a slow read of git gives the answer" ouro "" status "$ISSUE"
+has "which is right" "claimed b since"
+same "and leaves nothing running" "" "$(running)"
+rm "$work/bin/git"
 
 exit $fails

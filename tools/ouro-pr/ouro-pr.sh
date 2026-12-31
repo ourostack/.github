@@ -102,22 +102,30 @@
 # The rule it serves: https://github.com/ourostack/.github/blob/main/agents/prs-merge-within-30-minutes.md
 set -euo pipefail
 
+# Runs $2... for $1 seconds at most. Everything that starts is in one process group and has ended when this returns: Git leaves the programs it
+# started running when it's killed. If this script is killed first, they end once the seconds are over. (Copilot's shell refuses "kill 0".)
+briefly() (
+  group="" watcher="" seconds=$1; shift
+  exec 3>&2 2>/dev/null # bash reports each group it ends
+  trap 'for job in $group $watcher; do kill -KILL -- "-$job" || true; done' EXIT
+  set -m
+  "$@" </dev/null 2>&3 3>&- &
+  group=$!
+  (sleep "$seconds"; kill -KILL -- "-$group") >/dev/null 3>&- &
+  watcher=$!
+  set +m
+  wait "$group"
+)
+
 # A copy saved in a clone never updates, and an old one keeps old rules: one without the claims lint opened pull
 # requests whose text failed ouro-ui's Claims check. So every run starts main's copy, which the alias already
 # fetched; this one fetches it (15 seconds at most) and runs it in its place unless the two are the same.
 run_main_copy() {
   [ -z "${OURO_PR_MAIN:-}" ] || return 0
-  local self=${BASH_SOURCE[0]} latest err pid watcher status
+  local self=${BASH_SOURCE[0]} latest err status=0
   latest=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-main.XXXXXX")
   err=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-err.XXXXXX")
-  gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$latest" 2>"$err" &
-  pid=$!
-  (sleep 15 && kill "$pid" 2>/dev/null) &
-  watcher=$!
-  status=0
-  wait "$pid" || status=$?
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
+  briefly 15 gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$latest" 2>"$err" || status=$?
   if [ "$status" -eq 0 ] && head -n 1 "$latest" | grep -q '^#!/usr/bin/env bash'; then
     rm -f "$err"
     if cmp -s "$latest" "$self"; then
@@ -204,7 +212,7 @@ say_same_files() {
   { [ "${new_pr:-0}" = 1 ] && [ "$probe" != 1 ] && [ "$dry" != 1 ] || [ "${same_files_retry:-0}" = 1 ]; } &&
     [ -z "${same_files_said:-}" ] || return 0
   same_files_said=1
-  local mine named commits found open data files count pid watcher status=0 which="it" leave="both" close=""
+  local mine named commits found open data files count status=0 which="it" leave="both" close=""
   if [ "${same_files_retry:-0}" = 1 ]; then
     data=$(gh pr view "$url" --json url,title,body,baseRefName,files,changedFiles,commits 2>/dev/null) || { same_files_failed; return 1; }
     count=$(jq -er '.changedFiles | select(type == "number" and . > 0)' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
@@ -222,14 +230,7 @@ say_same_files() {
     commits=$(git rev-list "$range") || { same_files_failed; return 1; }
   fi
   open=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-open.XXXXXX") || { same_files_failed; return 1; }
-  gh pr list --repo "$name" --state open --limit 300 --json number,title,url,files,changedFiles,headRefOid,headRefName,isCrossRepository >"$open" 2>/dev/null &
-  pid=$!
-  # It holds none of this output open, or a caller's `| tail` would wait for its sleep.
-  (sleep "${OURO_PR_FILES_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
-  watcher=$!
-  wait "$pid" 2>/dev/null || status=$?
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
+  briefly "${OURO_PR_FILES_WAIT:-30}" gh pr list --repo "$name" --state open --limit 300 --json number,title,url,files,changedFiles,headRefOid,headRefName,isCrossRepository >"$open" 2>/dev/null || status=$?
   if [ "$status" != 0 ]; then rm -f "$open"; same_files_failed; return 1; fi
   if ! jq -e 'type == "array" and all(.[]; (.number | type) == "number" and (.title | type) == "string" and
     (.url | type) == "string" and (.files | type) == "array" and (.changedFiles | type) == "number" and
@@ -316,7 +317,6 @@ conflicts_with() {
 start_queue_clashes() {
   [ "$dry" != 1 ] && [ "$probe" != 1 ] && [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = false ] || return 0
   queue_at=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-queue.XXXXXX") || { queue_at=""; return 0; }
-  trap end_queue_clashes EXIT
   set -m # a process group of its own, so that ending it ends the Git and gh it started too
   find_queue_clashes "$queue_at" "$(git rev-parse HEAD)" >/dev/null 2>&1 </dev/null &
   queue_pid=$!
@@ -328,13 +328,16 @@ end_queue_clashes() {
   rm -rf "$queue_at"
   queue_at=""
 }
+leave() { end_queue_clashes; rmdir "$git_silent" 2>/dev/null || true; }
 say_queue_clash() {
   [ -n "${queue_at:-}" ] || return 0
   local watcher number title files links="" it="it" them="It" found="" method="" late="" again
+  set -m # as above, so that its sleep ends too
   (sleep "${OURO_PR_QUEUE_WAIT:-30}" && : >"$queue_at/late" && kill -- "-$queue_pid") >/dev/null 2>&1 &
   watcher=$!
+  set +m
   wait "$queue_pid" 2>/dev/null || true
-  kill "$watcher" 2>/dev/null || true
+  kill -- "-$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
   found=$(head -n 3 "$queue_at/found" 2>/dev/null) || found=""
   if [ ! -e "$queue_at/finished" ] && [ -s "$queue_at/method" ] && [ -e "$queue_at/late" ]; then late=1; fi
@@ -377,7 +380,7 @@ replay_conflict() {
   done <<<"$list"
 }
 # Git, asking for no password or passphrase and printing nothing. It takes the place of the shell it runs in, so killing that
-# stops Git: run it with & or in ( ).
+# stops Git: run it with briefly, with & or in ( ).
 git_silently() {
   local ssh
   ssh=${GIT_SSH_COMMAND:-$(git config core.sshCommand || true)}
@@ -385,17 +388,7 @@ git_silently() {
   GIT_TERMINAL_PROMPT=0 exec env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git "$@" >/dev/null 2>&1 </dev/null
 }
 # Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
-fetch_briefly() {
-  local pid watcher status=0
-  git_silently fetch -q --no-tags "$1" "$2" &
-  pid=$!
-  (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
-  watcher=$!
-  wait "$pid" 2>/dev/null || status=$?
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
-  return "$status"
-}
+fetch_briefly() { briefly "${OURO_PR_FETCH_WAIT:-30}" git_silently fetch -q --no-tags "$1" "$2"; }
 # The same for pull request $2 of $1, whose head is $3 and base branch $4, from a clone of that repository. A shallow one
 # lacks the commits to compare, and fetching them can take the whole history.
 replay_conflict_of() {
@@ -637,19 +630,21 @@ commit_claims() {
 
 # Those commits, newest first, one JSON line each. It asks git, because GitHub's list of a ref's commits can be behind what git has just taken. Where
 # git can't be reached it asks GitHub which commit is newest, and for the list from that one, which can't be behind. No such ref is a 404, or a 409 in an
-# empty repository. With claims_from it reads them there, in a repository they were fetched into.
-claims_from=""
+# empty repository. With claims_from it reads them there, in a repository they were fetched into. A read took up to 5 seconds on a busy Mac, so Git gets
+# 15 (OURO_PR_CLAIMS_WAIT). A command reads many times, so once Git let that pass, the folder git_silent sends its other reads straight to GitHub.
+claims_from="" git_silent=${TMPDIR:-/tmp}/ouro-pr-git-silent.$$
 claim_commits() {
   local got=0 dir newest
   if [ -n "$claims_from" ]; then commits_in "$claims_from"; return; fi
-  if dir=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-claims.XXXXXX"); then
-    claims_until=$((SECONDS + 5))
+  if [ ! -d "$git_silent" ] && dir=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-claims.XXXXXX"); then
+    claims_until=$((SECONDS + ${OURO_PR_CLAIMS_WAIT:-15}))
     if git init -q --bare "$dir/git" 2>/dev/null && fetch_claims "$dir" "${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" "$2"; then
       commits_in "$dir/git" || got=1
       rm -rf "$dir"
       return "$got"
     fi
     rm -rf "$dir"
+    [ "$SECONDS" -lt "$claims_until" ] || mkdir "$git_silent" 2>/dev/null || true
   fi
   newest=$(gh api "repos/$1/git/ref/ouro-claims/$2" --jq .object.sha 2>&1) || case $newest in
     *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
@@ -1144,18 +1139,11 @@ github_epoch() {
 # claims_until, in case GitHub doesn't answer. What git says goes to $1/said.
 claims_until=0
 claims_git() {
-  local dir=$1 pid watcher status=0 left=$((claims_until - SECONDS))
+  local dir=$1 left=$((claims_until - SECONDS))
   shift
   [ "$left" -gt 0 ] || { echo "no time left" >"$dir/said"; return 1; }
-  GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true LC_ALL=C git --git-dir="$dir/git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-    -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@" >/dev/null 2>"$dir/said" </dev/null &
-  pid=$!
-  (sleep "$left" && kill "$pid") >/dev/null 2>&1 &
-  watcher=$!
-  wait "$pid" 2>/dev/null || status=$?
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
-  return "$status"
+  briefly "$left" env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true LC_ALL=C git --git-dir="$dir/git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+    -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@" >/dev/null 2>"$dir/said"
 }
 
 # Keeps each text from $3 on, for issue $2, as a commit on refs/ouro-claims/<issue> (commit_claims says what one may hold), all in one
@@ -1218,10 +1206,12 @@ fetch_claims() {
 
 # Whether commit $3 (its link) is among the claims kept in git for issue $2.
 claim_landed() {
-  local try
+  local try list
   for try in 1 2; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
-    if (claims_from=""; claim_commits "$1" "$2") 2>/dev/null | grep -F "{\"sha\":\"${3##*/}\"" >/dev/null; then return 0; fi
+    # gh sorts the keys, and a list that breaks off can have it already.
+    list=$(claims_from=""; claim_commits "$1" "$2" 2>/dev/null) || true
+    if grep -F "\"sha\":\"${3##*/}\"" >/dev/null <<<"$list"; then return 0; fi
   done
   return 1
 }
@@ -2158,6 +2148,7 @@ gh ouro-pr status <issue-or-pr>: for an issue, prints claimed, lapsed, free, or 
   A free issue names the last effective release comment, if any. An unreadable issue or claim exits nonzero.
   A number uses GH_REPO or this folder's repository; an issue link or owner/repo#number works from any folder.
   For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details. If somebody has claimed it, says who on standard error.
+  Exits nonzero when it can't read either one, and still says the other.
 HELP
       ;;
     help) whole_help ;;
@@ -2267,25 +2258,34 @@ watch_them() {
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
-# Says who has a claim on pull request $1 (its link), apart from how it merges: a claim kept in git shows nowhere on its page.
+# Says who has a claim on pull request $1 (its link), apart from how it merges: a claim kept in git shows nowhere on its page. Fails when it can't tell.
 say_pull_claim() {
-  local name n events claim_state who since url read
+  local name n events claim_state=unread who="" since url read
   [[ $1 =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+) ]] || return 0
   name=${BASH_REMATCH[1]} n=${BASH_REMATCH[2]}
   # The pushes, which take more calls to read, matter only to a claim that looks lapsed.
   for read in claim_events issue_events; do
-    events=$("$read" "$name" "$n") || { say "could not read #$n's claims, so whether somebody has it is unknown."; return 0; }
+    events=$("$read" "$name" "$n") || { claim_state=unread; break; }
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds" "" yes)"
     [ "$claim_state" = lapsed ] || break
   done
   # Nobody works on a closed one, whatever its last claim says.
-  [ -z "$who" ] || [ "$(gh api "repos/$name/issues/$n" --jq .state 2>/dev/null)" != closed ] || return 0
+  [ "$claim_state$who" = free ] || [ "$(gh api "repos/$name/issues/$n" --jq .state 2>/dev/null)" != closed ] || return 0
   case $claim_state in
-    unknown) say "$who claimed #$n at $since and may still be on it ($url)." ;;
+    unread) say "could not read #$n's claims, so whether somebody has it is unknown."; return 1 ;;
+    unknown) say "$who claimed #$n at $since and may still be on it ($url)."; return 1 ;;
     live) say "#$n is claimed by $who since $since ($url)." ;;
     lapsed) say "the claim on #$n by $who since $since lapsed ($url)." ;;
     free) [ -z "$who" ] || { say "nobody has #$n: $who released it at $since."; say_release "$name" "$url"; } ;;
   esac
+}
+# gh ouro-pr status on pull request $1, whose link is $2: who has it and how it merges, and fails when either is unknown.
+pull_status() {
+  local claims=0 merges=0
+  say_pull_claim "$2" || claims=1
+  merge_status "$1" || merges=$?
+  [ "$merges" != 0 ] || merges=$claims
+  return "$merges"
 }
 if [ "${1:-}" = same-files ]; then
   [ $# -eq 2 ] && [[ $2 =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$ ]] ||
@@ -2299,8 +2299,7 @@ if [ "${1:-}" = status ]; then
   [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   target=$2
   if [[ ! $target =~ ^https://github\.com/[^/]+/[^/]+/issues/ ]] && pull_link=$(gh pr view "$target" --json url --jq .url 2>/dev/null); then
-    say_pull_claim "$pull_link"
-    merge_status "$target"; exit $?
+    pull_status "$target" "$pull_link"; exit $?
   fi
   status_repo="" status_number=${target#\#}
   if [[ $target =~ ^(https://github\.com/)?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(/issues/|#)([0-9]+)([#?].*)?$ ]]; then
@@ -2315,7 +2314,7 @@ if [ "${1:-}" = status ]; then
     { say "could not read $status_repo#$status_number."; exit 1; }
   case $status_type in
     open|closed) issue_status "$status_repo" "$status_number" "$status_type"; exit $? ;;
-    pull) say_pull_claim "https://github.com/$status_repo/pull/$status_number"; merge_status "https://github.com/$status_repo/pull/$status_number"; exit $? ;;
+    pull) target=https://github.com/$status_repo/pull/$status_number; pull_status "$target" "$target"; exit $? ;;
     *) say "could not read $status_repo#$status_number."; exit 1 ;;
   esac
 fi
@@ -3280,5 +3279,6 @@ echo "$url"
 # Read the whole script before running any of it. A test that needs only the functions loads it with OURO_PR_LIB=1.
 if [ -z "${OURO_PR_LIB:-}" ]; then
   run_main_copy "$@"
+  trap leave EXIT
   main "$@"
 fi

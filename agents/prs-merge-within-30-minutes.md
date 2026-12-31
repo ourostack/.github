@@ -85,7 +85,7 @@ Only wait for what can happen before this pull request merges, such as a test of
 
 If a pull request says "Waiting on", don't merge it another way. If its owner is gone, find out what it waited for, then end it.
 
-To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It says whether it is in the merge queue (with its position, when it joined, how long it has waited and how many are behind it), set to merge once green, waiting on a named hold, or has nothing set to merge it. It shows a named hold even when the pull request is also queued or set to merge. Do not infer that nothing will merge it from `autoMergeRequest` alone: GitHub clears that field when it enters the queue.
+To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It fails when it can't read that or who has claimed the pull request, and still says whatever it could read. It says whether it is in the merge queue (with its position, when it joined, how long it has waited and how many are behind it), set to merge once green, waiting on a named hold, or has nothing set to merge it. It shows a named hold even when the pull request is also queued or set to merge. Do not infer that nothing will merge it from `autoMergeRequest` alone: GitHub clears that field when it enters the queue.
 
 ### If you have something to add once it's in a merge queue
 
