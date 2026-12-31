@@ -284,6 +284,7 @@ fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck fals
 jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
 run o/r#1
 is "a failed queue build does not hide its own required failure" 1 "Its own required checks failed: lint. Fix those rather than leaving it queued."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once"; else echo "FAIL its own failure was delayed"; fails=1; fi
 
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
 jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
@@ -295,6 +296,7 @@ fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck fals
 jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
 run o/r#1
 is "an unknown queue problem does not hide its own required failure" 1 "Its own required checks failed: lint."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once even when the queue is unknown"; else echo "FAIL its own failure was delayed"; fails=1; fi
 
 fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
 run o/r#1
