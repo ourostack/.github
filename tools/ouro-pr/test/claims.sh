@@ -851,6 +851,7 @@ signalled() { # signalled <signal> <exit> <which call of git> <name> <session> <
   : >"$work/port.calls"; : >"$work/stub/sleeps"; before="$(standing) $(comments) $(commits)"
   set -m; OURO_PR_CLAIMS_WAIT=$wait silent "$@" >"$work/out" 2>&1 & job=$!; set +m
   for ((i = 0; i < 1200; i++)); do [ "$(calls)" -lt "$nth" ] || break; sleep 0.1; done
+  [ "$(calls)" -ge "$nth" ] || bad "$name: git's call $nth never came, so this says nothing"
   kill "-$signal" -- "-$job"; got=0; wait "$job" 2>/dev/null || got=$?
   same "$name, SIG$signal at git's call $nth: ends there" "$want" "$got"
   for ((i = 0; i < 20; i++)); do left=$(running; ls -A "$work/tmp"); [ -n "$left" ] || break; done

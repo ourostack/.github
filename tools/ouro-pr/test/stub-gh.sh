@@ -120,7 +120,7 @@ case "$*" in
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
   "api repos/ourostack/example --jq "*.default_branch*) echo "ourostack/example main false" ;;
   # The branch's own pull request over REST, from $STUB_DIR/rest-own.
-  "api -X GET repos/ourostack/example/pulls -f state=open -f head=ourostack:feature --jq "*) (cat "$STUB_DIR/rest-own" 2>/dev/null || echo "[]") | jq -r "${@: -1}" || exit 1 ;;
+  "api -X GET repos/ourostack/example/pulls -f state=open -f head=ourostack:feature --jq "*) (cat "$STUB_DIR/rest-own" 2>/dev/null || echo "[]") | gh_jq "${@: -1}" || exit 1 ;;
   # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
