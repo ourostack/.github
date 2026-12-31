@@ -911,7 +911,7 @@ function clashText(pr, numbers) {
   const them = numbered(numbers);
   return [
     `**This conflicts with ${them}, ahead of it in the merge queue.** It's clean on ${base} and stays queued, because ${many ? "they" : "it"} may still leave without merging. If ${many ? "one of them" : "it"} merges, the queue drops this one.`,
-    `**When to settle it:** once ${many ? "one of them" : them} is being built at the front of the queue. Before that it's likely to be wasted work.${isUrgent(pr) ? ` This one is urgent, so it may go to the front first. Then ordinary ones that conflict with it are redone, not this.` : ""}`,
+    `**When to settle it:** once ${many ? "one of them" : them} is being built at the front of the queue. Before that it's likely to be wasted work.${isUrgent(pr) ? ` This one is urgent, so it may go to the front first. Then ordinary ones that conflict with it are redone, not this. So bring in only those that stay ahead of it: other urgent ones, and any already moved to the front or being built.` : ""}`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
     `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once, so that this one's whole change is the last commit. Push the branch without opening a pull request, and say here which branch and commit it is, and which commit of this pull request it was made from. If this pull request changes after that, or conflicts with another one ahead, make a new branch the same way instead of adding to it.`,
     `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
@@ -923,10 +923,10 @@ function clashText(pr, numbers) {
 const TELL_AT_ONCE = 20;
 
 // Tells each PR once about each one ahead that it conflicts with. Returns those that were just told of one.
-export function sayClashes(prs, clashes, { dryRun = false, log = console.log } = {}) {
+export function sayClashes(prs, clashes, { dryRun = false, log = console.log, due = new Map() } = {}) {
   const told = new Set();
   let failed = 0;
-  for (const pr of [...prs].sort((a, b) => isUrgent(b) - isUrgent(a))) {
+  for (const pr of [...prs].sort((a, b) => isUrgent(b) - isUrgent(a) || due.has(b.id) - due.has(a.id))) {
     const numbers = clashes.get(pr.id);
     if (!numbers || !pr.isInMergeQueue) continue;
     const known = clashNotes(pr).flatMap((c) => CLASHES.exec(c.body)?.[1].split(",").map(Number) ?? []);
@@ -1003,14 +1003,20 @@ function lies(pr, now) {
 // Which queued PRs with a conflict are worth a worker's time now. A third of these conflicts come to nothing (#1156), so one waits until
 // GitHub couldn't build it: then the one ahead is being built. An urgent one doesn't wait for that, since boxes are slow to start. But
 // tools/queue-fixes-first takes it past the ordinary ones, and then those are redone, not this. So it's offered only over one that
-// stays ahead of it, or may merge before it's moved: one that is urgent too, was moved to the front, or is being built.
+// stays ahead of it, or may merge before it's moved: one that is urgent too, was moved to the front, or is being built. One labelled
+// `fixes-the-queue` goes past the other urgent ones as well. An urgent one ahead that can't be moved, such as one on hold, counts as
+// staying there. Returns, by PR ID, the numbers of those to settle it with.
 export function dueNow(prs, entries, clashes) {
-  const due = new Set(entries.filter((e) => e.state === "UNMERGEABLE").map((e) => e.pullRequest?.id));
-  const urgent = new Set(prs.filter(isUrgent).map((pr) => pr.id));
-  for (const { repo, pullRequest: pr } of entries) {
-    if (!urgent.has(pr?.id)) continue;
-    const them = entries.filter((e) => e.repo === repo && clashes.get(pr.id)?.includes(e.pullRequest?.number));
-    if (them.some((e) => e.jump || BUILDING.has(e.state) || urgent.has(e.pullRequest.id))) due.add(pr.id);
+  const due = new Map();
+  const ranks = new Map(prs.map((pr) => [pr.id, labelled(pr, ["fixes-the-queue"]) ? 2 : Number(isUrgent(pr))]));
+  const rank = (e) => ranks.get(e.pullRequest?.id) ?? 0;
+  for (const entry of entries) {
+    const { id } = entry.pullRequest ?? {};
+    const numbers = clashes.get(id);
+    if (!numbers) continue;
+    const stay = rank(entry) ? entries.filter((e) => e.repo === entry.repo && numbers.includes(e.pullRequest?.number)
+      && (e.jump || BUILDING.has(e.state) || rank(e) >= rank(entry))).map((e) => e.pullRequest.number) : [];
+    if (stay.length || entry.state === "UNMERGEABLE") due.set(id, stay.length ? stay : numbers);
   }
   return due;
 }
@@ -1102,10 +1108,10 @@ function mergeIt(pr, base, method) {
   return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once the conflict is gone, unless the pull request is on hold."}`;
 }
 
-function offerText(pr) {
+function offerText(pr, numbers) {
   const base = `\`${pr.baseRefName ?? "main"}\``;
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  if (pr.isInMergeQueue) return clashOffer(pr);
+  if (pr.isInMergeQueue) return clashOffer(pr, numbers);
   return [
     "**Nobody has taken this up since the merge queue dropped it over a conflict, so it's offered to a Dev Box.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
@@ -1114,17 +1120,17 @@ function offerText(pr) {
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
-function clashOffer(pr) {
+function clashOffer(pr, numbers) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    "**If you're the one who takes it:** follow the steps in that comment. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and covers every one named ahead; otherwise make a new one. Until the one ahead has merged, stop once the branch is pushed and named here, and hand this back as finished until that one has merged. Don't start a comment with `Waiting on`: that would put this pull request on hold. Whoever takes it after that publishes it.",
+    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
 // clashes: the queued PRs that conflict with one ahead, told: those that heard of it in this run, building: those GitHub is building now,
 // clear: those that conflict with nothing ahead any more, due: see dueNow.
-export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set(), clear = new Set(), due = new Set() } = {}) {
+export function offerDropped(prs, { now = Date.now(), dryRun = false, log = console.log, repos = boxRepos(), clashes = new Map(), told = new Set(), building = new Set(), clear = new Set(), due = new Map() } = {}) {
   const offered = [];
   let failed = 0;
   let spent = false;
@@ -1198,7 +1204,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       if (!dryRun) {
         gql(LABEL, { id: pr.id, l: id });
         try {
-          gql(COMMENT, { id: pr.id, b: offerText(pr) });
+          gql(COMMENT, { id: pr.id, b: offerText(pr, due.get(pr.id)) });
         } catch (err) {
           gql(UNLABEL, { id: pr.id, l: id });
           throw err;
@@ -1225,9 +1231,14 @@ export function main(work = run, log = console.log) {
 }
 
 // For one GitHub couldn't build, processQueue has looked too, and may know of a conflict that the look at the whole queue leaves out.
-export function bothLooks(whole, unbuilt) {
+// The numbers stay in the order of the queue, because that's the order to bring them in.
+export function bothLooks(whole, unbuilt, entries) {
   const clashes = new Map(whole.clashes);
-  for (const [id, numbers] of unbuilt) clashes.set(id, [...new Set([...numbers, ...(clashes.get(id) ?? [])])]);
+  for (const [id, numbers] of unbuilt) {
+    const { repo } = entries.find((e) => e.pullRequest?.id === id);
+    const all = [...numbers, ...(clashes.get(id) ?? [])];
+    clashes.set(id, entries.filter((e) => e.repo === repo && all.includes(e.pullRequest?.number)).map((e) => e.pullRequest.number));
+  }
   return { clashes, clear: new Set([...whole.clear].filter((id) => !clashes.has(id))) };
 }
 
@@ -1259,7 +1270,7 @@ function run() {
     console.log(`::warning::couldn't test the queues for conflicts: ${errorText(err).trim().split("\n")[0]}; the next tick tries again`);
   }
   const queued = processQueue(entries, { ...opts, onBase: whole.onBase });
-  const { clashes, clear } = bothLooks(whole, queued.clashes);
+  const { clashes, clear } = bothLooks(whole, queued.clashes, entries);
   if (queued.failed > 0) process.exitCode = 1;
   // Orphaned merge-group runs are cancelled by each repository with its own token (tools/orphan-runs).
   printSkipped(queued.skipped);
@@ -1269,8 +1280,9 @@ function run() {
   if (failed > 0) process.exitCode = 1;
   console.log(`${prs.length} open PRs checked, ${acted} needed action.`);
   printSkipped(skipped);
-  const said = sayClashes(prs, clashes, opts);
-  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes, building: queued.building, clear, due: dueNow(prs, entries, clashes) }).failed > 0) process.exitCode = 1;
+  const due = dueNow(prs, entries, clashes);
+  const said = sayClashes(prs, clashes, { ...opts, due });
+  if (said.failed + offerDropped(prs, { ...opts, told: said.told, clashes, building: queued.building, clear, due }).failed > 0) process.exitCode = 1;
   if (unmergeable.length > 0) {
     console.log(`\nSkipped ${unmergeable.length} unmergeable PR(s):`);
     for (const pr of unmergeable) {
