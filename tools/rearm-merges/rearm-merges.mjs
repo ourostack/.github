@@ -23,7 +23,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { standingWaits } from "../pr-clock/pr-clock.mjs";
-import { COMMITS_PAGE, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
+import { COMMITS_PAGE, UNSTARTED_MS, aboutRedMain, claimOn, claimsPath, inOrder, keptClaims, mayDecide, waitOn } from "../pr-clock/red-owner.mjs";
 import { BUILDING, baseConflictChecker, isKnownClean } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
 import { MARKER as OWN_TESTS_MARKER, UNSAY, removeOwnFailures } from "./own-tests.mjs";
@@ -1078,6 +1078,7 @@ function isFree(pr, moved, news, now) {
 
 const ISSUE_COMMENTS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){comments(last:100){nodes{body createdAt updatedAt authorAssociation author{login}}}}}}`;
 const MENTIONS = `query($id:ID!){node(id:$id){... on PullRequest{timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state title body repository{nameWithOwner}}}}}}}}}`;
+const ISSUE_PRS = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){issue(number:$n){timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body updatedAt repository{nameWithOwner}}}}}}}}}`;
 
 // The claims on issue or PR n that are kept as commits. One that can't be read throws: that isn't the same as having none.
 function commitClaims(repo, n) {
@@ -1126,7 +1127,14 @@ function takenElsewhere(pr, now) {
   const repo = pr.repository.nameWithOwner;
   for (const n of issuesOf(pr)) {
     const claim = claimOn(issueComments(repo, n).filter(mayDecide));
-    if (claim && now - claim.at < SIGN_MS) return `#${n} has a live claim`;
+    if (!claim || now - claim.at >= SIGN_MS) continue;
+    // One whose worker still waits in line is nobody at work, and `gh ouro-pr claim` gives the issue to whoever can start (arimendelow/desk#891).
+    if (!claim.unstarted || claim.wait || now - claim.unstarted < UNSTARTED_MS) return `#${n} has a live claim`;
+    // A worker that never claims shows only in a pull request of its own.
+    const [owner, name] = repo.split("/");
+    const own = (gql(ISSUE_PRS, { owner, name, n }).repository?.issue?.timelineItems?.nodes ?? []).map((e) => e?.source)
+      .find((s) => s?.state === "OPEN" && s.number !== pr.number && s.repository.nameWithOwner === repo && Date.parse(s.updatedAt) >= claim.unstarted && issuesOf(s).includes(n));
+    if (own) return `#${own.number} is open for #${n} too`;
   }
   const by = (gql(MENTIONS, { id: pr.id }).node?.timelineItems?.nodes ?? []).map((n) => n?.source)
     .find((s) => s?.number && s.state !== "CLOSED" && s.repository?.nameWithOwner === repo && saysItReplaces(s, repo, pr.number));

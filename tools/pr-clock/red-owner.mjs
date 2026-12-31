@@ -4,6 +4,8 @@
 
 export const NOBODY = "**Nobody has it**";
 const LAPSE = 2 * 60 * 60 * 1000; // a claim with no push for this long has lapsed, as `gh ouro-pr claim` reads it
+export const UNSTARTED_MS = 30 * 60 * 1000; // how long a claim whose worker has yet to start keeps an issue from others, as unstarted_seconds in tools/ouro-pr/ouro-pr.sh
+const UNSTARTED = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./; // $not_begun there
 const ARI = "arimendelow";
 const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
@@ -43,11 +45,12 @@ function claimsIn({ body, createdAt, updatedAt }) {
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
   const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
-    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
+    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
+      unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
   const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ ...marks[0], session: handed[0][1], wait: null }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
-    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
+  return [{ ...marks[0], session: handed[0][1], wait: null, unstarted: false }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
+    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
 }
 
 // The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
@@ -87,7 +90,8 @@ export function keptClaims(commits) {
 export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for,
+// and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
 export function claimOn(comments) {
   let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
@@ -95,12 +99,14 @@ export function claimOn(comments) {
     const { release, session, from, by, at } = event;
     if (release) { if (held?.session === session) held = null; }
     else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
-      held = { session, at, claims: [...(!by && held?.session === session ? held.claims : []), event] };
+      const same = !by && held?.session === session && at - held.at <= LAPSE;
+      const unstarted = event.unstarted && (!same || held.unstarted) ? (same ? held.unstarted : at) : null;
+      held = { session, at, unstarted, claims: [...(!by && held?.session === session ? held.claims : []), event] };
     }
   }
   if (!held) return null;
   const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
-  return { session: held.session, at: held.at, wait };
+  return { session: held.session, at: held.at, wait, unstarted: held.unstarted };
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
