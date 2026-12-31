@@ -39,7 +39,7 @@ new_issue() {
   rm -rf "$work/stub"; mkdir -p "$work/stub"; : >"$work/stub/log"; : >"$work/stub/pushes"; echo "[]" >"$work/stub/comments"; echo open >"$work/stub/state"
   git init -q --bare "$work/stub/github.git"
   mkdir "$work/stub/ourostack"; ln -s ../github.git "$work/stub/ourostack/example.git"
-  # What happens at GitHub just before it takes a push, once: another session was quicker, or GitHub is slow.
+  # What happens at GitHub just before it takes a push, once: another session was quicker, or GitHub is slow. A push that must not land while the test looks sleeps 30.
   printf '#!/bin/sh\nunset GIT_QUARANTINE_PATH\n[ ! -f "%s" ] || { mv "%s" "%s"; . "%s"; }\n' "$work/stub/meanwhile" "$work/stub/meanwhile" "$work/stub/meanwhile-now" "$work/stub/meanwhile-now" >"$work/stub/github.git/hooks/update"
   chmod +x "$work/stub/github.git/hooks/update"
 }
@@ -460,7 +460,7 @@ new_issue; echo '/assignees' >"$work/stub/refuse"
 expect 1 "a claim GitHub doesn't assign" ouro a claim "$ISSUE"
 has "says so in words boxes read" "but GitHub didn't assign it"
 same "and is made" "claimed a" "$(standing)"
-new_issue; in_ref "$(claimed a)" 10; echo "sleep 8" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
+new_issue; in_ref "$(claimed a)" 10; echo "sleep 30" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
 OURO_PR_CLAIMS_WAIT=3 expect 1 "a release that got no answer" ouro a release "$ISSUE" "nothing was started"
 has "says so in words boxes read" "GitHub refused the comment on #7 and didn't say whether"
 new_issue; ouro a claim "$ISSUE" >/dev/null 2>&1
@@ -486,10 +486,10 @@ same "and it's true" "free no-release" "$(standing)"
 new_issue; rm "$work/stub/ourostack/example.git"
 expect 0 "a claim git can't keep is made" ouro a claim "$ISSUE"
 same "as a comment" "claimed a 0 1" "$(standing) $(commits) $(comments)"
-new_issue; echo "sleep 8" >"$work/stub/meanwhile"
+new_issue; echo "sleep 30" >"$work/stub/meanwhile"
 OURO_PR_CLAIMS_WAIT=3 expect 0 "a claim doesn't wait for a git server that doesn't answer" ouro a claim "$ISSUE"
 same "it's a comment too" "claimed a 1" "$(standing) $(comments)"
-new_issue; echo "sleep 8" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
+new_issue; echo "sleep 30" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
 OURO_PR_CLAIMS_WAIT=3 expect 1 "a claim that got no answer from git, and no comment, isn't called made" ouro a claim "$ISSUE"
 has "nor refused" "it isn't known whether this was done"
 new_issue; unanswered
@@ -500,7 +500,7 @@ OURO_PR_CLAIMS_WAIT=5 expect 1 "and it still gives way to a comment of the same 
 same "which has the issue" "claimed b" "$(standing)"
 new_issue; in_ref "$(claimed a)" 10; unanswered
 OURO_PR_CLAIMS_WAIT=5 expect 0 "notes git took are added, though the answer got lost" ouro a claim "$ISSUE" --says "Branch: x"
-new_issue; in_ref "$(claimed a)" 10; echo "sleep 8" >"$work/stub/meanwhile"
+new_issue; in_ref "$(claimed a)" 10; echo "sleep 30" >"$work/stub/meanwhile"
 OURO_PR_CLAIMS_WAIT=3 expect 1 "notes that got no answer aren't called added" ouro a claim "$ISSUE" --says "Branch: x"
 has "nor refused" "it isn't known what your claim"
 new_issue; rm "$work/stub/ourostack/example.git"; : >"$work/stub/lost-comment"
@@ -888,5 +888,23 @@ expect 0 "a slow read of git gives the answer" ouro "" status "$ISSUE"
 has "which is right" "claimed b since"
 same "and leaves nothing running" "" "$(running)"
 rm "$work/bin/git"
+
+# On a busy Mac a write's steps took 6 to 18 seconds each (fetching, asking GitHub the time, pushing), so more together than one of them may take. Here each takes 4 of the 7
+# it may. Fetches are slow in the first case only, because the reads fetch too.
+printf '#!/bin/sh\ncase "$*" in *" push "*) sleep 4 ;; *" fetch "*) [ ! -f "$STUB_DIR/slow-fetch" ] || sleep 4 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"
+rm "$work/bin/gh"; printf '#!/bin/sh\n[ "$*" != "api -i rate_limit" ] || sleep 4\nexec "%s" "$@"\n' "$here/stub-gh.sh" >"$work/bin/gh"; chmod +x "$work/bin/git" "$work/bin/gh"
+slowly() { # slowly <name> <who has it then> <commits then> <comments then> <session> <args...>
+  local name=$1 holder=$2 count=$3 said=$4; shift 4
+  echo "$NOW" >"$work/stub/clock"
+  OURO_PR_CLAIMS_WAIT=7 expect 0 "$name whose steps are all slow" ouro "$@"
+  same "is kept in git ($name)" "$holder $count $said" "$(standing) $(commits) $(comments)"
+}
+new_issue; : >"$work/stub/slow-fetch"; elsewhere in_ref "$(released c "nothing was started")" 0; slowly "a claim that another push beats once" "claimed a" 2 0 a claim "$ISSUE"
+new_issue; in_ref "$(claimed a)" 90; slowly "a renewal" "claimed a" 2 0 a claim "$ISSUE" --renew
+new_issue; in_ref "$(claimed b)" 60; slowly "a takeover" "claimed a" 2 1 a claim "$ISSUE" --take-over "it stopped" --from b
+has "and its one comment tells the holder" "took #7 over from b"
+new_issue; in_ref "$(claimed a)" 10; slowly "a hand-on" "claimed b" 2 0 a release "$ISSUE" --to b "it's theirs"
+new_issue; in_ref "$(claimed a)" 10; slowly "a release" "free released-by" 2 0 a release "$ISSUE" "nothing was started"
+rm "$work/bin/git" "$work/bin/gh"; ln -s "$here/stub-gh.sh" "$work/bin/gh"
 
 exit $fails

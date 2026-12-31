@@ -655,17 +655,16 @@ commit_claims() {
 claims_from="" claims_tmp="" git_silent=""
 claims_dir() { mktemp -d "${claims_tmp:-${TMPDIR:-/tmp}}/ouro-pr-claims.XXXXXX"; }
 claim_commits() {
-  local got=0 dir newest
+  local got=0 dir newest git_seconds=${OURO_PR_CLAIMS_WAIT:-15} began=$SECONDS
   if [ -n "$claims_from" ]; then commits_in "$claims_from"; return; fi
   if [ ! -d "$git_silent" ] && dir=$(claims_dir); then
-    claims_until=$((SECONDS + ${OURO_PR_CLAIMS_WAIT:-15}))
     if git init -q --bare "$dir/git" 2>/dev/null && fetch_claims "$dir" "${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" "$2"; then
       commits_in "$dir/git" || got=1
       rm -rf "$dir"
       return "$got"
     fi
     rm -rf "$dir"
-    [ "$SECONDS" -lt "$claims_until" ] || [ -z "$git_silent" ] || mkdir "$git_silent" 2>/dev/null || true
+    [ $((SECONDS - began)) -lt "$git_seconds" ] || [ -z "$git_silent" ] || mkdir "$git_silent" 2>/dev/null || true
   fi
   newest=$(gh api "repos/$1/git/ref/ouro-claims/$2" --jq .object.sha 2>&1) || case $newest in
     *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
@@ -1173,14 +1172,12 @@ github_epoch() {
   [ -n "$at" ] && jq -nr --arg at "$at" '$at | strptime("%a, %d %b %Y %H:%M:%S GMT") | mktime' 2>/dev/null
 }
 
-# Runs git $2... in the temporary repository $1/git, signed in as gh is. It asks nothing, and is stopped when $SECONDS reaches
-# claims_until, in case GitHub doesn't answer. What git says goes to $1/said.
-claims_until=0
+# Runs git $2... in the temporary repository $1/git, signed in as gh is. It asks nothing, and is stopped after the
+# caller's git_seconds, in case GitHub doesn't answer. What git says goes to $1/said.
 claims_git() {
-  local dir=$1 left=$((claims_until - SECONDS))
+  local dir=$1
   shift
-  [ "$left" -gt 0 ] || { echo "no time left" >"$dir/said"; return 1; }
-  briefly "$left" env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true LC_ALL=C git --git-dir="$dir/git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+  briefly "$git_seconds" env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=true LC_ALL=C git --git-dir="$dir/git" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
     -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@" >/dev/null 2>"$dir/said"
 }
 
@@ -1188,27 +1185,26 @@ claims_git() {
 # push, and sets posted, the last one's link.
 # Each commit goes on the newest one and is never dated before it, so when two sessions write together, the one GitHub took first
 # is first. While guard names a session that claims, may_claim judges each push by the commits it goes on, and what it returns but 0 is returned.
-# Returns 1 when git couldn't: this account may not push there, or GitHub doesn't answer. It gives up after 20 seconds in all
-# (OURO_PR_CLAIMS_WAIT), about what the rest of a claim takes. When a push got no answer, it asks GitHub whether the commit is there. If
-# it isn't, it may still come, so unsure then has its link.
+# Returns 1 when git couldn't: this account may not push there, or GitHub doesn't answer. Each fetch and push gets 45 seconds
+# (OURO_PR_CLAIMS_WAIT), because one took up to 18 on a busy Mac. The first without an answer is the last, so a silent GitHub costs that
+# once. When it was a push, it asks GitHub whether the commit is there. If it isn't, it may still come, so unsure then has its link.
 unsure=""
 write_claim() {
-  local name=$1 n=$2 url="${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" dir _ tip prev at tree commit="" text wrote=1 began
+  local name=$1 n=$2 url="${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" dir _ tip prev at tree commit="" text wrote=1 git_seconds=${OURO_PR_CLAIMS_WAIT:-45}
   shift 2
   unsure=""
   if [ "$dry" = 1 ]; then for text in "$@"; do posted=$(run git push "$url" "<a commit that says: $text>:refs/ouro-claims/$n"); done; return 0; fi
   [ -n "$user_login" ] || read_user
   [ -n "$user_login" ] || return 1
   dir=$(claims_dir) || return 1
-  claims_until=$((SECONDS + ${OURO_PR_CLAIMS_WAIT:-20}))
   if git init -q --bare "$dir/git" 2>/dev/null && tree=$(git --git-dir="$dir/git" mktree </dev/null); then
     for _ in 1 2 3 4 5; do
       fetch_claims "$dir" "$url" "$n" || break
       if [ -n "$guard" ]; then
-        began=$SECONDS wrote=0
+        wrote=0
         may_claim "$name" "$n" "$dir/git" || wrote=$?
         [ "$wrote" = 0 ] || break
-        wrote=1 claims_until=$((claims_until + SECONDS - began))
+        wrote=1
       fi
       at=$(github_epoch) && [ -n "$at" ] || break
       [ "$at" -ge "$prev" ] || at=$prev
@@ -1221,7 +1217,7 @@ write_claim() {
       if claims_git "$dir" push -q "$url" "$commit:refs/ouro-claims/$n"; then wrote=0; break; fi
       # Another session wrote since the fetch: look at what it wrote.
       if grep -E '\[rejected\]|cannot lock ref|reference already exists|failed to update ref' "$dir/said" >/dev/null; then continue; fi
-      if ! grep -E '^no time left$|\[remote rejected\]|denied|not found|returned error: 4|Authentication failed|could not read Username|does not (exist|appear)' "$dir/said" >/dev/null; then
+      if ! grep -E '\[remote rejected\]|denied|not found|returned error: 4|Authentication failed|could not read Username|does not (exist|appear)' "$dir/said" >/dev/null; then
         unsure="https://github.com/$name/commit/$commit"
         if claim_landed "$name" "$n" "$unsure"; then wrote=0; unsure=""; fi
       fi
