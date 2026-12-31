@@ -2562,7 +2562,10 @@ same_files_tests() (
 case "$*" in
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
+  "ouro-pr same-files "*) shift; exec bash "$FAKE_SCRIPT" "$@" ;;
+  "api --paginate --slurp repos/o/r/pulls/4565/files?per_page=100 "*) cat "${FAKE_FILES:-/dev/null}" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json "*files*) cat "$FAKE_MINE" ;;
   "pr view "*) exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
   "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
@@ -2574,7 +2577,7 @@ GH
   git config user.email t@example.com; git config user.name t
   git remote add origin "$tmp/origin.git"
   git commit -q --allow-empty -m base && git push -q origin main
-  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open" FAKE_MINE="$tmp/mine" FAKE_SCRIPT="$script"
   branch() { # branch <name> <file...>: a branch from main that changes them
     git checkout -q -b "$1" main; shift
     for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "$f" >"$f"; done
@@ -2605,6 +2608,10 @@ Read by: a fresh agent.
 Caught by: the voice tests, on #4537's Linux check.
 BODY
   branch voice "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+  jq -n --arg body "$(cat "$tmp/body")" --arg oid "$(git rev-parse HEAD)" \
+    --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '{url:"https://github.com/o/r/pull/4565",title:"Keep the voice tests ports",body:$body,baseRefName:"main",
+      files:[$a,$b,$c] | map({path:.}),changedFiles:3,commits:[{oid:$oid,messageHeadline:"Change some tests",messageBody:""}]}' >"$tmp/mine"
   publish 4565 "Keep the voice tests' ports from being taken by other tests"
   tail -n 4 "$tmp/out" >"$tmp/end"
   diff - "$tmp/end" >&2 <<'END' || fail "the voice pair's end is different"
@@ -2616,9 +2623,37 @@ END
   FAKE_NO_READ=1 publish 4565 "Keep the voice tests' ports"
   silent "a failed read named one"
   grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a failed read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry didn't compare the published pull request"
+  jq '.body = "Replaces #4551."' "$tmp/mine" >"$tmp/named"
+  FAKE_MINE="$tmp/named" $retry >"$tmp/retry" 2>&1 || fail "a retry with a named pull request failed"
+  [ ! -s "$tmp/retry" ] || fail "a retry named the pull request it replaces"
+  jq '.changedFiles = 101' "$tmp/mine" >"$tmp/incomplete"
+  if FAKE_MINE="$tmp/incomplete" $retry >"$tmp/retry" 2>&1; then fail "a retry accepted an incomplete file list"; fi
+  grep -qF "couldn't compare" "$tmp/retry" || fail "an incomplete file list wasn't reported"
+  jq -n --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '[$a,$b,$c] + [range(0;98) | "extra\(.)"]' >"$tmp/files"
+  FAKE_MINE="$tmp/incomplete" FAKE_FILES="$tmp/files" $retry >"$tmp/retry" 2>&1 || fail "a retry couldn't read all pages of files"
+  [ ! -s "$tmp/retry" ] || fail "a large pull request was compared with only its first files"
   FAKE_SLOW=1 OURO_PR_FILES_WAIT=1 publish 4565 "Keep the voice tests' ports"
   silent "a read that hangs named one"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a hanging read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry after a hanging read failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry after a hanging read didn't name the earlier pull request"
   tail -n 1 "$tmp/out" | grep -q "pull/4565$" || fail "a read that hangs kept the link back"
+  echo 'not json' >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "invalid JSON wasn't reported"
+  : >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "an empty read wasn't reported"
+  echo '[]' >"$tmp/empty"
+  FAKE_OPEN="$tmp/empty" publish 4565 "Keep the voice tests' ports"
+  silent "an empty comparison named one"
+  if grep -qF 'gh ouro-pr same-files' "$tmp/out"; then fail "a successful empty comparison was reported as a failure"; fi
   publish 4565 "Keep the voice tests' ports" --probe
   silent "a probe was told"
 

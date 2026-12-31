@@ -67,7 +67,9 @@
 #
 # Two reports of one fault share no issue number, so a new PR's files are compared with the other open ones (#964). When an
 # earlier one changes mostly the same files (at least 60% of all the files either changes), the end of the output names it,
-# three at most, unless this PR names it or builds on it. It never refuses or waits. Probes skip it.
+# three at most, unless this PR names it or builds on it. If it cannot compare, it says how to retry:
+#   gh ouro-pr same-files <pull-request-url>     # compare the published pull request without changing it
+# It never refuses or waits. Probes skip it.
 #
 # When this conflicts with a pull request already in the merge queue, the end of the output names it and its files, the front
 # one first, three at most (#1156). It never refuses or waits, because one ahead may also leave the queue. Probes skip it.
@@ -166,7 +168,7 @@ say_unread() {
     say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
     unread=""
   fi
-  say_same_files
+  say_same_files || true
   say_queue_clash
   say_too_long
 }
@@ -187,16 +189,34 @@ say_too_long() {
   say "put that right and push before you go."
 }
 # The earlier open pull requests that change mostly the same files as this new one, closest first. It reads them after this
-# one is published, for 30 seconds at most (OURO_PR_FILES_WAIT changes that), and a failed read says nothing. A list of files
-# stops at 100, so the size of the other one comes from changedFiles. A fork's main isn't the branch this one is based on.
+# one is published, for 30 seconds at most (OURO_PR_FILES_WAIT changes that). A list of files stops at 100, so the size
+# of the other one comes from changedFiles. A fork's main isn't the branch this one is based on.
+same_files_failed() {
+  say "couldn't compare this pull request's files with the other open pull requests. Try: gh ouro-pr same-files $url"
+  return 1
+}
 say_same_files() {
-  [ "${new_pr:-0}" = 1 ] && [ "$probe" != 1 ] && [ -z "${same_files_said:-}" ] || return 0
+  { [ "${new_pr:-0}" = 1 ] && [ "$probe" != 1 ] && [ "$dry" != 1 ] || [ "${same_files_retry:-0}" = 1 ]; } &&
+    [ -z "${same_files_said:-}" ] || return 0
   same_files_said=1
-  local mine named commits found open pid watcher status=0 which="it" leave="both" close=""
-  mine=$(git -c core.quotePath=false diff --name-only "$base_oid...HEAD" 2>/dev/null) && [ -n "$mine" ] || return 0
-  named=$(printf '%s\n' "$title"; cat "$body_file"; git log --format=%B "$range") || return 0
-  commits=$(git rev-list "$range") || return 0
-  open=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-open.XXXXXX") || return 0
+  local mine named commits found open data files count pid watcher status=0 which="it" leave="both" close=""
+  if [ "${same_files_retry:-0}" = 1 ]; then
+    data=$(gh pr view "$url" --json url,title,body,baseRefName,files,changedFiles,commits 2>/dev/null) || { same_files_failed; return 1; }
+    count=$(jq -er '.changedFiles | select(type == "number" and . > 0)' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
+    files=$(jq -ec '[.files[].path]' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
+    if [ "$(jq 'length' <<<"$files")" != "$count" ]; then
+      files=$(gh api --paginate --slurp "repos/$name/pulls/${url##*/}/files?per_page=100" --jq '[.[][] | .filename]' 2>/dev/null) || { same_files_failed; return 1; }
+    fi
+    mine=$(jq -er --argjson count "$count" 'select(type == "array" and length == $count and all(.[]; type == "string" and length > 0)) | .[]' <<<"$files" 2>/dev/null) || { same_files_failed; return 1; }
+    named=$(jq -er '[.title, .body // "", (.commits[] | .messageHeadline, .messageBody)] | join("\n")' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
+    commits=$(jq -er '[.commits[].oid] | join("\n")' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
+    base=$(jq -er '.baseRefName | select(type == "string" and length > 0)' <<<"$data" 2>/dev/null) || { same_files_failed; return 1; }
+  else
+    mine=$(git -c core.quotePath=false diff --name-only "$base_oid...HEAD" 2>/dev/null) && [ -n "$mine" ] || { same_files_failed; return 1; }
+    named=$(printf '%s\n' "$title" && cat "$body_file" && git log --format=%B "$range") || { same_files_failed; return 1; }
+    commits=$(git rev-list "$range") || { same_files_failed; return 1; }
+  fi
+  open=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-open.XXXXXX") || { same_files_failed; return 1; }
   gh pr list --repo "$name" --state open --limit 300 --json number,title,url,files,changedFiles,headRefOid,headRefName,isCrossRepository >"$open" 2>/dev/null &
   pid=$!
   # It holds none of this output open, or a caller's `| tail` would wait for its sleep.
@@ -205,7 +225,12 @@ say_same_files() {
   wait "$pid" 2>/dev/null || status=$?
   kill "$watcher" 2>/dev/null || true
   wait "$watcher" 2>/dev/null || true
-  [ "$status" = 0 ] || return 0
+  if [ "$status" != 0 ]; then rm -f "$open"; same_files_failed; return 1; fi
+  if ! jq -e 'type == "array" and all(.[]; (.number | type) == "number" and (.title | type) == "string" and
+    (.url | type) == "string" and (.files | type) == "array" and (.changedFiles | type) == "number" and
+    (.headRefOid | type) == "string" and (.headRefName | type) == "string" and (.isCrossRepository | type) == "boolean")' "$open" >/dev/null 2>&1; then
+    rm -f "$open"; same_files_failed; return 1
+  fi
   found=$(jq -r --arg url "$url" --arg base "$base" --arg repo "$name" --rawfile mine <(printf '%s' "$mine") --rawfile named <(printf '%s' "$named") --rawfile commits <(printf '%s' "$commits") '
       ($mine | split("\n")) as $mine | ($commits | split("\n")) as $commits | ($url | capture("/pull/(?<n>[0-9]+)$").n // null) as $n
       | [$named | match("(?<![\\w./-])(?:(?<at>[\\w.-]+/[\\w.-]+)#|#|https://github\\.com/(?<at2>[\\w.-]+/[\\w.-]+)/(?:pull|issues)/)(?<n>[0-9]+)"; "g").captures
@@ -215,7 +240,9 @@ say_same_files() {
           | ([.files[].path] | map(select(. as $f | $mine | index($f))) | length) as $both
           | select($both > 0) | . + {both: $both, part: ($both / (($mine | length) + .changedFiles - $both))} | select(.part >= 0.6)]
       | sort_by(-.part, .number)[:3][]
-      | "  #\(.number) \(.title | gsub("[[:cntrl:]]"; " ")) (\(.both) of your \($mine | length) file\(if ($mine | length) == 1 then "" else "s" end)) \(.url)"' "$open" 2>/dev/null) || return 0
+      | "  #\(.number) \(.title | gsub("[[:cntrl:]]"; " ")) (\(.both) of your \($mine | length) file\(if ($mine | length) == 1 then "" else "s" end)) \(.url)"' "$open" 2>/dev/null) || status=$?
+  rm -f "$open"
+  [ "$status" = 0 ] || { same_files_failed; return 1; }
   [ -n "$found" ] || return 0
   [[ $url != https://* ]] || close=": gh pr close $url"
   if [[ $found == *$'\n'* ]]; then
@@ -1729,6 +1756,14 @@ watch_them() {
 case "${2:-}" in -h|--help) if command_help "$1"; then exit 0; fi ;; esac
 
 if [ "${1:-}" = watch ]; then shift; in_place="exec"; watch_them "$@"; exit $?; fi
+if [ "${1:-}" = same-files ]; then
+  [ $# -eq 2 ] && [[ $2 =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$ ]] ||
+    { say "same-files needs a pull request URL"; exit 2; }
+  url=$2; name=${url#https://github.com/}; name=${name%/pull/*}
+  same_files_retry=1
+  say_same_files
+  exit $?
+fi
 if [ "${1:-}" = status ]; then
   [ $# -eq 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: status takes one issue or pull request number or URL; -R/--repo is not supported, use a URL" >&2; exit 2; }
   target=$2
