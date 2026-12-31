@@ -1134,7 +1134,7 @@ function clashOffer(pr, numbers) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
+    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. ${numbers.length > 1 ? "If one of them has left the queue without merging, leave it out. If they all have" : "If it has left the queue without merging"}, bring in the others named above that are being built now, and stop if none is. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 
@@ -1186,7 +1186,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
-  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or that one has left.
+  // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
   for (const pr of offers.filter(isOver)) {
     tryOn(pr, () => {

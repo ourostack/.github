@@ -1131,7 +1131,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.match(writes[1][1].b, /<!-- ourostack:rearm-merges:offered -->/);
   assert.match(writes[1][1].b, /while this waits in the merge queue/);
-  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\./);
+  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\. If it has left the queue without merging, bring in the others named above that are being built now, and stop if none is\./);
   assert.doesNotMatch(writes[1][1].b, /queue dropped it/);
   assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told by an earlier run, when somebody was on it");
   const issue = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T01:30:00Z")];
