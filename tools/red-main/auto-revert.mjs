@@ -1236,12 +1236,142 @@ export const gateStep = (block) => READS_NEEDS.test(String(block ?? "").split("\
 
 // Whether a top-level run job is a gate over its needs: its failing step (in its own steps, never another job's) reads them.
 export function isGate(yml, name, step) {
-  return Boolean(step) && readsNeeds(yml, name, step);
+  const own = name.includes(" / ") || !step ? null : jobOf(jobBlocks(yml), name);
+  return Boolean(own) && gateStep(stepBlock(stepsOf(yml, own), step));
 }
-// The same of a job stopped before any step failed: whether any of its steps does.
-function readsNeeds(yml, name, step) {
+
+// The expression of job `b`'s own `if:`, on one line or several, or null when it has none or one that can't be read.
+function jobIf(b) {
+  const at = b.lines.findIndex((l) => l.startsWith(`${" ".repeat(b.keyIndent)}if:`));
+  if (at < 0) return null;
+  const rest = b.lines.slice(at + 1);
+  const end = rest.findIndex((l) => l.trim() && /^ */.exec(l)[0].length <= b.keyIndent);
+  const more = (end < 0 ? rest : rest.slice(0, end)).map((l) => l.trim());
+  const first = b.lines[at].slice(b.keyIndent + 3).trim();
+  const folded = /^[|>][-+\d]*(?:\s+#.*)?$/.test(first);
+  let text = folded ? more.join(" ") : [first, ...more].map((l) => l.replace(/(?:^|\s)#.*$/, "")).join(" ");
+  text = text.trim();
+  const quoted = folded ? null : /^(["'])(.*)\1$/.exec(text);
+  if (quoted && (quoted[1] === '"' || !/(?:^|[^'])'(?:[^']|$)/.test(quoted[2]))) text = quoted[1] === '"' ? quoted[2] : quoted[2].replaceAll("''", "'");
+  const wrapped = /^\$\{\{(.*)\}\}$/.exec(text);
+  text = wrapped ? wrapped[1] : text;
+  return text.includes("${{") || text.includes("}}") ? null : text.trim();
+}
+
+const EXPR = /\s*(?:('(?:[^']|'')*')|(&&|\|\||[=!<>]=|[!<>(),])|(-?\d+(?:\.\d+)?)(?![\w.])|([A-Za-z_][\w-]*(?:\.(?:\*|[\w-]+)|\[[^\]]*\])*))/y;
+// GitHub compares two strings without case, and any other two kinds as numbers.
+const alike = (x, y) => (typeof x === "string" && typeof y === "string" ? x.toLowerCase() === y.toLowerCase() : Number(x) === Number(y));
+// An `if:` expression as a function of what its needs came to and `value(name, seen)`, which answers anything else it names;
+// `seen` is the text it is compared with, or undefined when it stands alone. Null when it isn't one this reads.
+function readIf(text) {
+  const tokens = [];
+  EXPR.lastIndex = 0;
+  for (let end = 0; text.slice(end).trim(); end = EXPR.lastIndex) {
+    const m = EXPR.exec(text);
+    if (!m) return null;
+    tokens.push(m[1] ? { text: m[1].slice(1, -1).replaceAll("''", "'") } : m[2] ? { op: m[2] } : m[3] ? { number: Number(m[3]) } : { name: m[4] });
+  }
+  let i = 0;
+  const is = (op) => tokens[i]?.op === op && Boolean(++i);
+  const fail = () => { throw new SyntaxError("an expression this doesn't read"); };
+  const either = () => {
+    let x = both();
+    while (is("||")) { const l = x, r = both(); x = { run: (w) => l.run(w) || r.run(w) }; }
+    return x;
+  };
+  const both = () => {
+    let x = compared();
+    while (is("&&")) { const l = x, r = compared(); x = { run: (w) => l.run(w) && r.run(w) }; }
+    return x;
+  };
+  const compared = () => {
+    const l = not();
+    const op = ["==", "!=", "<", ">", "<=", ">="].find(is);
+    if (!op) return l;
+    const r = not();
+    if (!["==", "!="].includes(op)) return { run: (w) => w.value(`${l.said} ${op} ${r.said}`) };
+    return { run: (w) => alike(l.run(w, r.text), r.run(w, l.text)) === (op === "==") };
+  };
+  const not = () => {
+    if (is("!")) { const x = not(); return { run: (w) => !x.run(w), said: `!${x.said}` }; }
+    if (is("(")) { const x = either(); if (!is(")")) fail(); return { run: x.run, said: x.said }; }
+    const t = tokens[i++];
+    if (!t || t.op) fail();
+    if (t.text !== undefined) return { run: () => t.text, text: t.text, said: `'${t.text}'` };
+    if (t.number !== undefined) return { run: () => t.number, said: `${t.number}` };
+    if (["true", "false", "null"].includes(t.name)) return { run: () => JSON.parse(t.name), said: t.name };
+    if (!is("(")) {
+      const all = /^needs\.\*\.result$/i.test(t.name);
+      if (all || /^needs(?:\.[\w-]+|\['[^']*'\])\.result$/i.test(t.name)) return { run: (w) => (all ? [w.result] : w.result), said: t.name, all };
+      return { run: (w, seen) => w.value(t.name, seen), said: t.name };
+    }
+    const from = i;
+    const args = [];
+    if (!is(")")) {
+      do args.push(either()); while (is(","));
+      if (!is(")")) fail();
+    }
+    const said = `${t.name}(${tokens.slice(from, i).map((x) => x.op ?? x.name ?? x.number ?? `'${x.text}'`).join(" ")}`;
+    const name = t.name.toLowerCase();
+    if (["always", "success", "failure", "cancelled"].includes(name)) return { run: (w) => name === "always" || name === ({ success: "success", failure: "failure", cancelled: "cancelled" })[w.result], said };
+    if (["join", "tojson"].includes(name) && args[0]?.all) return { run: (w) => w.result, said, all: true };
+    if (name === "contains" && args[0]?.all && args[1]?.text !== undefined) return { run: (w) => alike(w.result, args[1].text), said };
+    return { run: (w) => w.value(said), said };
+  };
+  try {
+    const x = either();
+    if (i < tokens.length) return null;
+    // GitHub puts success() before a condition that asks for no status itself.
+    const asks = tokens.some((t, n) => /^(?:always|success|failure|cancelled)$/i.test(t.name ?? "") && tokens[n + 1]?.op === "(");
+    return (w) => Boolean((asks || w.result === "success") && x.run(w));
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+// Whether a top-level run job is a closing job: its own `if:` skips it once everything it needs passed, and lets it run when
+// something didn't, so a green run that skipped it has passed it. Every value its other conditions can take is tried, so a job
+// a changed path or an event can start in a run where all passed isn't one: its skip proves nothing.
+const IF_WORLDS = 4096;
+export function skipsOncePassed(yml, name) {
   const own = name.includes(" / ") ? null : jobOf(jobBlocks(yml), name);
-  return Boolean(own) && gateStep(step ? stepBlock(stepsOf(yml, own), step) : stepsOf(yml, own));
+  const text = own && jobIf(own);
+  const runs = text ? readIf(text) : null;
+  if (!runs) return false;
+  // What each other thing the condition names can be: the texts it is compared with, and true or false.
+  const can = new Map();
+  const note = (key, seen) => {
+    if (!can.has(key)) can.set(key, new Set());
+    const xs = can.get(key);
+    const before = xs.size;
+    if (seen === undefined) [true, false].forEach((x) => xs.add(x));
+    else ["true", "false", seen].forEach((x) => xs.add(x));
+    return xs.size !== before;
+  };
+  // Every world for one result; a name first met in one of them starts the count again with its values.
+  const everyWorld = (result, wanted) => {
+    for (;;) {
+      const keys = [...can.keys()];
+      const total = keys.reduce((n, k) => n * can.get(k).size, 1);
+      if (total > IF_WORLDS) return null;
+      let grew = false;
+      let found = false;
+      for (let n = 0; n < total && !grew; n += 1) {
+        const world = new Map();
+        let rest = n;
+        for (const k of keys) {
+          const xs = [...can.get(k)];
+          world.set(k, xs[rest % xs.length]);
+          rest = Math.floor(rest / xs.length);
+        }
+        const went = runs({ result, value: (key, seen) => { grew = note(key, seen) || grew; return world.get(key) ?? false; } });
+        found = found || went === wanted;
+      }
+      if (!grew) return found;
+    }
+  };
+  return everyWorld("success", true) === false && ["failure", "cancelled"].some((x) => everyWorld(x, true) === true);
 }
 
 // The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
@@ -1432,7 +1562,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       continue;
     }
     const broke = (original.steps ?? []).find((s) => s.conclusion === "failure")?.name;
-    stopped.push({ job: jobKey(original.name), step: broke, ...(yml && readsNeeds(yml, original.name, broke) ? { gate: true } : {}) });
+    stopped.push({ job: jobKey(original.name), step: broke, ...(yml && skipsOncePassed(yml, original.name) ? { gate: true } : {}) });
     // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
     // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
     const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
@@ -1532,7 +1662,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     const lost = said.some(([p]) => /\/.*\.swift$/.test(p) && !mentions(p, files).length);
     const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? (lost ? [] : [...files]).filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
     const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(yml && isGate(yml, j.name, step) ? { gate: true } : {}), ...(parsed.unreadableLog ? { unread: true } : {}) });
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(yml && skipsOncePassed(yml, j.name) ? { gate: true } : {}), ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -2867,8 +2997,8 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
 
 // Whether run `r` ran failure `f` and passed it: every job of its name (`same` maps a job's name to the job it counts as)
 // ended passed or skipped, one at least passed, and, for a test, a passing job's log shows the test passing (passedIn); for a
-// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass. A gate
-// (isGate) can be written to be skipped when all it needs passed, so a green run that skipped it passed it.
+// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass. A
+// closing job (skipsOncePassed) is passed by a green run that skipped it.
 export const ranAndPassed = async (repo, r, f, opts) => (await passIn(repo, r, f, opts)) === "passed";
 // "passed", "skipped" (every job of its name skipped: one that runs only on push, in a dispatched run) or "missing".
 // `also`: the other failures being judged against the same run, answered from the same log read and kept in cache.passes,

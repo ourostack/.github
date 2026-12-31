@@ -8,7 +8,7 @@ import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
   CONFIG, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
+  KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -8119,31 +8119,67 @@ test("an issue of unknown cause closes when a newer commit's run ran and passed 
 });
 
 // ouroboros's rust-v2 and rust-v2-sim skip their closing job when everything passed (ourostack/ouroboros#5627).
+const OUROBOROS_GATE = ">-\n      always() && !(needs.changes.result == 'success' && (needs.changes.outputs.engine == 'false' ||\n      (needs.changes.outputs.engine == 'true' && needs.rust.result == 'success' &&\n      needs.install.result == 'success' && needs.audit.result == 'success')))";
+test("a closing job is one its own `if:` skips whenever what it needs passed", () => {
+  const says = (cond) => skipsOncePassed(["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", ...(cond ? [`    if: ${cond}`] : []), "    steps:", "      - run: ./verdict"].join("\n"), "tests");
+  for (const cond of [
+    OUROBOROS_GATE,
+    "always() && needs.changes.result != 'success'",
+    "always() &&\n      needs.changes.result != 'success'",
+    "${{ failure() }}",
+    "failure() || cancelled() # tell somebody",
+    "\"always() && contains(join(needs.*.result, ','), 'failure')\"",
+    "always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))",
+    "failure() && github.event_name == 'push'",
+  ]) assert.equal(says(cond), true, cond);
+  for (const cond of [
+    null,
+    "always()",
+    "false",
+    "needs.changes.outputs.app == 'true'",
+    "needs.changes.outputs.app != 'false'",
+    "needs.changes.outputs.app",
+    "always() && needs.changes.outputs.app == 'true' || needs.changes.result == 'failure'",
+    ">-\n      always() && needs.changes.outputs.app == 'true' &&\n      needs.changes.result != 'failure'",
+    "always() && github.run_attempt > 1",
+    "always() && startsWith(github.ref, 'refs/heads/')",
+    // It runs when what it needs was skipped, which is no failure.
+    "always() && needs.changes.result == 'skipped'",
+    // Without always(), GitHub never starts it after a failure.
+    "needs.changes.result != 'success'",
+    "always() && ((",
+  ]) assert.equal(says(cond), false, String(cond));
+});
+
 test("a closing job's failure is over once a green run skips it, and an ordinary job's isn't", async () => {
-  const yml = (says) => ["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", "    if: always() && needs.changes.result != 'success'", "    steps:", "      - name: npm test", "        env:", `          RESULT: ${says}`, "        run: ./verdict"].join("\n");
-  const judged = async (says, { said = "##[error]Process completed with exit code 1.", later = "skipped", change = () => {} } = {}) => {
-    const over = { read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml(says) : null) };
+  const yml = (cond, says) => ["jobs:", "  changes:", "    steps:", "      - run: ./changes", "  tests:", "    needs: [changes]", `    if: ${cond}`, "    steps:", "      - name: npm test", "        env:", `          RESULT: ${says}`, "        run: ./verdict"].join("\n");
+  const judged = async (cond, { says = "${{ needs.changes.result }}", said = "##[error]Process completed with exit code 1.", steps, change = () => {} } = {}) => {
+    const over = { read: async (_, p) => (p === ".github/workflows/ci.yml" ? yml(cond, says) : null) };
     const world = (how) => {
-      const c = nobodyCase({ tries: ["failure", "failure"], minutes: 90, later: how });
+      const c = nobodyCase({ tries: ["failure", "failure"], minutes: 90, later: how, ...(steps ? { steps } : {}) });
       const log = [said];
       return withLogs(c, { [c.red.id * 100 + 1]: log, [c.red.id * 100 + 2]: log });
     };
     const first = world(null);
     const { opened, lines } = await nobodyTick(first, { over });
     assert.equal(opened.length, 1, lines);
-    const c = world(later);
+    const c = world("skipped");
     // The same red run in both worlds.
     const text = JSON.parse(JSON.stringify(opened[0]).replaceAll(String(first.red.id), String(c.red.id)));
     change(c);
     return nobodyTick(openNow(c, filedIssue(text)), { over });
   };
-  const gate = "${{ needs.changes.result }}";
-  for (const said of [undefined, "##[error]connect ECONNRESET 10.0.0.1:443"]) {
-    const over = await judged(gate, { said });
-    assert.equal(over.closed.length, 1, `${said}\n${over.lines}`);
+  const lost = "##[error]connect ECONNRESET 10.0.0.1:443";
+  const setUp = [{ name: "Set up job", conclusion: "failure" }];
+  // Wherever it stopped: in its own step, with its machine lost, while its machine was set up, or before any step.
+  for (const how of [{}, { said: lost }, { steps: setUp }, { steps: setUp, said: lost }, { steps: [], said: lost }]) {
+    const over = await judged(OUROBOROS_GATE, how);
+    assert.equal(over.closed.length, 1, `${JSON.stringify(how)}\n${over.lines}`);
+    // A job a changed path starts proves nothing when it's skipped, though its step reads a result.
+    const ordinary = await judged("needs.changes.outputs.app == 'true'", how);
+    assert.deepEqual(ordinary.closed, [], `${JSON.stringify(how)}\n${ordinary.lines}`);
   }
-  assert.deepEqual((await judged("none")).closed, [], "an ordinary job skipped");
-  assert.deepEqual((await judged(gate, { change: (c) => { c.later.status = "in_progress"; c.later.conclusion = null; } })).closed, [], "the run that skipped it isn't done");
+  assert.deepEqual((await judged(OUROBOROS_GATE, { change: (c) => { c.later.status = "in_progress"; c.later.conclusion = null; } })).closed, [], "the run that skipped it isn't done");
 });
 
 test("a culprit found later comments on its pull request and uses the issue of unknown cause, not a second one (#1086)", async () => {
