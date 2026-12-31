@@ -3,6 +3,7 @@
 // from the jobs of the groups being built now. tools/rearm-merges/rearm-merges.mjs calls it.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 // Queues where this is on, with the jobs that count: ones that test the code itself and that a required check waits for.
 // Leave out jobs that ask something outside (an advisory database, a registry), since those can start failing for everybody.
@@ -108,8 +109,54 @@ export function whatFailed(log) {
   return said;
 }
 
+// whatFailed also names compile and lint errors, which aren't tests and don't fail by chance.
+const NOT_A_TEST = /^error(\[\w+\])?(:(?!:)|\s)|^error TS\d+ in | in \/\S+\.[cm]?[jt]sx?$/;
+export const isTest = (failed) => !NOT_A_TEST.test(failed);
+
+// tools/queue-flakes leaves one of these on a test's issue for each failure in a queue that passed later.
+export const RECORD = /<!-- ourostack:queue-flakes job=(\d+) test=([0-9a-f]+) of=(\d+) -->/g;
+export const CHANCE = "**chance**";
+export const testId = (test) => createHash("sha256").update(test).digest("hex").slice(0, 12);
+// A lived-in scenario's log gives only its letter, so people write "Scenario J" as well.
+export const mentions = (text, name) => new RegExp(`(?<![\\w:])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/^scenario /, "[Ss]cenario ")}(?![\\w:])`).test(text ?? "");
+
+const OPEN_ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  issues(first:50,after:$after,states:OPEN){pageInfo{hasNextPage endCursor} nodes{number title body author{__typename}
+    comments(last:100){nodes{body author{__typename}}}}}}}`;
+function openIssues(gql, owner, name) {
+  const all = [];
+  for (let after = {}; ;) {
+    const { nodes, pageInfo } = gql(OPEN_ISSUES, { owner, name, ...after }).repository.issues;
+    all.push(...nodes);
+    if (!pageInfo.hasNextPage) return all;
+    after = { after: pageInfo.endCursor };
+  }
+}
+
+// Whether somebody's own words say that a test fails by chance, with a failed run: not what they quote, ask or deny.
+function saysSo(body) {
+  const own = body.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n");
+  return /\/actions\/runs\/\d/.test(own) && own.split(/(?<=[.!?])(?=\s)|\n/).some((sentence) => !/\?\W*$/.test(sentence) && sentence.split(/[,;:]|\b(?:but|and|so)\b/)
+    .some((clause) => /\b(by chance|flaky)\b/i.test(clause) && !/(\b(not|never|no longer|cannot)\b|n['’]t\b).*\b(by chance|flaky)\b/i.test(clause)));
+}
+
+// Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
+// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
+export function saysChance(issue, test) {
+  const byBot = (t) => t.author?.__typename === "Bot";
+  const records = [issue, ...issue.comments.nodes].filter(byBot).flatMap((t) => [...(t.body ?? "").matchAll(RECORD)].map((m) => ({ id: m[2], chance: t.body.includes(`Verdict: ${CHANCE}`) })));
+  const recorded = records.filter((r) => r.id === testId(test));
+  if (recorded.some((r) => r.chance)) return true;
+  if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
+  const alone = records.every((r) => r.id === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
+}
+
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-export const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
+export const plain = (text) => asRecorded(text).slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
 export function jobLog(url) {
@@ -119,7 +166,8 @@ export function jobLog(url) {
 }
 
 // In ouroboros a Mac tests only some of the queue's builds, so two on top seldom fail beside the one that broke. It looks for that
-// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604).
+// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604). A test
+// known to fail by chance counts here all the same: that check stays failed, so nothing could merge while the pull request stayed.
 export const A_MAC_BLAMES = "The Mac tests fail with this change";
 export function blamedByAMac(repository) {
   for (const entry of repository?.mergeQueue?.entries?.nodes ?? []) {
@@ -135,8 +183,9 @@ export function blamedByAMac(repository) {
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
 // here, failed again on the same thing (`what`) in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
-// everybody would take out one PR after another, each blamed by a pass from before the trouble.
-export function failsItsOwnTests(repository, counts, what, removed = () => false) {
+// everybody would take out one PR after another, each blamed by a pass from before the trouble. A test `known` to fail by chance
+// blames nobody: one took out #5150 and #5337, which had done nothing wrong.
+export function failsItsOwnTests(repository, counts, what, removed = () => false, known = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
@@ -157,7 +206,7 @@ export function failsItsOwnTests(repository, counts, what, removed = () => false
       if (again.length < FAILURES_ON_TOP || removed(passed.at)) continue;
       for (const failed of what(job)) {
         const same = again.filter((g) => what(g.jobs.get(key)).has(failed)).map((g) => g.pullRequest.number);
-        if (same.length >= FAILURES_ON_TOP) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
+        if (same.length >= FAILURES_ON_TOP && !known(failed)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
       }
     }
   }
@@ -197,7 +246,20 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       }
       return logs.get(detailsUrl);
     };
-    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name));
+    let issues;
+    const known = (failed) => {
+      if (!isTest(failed)) return false;
+      try {
+        issues ??= openIssues(gql, owner, name);
+      } catch (err) {
+        issues = null;
+        log(`::warning title=own tests::couldn't read the open issues of ${repo}, so \`${plain(failed)}\` blames nobody: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+      }
+      const issue = issues?.find((i) => saysChance(i, failed));
+      if (issue) log(`${repo}: \`${plain(failed)}\` fails in the queue, but open issue #${issue.number} shows it fails by chance, so it blames nobody`);
+      return !issues || Boolean(issue);
+    };
+    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name), known);
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
