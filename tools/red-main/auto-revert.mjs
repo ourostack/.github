@@ -480,7 +480,6 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       else scan.next[status] = page;
     }
     if (!asOf) notBehind(pushed, listed, `/repos/${repo}/actions/runs?branch=main&event=push&per_page=${perPage}`);
-    if (cache && !asOf) (cache.hiddenScan ??= {})[repo] = scan;
     const failed = listed
       .map((r) => replay(r, asOf))
       .filter((r) => r && failing(r) && r.workflow_id != null && !ignored(r, ignore))
@@ -564,6 +563,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
         });
       }
     }
+    if (cache && !asOf) (cache.hiddenScan ??= {})[repo] = scan;
     return untold;
   };
   // With "workflows", each already has its own list.

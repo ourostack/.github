@@ -362,9 +362,11 @@ test("readHistory: a hidden workflow's own list without its newest failure is no
   const failed = deploy({ run_number: 2, created_at: at(90), updated_at: at(80) });
   const push = [...busy(320), failed, before];
   const listed = lists(push), own = lists([...busy(320), before]);
-  const cache = {};
+  const scan = { at: NOW, next: { failure: 1, timed_out: 1 } };
+  const cache = { hiddenScan: { "o/r": structuredClone(scan) } };
   const get = (p) => (/\/actions\/workflows\/2\/runs/.test(p) && !p.includes("status=") ? own : listed).get(p);
   await assert.rejects(readHistory("o/r", get, { cache, now: NOW }), OutOfDate);
+  assert.deepEqual(cache.hiddenScan["o/r"], scan, "an untrustworthy workflow list saves no scan progress");
   // The next tick, answered in full, judges it.
   assert.equal(verdictOf(await readHistory("o/r", listed.get, { cache, now: NOW }), "deploy").state, "red");
 });
