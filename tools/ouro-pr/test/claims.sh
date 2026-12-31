@@ -682,6 +682,48 @@ new_issue; in_comment "$(claimed a)" 10
 expect 1 "notes for a claim in a comment go there" ouro a claim "$ISSUE" --says "Branch: x"
 has "and it gives the comment" "https://example.test/7#issuecomment-1"
 
+# A claim made to hand the issue out says that nobody has started, until its worker claims it too (#1179). All of it is in git.
+says_now() { github log -1 --format=%B refs/ouro-claims/7 | grep -oE 'building this now|has yet to say it has started|still working on this' | tail -1; }
+yet="has yet to say it has started"
+hand_out() { printf 'Claimed by %s: being handed to a worker, which has yet to say it has started.\n\n<!-- ouro-claim: %s -->' "$1" "$1"; }
+new_issue
+expect 0 "a run claims an issue to hand it out" ouro a claim "$ISSUE" --handing-out
+same "which says that nobody has started" "claimed a 1 0 $yet" "$(standing) $(commits) $(comments) $(says_now)"
+expect 0 "it can add notes" ouro a claim "$ISSUE" --says "Branch: x"
+expect 0 "and its worker claims it" ouro a claim "$ISSUE"
+same "which says that it's being built" "claimed a 3 0 building this now" "$(standing) $(commits) $(comments) $(says_now)"
+expect 0 "the run asks again" ouro a claim "$ISSUE" --handing-out
+same "which changes nothing" 3 "$(commits)"
+for first in hand_out claimed; do
+  new_issue; elsewhere in_ref "$($first a)" 0
+  if [ $first = claimed ]; then expect 0 "a run whose worker's claim lands just before its own" ouro a claim "$ISSUE" --handing-out
+  else expect 0 "a worker whose run's claim lands just before its own" ouro a claim "$ISSUE"; fi
+  same "ends with the issue being built (after $first)" "claimed a building this now" "$(standing) $(says_now)"
+done
+new_issue; in_ref "$(hand_out a)" 10; elsewhere in_ref "$(released a "nobody was free")" 0
+expect 1 "a worker whose run just let the issue go doesn't claim it again" ouro a claim "$ISSUE"
+has "and hears that it's free" "Nobody holds it now"
+same "which it is" "free released-by" "$(standing)"
+new_issue; in_ref "$(hand_out a)" 10; elsewhere in_ref "$(taken b a)" 0
+expect 1 "nor when somebody else just took it over" ouro a claim "$ISSUE"
+same "who keeps it" "claimed b" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "an issue is handed on" ouro a release "$ISSUE" --to b "it's theirs"
+same "to somebody who has yet to start" "claimed b 2 0 $yet" "$(standing) $(commits) $(comments) $(says_now)"
+expect 0 "who then claims it" ouro b claim "$ISSUE"
+same "and has started" "claimed b 3 0 building this now" "$(standing) $(commits) $(comments) $(says_now)"
+new_issue; in_ref "$(hand_out a)" 10
+expect 0 "an issue is handed to one that has started" ouro a release "$ISSUE" --to b "its draft is open" --building
+same "so nothing says otherwise" "claimed b 0" "$(standing) $(github log -1 --format=%B refs/ouro-claims/7 | grep -c "$yet")"
+new_issue; in_ref "$(claimed a)" 10
+expect 0 "a run takes an issue over to hand it out" ouro b claim "$ISSUE" --handing-out --take-over "it stopped" --from a
+same "for somebody yet to start, and tells the holder" "claimed b 1 $yet" "$(standing) $(comments) $(says_now)"
+expect 0 "and its worker is told to take it over too" ouro b claim "$ISSUE" --take-over "it is mine" --from a
+same "which only says that it has started" "claimed b 1 building this now" "$(standing) $(comments) $(says_now)"
+new_issue; in_ref "$(hand_out a)" 70
+expect 0 "a run renews for a worker yet to start" ouro a claim "$ISSUE" --handing-out --renew
+same "and still says so" "$yet 2" "$(says_now) $(commits)"
+
 # A push to a claimed pull request's own branch keeps the claim live, as one to a pull request that names it does.
 own_push() { # own_push <minutes since the push> <number of the open pull request> [its body]: b claimed 7 three hours ago
   new_issue; in_ref "$(claimed b)" 180
