@@ -3,6 +3,7 @@
 // from the jobs of the groups being built now. tools/rearm-merges/rearm-merges.mjs calls it.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 // Queues where this is on, with the jobs that count: ones that test the code itself and that a required check waits for.
 // Leave out jobs that ask something outside (an advisory database, a registry), since those can start failing for everybody.
@@ -14,8 +15,10 @@ export const OWN_TESTS_QUEUES = {
 // #4503 lost its place that way, for a taken port. So the builds on top have to fail on the same thing.
 export const FAILURES_ON_TOP = 2;
 export const MARKER = "<!-- ourostack:rearm-merges:own-tests -->";
+// Added when the one taken out had no build yet: no build restarted, so what they said before still counts.
+export const NOTHING_REBUILT = "<!-- ourostack:rearm-merges:nothing-rebuilt -->";
 
-const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl checkSuite{workflowRun{workflow{name}}}}}";
+const CHECKS = "totalCount pageInfo{hasNextPage endCursor} nodes{... on CheckRun{name conclusion startedAt detailsUrl title summary checkSuite{workflowRun{workflow{name}}}}}";
 const JOBS = `statusCheckRollup{contexts(first:100){${CHECKS}}}`;
 const GROUPS_QUERY = `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){
   defaultBranchRef{target{oid ... on Commit{${JOBS}}}}
@@ -64,7 +67,7 @@ function lastRemoval(gql, owner, name, since) {
   // No cursor on the first page: gh sends a null one as the word "null", which GitHub refuses.
   for (let cursor = {}; ;) {
     const { nodes, pageInfo } = gql(COMMENTS, { owner, name, since, ...cursor }).repository.pullRequests;
-    for (const c of nodes.flatMap((pr) => pr.timelineItems.nodes)) if (c.body.includes(MARKER) && c.createdAt >= since && c.createdAt > newest) newest = c.createdAt;
+    for (const c of nodes.flatMap((pr) => pr.timelineItems.nodes)) if (c.body.includes(MARKER) && !c.body.includes(NOTHING_REBUILT) && c.createdAt >= since && c.createdAt > newest) newest = c.createdAt;
     if (!pageInfo.hasNextPage || nodes.at(-1).updatedAt < (newest || since)) return newest;
     cursor = { after: pageInfo.endCursor };
   }
@@ -86,11 +89,12 @@ export function whatFailed(log) {
   let error, linted, scenarios = false;
   for (const raw of log.split("\n")) {
     const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
-    const test = /^test (.+?) \.\.\. FAILED$/.exec(line) ?? /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
+    const test = /^test (.+?)(?: - should panic)? \.\.\. FAILED$/.exec(line) ?? /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
     if (test) said.add(test[1]);
     const at = error && /^\s*--> (.+?):\d+:\d+$/.exec(line);
     if (at) said.add(`${error} in ${at[1].replaceAll("\\", "/")}`);
-    const type = /^(\S.*?)\(\d+,\d+\): (error TS\d+):/.exec(line);
+    // GitHub puts ##[error] before the lines it recognises.
+    const type = /^(?:##\[error\])?(\S.*?)\(\d+,\d+\): (error TS\d+):/.exec(line);
     if (type) said.add(`${type[2]} in ${type[1]}`);
     // ESLint names the file on its own line, then each error under it with its rule last.
     linted = /^\/\S+\.[cm]?[jt]sx?$/.exec(line)?.[0] ?? (line.trim() ? linted : undefined);
@@ -108,21 +112,84 @@ export function whatFailed(log) {
   return said;
 }
 
+// whatFailed also names compile and lint errors, which aren't tests and don't fail by chance.
+const NOT_A_TEST = /^error(\[\w+\])?(:(?!:)|\s)|^error TS\d+ in | in \/\S+\.[cm]?[jt]sx?$/;
+export const isTest = (failed) => !NOT_A_TEST.test(failed);
+
+// tools/queue-flakes leaves one of these on a test's issue for each failure in a queue that passed later.
+export const RECORD = /<!-- ourostack:queue-flakes job=(\d+) test=([0-9a-f]+) of=(\d+) -->/g;
+export const CHANCE = "**chance**";
+export const testId = (test) => createHash("sha256").update(test).digest("hex").slice(0, 12);
+// A lived-in scenario's log gives only its letter, so people write "Scenario J" as well.
+export const mentions = (text, name) => new RegExp(`(?<![\\w:])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/^scenario /, "[Ss]cenario ")}(?![\\w:])`).test(text ?? "");
+
+const OPEN_ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
+  issues(first:50,after:$after,states:OPEN){pageInfo{hasNextPage endCursor} nodes{number title body author{__typename}
+    comments(last:100){nodes{body author{__typename}}}}}}}`;
+function openIssues(gql, owner, name) {
+  const all = [];
+  for (let after = {}; ;) {
+    const { nodes, pageInfo } = gql(OPEN_ISSUES, { owner, name, ...after }).repository.issues;
+    all.push(...nodes);
+    if (!pageInfo.hasNextPage) return all;
+    after = { after: pageInfo.endCursor };
+  }
+}
+
+// Whether somebody's own words say that a test fails by chance, with a failed run: not what they quote, ask or deny.
+function saysSo(body) {
+  const own = body.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n");
+  return /\/actions\/runs\/\d/.test(own) && own.split(/(?<=[.!?])(?=\s)|\n/).some((sentence) => !/\?\W*$/.test(sentence) && sentence.split(/[,;:]|\b(?:but|and|so)\b/)
+    .some((clause) => /\b(by chance|flaky)\b/i.test(clause) && !/(\b(not|never|no longer|cannot)\b|n['’]t\b).*\b(by chance|flaky)\b/i.test(clause)));
+}
+
+// Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
+// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
+export function saysChance(issue, test) {
+  const byBot = (t) => t.author?.__typename === "Bot";
+  const records = [issue, ...issue.comments.nodes].filter(byBot).flatMap((t) => [...(t.body ?? "").matchAll(RECORD)].map((m) => ({ id: m[2], chance: t.body.includes(`Verdict: ${CHANCE}`) })));
+  const recorded = records.filter((r) => r.id === testId(test));
+  if (recorded.some((r) => r.chance)) return true;
+  if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
+  const alone = records.every((r) => r.id === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
+}
+
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
+// GitHub reads ##[error] as a command wherever it stands in a log line, and drops what comes before it.
+export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
-function jobLog(url) {
+export function jobLog(url) {
   const [, repo, id] = /github\.com\/([^/]+\/[^/]+)\/actions\/runs\/\d+\/job\/(\d+)/.exec(url);
   const env = { ...process.env, ...(process.env.READ_TOKEN && { GH_TOKEN: process.env.READ_TOKEN }) };
   return execFileSync("gh", ["api", `repos/${repo}/actions/jobs/${id}/logs`, "--allow-escape-sequences"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env });
 }
 
+// In ouroboros a Mac tests only some of the queue's builds, so two on top seldom fail beside the one that broke. It looks for that
+// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604). A test
+// known to fail by chance counts here all the same: that check stays failed, so nothing could merge while the pull request stayed.
+export const A_MAC_BLAMES = "The Mac tests fail with this change";
+export function blamedByAMac(repository) {
+  for (const entry of repository?.mergeQueue?.entries?.nodes ?? []) {
+    const checks = entry?.headCommit?.statusCheckRollup?.contexts?.nodes ?? [];
+    const verdict = checks.find((c) => c?.name === "rust-v2" && c.conclusion === "FAILURE" && c.title === A_MAC_BLAMES);
+    if (!verdict || !entry.pullRequest) continue;
+    const mac = checks.find((c) => c?.name === "rust-v2 on macOS") ?? verdict;
+    return { pullRequest: entry.pullRequest, head: entry.headCommit.oid, job: mac.name, url: mac.detailsUrl, what: /^- `(.+)`$/m.exec(mac.summary ?? "")?.[1] ?? "the Mac tests", again: [] };
+  }
+  return null;
+}
+
 // The first PR in the queue whose own change fails a job: the job passed in the build directly ahead (or on main's commit), failed
 // here, failed again on the same thing (`what`) in at least two builds on top, and passed in none of them. A build that skipped the job proves nothing: its
 // change can still be what breaks it. The pass has to be newer than the last removal too. Otherwise a job that starts failing for
-// everybody would take out one PR after another, each blamed by a pass from before the trouble.
-export function failsItsOwnTests(repository, counts, what, removed = () => false) {
+// everybody would take out one PR after another, each blamed by a pass from before the trouble. A test `known` to fail by chance
+// blames nobody: one took out #5150 and #5337, which had done nothing wrong.
+export function failsItsOwnTests(repository, counts, what, removed = () => false, known = () => false) {
   const groups = builtGroups(repository);
   const byHead = new Map(groups.map((g) => [g.head, g]));
   const main = repository?.defaultBranchRef?.target;
@@ -143,7 +210,7 @@ export function failsItsOwnTests(repository, counts, what, removed = () => false
       if (again.length < FAILURES_ON_TOP || removed(passed.at)) continue;
       for (const failed of what(job)) {
         const same = again.filter((g) => what(g.jobs.get(key)).has(failed)).map((g) => g.pullRequest.number);
-        if (same.length >= FAILURES_ON_TOP) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
+        if (same.length >= FAILURES_ON_TOP && !known(failed)) return { pullRequest: group.pullRequest, head: group.head, job: job.name, url: job.detailsUrl, what: failed, again: same };
       }
     }
   }
@@ -157,7 +224,28 @@ const COMMENT = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,bo
 export const UNSAY = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
 
 export function whyItLeft({ pullRequest, job, url, what, again }) {
-  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
+  const how = again.length
+    ? `The job passed in the build just before this one, failed here, and failed again on the same thing in ${again.length} builds on top of this one (${again.map((n) => `#${n}`).join(", ")}). None of those could merge while this stayed.`
+    : "The tests passed without it, and failed twice with it. Nothing behind it could merge while it stayed.";
+  return `Taken out of the merge queue: [\`${job}\`](${url}) fails with this change, on \`${plain(what)}\`. ${how}\n\nFix it and push, then queue it again with \`gh ouro-pr merge ${pullRequest.url}\`. If the failure isn't this change's, that command queues it again as it is.\n\n${MARKER}`;
+}
+
+// Says why on the pull request, takes it out of the queue, and checks that it left.
+export function takeOut(gql, { repo, number, id }, body, sleep = sleepSync) {
+  let refused;
+  // Said first: without it, rearm-merges would take this for a conflict and queue the PR again unfixed.
+  const said = gql(COMMENT, { id, b: body }).addComment?.commentEdge?.node?.id;
+  try {
+    gql(DEQUEUE, { id });
+  } catch (err) {
+    refused = err;
+  }
+  // A dequeue can work and still answer with an error, or be denied without one, so look before saying it's out.
+  const left = () => gql(STILL_IN, { id }).node?.isInMergeQueue === false;
+  if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) {
+    if (said) gql(UNSAY, { id: said });
+    throw refused ?? new Error(`GitHub left ${repo}#${number} in the queue`);
+  }
 }
 
 // At most one a queue each run: taking it out rebuilds every group behind it, so what they said no longer counts.
@@ -180,33 +268,32 @@ export function removeOwnFailures(gql, { dryRun = false, log = console.log, queu
       }
       return logs.get(detailsUrl);
     };
-    const found = failsItsOwnTests(repository, counts, what, removals(gql, owner, name));
+    let issues;
+    const known = (failed) => {
+      if (!isTest(failed)) return false;
+      try {
+        issues ??= openIssues(gql, owner, name);
+      } catch (err) {
+        issues = null;
+        log(`::warning title=own tests::couldn't read the open issues of ${repo}, so \`${plain(failed)}\` blames nobody: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+      }
+      const issue = issues?.find((i) => saysChance(i, failed));
+      if (issue) log(`${repo}: \`${plain(failed)}\` fails in the queue, but open issue #${issue.number} shows it fails by chance, so it blames nobody`);
+      return !issues || Boolean(issue);
+    };
+    const found = blamedByAMac(repository) ?? failsItsOwnTests(repository, counts, what, removals(gql, owner, name), known);
     if (!found) {
       // The counts show whether the token could read the jobs: with none read, nothing would ever be found.
       const groups = builtGroups(repository);
       log(`${repo}: no queued PR is failing its own tests (${groups.length} builds, ${groups.reduce((n, g) => n + g.jobs.size, 0)} jobs and ${logs.size} logs read)`);
       continue;
     }
-    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}`;
+    const why = `${repo}#${found.pullRequest.number}: ${found.job} fails with its change on \`${plain(found.what)}\`${found.again.length ? `, and again in the builds of ${found.again.map((n) => `#${n}`).join(", ")}` : ", twice"}`;
     if (dryRun) {
       log(`would dequeue ${why}`);
       continue;
     }
-    const { id } = found.pullRequest;
-    let refused;
-    // Said first: without it, rearm-merges would take this for a conflict and queue the PR again unfixed.
-    const said = gql(COMMENT, { id, b: whyItLeft(found) }).addComment?.commentEdge?.node?.id;
-    try {
-      gql(DEQUEUE, { id });
-    } catch (err) {
-      refused = err;
-    }
-    // A dequeue can work and still answer with an error, or be denied without one, so look before saying it's out.
-    const left = () => gql(STILL_IN, { id }).node?.isInMergeQueue === false;
-    if (![0, 2000, 5000].some((ms) => { if (ms) sleep(ms); return left(); })) {
-      if (said) gql(UNSAY, { id: said });
-      throw refused ?? new Error(`GitHub left ${repo}#${found.pullRequest.number} in the queue`);
-    }
+    takeOut(gql, { repo, ...found.pullRequest }, whyItLeft(found), sleep);
     removed++;
     log(`dequeued ${why}`);
   }
