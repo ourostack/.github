@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -426,4 +426,11 @@ test("a page that can't be read is said, never taken for the whole list", async 
     assert.match(blocker({ ...p, mergeStateStatus: "CLEAN" }, NOW).text, /couldn't be read\)$/);
     assert.equal(blocker({ ...p, isDraft: true }, NOW).kind, "draft");
   }
+});
+
+test("a trial repository's made-up PRs are nobody's work", async (t) => {
+  const repo = (full_name, more) => ({ full_name, archived: false, open_issues_count: 1, ...more });
+  const batch = [repo("o/throwaway-queue-trial"), repo("o/bakery"), repo("o/not-throwaway-x"), repo("o/old", { archived: true }), repo("o/quiet", { open_issues_count: 0 })];
+  t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(batch), { status: 200, headers: { "content-type": "application/json" } }));
+  assert.deepEqual(await listRepos(["o"]), ["o/bakery", "o/not-throwaway-x"]);
 });

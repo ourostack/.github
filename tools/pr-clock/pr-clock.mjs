@@ -331,14 +331,15 @@ export async function gh(path, { method = "GET", body, token = process.env.GH_TO
   return json;
 }
 
-// Every repository the token can see under each owner that might hold an open PR.
+// Every repository the token can see under each owner that might hold an open PR. One named throwaway-* is a trial whose
+// PRs are made up: on 31 December 2026 this report told people to merge six of ourostack/throwaway-merge-queue-setting-trial's.
 export async function listRepos(owners = OWNERS) {
   const repos = [];
   for (const owner of owners) {
     const base = owner === ARI ? `/users/${owner}/repos?type=owner` : `/orgs/${owner}/repos?type=all`;
     for (let page = 1; ; page++) {
       const batch = await gh(`${base}&per_page=100&page=${page}`);
-      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0).map((r) => r.full_name));
+      repos.push(...batch.filter((r) => !r.archived && r.open_issues_count > 0 && !r.full_name.includes("/throwaway-")).map((r) => r.full_name));
       if (batch.length < 100) break;
     }
   }
