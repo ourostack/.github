@@ -446,6 +446,8 @@ const label = (pr) => `${pr.repository.nameWithOwner}#${pr.number}`;
 // batches commits, so there a branch with the base merged into it counts as new too. Returns why, or null, and
 // throws when it can't tell.
 const MOST_FILES = 300;
+// GitHub says this about a commit that is gone, every time, and in passing about anything else.
+const UNANSWERABLE = /something went wrong while executing/i;
 const passes = (err) => TRANSIENT.test(errorText(err)) || QUOTA_OUT.test(errorText(err));
 const UNREAD_WORKFLOW = "it changes a workflow file, and GitHub didn't say whether this app may merge it";
 const NEW_WORKFLOW = "its base has changed a workflow file that it changes too, and this app may not write those";
@@ -568,17 +570,19 @@ function unsayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
   log(`${dryRun ? "would delete" : "deleted"} the comment that says the auto-merge message of ${label(pr)} needs fixing: it's fixed`);
 }
 
-// How many of the base's commits the branch has. It grows only when the branch is updated, so a push that leaves the branch
-// behind isn't a new reason to tell its owner.
+// How many of the base's commits the branch has, and how many it lacks. The first grows when the branch is updated, so a push
+// that leaves the branch behind isn't a new reason to tell its owner.
 const BASE_POSITION = `query($id:ID!,$head:String!){node(id:$id){... on PullRequest{baseRef{target{... on Commit{history{totalCount}}} compare(headRef:$head){behindBy}}}}}`;
 const positions = new WeakMap();
-function basePosition(pr, head = headCommit(pr)?.oid ?? "unknown") {
+const headOid = (pr) => headCommit(pr)?.oid ?? "unknown";
+function basePosition(pr, head = headOid(pr)) {
   if (!positions.has(pr)) positions.set(pr, new Map());
   const known = positions.get(pr);
   if (!known.has(head)) {
     const base = gql(BASE_POSITION, { id: pr.id, head }).node?.baseRef;
-    const at = base?.target?.history?.totalCount - base?.compare?.behindBy;
-    known.set(head, Number.isFinite(at) ? `base-${at}` : null);
+    const behind = base?.compare?.behindBy;
+    const at = base?.target?.history?.totalCount - behind;
+    known.set(head, Number.isFinite(at) ? { at: `base-${at}`, behind } : null);
   }
   return known.get(head);
 }
@@ -598,15 +602,20 @@ function wasPromised(pr, notes, now) {
   return Boolean(last) && !endsPromise(pr, now) && now - Date.parse(last.createdAt) < promisedMs(last);
 }
 
-// Where the branch was when a notice was written. One written while GitHub couldn't say names the head it had then.
-function noticePosition(pr, note) {
-  const key = note.body.split(OWNER_UPDATE)[1].split(" ")[0];
-  if (key.startsWith("base-")) return key;
+// Where the head a notice was written for is now. Its base's count can grow with no update, when a pull request this branch was
+// built on lands with a merge commit, so the count it had then is used only when GitHub can't place that head any more.
+function noticePosition(pr, note, position) {
+  // "base-N:<head>", or one half: "base-N" from before heads were recorded, "<head>" when GitHub couldn't place it.
+  const key = note.body.split(OWNER_UPDATE)[1].split(" ")[0].split(":");
+  const recorded = key[0].startsWith("base-") ? key.shift() : null;
+  const [oid] = key;
+  if (recorded === position || oid === headOid(pr)) return position;
+  if (!oid) return recorded;
   try {
-    return basePosition(pr, key);
+    return basePosition(pr, oid)?.at ?? recorded;
   } catch (err) {
-    if (passes(err)) throw err;
-    return null; // That commit is gone, which is no sign of an update.
+    if (passes(err) && !UNANSWERABLE.test(errorText(err))) throw err;
+    return recorded; // That commit is gone, which is no sign of an update.
   }
 }
 
@@ -614,13 +623,13 @@ function noticePosition(pr, note) {
 // once, so an owner who does nothing holds up nobody. When GitHub doesn't say where it is, that's no sign of an update.
 function ownerTurn(pr, comments, now) {
   const notes = comments.filter((c) => c.body?.includes(OWNER_UPDATE));
-  const position = basePosition(pr);
-  if (!position) return { marker: ownerMarker("workflow-update", headCommit(pr)?.oid ?? "unknown"), told: notes.at(-1), keptMs: 0, open: wasPromised(pr, notes, now) };
-  const placed = notes.map((note) => ({ note, at: noticePosition(pr, note) }));
+  const { at: position, behind } = basePosition(pr) ?? {};
+  if (!position) return { marker: ownerMarker("workflow-update", headOid(pr)), told: notes.at(-1), keptMs: 0, open: wasPromised(pr, notes, now) };
+  const placed = notes.map((note) => ({ note, at: noticePosition(pr, note, position) }));
   const told = placed.find(({ at }) => at === position)?.note;
   const updates = new Set(placed.map(({ at }) => at).filter((at) => at && at !== position)).size;
   const keptMs = !isStopped(pr, now) ? ownerTurnMs(updates) : told && !endsPromise(pr, now) ? promisedMs(told) : 0;
-  return { marker: ownerMarker("workflow-update", position), told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
+  return { marker: ownerMarker("workflow-update", `${position}:${headOid(pr)}`), behind, told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
 }
 
 // Tells the owner once each time the branch falls behind. True while the turn is kept for them.
@@ -634,16 +643,16 @@ function sayUpdateProblem(pr, { now, log = console.log }) {
   return open;
 }
 
-// Whether the turn is kept for this PR's owner now. While GitHub hasn't worked out whether the branch is behind, only a turn
-// they were already told about counts.
+// Whether the turn is kept for this PR's owner now. While GitHub hasn't worked out whether the branch can merge, that
+// takes a notice for where it is, or one for where it was before they updated it and commits it lacks now.
 const isUnclear = (pr) => Boolean(pr.autoMergeRequest) && !isUnmergeable(pr) && (pr.mergeStateStatus === "UNKNOWN" || pr.mergeable === "UNKNOWN");
 const ownerCouldTurn = (pr, now) => pr.mergeQueue === null && (needsUpdate(pr) || isUnclear(pr)) && mayChangeWorkflow(pr) && !workflowNeedsMessage(pr) && !endsPromise(pr, now);
 function ownerTurnPending(pr, now) {
   if (!ownerCouldTurn(pr, now)) return false;
   const comments = pr.comments?.totalCount > 100 ? ownerComments(pr) : keeperSaid(pr, OWNER_UPDATE);
   if (!comments.some((c) => c.body?.includes(OWNER_UPDATE))) return false;
-  const { told, open } = ownerTurn(pr, comments, now);
-  return open && (needsUpdate(pr) || Boolean(told));
+  const { told, behind, open } = ownerTurn(pr, comments, now);
+  return open && (needsUpdate(pr) || Boolean(told) || behind > 0);
 }
 
 export function rearm(pr, { dryRun = false, log = console.log } = {}) {
@@ -767,17 +776,28 @@ export function processPrs(open, args, opts = {}) {
   const skipped = [];
   const now = opts.now ?? Date.now();
   const prs = open.map((pr) => withTurnChecks(pr, now, log));
-  // Each failed call is retried for most of a minute, so once GitHub can't answer about one owner's notice, the rest wait for
-  // the next look and the other PRs still get theirs.
+  // Each failed call is retried for most of a minute, so in an outage the rest of the owners' notices wait for the next look, and
+  // the other PRs still get theirs. One PR GitHub can't answer about isn't an outage, and mustn't silence every other owner.
   let noticesDown = false;
+  let unanswered = 0;
+  const isOutage = () => {
+    if (++unanswered >= 5) return true;
+    try {
+      gql("query{viewer{login}}", {});
+      return false;
+    } catch {
+      return true;
+    }
+  };
   const aboutOwner = (pr, what, step) => {
     if (noticesDown) return false;
     try {
       return step();
     } catch (err) {
-      noticesDown = passes(err);
       log(`couldn't ${what} ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
-      return noticesDown ? false : null;
+      if (!passes(err)) return null;
+      noticesDown = isOutage();
+      return false;
     }
   };
   // The answer from GitHub, or what the owner was already promised when it can't say.
@@ -798,7 +818,12 @@ export function processPrs(open, args, opts = {}) {
     if (!turns.has(lane(pr))) turns.set(lane(pr), pr);
     if (turns.get(lane(pr)) === pr) keptForOwner.add(pr);
   };
-  for (const pr of ownerTurns) if (!needsUpdate(pr)) keepFor(pr);
+  for (const pr of ownerTurns) {
+    if (needsUpdate(pr)) continue;
+    keepFor(pr);
+    // Told now, so the turn runs out even if GitHub never settles this one.
+    if (keptForOwner.has(pr) && !opts.dryRun && keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log })).failed) failed++;
+  }
   for (const pr of [...prs].sort((a, b) => stopped(a) - stopped(b) || isUrgent(b) - isUrgent(a) || goesFirst(b) - goesFirst(a) || byTurn(now)(a, b))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue
       ? null
