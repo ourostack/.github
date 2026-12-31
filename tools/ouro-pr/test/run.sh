@@ -305,6 +305,7 @@ check "and it costs no request" lacks "default_branch"
 stub ""; link_fresh "Tests next."
 expect 0 "status of a fresh claim with no linked branch" ouro "$work/c1/clone" "" status 7
 check "its time is exact" lacks_out "may have been active"
+rm "$work/stub/comments"
 stub "$({ claim7 session-a "$OLD" "$OLD_ISO"; ev waits session-a "$OLD" "$((NOW+3600))" 2027-01-15T09:00:00Z https://example.test/c1; ev branch lane/a ourostack/example "$RECENT" "$RECENT_ISO" https://example.test/note; })"
 expect 0 "status of an old claim that waits, with a linked branch" ouro "$work/c1/clone" "" status 7
 check "the claim is live until then" outputs "claimed session-a since $OLD_ISO comment https://example.test/c1 last-activity 2027-01-15T09:00:00Z"
