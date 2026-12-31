@@ -35,11 +35,12 @@ EOF
 chmod +x "$work/download/gh"
 alias_command=$(sed -n "s/^#   gh alias set --clobber ouro-pr '\\(.*\\)'$/\\1/p" "$script")
 cp "$script" "$work/download/tmp.old" && touch -t 202601010000 "$work/download/tmp.old"
+mkdir "$work/download/tmp.dir" && cp "$script" "$work/download/tmp.dir/ouro-pr.sh"
 check "the alias fetches once, a clone's copy or an old one asks main, and none is slow through a pipe" env \
-  PATH="$work/download:$PATH" FETCH_SCRIPT="$script" FETCH_LOG="$work/fetches" ALIAS_COMMAND="${alias_command#!}" OLD_COPY="$work/download/tmp.old" OURO_PR_MAIN= node -e '
+  PATH="$work/download:$PATH" FETCH_SCRIPT="$script" FETCH_LOG="$work/fetches" ALIAS_COMMAND="${alias_command#!}" OLD_COPY="$work/download/tmp.old" CLONE_COPY="$work/download/tmp.dir/ouro-pr.sh" OURO_PR_MAIN= node -e '
 const { spawnSync } = require("node:child_process");
 const { readFileSync, writeFileSync } = require("node:fs");
-for (const command of [process.env.ALIAS_COMMAND, `bash "$FETCH_SCRIPT" "$@"`, `bash "$OLD_COPY" "$@"`]) {
+for (const command of [process.env.ALIAS_COMMAND, `bash "$CLONE_COPY" "$@"`, `bash "$OLD_COPY" "$@"`]) {
   writeFileSync(process.env.FETCH_LOG, "");
   const result = spawnSync("bash", ["-c", `${command} | cat`, "alias", "--help"], { timeout: 10000, encoding: "utf8" });
   const fetches = readFileSync(process.env.FETCH_LOG, "utf8");

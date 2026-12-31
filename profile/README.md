@@ -67,7 +67,7 @@ Run agents that remember their work and help you across your devices and convers
 
 <a href="https://github.com/search?q=org%3Aourostack+topic%3Alabs+fork%3Atrue&type=repositories"><img align="left" width="360" src="https://raw.githubusercontent.com/ourostack/.github/main/brand/headers/labs.webp" alt="In a bright modern lab, a small apricot robot peers over a long birch worktable at the paper plane it folded, while a faceless frosted-glass person with hands in pockets looks on beside a pegboard of model planes and Ouro, a small green snake, curls on a folded cloth at the table's end."></a>
 
-Forks and experiments, tried in the open. Useful to us, honest about what they are, and **not supported**. Each one's README says why it exists.
+Forks and experiments, tried in the open. Useful to us, honest about what they are, and **not supported**. Each one's README or About line says what it is.
 
 [cmux](https://github.com/ourostack/cmux) · [playwright](https://github.com/ourostack/playwright) · [swift-toolkit](https://github.com/ourostack/swift-toolkit) · [hyperellipse](https://github.com/ourostack/hyperellipse) · [playwright-focus-proof](https://github.com/ourostack/playwright-focus-proof) · [ouro-workbench](https://github.com/ourostack/ouro-workbench) · [bluebubbles-helper](https://github.com/ourostack/bluebubbles-helper) · [seerr](https://github.com/ourostack/seerr) · [chime-in](https://github.com/ourostack/chime-in) (archived) · [image-gen-mcp](https://github.com/ourostack/image-gen-mcp) (archived)
 
