@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ALONE, BODY, FIXES, PULLS, main, names, pin, run } from "./see-it-working.mjs";
 
 const at = (hour) => new Date(Date.UTC(2026, 11, 25, hour)).toISOString();
@@ -637,4 +641,28 @@ test("CLI help and unknown arguments stop before running; supported invocations 
     { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: true },
     { repo: "o/r", ships: "tags:v", from: "2026-12-25", dryRun: false },
   ]);
+});
+
+test("the command runs from a path containing URL special characters", () => {
+  const dir = mkdtempSync(join(tmpdir(), "see-it-working-#"));
+  try {
+    const script = join(dir, "see-it-working.mjs");
+    copyFileSync(new URL("./see-it-working.mjs", import.meta.url), script);
+    const cli = (...args) => spawnSync(process.execPath, [script, ...args], {
+      encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", FROM: "not-a-time" },
+    });
+    const help = cli("--help");
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage:/);
+    const unknown = cli("--dry-rnu");
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /--dry-rnu/);
+    for (const args of [[], ["--dry-run"]]) {
+      const run = cli(...args);
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /not-a-time/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
