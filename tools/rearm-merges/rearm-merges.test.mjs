@@ -895,7 +895,7 @@ test("a dropped PR isn't offered while somebody is on it, it's on hold, or a box
 });
 
 test("no more are offered than boxes are taking, urgent ones first, then the newest drop (#1155)", (t) => {
-  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T0${hour}:00:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const at = (hour) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T07:0${hour}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
   const prs = [3, 1, 2, 4, 5, 6].map((hour) => dropped({ id: `h${hour}`, ...at(hour) }));
   prs.push(dropped({ id: "urgent", ...at(0), labels: { nodes: [{ name: "priority" }] } }));
   const now = "2026-12-29T09:00:00Z";
@@ -907,6 +907,30 @@ test("no more are offered than boxes are taking, urgent ones first, then the new
   const inRef = { ...out("w3"), number: 80 };
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: inGit([taken.body, taken.createdAt]) }), ["urgent", "h6", "h5"], "the third box's claim is a commit");
   assert.deepEqual(given([...prs, out("w1"), out("w2"), inRef], { 80: Object.assign(new Error("x"), { stderr: "HTTP 403" }) }), ["urgent", "h6"], "an offer whose claims can't be read counts as waiting");
+});
+
+test("two places are for the drops that have waited longest, so the newest can't keep the old ones out for ever (#1155)", (t) => {
+  const out = (at) => ({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: `2026-12-29T${at}:00Z`, actor: { login: "ouro-merge-keeper" } }] } });
+  const now = "2026-12-29T20:00:00Z";
+  const given = (list, more) => offers(t, list, { now, ...more }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const fresh = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `new${n}`, ...out(`18:0${n}`) }));
+  const old = [3, 1, 2].map((n) => dropped({ id: `old${n}`, ...out(`0${n}:00`) }));
+  assert.deepEqual(given([...fresh, ...old]), ["old1", "old2", "new6", "new5", "new4"]);
+  assert.deepEqual(given([...fresh, dropped({ id: "urgent", ...out("00:00"), labels: { nodes: [{ name: "priority" }] } }), ...old]), ["urgent", "old1", "old2", "new6", "new5"], "an urgent one still goes first, and uses up neither");
+
+  assert.deepEqual(given([...fresh.slice(4), ...old]), ["old1", "old2", "new6", "new5", "old3"], "they're kept for old ones, not a limit on them");
+
+  const waits = (id, at) => dropped({ id, ...out(at), ...offeredBy("2026-12-29T19:00:00Z") });
+  const four = [1, 2, 3, 4].map((n) => waits(`w${n}`, `17:0${n}`));
+  assert.deepEqual(given([...four, ...fresh, ...old]), ["old1"], "the next place that opens is for it");
+  assert.deepEqual(given([...four.slice(1), waits("long", "04:00"), ...fresh, ...old]), ["old1"], "one old one already waits for a box");
+  assert.deepEqual(given([...four.slice(2), waits("long", "04:00"), waits("long2", "04:00"), ...fresh, ...old]), ["new6"], "two do");
+  assert.deepEqual(given([...four, waits("w5", "17:05"), ...fresh, ...old]), [], "no more wait at once than before");
+  assert.deepEqual(given([...four.slice(1), { ...waits("long", "04:00"), ...and(boxClaim("2026-12-29T19:30:00Z")) }, ...fresh, ...old]), ["old1", "old2"], "a box took the last one");
+
+  const claimed = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T19:30:00Z")];
+  const free = old.map((pr) => pr.id === "old1" ? pr : { ...pr, body: "" });
+  assert.deepEqual(given([...four, ...fresh.map((pr) => ({ ...pr, body: "" })), ...free], { issue: claimed }), ["old2"], "the longest wait is taken elsewhere, so the place goes to the next");
 });
 
 test("a full set of ordinary offers doesn't hold up an urgent one, but five urgent ones do (#1156)", (t) => {
