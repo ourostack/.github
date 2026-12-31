@@ -42,11 +42,15 @@ if [ -f "$STUB_DIR/comments" ]; then
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
-      save --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
+      # Like GitHub, it never gives a deleted comment's number again.
+      deleted=$(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0)
+      save --argjson deleted "$deleted" --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + $deleted + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
       if [ -f "$STUB_DIR/lost-comment" ]; then echo "HTTP 502" >&2; exit 1; fi
-      echo "https://example.test/7#issuecomment-$(jq length "$STUB_DIR/comments")"; exit ;;
+      echo "https://example.test/7#issuecomment-$(($(jq length "$STUB_DIR/comments") + deleted))"; exit ;;
     "api --method GET repos/ourostack/example/issues/7/comments "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
-    "api --method DELETE repos/ourostack/example/issues/comments/"*) save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
+    "api --method DELETE repos/ourostack/example/issues/comments/"*)
+      echo $(($(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0) + 1)) >"$STUB_DIR/deleted"
+      save --arg id "${4##*/}" 'map(select(.html_url | endswith("-" + $id) | not))'; exit ;;
   esac
 fi
 # With a $STUB_DIR/github.git repository, the claims kept in issue 7's ref are read from it, as GitHub returns its commits.
@@ -57,9 +61,10 @@ if [ -d "$STUB_DIR/github.git" ]; then
       github() { git --git-dir="$STUB_DIR/github.git" "$@"; }
       if [ -f "$STUB_DIR/empty-repository" ]; then echo '{"message":"Git Repository is empty."}'; echo "gh: Git Repository is empty. (HTTP 409)" >&2; exit 1; fi
       github rev-parse -q --verify refs/ouro-claims/7 >/dev/null || { echo '{"message":"Not Found"}'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-      # An old-tip file makes the next list end at the commit it names.
+      # An old-tip file makes the next list end at the commit it names, or have none when it's empty.
       tip=refs/ouro-claims/7
       if [ -f "$STUB_DIR/old-tip" ]; then tip=$(cat "$STUB_DIR/old-tip"); rm "$STUB_DIR/old-tip"; fi
+      [ -n "$tip" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
       # A $STUB_DIR/page-2 file holds how the second page of 100 fails, and an empty-repository file makes the first one fail.
       pages=$(github log --format='%H%x1f%ct%x1f%an%x1f%B%x1e' "$tip" | jq -Rs 'split("\u001e\n")[:-1] | map(split("\u001f") | {sha: .[0], commit: {message: (.[3] | rtrimstr("\n")), committer: {date: (.[1] | tonumber | todateiso8601)}, author: {name: .[2]}}, author: (if .[2] == "nobody" then null else {login: .[2]} end)})')
       # An old-list file makes GitHub slow to list what was taken back.

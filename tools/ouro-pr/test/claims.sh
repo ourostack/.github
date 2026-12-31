@@ -204,7 +204,7 @@ expect 1 "a takeover that its holder answers stops" ouro a claim "$ISSUE" --take
 has "and is told who has the issue" "b still has #7"
 same "which is the holder, and it's taken over once" "claimed b 1" "$(standing) $(github log --format=%B refs/ouro-claims/7 | grep -c '^Taken over by a from b')"
 
-# Two sessions that both give way, each reading a list from before the other did: b comments and deletes its comment while a claims in git.
+# Two sessions that both give way, each reading a list from before the other did: b sees no claim, comments and deletes its comment while a claims in git.
 new_issue
 cat >"$work/stub/on-list" <<END
 cd "$work/stub"
@@ -214,7 +214,8 @@ if [ "\${OURO_SESSION:-}" = a ] && [ ! -f b-began ] && first=\$(git --git-dir=gi
   (OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) OURO_PR_CLAIMS_GIT="$work/nowhere" bash "$script" claim "$ISSUE" >b-out 2>&1 </dev/null; echo \$? >b-code; mv b-code b-exit) &
   until_there b-gave-way
 elif [ "\${OURO_SESSION:-}" = b ] && [ "\$(jq length comments)" = 1 ] && [ ! -f with-b ]; then cp comments with-b
-elif [ "\${OURO_SESSION:-}" = b ] && [ -f with-b ] && [ ! -f b-gave-way ]; then
+elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f with-b ]; then : >old-tip
+elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f b-gave-way ]; then
   : >b-gave-way; until_there a-exit; cp first old-tip
 fi
 if [ "\${OURO_SESSION:-}" = a ] && [ -f with-b ]; then list=with-b; fi
@@ -224,6 +225,7 @@ for ((i = 0; i < 600; i++)); do [ ! -f "$work/stub/b-exit" ] || break; sleep 0.1
 cat "$work/stub/b-out" >>"$work/out"
 same "when two sessions give way and GitHub still lists both claims, one of them gets the issue" "0 1 claimed a" "$(cat "$work/stub/a-exit" "$work/stub/b-exit" | tr '\n' ' ')$(standing)"
 has "and the other is told which" "a claimed #7 first"
+has "after giving way" "deleted your claim on #7"
 # The other way round: b, whose claim is a comment, gives way last, and its next list doesn't show yet that a withdrew.
 new_issue; in_ref "$(claimed a)" 1; first=$(tip); in_ref "ouro-claim withdraws $first" 0; second=$(tip); github update-ref -d refs/ouro-claims/7
 cat >"$work/stub/on-list" <<END
