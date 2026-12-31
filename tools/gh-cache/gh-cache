@@ -4,17 +4,19 @@ here=$(dirname "$0")/../current
 if [ "${1:-}" = status ] && [ "$#" -eq 1 ]; then
   exec /bin/bash "$here/status.sh"
 fi
-if [ "${1:-}" = read ]; then
+if [ "${1:-}" = read ] || [ "${1:-}" = totals ]; then
+  command=$1
   shift
   # As in gh: a real Python, never macOS's stand-in for one.
   for python in /Library/Developer/CommandLineTools/usr/bin/python3 /Applications/Xcode.app/Contents/Developer/usr/bin/python3 /usr/bin/python3; do
     [ -x "$python" ] || continue
     [ "$python" != /usr/bin/python3 ] || [ ! -d /System/Library ] || break
-    exec "$python" -I -S "$here/read.py" "$@"
+    exec "$python" -I -S "$here/$command.py" "$@"
   done
-  echo "gh-cache read: there's no Python here to run it (on a Mac, xcode-select --install brings one)" >&2
+  echo "gh-cache $command: there's no Python here to run it (on a Mac, xcode-select --install brings one)" >&2
   exit 2
 fi
 echo "usage: gh-cache status" >&2
 echo "       gh-cache read [--paginate] [-o <answers file>] [<file with one address on each line>]" >&2
+echo "       gh-cache totals <UTC date, YYYY-MM-DD>" >&2
 exit 2

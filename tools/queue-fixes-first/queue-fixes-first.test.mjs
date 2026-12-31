@@ -1120,8 +1120,9 @@ test("a moved fix the merge keeper took out because its build failed goes first 
 
 test("a moved fix that stepped aside for a pull request that then merged goes first once more", async () => {
   const LATER = ago(90 * 60_000); // It left the queue two hours ago and was queued again an hour ago.
-  const says = (body, createdAt = ago(2 * HOUR - 3000), authorAssociation = "MEMBER") => ({ body, createdAt, authorAssociation, author: { login: "someone" }, url: "https://github.com/ourostack/app/pull/7#issuecomment-55" });
-  const ended = says("No longer waiting: it merged\n\n<!-- ouro-hold-ended: 55 -->", ago(HOUR + 20_000));
+  const says = (body, createdAt = ago(2 * HOUR - 3000), authorAssociation = "MEMBER", id = 55) => ({ body, createdAt, authorAssociation, author: { login: "someone" }, url: `https://github.com/ourostack/app/pull/7#issuecomment-${id}` });
+  const ended = says("No longer waiting: it merged\n\n<!-- ouro-hold-ended: 55 -->", ago(HOUR + 20_000), "MEMBER", 56);
+  const edited = says(`No longer waiting: #10 merged\n\n<!-- ouro-hold-ended: 55 -->\n\nThis wait ended at 2026-12-28T02:00Z. It was:\n\n> Waiting on the test correction, because its build failed\n> \n> What ends the wait:\n> - #9 merging`);
   const aside = (hold, { who = "someone", why = "manual", before = [], after = [ended], then = [] } = {}) => {
     const extra = movedBefore([who, why], ...then);
     if (!then.length) extra.timelineItems.nodes = [...extra.timelineItems.nodes.slice(0, 3), removedBy(who, ago(2 * HOUR), why), added(ago(HOUR))];
@@ -1132,6 +1133,8 @@ test("a moved fix that stepped aside for a pull request that then merged goes fi
   const WAIT = "Waiting on the test correction #9 to merge, because queue run 1 failed.\n\nLook again by: 2026-12-28T03:00Z";
   const cases = {
     "the one it waited for merged": [aside(WAIT), { 9: LATER }, moves],
+    "its wait ended in its own comment": [aside(edited, { after: [] }), { 9: LATER }, moves],
+    "its wait ended in its own comment, and only the one that came of it merged": [aside(edited, { after: [] }), { 9: null, 10: LATER }, []],
     "it named it in full": [aside("**Waiting on** ourostack/app#9, because its build failed"), { 9: LATER }, moves],
     "it named it by its link": [aside("Waiting on https://github.com/ourostack/app/pull/9 to merge"), { 9: LATER }, moves],
     "it named it only as what ends the wait": [aside("Waiting on a test correction, because its build failed\n\nWhat ends the wait: #9 merging"), { 9: LATER }, moves],
@@ -1164,7 +1167,7 @@ test("a moved fix that stepped aside for a pull request that then merged goes fi
     "it named the merged one only as a reason": [aside("Waiting on a try on a real phone, because #9 changed the screen"), { 9: LATER }, []],
     "it waited for another repository's": [aside("Waiting on ourostack/other#9 to merge"), { 9: LATER }, []],
     "the hold still stands": [aside(WAIT, { after: [] }), { 9: LATER }, []],
-    "the hold was written after it was queued again": [aside(says(WAIT, ago(HOUR - 3000)), { after: [says(ended.body, ago(HOUR / 2))] }), { 9: LATER }, []],
+    "the hold was written after it was queued again": [aside(says(WAIT, ago(HOUR - 3000)), { after: [says(ended.body, ago(HOUR / 2), "MEMBER", 56)] }), { 9: LATER }, []],
     "somebody without write access wrote it": [aside(says(WAIT, undefined, "NONE")), { 9: LATER }, []],
     "it left because of a conflict": [aside(WAIT, { who: "github-merge-queue", why: "merge_conflict" }), { 9: LATER }, []],
     "the app's other job took it out": [aside(WAIT, { who: KEEPER }), { 9: LATER }, []],
@@ -1200,8 +1203,8 @@ test("after a second go for stepping aside, the same commit gets no third, whate
 
 test("a moved fix that stepped aside and also left for a failed build or another such wait still has its one second go", async () => {
   const by = { login: "someone" };
-  const said = (body, hours) => ({ body, createdAt: ago(hours * HOUR), authorAssociation: "MEMBER", author: by, url: `https://github.com/ourostack/app/pull/7#issuecomment-${hours}` });
-  const wait = (number) => (hours) => [said(`Waiting on #${number} to merge, because its test fails`, hours), said(`No longer waiting: merged\n<!-- ouro-hold-ended: ${hours} -->`, hours)];
+  const said = (body, hours, id = hours) => ({ body, createdAt: ago(hours * HOUR), authorAssociation: "MEMBER", author: by, url: `https://github.com/ourostack/app/pull/7#issuecomment-${id}` });
+  const wait = (number) => (hours) => [said(`Waiting on #${number} to merge, because its test fails`, hours), said(`No longer waiting: merged\n<!-- ouro-hold-ended: ${hours} -->`, hours, hours + 100)];
   const nothing = () => [];
   const person = ["someone", "manual"];
   // Each step is who took it out and why, and what they said then; the last was an hour ago.
