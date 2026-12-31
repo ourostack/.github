@@ -93,7 +93,8 @@ export function whatFailed(log) {
     if (test) said.add(test[1]);
     const at = error && /^\s*--> (.+?):\d+:\d+$/.exec(line);
     if (at) said.add(`${error} in ${at[1].replaceAll("\\", "/")}`);
-    const type = /^(\S.*?)\(\d+,\d+\): (error TS\d+):/.exec(line);
+    // GitHub puts ##[error] before the lines it recognises.
+    const type = /^(?:##\[error\])?(\S.*?)\(\d+,\d+\): (error TS\d+):/.exec(line);
     if (type) said.add(`${type[2]} in ${type[1]}`);
     // ESLint names the file on its own line, then each error under it with its rule last.
     linted = /^\/\S+\.[cm]?[jt]sx?$/.exec(line)?.[0] ?? (line.trim() ? linted : undefined);
@@ -158,7 +159,8 @@ export function saysChance(issue, test) {
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
 const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
-export const plain = (text) => asRecorded(text).slice(0, 200);
+// GitHub reads ##[error] as a command wherever it stands in a log line, and drops what comes before it.
+export const plain = (text) => asRecorded(text).replaceAll("##[", "[").slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
 export function jobLog(url) {
