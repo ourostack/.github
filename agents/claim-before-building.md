@@ -24,7 +24,7 @@ When handing the issue back to a named session, **do not release it**: that make
 
 A claim is a commit on `refs/ouro-claims/<issue>` in the issue's repository. GitHub stops our whole account from posting for most of an hour when it posts too much, and claims were the largest part of what we posted, so they no longer need a comment. The commit's message is what the comment would have said.
 
-- **These are still comments:** a release, a takeover from somebody else, a claim on a pull request, and any claim git couldn't take, such as one by an account that can't push there. When GitHub refuses the comment for a release or a takeover, it goes to git with the claims.
+- **These are still comments:** a release, a takeover from somebody else, a claim on a pull request, and any claim git couldn't take, such as one by an account that can't push there. When GitHub refuses the comment for a release, a takeover or a claim on a pull request, it goes to git instead. So a program that reads who has a pull request reads both kinds too.
 - **Claims in comments still count,** and every reader puts the two kinds in one order by date.
 - **Read them with `gh ouro-pr status`,** which knows which ones count. A program that reads them itself asks for `repos/<owner>/<repo>/commits?sha=refs/ouro-claims/<issue>`, newest first. A 404 on the first page, or a 409 in an empty repository, means there are none. Any other failure means it doesn't know, never that the issue is free.
 - **Two kinds of commit change an earlier one.** `ouro-claim says <commit>` as the first line puts new text on that claim, and `ouro-claim withdraws <commit>` takes it back as if it was never made.
