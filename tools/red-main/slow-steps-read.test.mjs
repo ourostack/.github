@@ -45,6 +45,21 @@ test("reads earlier attempts and caches completed jobs", async () => {
   assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
 });
 
+test("refreshes old sampled day lists when short timeouts become eligible", async () => {
+  const old = run(1, { created_at: new Date(now - 3 * 86400000).toISOString(), conclusion: "cancelled",
+    run_started_at: new Date(now - 3 * 86400000).toISOString(), updated_at: new Date(now - 3 * 86400000 + 60000).toISOString() });
+  const cache = { lists: { "example/project": { [old.created_at.slice(0, 10)]: [] } } };
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) {
+      const runs = path.includes(old.created_at.slice(0, 10)) ? [old] : [];
+      return { total_count: runs.length, workflow_runs: runs };
+    }
+    return { total_count: 1, jobs: [{ id: 1, name: "test", status: "completed", conclusion: "cancelled", steps: [] }] };
+  }, cache);
+  assert.equal(records.length, 1);
+  assert.equal(cache.lists.version, 2);
+});
+
 test("refuses an incomplete run listing", async () => {
   await assert.rejects(runsInRange("example/project", now - 10000, now, async () => ({
     total_count: 2, workflow_runs: [run(1)],
@@ -86,8 +101,22 @@ test("counts a cancelled job as out of time only when its annotation says so", a
     return [{ message: path.includes("/7/") ? "The job has exceeded the maximum execution time of 10m0s" : "The operation was canceled." }];
   });
   assert.deepEqual(records.map((r) => r.job.conclusion), ["timed_out", "cancelled", "cancelled"]);
+  assert.equal(records[0].job.timeoutLimit, 600);
   assert.deepEqual(asked, [7, 8].map((id) => `/repos/example/project/check-runs/${id}/annotations?per_page=100`));
   assert.deepEqual(Object.keys(records[0].run), ["id", "path", "created_at", "html_url"]);
+});
+
+test("reads timeout limits from annotations and refreshes old cached timeouts", async () => {
+  const cache = { "example/project/1/1": [{ job: { conclusion: "timed_out" } }] };
+  const step = { name: "Run tests", status: "completed", conclusion: "cancelled" };
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { conclusion: "cancelled" })] };
+    if (path.includes("/jobs?")) return { total_count: 5, jobs: [1, 2, 3, 4, 5].map((id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step] })) };
+    const messages = ["The job has exceeded the maximum execution time of 30m0s", "The job has exceeded the maximum execution time of 2h0m0s", "The job has exceeded the maximum execution time", "The job has exceeded the maximum execution time of 1 hour 30 minutes", "The job has exceeded the maximum execution time of 30 minutes"];
+    return [{ message: messages[Number(path.match(/check-runs\/(\d+)/)[1]) - 1] }];
+  }, cache);
+  assert.deepEqual(records.map((r) => r.job.timeoutLimit), [1800, 7200, null, 5400, 1800]);
+  assert.deepEqual(cache["example/project/1/1"].map((r) => r.job.timeoutLimit), [1800, 7200, null, 5400, 1800]);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {
@@ -131,13 +160,14 @@ test("one unfinished job in a finished run doesn't stop the repository, and isn'
   assert.deepEqual(Object.keys(cache).filter((k) => k !== "lists"), ["example/project/2/1"]);
 });
 
-test("leaves out a failed or cancelled first attempt too short to hold a stall", () => {
+test("keeps a failed or cancelled run long enough for a one-minute job limit", () => {
   const lasting = (seconds) => ({ run_started_at: new Date(now).toISOString(), updated_at: new Date(now + seconds * 1000).toISOString() });
   const sampled = sampleRuns([
-    run(1, { conclusion: "cancelled", ...lasting(179) }), run(2, { conclusion: "failure", ...lasting(180) }),
+    run(1, { conclusion: "cancelled", ...lasting(59) }), run(2, { conclusion: "failure", ...lasting(60) }),
     run(3, { conclusion: "failure", run_attempt: 2, ...lasting(20) }), run(4, lasting(20)),
+    run(5, { conclusion: "cancelled", ...lasting(60) }),
   ]);
-  assert.deepEqual(sampled.map((r) => r.id).sort(), [2, 3, 4]);
+  assert.deepEqual(sampled.map((r) => r.id).sort(), [2, 3, 4, 5]);
 });
 
 test("lists the runs again when a rerun shortens the list mid-read", async () => {
