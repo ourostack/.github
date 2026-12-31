@@ -557,12 +557,9 @@ expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Lo
 stub ""; said7 40 "$a_claims" | said
 expect 0 "a claim made 40 minutes ago is handed on" hand session-a session-b
 check "it posts nothing" lacks "--method POST repos/ourostack/example/issues/7/comments"
-same "its claim names who has it now, and who handed it on" "$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: the work is theirs\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW | todateiso8601")")" "$(body7 1)"
+same "its claim names who has it now, and who handed it on" "$(printf 'Claimed by session-b: being handed to a worker, which has yet to say it has started.\n\nHanded on by session-a at %s: the work is theirs\n\n<!-- ouro-claim: session-b -->' "$(jq -nr "$NOW | todateiso8601")")" "$(body7 1)"
 same "it lasts two hours from then" "live|session-b" "$(holds7 $((NOW + 7200)))"
 same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7201)))"
-expect 0 "the one it was handed to can claim it" ouro "$work/c1/clone" session-b claim 7
-check "and hears it's theirs" outputs "#7 is already claimed by session-b, until"
-check "with nothing posted" lacks "--method POST repos/ourostack/example/issues/7/comments"
 expect 0 "it can be handed on again" hand session-b session-c "one worker has both"
 same "and then the third one has it" "live|session-c" "$(holds7 "$NOW")"
 same "with both hand-ons in it" 2 "$(body7 1 | grep -c "^Handed on by session-[ab] at")"
@@ -588,6 +585,181 @@ stub ""; { said7 20 "$a_claims"; said7 10 "a question"; } | said
 expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
 check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/comments/1"
 check "and makes none" lacks "--method"
+# A hand-out claims an issue before it has a worker, so its claim says nobody has started until the worker claims it (#1179).
+not_begun="being handed to a worker, which has yet to say it has started."
+run_claims=$'Claimed by session-a: '"$not_begun"$'\n\n<!-- ouro-claim: session-a -->'
+b_takes=$'Taken over by session-b from session-a: it is yours\n\n<!-- ouro-claim: session-b -->'
+b_is_given=$'Taken over by session-b from session-a: it is yours\n\nB'"${not_begun#b}"$'\n\n<!-- ouro-claim: session-b -->'
+handed_on=$(printf 'Claimed by session-b: %s\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$not_begun" "$(jq -nr "$NOW | todateiso8601")")
+posts7="--method POST repos/ourostack/example/issues/7/comments"
+newest7() { jq -r '.[-1].body' "$work/stub/comments"; }
+stub ""; echo '[]' >"$work/stub/comments"
+expect 0 "a run claims an issue to hand it out" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "the claim says so, and by which run, with the usual marker" "$run_claims" "$(newest7)"
+check "the run hears what its worker has to run" outputs "claim https://github.com/ourostack/example/issues/7 --as session-a"
+expect 1 "another run can't claim it then" ouro "$work/c1/clone" session-b claim 7 --handing-out
+expect 0 "the run can ask twice" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "which changes nothing" "$run_claims" "$(newest7)"
+expect 0 "a dry claim by its worker" ouro "$work/c1/clone" session-a claim 7 --dry-run
+same "changes nothing either" "$run_claims" "$(newest7)"
+begins() { # begins <name> <the claim it posts> <option, or ""> <until when it's live>, with the comments on standard input
+  stub ""; said
+  expect 0 "$1" ouro "$work/c1/clone" session-a claim 7 ${3:+"$3"} ${5:+"$5"}
+  same "posts what is true" "$2" "$(newest7)"
+  same "and holds the issue from then" "live|session-a" "$(holds7 "$4")"
+}
+begins "its worker's first claim, minutes later," "$a_claims" "" $((NOW + 7200)) < <(said7 5 "$run_claims")
+expect 0 "a late retry by the run" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "doesn't take that back" "$a_claims" "$(newest7)"
+check "and says what to do if that worker is gone" outputs "If nobody is building it any more, release it and claim it again."
+begins "a first claim that renews" "$a_claims" --renew $((NOW + 7200)) < <(said7 5 "$run_claims")
+begins "a first claim that renews in the last hour" "$a_claims" --renew $((NOW + 7200)) < <(said7 70 "$run_claims")
+begins "a first claim after a lapse" "$a_claims" "" $((NOW + 7200)) < <(said7 130 "$run_claims")
+begins "a first claim on one that waits" "$a_claims" "" "$(hour 26)" < <(said7 5 "Claimed by session-a: $not_begun"$'\n\nWaiting on a decision.\nLook again by: '"$(at7 "$(hour 25)" | sed 's/:00Z$/Z/')"$'\n\n<!-- ouro-claim: session-a -->')
+begins "a run still looking after two hours" "$run_claims" --handing-out $((NOW + 7200)) < <(said7 130 "$run_claims")
+begins "a run that renews for a worker still to start" "$run_claims" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$run_claims")
+begins "a run that renews for a worker that has started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$a_claims")
+stub ""; said7 5 "$run_claims" | said; refuse "$posts7"
+expect 0 "a first claim GitHub refuses is still the worker's" ouro "$work/c1/clone" session-a claim 7
+check "and says so" outputs "#7 is session-a's all the same"
+check "and it's assigned" logged "--method POST repos/ourostack/example/issues/7/assignees"
+# A cloud agent has started by the time it's handed the issue, and never claims.
+handed_started() { ouro "$work/c1/clone" session-a release 7 --to session-b --building "a cloud agent is building it"; }
+stub ""; said7 5 "$run_claims" | said
+expect 0 "a run hands it to one that has started" handed_started
+same "and the claim says it's being built" "Claimed by session-b: building this now." "$(newest7 | sed -n 1p)"
+same "and holds the issue for it" "live|session-b" "$(holds7 "$NOW")"
+stub ""; said7 5 "$b_is_given" | jq '.body |= gsub("session-b"; "session-x") | .body |= gsub("session-a"; "session-b") | .body |= gsub("session-x"; "session-a")' | said
+expect 0 "and one the run had taken over" handed_started
+check "loses the words that nobody has started" bash -c "! jq -r '.[-1].body' '$work/stub/comments' | grep -q 'has yet to say it has started'"
+stub ""; said7 70 "$run_claims" | said
+expect 0 "and one whose claim is over an hour old" handed_started
+check "says nothing of a worker to come" bash -c "! jq -r '.[-1].body' '$work/stub/comments' | grep -q 'has yet to say it has started'"
+expect 2 "--building goes with release only" ouro "$work/c1/clone" session-a claim 7 --building
+stub ""; said7 5 "$run_claims" | said
+expect 2 "and only with --to" ouro "$work/c1/clone" session-a release 7 --building "a cloud agent is building it"
+same "so the issue stays claimed" "live|session-a" "$(holds7 "$NOW")"
+# Handed on, by an edit or in a comment, nobody has started again.
+stub ""; said7 5 "$run_claims" | said
+expect 0 "the run hands it to a worker with a name of its own" hand session-a session-b
+same "and nobody has started yet" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
+NOW=$((NOW + 60)) expect 0 "that worker claims it" ouro "$work/c1/clone" session-b claim 7
+same "and its claim says so" "$b_claims" "$(newest7)"
+NOW=$((NOW + 120)) expect 0 "it's handed on once more" hand session-b session-c
+same "and nobody has started again" "Claimed by session-c: $not_begun" "$(newest7 | sed -n 1p)"
+same "with its new worker holding it" "live|session-c" "$(holds7 $((NOW + 120)))"
+stub ""; said7 70 "$a_claims" | said
+expect 0 "a claim over an hour old is handed on" hand session-a session-b
+same "in a comment that says nobody has started" "B${not_begun#b}" "$(newest7 | sed -n 3p)"
+expect 0 "its new holder claims it" ouro "$work/c1/clone" session-b claim 7
+same "and its claim says it's building" "$b_claims" "$(newest7)"
+stub ""; said7 5 "$a_claims" | said
+expect 0 "a run takes an issue over to hand it out" ouro "$work/c1/clone" session-b claim 7 --handing-out --take-over "its Mac is cut off" --from session-a
+same "which says nobody has started" "B${not_begun#b}" "$(newest7 | sed -n 3p)"
+stub ""; said7 5 "$a_claims" | said
+expect 0 "a dry hand-on" ouro "$work/c1/clone" session-a release 7 --to session-b "why" --dry-run
+check "says nothing of a worker that has it" bash -c "! grep -q 'have it run this' '$work/out'"
+# What a run is told to run when GitHub doesn't assign the issue never says somebody is building it.
+finishes() { # finishes <name> <ouro's words for it>..., with the comments on standard input
+  local name=$1 before told; shift
+  stub ""; said; : >"$work/stub/ignore-assignee"
+  expect 1 "$name isn't assigned" ouro "$work/c1/clone" "$@"
+  told=$(sed -n 's/.*Run gh ouro-pr \(claim .*\) to finish.*/\1/p' "$work/out"); before=$(newest7); rm "$work/stub/ignore-assignee"
+  # shellcheck disable=SC2086 # its words
+  expect 0 "and the command it's told finishes that" ouro "$work/c1/clone" "" $told
+  same "with nothing changed in the claim" "$before" "$(newest7)"
+  expect 0 "until the worker claims it" ouro "$work/c1/clone" session-b claim 7
+  same "which says it's building" "$b_claims" "$(newest7)"
+}
+finishes "an issue handed on by an edit" session-a release 7 --to session-b yours < <(said7 5 "$a_claims")
+finishes "an issue handed on by a comment" session-a release 7 --to session-b yours < <(said7 70 "$a_claims")
+finishes "an issue taken over to hand out" session-b claim 7 --handing-out --take-over "it stopped" --from session-a < <(said7 5 "$a_claims")
+# A run and its worker often claim, hand on and take over at the same moment.
+overlaps() { # overlaps <after-read or before-post>: what another run left on standard input, as comments
+  jq -s 'to_entries | map(.value + {html_url: "https://example.test/7#issuecomment-\(.key + 1)"})' >"$work/stub/$1"
+}
+stub ""; said7 5 "$run_claims" | said
+said7 5 "$handed_on" | jq --argjson now "$NOW" '.updated_at = ($now | todateiso8601)' | overlaps before-post
+expect 1 "a first claim just after the issue was handed on" ouro "$work/c1/clone" session-a claim 7
+check "hears who has it" outputs "session-b"
+same "and doesn't undo that" "live|session-b" "$(holds7 "$NOW")"
+same "nor its words" "$handed_on" "$(body7 1)"
+stub ""; said7 5 "$a_claims" | said; said7 0 "$b_claims" | jq '.html_url = "https://example.test/7#issuecomment-2" | .created_at |= (fromdateiso8601 + 1 | todateiso8601) | .updated_at = .created_at' >"$work/stub/racing"
+expect 0 "a hand-on whose worker claims before its last edit" hand session-a session-b
+same "leaves that worker's words" "$b_claims" "$(newest7)"
+stub ""; echo '[]' >"$work/stub/comments"; said7 0 "$a_claims" | overlaps before-post
+expect 0 "a run whose claim lands after its worker's" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "says it's being built" "$a_claims" "$(newest7)"
+stub ""; said7 5 "$a_claims" | said; { said7 5 "$a_claims"; said7 0 "$b_takes"; } | overlaps before-post
+expect 0 "a run that takes over after its worker did" ouro "$work/c1/clone" session-b claim 7 --handing-out --take-over "it is yours" --from session-a
+same "says so too" "$b_claims" "$(newest7)"
+stub ""; said7 70 "$a_claims" | said; { said7 70 "$a_claims"; said7 0 "$b_takes"; } | overlaps before-post
+expect 0 "and so does a hand-on in a comment" hand session-a session-b
+same "with the worker's claim last" "$b_claims" "$(newest7)"
+stub ""; said7 5 "$a_claims" | said; { said7 5 "$a_claims"; said7 0 "$b_is_given"; } | overlaps after-read
+expect 0 "a worker that takes over after its run did" ouro "$work/c1/clone" session-b claim 7 --take-over "it is mine" --from session-a
+same "says it has started" "$b_claims" "$(newest7)"
+check "with no second takeover" lacks "Taken over by session-b from"
+stub ""; said7 70 "$a_claims" | said; { said7 70 "$a_claims"; said7 0 "$b_takes"; } | overlaps after-read
+expect 0 "a hand-on to one that has just taken it over" hand session-a session-b
+check "posts nothing" lacks "$posts7"
+# The run was cut off before it could put that right, so whatever runs next does.
+begins "a run that asks again once its worker has claimed" "$a_claims" --handing-out $((NOW + 7200)) < <(said7 6 "$a_claims"; said7 5 "$run_claims")
+begins "a run that renews then" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 71 "$a_claims"; said7 70 "$run_claims")
+stub ""; echo '[]' >"$work/stub/comments"; { said7 1 "$a_claims"; said7 0 "$a_releases"; } | overlaps before-post
+expect 0 "a run whose worker claimed and let go meanwhile" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "doesn't say it's being built" "$run_claims" "$(newest7)"
+stub ""; { said7 5 "$a_claims"; said7 4 "$b_is_given"; } | said
+expect 0 "a worker told to take over what its run took over for it" ouro "$work/c1/clone" session-b claim 7 --take-over "it is mine" --from session-a
+same "says it has started" "$b_claims" "$(newest7)"
+stub ""; { said7 5 "$a_claims"; said7 4 "$b_is_given"; } | said
+expect 1 "but one that's in neither's name" ouro "$work/c1/clone" session-c claim 7 --take-over "it is mine" --from session-a
+check "takes nothing" lacks "$posts7"
+stub ""; said7 5 "$a_claims" | said
+expect 0 "a hand-on whose reason quotes those words" hand session-a session-b "its claim said: b${not_begun#b}"
+same "still says that nobody has started" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
+# The issue is still its holder's when GitHub refuses the comment that puts the words right.
+keeps() { # keeps <name> <ouro's words for it>..., with the comments on standard input
+  local name=$1; shift
+  stub ""; said; refuse "$posts7"
+  expect 0 "$name" ouro "$work/c1/clone" "$@"
+  check "and hears whose the issue is" outputs "all the same"
+}
+keeps "a run that asks again while GitHub refuses comments" session-a claim 7 --handing-out < <(said7 6 "$a_claims"; said7 5 "$run_claims")
+keeps "a worker whose run has just taken it over for it" session-b claim 7 --take-over "it is mine" --from session-a < <(said7 5 "$a_claims"; said7 4 "$b_is_given")
+# The session let go before that comment landed. The stub goes on listing what was deleted, as GitHub can for a moment.
+stub ""; said7 5 "$run_claims" | said; { said7 5 "$run_claims"; said7 0 "$a_releases"; } | overlaps before-post
+expect 1 "a first claim just after its run let the issue go" ouro "$work/c1/clone" session-a claim 7 --renew
+check "says that nobody holds it" outputs "Nobody holds it now"
+check "and never to go on" lacks_out "all the same"
+# Callers take these words for somebody else's claim, so none about our own may have them.
+stub ""; echo '[]' >"$work/stub/comments"; said7 0 "$a_claims" | overlaps before-post; : >"$work/stub/ignore-assignee"
+expect 1 "a run whose worker claimed at once, and isn't assigned" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "isn't told that somebody else has it" bash -c "! grep -qE '[^ ]+ claimed #[0-9]+ (first|at) ' '$work/out'"
+# After a lapse, --renew is for the worker that had it and --handing-out alone for the next one.
+begins "a run that renews a lapsed claim whose worker had started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 130 "$a_claims")
+begins "a run that hands a lapsed claim out afresh" "$run_claims" --handing-out $((NOW + 7200)) < <(said7 130 "$a_claims")
+begins "a run that renews for that next worker" "$run_claims" --handing-out $((NOW + 7200)) --renew < <(said7 250 "$a_claims"; said7 70 "$run_claims")
+stub ""; said7 130 "$a_claims" | said; refuse '/pulls\?'
+expect 1 "a run can't tell whether the worker's claim lapsed" ouro "$work/c1/clone" session-a claim 7 --handing-out
+check "so it says so" outputs "may still be on it"
+same "and changes nothing" "$a_claims" "$(newest7)"
+# Whoever publishes has started.
+publishes() { # publishes <name> <option>..., with the comments on standard input
+  local name=$1; shift; rm -rf "$work/begun"; new_repo "$work/begun"
+  stub ""; said; ${refused:+refuse "$refused"}
+  expect 0 "$name" ouro "$work/begun/clone" session-b "$@" --body-file "$body"
+  check "opens its pull request" logged "pr create"
+}
+publishes "a worker that never claimed publishes" < <(said7 5 "$b_is_given")
+same "so its claim says it has started" "$b_claims" "$(newest7)"
+publishes "and one told to take the issue over" --take-over "it is mine" < <(said7 5 "$a_claims"; said7 4 "$b_is_given")
+same "says so too" "$b_claims" "$(newest7)"
+refused="$posts7" publishes "one whose comment GitHub refuses" < <(said7 5 "$b_is_given")
+publishes "one that has said so already" < <(said7 5 "$b_claims")
+check "with no second comment" lacks "$posts7"
+stub ""; said7 5 "$run_claims" bob | jq '.author_association = "NONE"' | said
+same "a passer-by's words are no claim" "" "$(holds7 "$NOW")"
 # What it can't edit safely, it posts as before.
 posts_instead() { # posts_instead <name>, with the comments on standard input
   stub ""; said
