@@ -36,7 +36,7 @@ test("an open change past the limit is named, unless it's a draft or still young
 test("the clock says how many made it, and which step took the time", () => {
   const read = readGoLive(HOW, repository([pull(2, { opened: "09:00", merged: "09:04", title: "A | b" }), pull(3, { opened: "09:00", merged: "11:00" })], [deploy(3, "11:02"), deploy(2, "09:07")]), NOW);
   const text = renderGoLive([{ ...HOW, ...read }]).join("\n");
-  assert.match(text, /\*\*ourostack\/x, server:\*\* 1 of the last 2 within 10 minutes, half within 7 min\./);
+  assert.match(text, /\*\*ourostack\/x, server:\*\* 1 of the last 2 within 10 minutes\. Of the 2 live, half within 7 min\./);
   assert.match(text, /\| 🟢 7 min \| \[#2\]\(\S+\) A {3}b \| 4 min \| 3 min \|/);
   assert.match(text, /\| 🔴 2\.0 h \| \[#3\]\(\S+\) Change 3 \| 2\.0 h \| 2 min \|/);
 });
@@ -45,5 +45,23 @@ test("a repository that can't be read says so, and the others are still read", a
   const run = async (query) => { if (query.includes('"broken"')) throw new Error("502"); return { repository: repository([], []) }; };
   const read = await readAllGoLive(run, NOW, [{ ...HOW, repo: "ourostack/broken" }, HOW]);
   assert.deepEqual(read.map((r) => r.error ?? false), [true, false]);
-  assert.match(renderGoLive(read).join("\n"), /ourostack\/broken, server:\*\* couldn't be read this time/);
+  assert.match(renderGoLive(read).join("\n"), /A repository couldn't be read this time/);
+});
+
+test("an unfinished change isn't a green row or part of the median, and a private repository is not named", async () => {
+  const read = readGoLive(HOW, repository([pull(2, { opened: "11:58", merged: "11:59" })], [deploy(2, null)]), NOW);
+  const text = renderGoLive([{ ...HOW, ...read }]).join("\n");
+  assert.match(text, /None is live yet\. 1 not live yet/);
+  assert.match(text, /⏳ 2 min so far/);
+  assert.doesNotMatch(text, /🟢|half within/);
+  const hidden = await readAllGoLive(async () => ({ repository: { isPrivate: true } }), NOW, [HOW]);
+  const line = renderGoLive(hidden).join("\n");
+  assert.match(line, /is private/);
+  assert.doesNotMatch(line, /ourostack\/x/);
+});
+
+test("a change past the first hundred files counts, rather than being missed", () => {
+  const p = pull(2, { opened: "10:00", merged: "10:04", path: "App/a.swift" });
+  p.files.totalCount = 120;
+  assert.equal(readGoLive(HOW, repository([p], [deploy(2, "10:07")]), NOW).changes.length, 1);
 });

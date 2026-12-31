@@ -13,13 +13,13 @@ export const LIVE_MIN = 10;
 export const GOES_LIVE = [{ repo: "ourostack/poopalz", what: "server and sites", environment: "production", paths: ["api/", "sites/"] }];
 const SHOWN = 10;
 
-const PULL = `number title url createdAt files(first:100){nodes{path}} timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}`;
+const PULL = `number title url createdAt files(first:100){totalCount nodes{path}} timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]){nodes{... on ReadyForReviewEvent{createdAt}}}`;
 export const goLiveQuery = ({ repo, environment }) => {
   const [owner, name] = repo.split("/").map((part) => JSON.stringify(part));
-  return `query{repository(owner:${owner},name:${name}){
+  return `query{repository(owner:${owner},name:${name}){isPrivate
   merged:pullRequests(states:MERGED,first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{${PULL} mergedAt mergeCommit{oid}}}
-  open:pullRequests(states:OPEN,first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{${PULL} isDraft}}
-  deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}
+  open:pullRequests(states:OPEN,first:50,orderBy:{field:CREATED_AT,direction:ASC}){nodes{${PULL} isDraft}}
+  deployments(environments:[${JSON.stringify(environment)}],first:50,orderBy:{field:CREATED_AT,direction:ASC}){nodes{createdAt commitOid environment statuses(first:20){nodes{state createdAt}}}}
   defaultBranchRef{target{... on Commit{oid history(first:100){nodes{oid parents(first:1){nodes{oid}}}}}}}}}`;
 };
 
@@ -31,7 +31,7 @@ const minutes = (from, to) => (Date.parse(to) - Date.parse(from)) / 60000;
  * GitHub kept are left out, because nothing says when they went live.
  */
 export function readGoLive({ paths }, repository, now) {
-  const ships = (pull) => pull.files.nodes.some(({ path }) => paths.some((start) => path.startsWith(start)));
+  const ships = (pull) => pull.files.totalCount > pull.files.nodes.length || pull.files.nodes.some(({ path }) => paths.some((start) => path.startsWith(start)));
   const ready = (pull) => pull.timelineItems.nodes[0]?.createdAt ?? pull.createdAt;
   const deployments = repository.deployments.nodes.map((d) => ({ oid: d.commitOid, environment: d.environment, createdAt: d.createdAt, liveAt: d.statuses.nodes.filter((s) => s.state === "SUCCESS").map((s) => s.createdAt).sort()[0] ?? null }));
   const tip = repository.defaultBranchRef.target;
@@ -47,21 +47,25 @@ export function readGoLive({ paths }, repository, now) {
 }
 
 const said = (min) => (min < 90 ? `${Math.round(min)} min` : `${(min / 60).toFixed(1)} h`);
-const plain = (text) => text.replace(/[`|<>\r\n[\]]/g, " ").replaceAll("@", "@\u200b").slice(0, 60);
+const plain = (text) => Array.from(text.replace(/[`|<>\r\n[\]]/g, " ").replaceAll("@", "@\u200b")).slice(0, 60).join("");
 
 /** The clock's lines for each repository in `read`: [{ repo, what, changes, open }], or { repo, what, error }. */
 export function renderGoLive(read) {
   if (!read.length) return [];
   const out = ["## ⏱️ From ready to live", "", `A change is live within ${LIVE_MIN} minutes of its pull request being ready ([the rule](https://github.com/ourostack/.github/blob/main/agents/changes-live-in-seconds.md)). When one takes longer, fix the step that took the time.`, ""];
-  for (const { repo, what, changes = [], open = [], error } of read) {
+  for (const { repo, what, changes = [], open = [], error, hidden } of read) {
+    if (hidden || error) { out.push(`A repository ${hidden ? "is private, so its details are left out" : "couldn't be read this time"}.`, ""); continue; }
     const name = `**${repo}, ${what}:**`;
     if (error) { out.push(`${name} couldn't be read this time.`, ""); continue; }
     const late = open.length ? ` Still open past ${LIVE_MIN} minutes: ${open.slice(0, 5).map((p) => `[#${p.number}](${p.url}) (${said(p.total)})`).join(", ")}${open.length > 5 ? ` and ${open.length - 5} more` : ""}.` : "";
     if (!changes.length) { out.push(`${name} nothing has gone live since this clock started.${late}`, ""); continue; }
-    const quick = changes.filter((c) => c.live && c.total <= LIVE_MIN).length;
-    out.push(`${name} ${quick} of the last ${changes.length} within ${LIVE_MIN} minutes, half within ${said(percentile(changes.map((c) => c.total), 50))}.${late}`, "");
+    const live = changes.filter((c) => c.live);
+    const quick = live.filter((c) => c.total <= LIVE_MIN).length;
+    const half = live.length ? ` Of the ${live.length} live, half within ${said(percentile(live.map((c) => c.total), 50))}.` : " None is live yet.";
+    const pending = live.length < changes.length ? ` ${changes.length - live.length} not live yet.` : "";
+    out.push(`${name} ${quick} of the last ${changes.length} within ${LIVE_MIN} minutes.${half}${pending}${late}`, "");
     out.push("| Ready to live | Change | To merge | Then to live |", "| --: | --- | --: | --: |");
-    for (const c of changes) out.push(`| ${c.total <= LIVE_MIN ? "🟢" : "🔴"} ${said(c.total)}${c.live ? "" : " so far"} | [#${c.number}](${c.url}) ${plain(c.title)} | ${said(c.toMerge)} | ${c.live ? said(c.toLive) : "not live yet"} |`);
+    for (const c of changes) out.push(`| ${!c.live ? "⏳" : c.total <= LIVE_MIN ? "🟢" : "🔴"} ${said(c.total)}${c.live ? "" : " so far"} | [#${c.number}](${c.url}) ${plain(c.title)} | ${said(c.toMerge)} | ${c.live ? said(c.toLive) : "not live yet"} |`);
     out.push("");
   }
   return out;
@@ -70,8 +74,11 @@ export function renderGoLive(read) {
 /** Reads every repository in GOES_LIVE. One that can't be read says so and stops nothing else. */
 export async function readAllGoLive(run, now, list = GOES_LIVE) {
   return Promise.all(list.map(async (one) => {
-    try { return { ...one, ...readGoLive(one, (await run(goLiveQuery(one))).repository, now) }; } catch (err) {
-      console.error(`could not read how fast ${one.repo} goes live: ${err.message}`);
+    try {
+      const repo = (await run(goLiveQuery(one))).repository;
+      return repo.isPrivate ? { hidden: true } : { ...one, ...readGoLive(one, repo, now) };
+    } catch (err) {
+      console.error("could not read how fast a repository goes live");
       return { ...one, error: true };
     }
   }));
