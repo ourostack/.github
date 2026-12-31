@@ -164,6 +164,7 @@ test("a run whose branch exists is left alone while it is new, or when its place
     new: { runs: [mk(2, 2, { created_at: at(START - 60_000) })] },
     "no answer": { trouble: (what) => what === "entries" && JSON.stringify({ data: { repository: { p2: null } } }) },
     "refused": { trouble: (what) => { if (what === "entries") refuse("gh: Resource not accessible by integration (HTTP 403)"); } },
+    "out of allowance": { trouble: (what) => { if (what === "entries") refuse("gh: API rate limit already exceeded for installation. (HTTP 403)"); } },
     "GitHub's trouble": { trouble: (what) => { if (what === "entries") refuse("gh: Bad Gateway (HTTP 502)"); } },
   };
   for (const [name, over] of Object.entries(cases)) {

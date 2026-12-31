@@ -166,7 +166,7 @@ export async function run({ repo, dryRun = false, call = inTime, log = console.l
         const { data } = await read(["graphql", "-f", `query={ repository(owner: "${owner}", name: "${name}") { ${asked} } }`]);
         for (const n of some) if (data?.repository?.[`p${n}`]) entries.set(n, data.repository[`p${n}`].mergeQueueEntry);
       } catch (err) {
-        if (spent(err)) throw err;
+        // GraphQL has an allowance of its own, so runs whose branch is gone can still be stopped once it is spent.
         once(`::warning title=queue not read::${repo}: ${refusal(err)}. Runs of a group whose branch is still there are left alone.`);
       }
     }
