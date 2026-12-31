@@ -127,6 +127,19 @@ test("a passing parent does not hide a new failing subtest", () => {
   assert.match(result.calls[0][1].b, /TestParent\/new/);
 });
 
+for (const [format, failed, base, name] of [
+  ["Go subtests with punctuation", "--- FAIL: TestParent/new-case (0.00s)", "--- PASS: TestParent/old-case (0.00s)", "TestParent/new-case"],
+  ["pytest parameters with spaces", "FAILED tests/example.py::test_case[value new] - assertion", "tests/example.py::test_case[value old] PASSED", "tests/example.py::test_case[value new]"],
+]) {
+  test(`${format} keep their identities`, () => {
+    const result = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base });
+    assert.deepEqual(result.names, ["addComment"]);
+    assert.ok(result.calls[0][1].b.includes(name));
+    const passing = world({ readJobLog: (url) => url.endsWith("/2") ? failed : base.replace("old", "new") });
+    assert.deepEqual(passing.names, RAN);
+  });
+}
+
 test("missing logs never authorize a retry", () => {
   const result = world({ readJobLog: () => { throw new Error("log unavailable"); } });
   assert.deepEqual(result.names, []);

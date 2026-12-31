@@ -267,9 +267,9 @@ export function testResults(log) {
     const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
     const swift = /Test Case '-\[([\w.]+) ([\w]+)\]' (passed|failed) \(/.exec(line);
     const rust = /^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED)$/.exec(line);
-    const python = /^(\S+::\S+) (PASSED|FAILED)(?:\s|$)/.exec(line);
-    const summary = /^FAILED (\S+::\S+)(?:\s|$)/.exec(line);
-    const go = /^\s*--- (PASS|FAIL): ([\w/]+)(?:\s|$)/.exec(line);
+    const python = /^(\S+?::.+?) (PASSED|FAILED)(?:\s|$)/.exec(line);
+    const summary = /^FAILED (\S+?::.+?)(?:\s+-\s+|$)/.exec(line);
+    const go = /^\s*--- (PASS|FAIL): (\S+)(?:\s|$)/.exec(line);
     const vitest = /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
     const vitestPass = /^\s*[✓✔]\s+(\S.* > .+?)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?$/.exec(line);
     if (swift) (swift[3] === "passed" ? passed : failed).add(`${swift[1]} ${swift[2]}`);
