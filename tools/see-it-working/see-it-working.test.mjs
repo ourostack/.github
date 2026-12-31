@@ -212,6 +212,37 @@ test("another repository's fix is still listed when a pull request linked to the
   }
 });
 
+test("a pull request listed alone after its issue closed doesn't let half of the fix out", () => {
+  const untried = pr(11, { body: "Nobody has tried it on a real phone." }), lists = [];
+  const issues = [issue(1, [], { timelineItems: { nodes: [untried, pr(13, { body: "Fixes #1" }), pr(14, { body: "Fixes #1" })].map((source) => ({ source })) } })];
+  const next = (...held) => {
+    const r = repo({ merged: [untried], issues, lists, inside: { v2: held } });
+    if (r.texts[0]) lists.push(list(50 + lists.length, r.texts[0], { assignees: { totalCount: 1 } }));
+    return r.wrote.flatMap((w) => w.fixes);
+  };
+  assert.deepEqual(next("c11", "c13"), ["- pull request #11 in v2"]);
+  assert.deepEqual(next("c11", "c13"), []);
+  assert.deepEqual(next("c11", "c13", "c14"), ["- #13 for #1 in v2", "- #14 for #1 in v2"]);
+  assert.deepEqual(next("c11", "c13", "c14"), []);
+  // Listed alone while the issue was still open, each part goes out by itself.
+  const early = { merged: [untried], issues, inside: { v2: ["c11", "c13"] } }, closed = Date.parse(issues[0].closedAt);
+  assert.deepEqual(repo({ ...early, lists: [list(50, "- pull request #11 in v2", { createdAt: new Date(closed - 1000).toISOString() })] }).wrote[0]?.fixes, ["- #13 for #1 in v2"]);
+});
+
+test("after a pull request linked to an issue was listed alone, the rest is still asked about", () => {
+  const untried = pr(11, { body: "Nobody has tried it on a real phone." }), linked = (...prs) => issue(1, [], { timelineItems: { nodes: prs.map((source) => ({ source })) } });
+  const there = (over) => pr(21, { repository: { nameWithOwner: "o/pkg" }, body: "Fixes o/r#1", ...over });
+  const pins = { "v2:Package.resolved": '"location" : "https://github.com/o/pkg", "state" : { "revision" : "p1", "version" : "1.2.0" }' };
+  const inside = { v2: ["c11", "c12", "c13"], "v1.2.0": ["c21"], p1: ["c21"] };
+  const fixes = (more, ...prs) => repo({ merged: [untried], lists: [list(50, "- pull request #11 in v2")], inside, issues: [{ ...linked(untried, ...prs), createdAt: "2026-12-09T00:00:00Z" }], ...more }).wrote[0]?.fixes;
+  assert.deepEqual(fixes({ pins, pullsFrom: "2026-12-01T00:00Z" }, there({ mergedAt: "2026-12-10T00:00:00Z" }), pr(12)), ["- #12 for #1 in v2"], "one elsewhere is too old to count");
+  assert.deepEqual(fixes({}, there(), pr(12)), ["- #12 for #1 in v2"], "one elsewhere has an unknown version");
+  assert.deepEqual(fixes({ pullsFrom: at(10) }, pr(13, { body: "Fixes #1" })), ["- #13 for #1 in v2"], "it merged before pull requests were listed by themselves");
+  const r = repo({ ships: "v src/", files: { 12: ["src/a.ts"] }, pins, issues: [linked(pr(12), there())], inside });
+  assert.deepEqual(r.wrote, []);
+  assert.match(r.logged.join("\n"), /nothing that ships: #1$/m);
+});
+
 test("what a whole issue stood for is settled when its list is written", () => {
   const untried = pr(11, { body: "Nobody has tried it on a real phone." }), link = (...prs) => [issue(1, [], { timelineItems: { nodes: prs.map((source) => ({ source })) } })];
   const there = (over) => pr(21, { repository: { nameWithOwner: "o/pkg" }, body: "Fixes o/r#1", ...over }), fix = pr(13, { body: "Fixes #1" });
