@@ -2074,6 +2074,32 @@ check "until it's on" outputs "auto-merge on: it joins the merge queue when its 
 check "and goes past no queue" lacks "/pulls/9/merge "
 rm -f "$work/stub/merge-error" "$work/stub/merge-fails" "$work/stub/rest-pull"
 check "and says the rest before it waits" told_first
+# The fix for what #1293 broke stopped before its push: the first thing asked was refused. No read may need GraphQL.
+all_refused() { # all_refused <name of a new repository>: publishes it with every GraphQL read refused, its origin on github.com
+  new_repo "$work/$1"; echo one >"$work/$1/clone/one"; git -C "$work/$1/clone" add one; git -C "$work/$1/clone" commit -q -m "Add one"
+  # Git that says origin is on github.com, and still reads and pushes to the one here.
+  mkdir -p "$work/github-origin"; printf '#!/bin/bash\nif [ "$*" = "remote get-url origin" ]; then echo https://github.com/ourostack/example.git; else exec "%s" "$@"; fi\n' "$(command -v git)" >"$work/github-origin/git"; chmod +x "$work/github-origin/git"
+  stub ""; refuse "^repo view|^pr (view|list)|^api graphql"; PATH="$work/github-origin:$PATH" ouro "$work/$1/clone" s --title "Add one" --body-file "$work/read-body.md"
+}
+merges_by null
+expect 0 "with every GraphQL read refused, a new one is still published" all_refused reads1
+check "it's opened" logged "pr create --base main --head feature --title Add one"
+check "and auto-merge is on" outputs "auto-merge on: it merges itself when its checks pass."
+own() { echo "[{\"html_url\": \"https://github.com/ourostack/example/pull/5\", \"base\": {\"ref\": \"main\"}, \"head\": {\"repo\": $1}}]" >"$work/stub/rest-own"; }
+own '{"full_name": "ourostack/example"}'
+expect 0 "a branch that has one already is published" all_refused reads2
+check "to that one" outputs "PR already open: https://github.com/ourostack/example/pull/5"
+check "and gets no second" lacks "pr create --base"
+for other in '{"full_name": "ourostack/another"}' null; do
+  own "$other"
+  expect 0 "one from a branch of the same name elsewhere isn't taken for it: $other" all_refused "reads3-${#other}"
+  check "so it gets its own" logged "pr create --base main --head feature --title Add one"
+done
+echo "not JSON" >"$work/stub/rest-own"
+expect 1 "one that can't be looked up at all stops there" all_refused reads4
+check "nothing is opened" lacks "pr create --base"
+check "and it says so" outputs "nothing was pushed or opened"
+rm -f "$work/stub/rest-own"; merges_by '{"id":"q"}'
 refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
 check "with the message before the wait" told_first
 refused="refUpdateRule|rules/branches/main --jq .*merge_queue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
