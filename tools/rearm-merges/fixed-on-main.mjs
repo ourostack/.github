@@ -304,7 +304,10 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
   const before = pr.soFar.tries;
   const tries = { ...before, ...Object.fromEntries(checks.map((name) => [name, (before[name] ?? 0) + 1])) };
   const old = retryNote(pr);
-  const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before, told: pr.told };
+  // Our last comment says main is being merged in, and it never was: GitHub answered with an error that could have meant either.
+  const never = old?.outcome === "updated" && !branch(pr).some((commit) => isRetryCommit(commit, old));
+  const lastWhy = old?.outcome === "failed" || never ? old.why : undefined;
+  const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before, told: pr.told, why: lastWhy };
   if (dryRun) {
     log(`would ${pr.obstacle ? "tell the owner of" : "merge main into"} ${label(pr)}: ${names} has since passed on main`);
     return !pr.obstacle;
@@ -342,16 +345,26 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
         if (pr.told) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "refused", github: true }, NOT_ALLOWED) });
         else {
           tell(NOT_ALLOWED, { github: true });
-          putBack();
+          if (never) gql(DELETE, { id });
+          else putBack();
         }
         return false;
       }
       const why = text.split("\n")[0];
-      const known = ALREADY_CURRENT.test(text) || HEAD_MOVED.test(text) ? "somebody got there first" : old?.outcome === "failed" && old.why === why && `GitHub still says: ${why}`;
-      if (!known) add(noteText(pr, { ...note, outcome: "failed", tries: before, why }, why));
-      putBack();
-      if (!known) throw err;
-      log(`left ${label(pr)} alone: ${known}`);
+      if (ALREADY_CURRENT.test(text) || HEAD_MOVED.test(text)) {
+        putBack();
+        log(`left ${label(pr)} alone: somebody got there first`);
+        return false;
+      }
+      const refusal = noteText(pr, { ...note, outcome: "failed", tries: before, why }, why);
+      if (why !== lastWhy) {
+        add(refusal);
+        if (never) gql(DELETE, { id });
+        else putBack();
+        throw err;
+      }
+      gql(EDIT, { id, b: refusal });
+      log(`left ${label(pr)} alone: GitHub still says: ${why}`);
       return false;
     }
   }

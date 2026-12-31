@@ -250,6 +250,26 @@ test("an update GitHub keeps refusing is reported once, truthfully, and counted 
     assert.deepEqual(retryNote(it.open[0]).tries, { Tests: 1 + comments.length });
   }
 
+  // Errors in between don't make the same refusal new, and nothing says main was merged in when it wasn't.
+  for (const comments of [[], [note(1, 200)]]) {
+    const refusal = "Repository rule violations found";
+    let says = "HTTP 502";
+    const it = world({ prs: [{ commits: UPDATED, comments }], main: STEADY, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
+    const count = (text) => it.open[0].comments.nodes.filter((c) => c.body.includes(text)).length;
+    let failed = it.failed;
+    [refusal, "HTTP 502", refusal, "HTTP 502", "HTTP 502", refusal].forEach((next, i) => {
+      says = next;
+      failed += it.again(NOW + (i + 1) * 10 * 60_000).failed;
+      if (says === refusal) assert.deepEqual([count("couldn't merge"), count("merges `main` in to")], [1, 0]);
+    });
+    assert.equal(failed, 1);
+    says = "Something else";
+    assert.equal(it.again(NOW + 70 * 60_000).failed, 1);
+    says = "";
+    assert.equal(it.again(NOW + 80 * 60_000).updated, 1);
+    assert.deepEqual(retryNote(it.open[0]).tries, { Tests: 1 + comments.length });
+  }
+
   // A timeout says nothing about whether it was merged.
   for (const merged of [true, false]) {
     let late = () => {};
