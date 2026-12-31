@@ -2980,8 +2980,12 @@ check "an unsupported branch pattern names the trigger" outputs "workflow .githu
 printf 'on:\n  push:\n    branches: [main]\n    tags: ["**"]\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 1 "a tag push could still report a check on the head commit" ouro "$clone" s merge 5
 printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n    types: [completed]\n' >"$work/stub/workflow"
+expect 0 "a workflow that only follows another one puts no check on a pull request" ouro "$clone" s merge 5
+printf 'on:\n  workflow_run:\n    workflows: ["CI"]\n  pull_request:\n' >"$work/stub/workflow"
+expect 1 "following another workflow does not excuse its other triggers" ouro "$clone" s merge 5
+printf 'on: create\n' >"$work/stub/workflow"
 expect 1 "other automatic triggers remain uncertain" ouro "$clone" s merge 5
-check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger workflow_run:"
+check "an unknown automatic trigger is named" outputs "workflow .github/workflows/ci.yml, trigger create:"
 printf 'on:\n  pull_request:\n    paths:\n      - "src/**"\n' >"$work/stub/workflow"
 echo '[[{"filename":"README.md","status":"renamed","previous_filename":"src/old"}]]' >"$work/stub/files"
 expect 1 "a rename considers its old path as well" ouro "$clone" s merge 5
