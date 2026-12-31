@@ -268,13 +268,13 @@ cat "$work/stub/b-out" >>"$work/out"
 same "when two sessions give way and GitHub still lists both claims, one of them gets the issue" "0 1 claimed a" "$(cat "$work/stub/a-exit" "$work/stub/b-exit" | tr '\n' ' ')$(standing)"
 has "and the other is told which" "a claimed #7 first"
 has "after giving way" "so your claim was taken back"
-# The other way round: b, whose claim is a comment, gives way last, and its next list doesn't show yet that a withdrew.
+# The other way round: b, whose claim is a comment, gives way last, just before a withdraws.
 new_issue; in_ref "$(claimed a)" 1; first=$(tip); in_ref "ouro-claim withdraws $first" 0; second=$(tip); github update-ref -d refs/ouro-claims/7
 cat >"$work/stub/on-list" <<END
 at=\$(git --git-dir="$work/stub/github.git" rev-parse -q --verify refs/ouro-claims/7)
 case "\$(jq length "$work/stub/comments") \$at" in
   "1 ") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $first ;;
-  "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second; echo $first >"$work/stub/old-ref" ;;
+  "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second ;;
 esac
 END
 expect 0 "a session that gives way to a claim already withdrawn looks again, and gets the issue" nogit b claim "$ISSUE"
