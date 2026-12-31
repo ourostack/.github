@@ -587,7 +587,8 @@ check "shows the edit" outputs "--method PATCH repos/ourostack/example/issues/co
 check "and makes none" lacks "--method"
 # A hand-out claims an issue before it has a worker, so its claim says nobody has started until the worker claims it (#1179).
 not_begun="being handed to a worker, which has yet to say it has started."
-run_claims=$'Claimed by session-a: '"$not_begun"$'\n\n<!-- ouro-claim: session-a -->'
+take_it="Once nobody has started for half an hour, whoever can start now can take this issue, without asking: \`gh ouro-pr claim https://github.com/ourostack/example/issues/7 --as <your name>\`"
+run_claims=$'Claimed by session-a: '"$not_begun"$'\n\n'"$take_it"$'\n\n<!-- ouro-claim: session-a -->'
 b_takes=$'Taken over by session-b from session-a: it is yours\n\n<!-- ouro-claim: session-b -->'
 b_is_given=$'Taken over by session-b from session-a: it is yours\n\nB'"${not_begun#b}"$'\n\n<!-- ouro-claim: session-b -->'
 handed_on=$(printf 'Claimed by session-b: %s\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$not_begun" "$(jq -nr "$NOW | todateiso8601")")
@@ -602,6 +603,10 @@ expect 0 "the run can ask twice" ouro "$work/c1/clone" session-a claim 7 --handi
 same "which changes nothing" "$run_claims" "$(newest7)"
 expect 0 "a dry claim by its worker" ouro "$work/c1/clone" session-a claim 7 --dry-run
 same "changes nothing either" "$run_claims" "$(newest7)"
+stub ""; echo '[]' >"$work/stub/comments"; : >"$work/stub/status-pull"
+expect 0 "a run claims a pull request to hand it out" ouro "$work/c1/clone" session-a claim 7 --handing-out
+same "its claim doesn't offer it, because taking one needs --take-over" $'Claimed by session-a: '"$not_begun"$'\n\n<!-- ouro-claim: session-a -->' "$(newest7)"
+rm "$work/stub/status-pull"
 begins() { # begins <name> <the claim it posts> <option, or ""> <until when it's live>, with the comments on standard input
   stub ""; said
   expect 0 "$1" ouro "$work/c1/clone" session-a claim 7 ${3:+"$3"} ${5:+"$5"}
@@ -667,6 +672,7 @@ handed_started() { ouro "$work/c1/clone" session-a release 7 --to session-b --bu
 stub ""; said7 5 "$run_claims" | said
 expect 0 "a run hands it to one that has started" handed_started
 same "and the claim says it's being built" "Claimed by session-b: building this now." "$(newest7 | sed -n 1p)"
+same "and no longer offers the issue to others" 0 "$(newest7 | grep -c 'can take this issue')"
 same "and holds the issue for it" "live|session-b" "$(holds7 "$NOW")"
 stub ""; said7 5 "$b_is_given" | jq '.body |= gsub("session-b"; "session-x") | .body |= gsub("session-a"; "session-b") | .body |= gsub("session-x"; "session-a")' | said
 expect 0 "and one the run had taken over" handed_started
@@ -679,9 +685,11 @@ stub ""; said7 5 "$run_claims" | said
 expect 2 "and only with --to" ouro "$work/c1/clone" session-a release 7 --building "a cloud agent is building it"
 same "so the issue stays claimed" "live|session-a" "$(holds7 "$NOW")"
 # Handed on, by an edit or in a comment, nobody has started again.
-stub ""; said7 5 "$run_claims" | said
+stub ""; said7 5 "${run_claims/$'\n\n<!--'/$'\n\n- a note in a list\n\n<!--'}" | said
 expect 0 "the run hands it to a worker with a name of its own" hand session-a session-b
 same "and nobody has started yet" "Claimed by session-b: $not_begun" "$(newest7 | sed -n 1p)"
+same "so whoever can start is still told how to take it" "$take_it" "$(newest7 | sed -n 3p)"
+same "and a note in a list stays" "- a note in a list" "$(newest7 | sed -n 5p)"
 NOW=$((NOW + 60)) expect 0 "that worker claims it" ouro "$work/c1/clone" session-b claim 7
 same "and its claim says so" "$b_claims" "$(newest7)"
 NOW=$((NOW + 120)) expect 0 "it's handed on once more" hand session-b session-c

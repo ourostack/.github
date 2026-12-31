@@ -576,6 +576,8 @@ claim_lapse_seconds=7200
 not_begun="eing handed to a worker, which has yet to say it has started."
 # How long such a claim keeps an issue from everybody else. After it, whoever can start takes it (arimendelow/desk#891). UNSTARTED_MS in tools/pr-clock/red-owner.mjs is the same.
 unstarted_seconds=1800
+# How such a claim's line about that opens. hand_on_claim takes the line out once somebody is building.
+take_it="Once nobody has started for half an hour, whoever can start now can take this issue, without asking: "
 
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
@@ -1103,8 +1105,8 @@ take_over_issue() {
 # finished work is, which find_saved_work dates by the comment's last edit. Only the holder may do this: two sessions that take a claim
 # over must each leave a comment, or both could think they have it.
 hand_on_claim() {
-  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body line at timed try who words='"b'"$not_begun"'"' gone='""'
-  [ "$building" != 1 ] || { words='"building this now."'; gone='"B'"$not_begun"'"'; }
+  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body line at timed try who words='"b'"$not_begun"'"' gone='""' offer='null'
+  [ "$building" != 1 ] || { words='"building this now."'; gone='"B'"$not_begun"'"' offer="\"$take_it\""; }
   now=$(now_epoch)
   IFS='|' read -r _ _ _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")"
   id=${url##*#issuecomment-}
@@ -1118,7 +1120,7 @@ hand_on_claim() {
     | select(($b | test("`{3}|~{3}|Ready for review:|Look again by:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
     | (if $b | startswith($claimed) then "Claimed by '"$to"': " + ($b | ltrimstr($claimed))
        elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
-    | split("\n") | map(select(. != $mark and (. == "" or . != '"$gone"')) | sub("^(?<by>Claimed by [A-Za-z0-9._-]+: )(building this now[.]|b'"$not_begun"')"; "\(.by)" + '"$words"')
+    | split("\n") | map(select(. != $mark and (. == "" or . != '"$gone"') and ('"$offer"' as $offer | $offer == null or (startswith($offer) | not))) | sub("^(?<by>Claimed by [A-Za-z0-9._-]+: )(building this now[.]|b'"$not_begun"')"; "\(.by)" + '"$words"')
         | (capture("^(?<by>Handed on by [A-Za-z0-9._-]+ at )(?<t>[0-9T:-]+Z)(?<why>: .*)$") // null) as $h
         | if $h != null and $h.t > $edited then $h.by + $edited + $h.why else . end) | join("\n")' 2>/dev/null) || return 1
   [ -n "$body" ] || return 1
@@ -1722,7 +1724,7 @@ what_next() {
 # This session's own live claim is left alone unless --renew is requested in its last hour, or it says its worker has yet to start: then
 # this is the worker, so it posts one that says it's building. --handing-out claims an issue for a worker still to be found, and leaves those words.
 do_claim() {
-  local name=$1 n=$2 session=$3 refused="nothing was claimed" now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder unstarted="" handing="" begun="" opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 refused="nothing was claimed" now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder unstarted="" handing="" begun="" offer="" opening="Claimed by $session: building this now."
   [ "$handing_out" != 1 ] || opening="Claimed by $session: b$not_begun"
   [ "$handing_out" != 1 ] || must_show=1 again="gh ouro-pr claim https://github.com/$name/issues/$n --as $session --handing-out"
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
@@ -1852,7 +1854,11 @@ do_claim() {
   fi
   # The claim first, so that whatever is refused after it, the issue is claimed.
   # It assigns even if the issue looked assigned before: another session's release may have unassigned it since.
-  post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$refused" "$assigned"
+  # Agents read a claim that only waits in line as somebody at work, and asked about it instead of taking the issue. A pull request's can't be taken like that.
+  if [[ $opening = *"$not_begun" ]] && [ "$(gh api "repos/$name/issues/$n" --jq 'if .pull_request then "pull" else .state end' 2>/dev/null </dev/null)" = open ]; then
+    offer=$'\n\n'"$take_it\`gh ouro-pr claim https://github.com/$name/issues/$n --as <your name>\`"
+  fi
+  post_claim "$name" "$n" "$session" "$(printf '%s%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$offer" "$session")" "$refused" "$assigned"
   settle_begun "$name" "$n" "$session"
   [ -z "$saved_say" ] || say "$saved_say"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
