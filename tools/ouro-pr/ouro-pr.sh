@@ -158,10 +158,13 @@ say_watch() {
 say_published() {
   [ -z "${published_said:-}" ] && [ "$dry" != 1 ] || return 0
   published_said=1
-  local now kept=""
-  now=$(gh pr view "$url" --json title,body --jq '((.body // "") | gsub("\r"; "") | gsub("(?s)<!--.*?-->"; "") | [split("\n")[] | select(test("\\S"))]) as $lines
+  local now pick kept=""
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  pick='((.body // "") | gsub("\r"; "") | gsub("(?s)<!--.*?-->"; "") | [split("\n")[] | select(test("\\S"))]) as $lines
     | ($lines | map(select(test("^\\s*#+\\s") | not))[0] // $lines[0] // "" | sub("^\\s+"; "")) as $first
-    | "titled \"\(.title)\", and its description " + (if $first == "" then "is empty" else "starts \"\(if ($first | length) > 140 then $first[0:140] + "..." else $first end)\"" end)' 2>/dev/null) && [ -n "$now" ] ||
+    | "titled \"\(.title)\", and its description " + (if $first == "" then "is empty" else "starts \"\(if ($first | length) > 140 then $first[0:140] + "..." else $first end)\"" end)'
+  now=$(gh pr view "$url" --json title,body --jq "$pick" 2>/dev/null) || now=$(rest_pull "$url" "$pick") || now=""
+  [ -n "$now" ] ||
     { say "couldn't read the title and description back, so check that they're yours: gh pr view $url"; return 0; }
   [ -z "${text_unused:-}" ] || kept=" It was already open, so the title or description you gave wasn't used."
   say "on GitHub it's $now.$kept If that isn't what you meant to publish, replace it: gh pr edit $url --title \"...\" --body-file - <<'EOF'"
@@ -976,24 +979,26 @@ issue_comment() {
 }
 
 # gh pr create with "$@". GitHub refuses every new post from our shared account for about half an hour once it has posted too
-# much, and the branch is pushed by then: ourostack/poopalz#467 had no pull request 40 minutes later, because its agent had
-# stopped meanwhile (#1252). So that one refusal is waited out, and any other failure ends it. A refusal after the pull
-# request opened, over its labels say, gives a link or says "update failed", and isn't tried again. A run that was cut off can
+# much, or used up the hour's calls, and the branch is pushed by then: ourostack/poopalz#467 had no pull request 40 minutes
+# later, because its agent had stopped meanwhile (#1252). So that one refusal is waited out, and any other failure ends it. A
+# refusal after the pull request opened, over its labels say, gives a link or says "update failed", and isn't tried again. A run that was cut off can
 # be repeated: GitHub opens no second pull request for a branch. The checks for another one with the same work ran before the
 # wait, so each try looks whether one opened since. same_work is what it would name, or nothing.
 same_work=""
+# What GitHub says once our account has used up the hour's calls of one kind. It has them again within the hour.
+CALLS_SPENT='API rate limit (already )?exceeded'
 open_pr() {
-  local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-45} wait=${OURO_PR_CREATE_SECONDS:-60}
+  local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-65} wait=${OURO_PR_CREATE_SECONDS:-60}
   err=$(mktemp) since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   until link=$(gh pr create "$@" 2>"$err"); do
     try=$((try + 1))
-    if [ -n "$link" ] || grep -qi 'update failed' "$err" || ! grep -qiE 'submitted too quickly|secondary rate limit|blocked from content creation' "$err"; then
+    if [ -n "$link" ] || grep -qi 'update failed' "$err" || ! grep -qiE "submitted too quickly|secondary rate limit|blocked from content creation|$CALLS_SPENT" "$err"; then
       cat "$err" >&2; rm -f "$err"; [ -z "$link" ] || say "it did open: $link"
       return 1
     fi
     if [ "$try" = 1 ]; then
       cat "$err" >&2
-      say "GitHub refuses new posts from this account for now, usually for about half an hour. The branch is pushed. Leave this running: it tries again every $wait seconds and opens the pull request itself. If it gets cut off, run the same command again."
+      say "GitHub refuses new posts from this account for now, usually for less than an hour. The branch is pushed. Leave this running: it tries again every $wait seconds and opens the pull request itself. If it gets cut off, run the same command again."
     fi
     if [ "$try" -ge "$tries" ]; then
       say "GitHub still refuses new posts from this account, so there's no pull request yet. The branch is pushed. Run the same command again later."
@@ -1167,30 +1172,156 @@ settle_begun() {
   say_begun "$name" "$n" "$session" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "$user_login"
 }
 
-# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
+# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...", and
+# last "is <comment id> <its node id> <its whole text as JSON>" for each that stands.
 # A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
-# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. The PR clock's standingWaits reads them the same
-# way. A failed read is said and fails, since what it missed may be a hold.
+# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. One
+# whose marker names itself is a wait that ended in its own comment (end_wait). The PR clock's everyWait reads them the same way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
-  local found
+  local found pick
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  if ! found=$(gh pr view "$1" --json comments --jq '
+  pick='
     [.comments[] | select((.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) or .author.login == "arimendelow")
-     | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
+     | {id: (.url | split("-") | last), node: .id, body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: [], named: false};
         if ($c.said | test("^waiting on"; "i")) then .on += [$c]
         elif ($c.said | test("^no longer waiting( on|:|$)"; "i")) then
           [$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] as $end
           | ($end // (if (.on | length) == 1 and (.named | not) then .on[0].id else null end)) as $id
-          | .named = (.named or $end != null) | .off += [.on[] | select(.id == $id)] | .on |= map(select(.id != $id))
+          | .named = (.named or $end != null) | .off += [(.on[], (select($end == $c.id) | $c)) | select(.id == $id)] | .on |= map(select(.id != $id))
         else . end)
-    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")' 2>/dev/null); then
+    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)"), (.on[] | "is \(.id) \(.node) \(.body | tojson)")'
+  if ! found=$(gh pr view "$1" --json comments --jq "$pick" 2>/dev/null) && ! found=$(rest_comments "$1" | jq -r "$pick" 2>/dev/null); then
     say "could not read the comments on $1, so a hold on it can't be seen. Try again."
     return 1
   fi
   printf '%s' "$found"
 }
+# GraphQL and REST each have an hourly allowance, so what gh pr view can't read because the first is spent is asked of the second:
+# the comments of pull request $1 as gh gives them, and field $2 (a jq filter) of pull request $1.
+rest_comments() {
+  local repo=${1#https://github.com/}
+  gh api --paginate "repos/${repo%/pull/*}/issues/${1##*/}/comments?per_page=100" 2>/dev/null |
+    jq -s '{comments: (add | map({id: .node_id, body, url: .html_url, authorAssociation: .author_association, author: {login: .user.login}}))}'
+}
+rest_pull() {
+  local repo=${1#https://github.com/}
+  [[ $1 == https://github.com/*/pull/* ]] || return 1 # a dry run has no pull request to ask about
+  gh api "repos/${repo%/pull/*}/pulls/${1##*/}" --jq "$2" 2>/dev/null
+}
 standing() { sed -n 's/^on //p' <<<"$1"; }
+
+# What this tool writes in a wait about the merge queue: that it was left there, and once it's out, that it left.
+queue_words='def left: "It left the merge queue after this was written.";
+  def stays: "It was left in the merge queue[^`]*take it out: `gh ouro-pr wait [^ `]+ \"<the fix>, because <why>\" --take-out`( <!-- ouro-stays -->)?";'
+# The text on stdin without those, and with everything somebody else wrote.
+own_words() {
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -Rrs "$queue_words"'[rtrimstr("\n") | split("\n")[] | (gsub("^" + stays; "") | gsub(" *<!-- ouro-stays -->"; "")) as $kept
+    | select(($kept | sub("\\s+$"; "")) != left and ($kept == . or ($kept | test("\\S")))) | $kept] | join("\n")'
+}
+
+# The text comment $1 (its node id) has had since it was written, newest first, against the text this run read ($2, as JSON). Says
+# "unread" when GitHub doesn't answer. Otherwise the first line is what it is now:
+#   ours     as read, and a wait that this tool wrote on pull request $3 under our account and nobody else has changed
+#   same     as read, and somebody's own words
+#   ended    a wait that ended in its own comment, with nothing unread before that
+#   lost     as ended, or as this run's new wait ($4, as JSON), but written over text this run never read, which follows
+#   renewed  this run's new wait, written over the text it read
+#   changed  something else
+wait_now() {
+  local got
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  got=$(gh api graphql -f id="$1" -f query='query($id:ID!){viewer{login} node(id:$id){... on IssueComment{databaseId body viewerDidAuthor userContentEdits(first:100){nodes{diff editor{login}}}}}}' --jq '.data | select(.node.body)' 2>/dev/null) && [ -n "$got" ] || { echo unread; return 0; }
+  # A comment nobody has edited has no history. A person's edit on the web leaves \r\n, which this tool never writes.
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -r --argjson was "$2" --arg url "$3" --argjson new "${4:-null}" '
+    def plain: gsub("\r"; "") | sub("\\s+$"; "");
+    .viewer.login as $me | .node as $c | ($was | plain) as $was | (($new // "") | plain) as $new
+    | def ends: startswith("No longer waiting: ") and contains("<!-- ouro-hold-ended: \($c.databaseId) -->");
+    [$c.userContentEdits.nodes[] | .diff // "" | plain] as $texts
+    | (if ($texts | length) == 0 then [$c.body | plain] else $texts end) as $texts
+    | ([$texts[] | select(ends | not)][0] // $was) as $before
+    | ($c.body | plain) as $is | ($is | split("\n")) as $lines
+    | if $is == $was then
+        if $c.viewerDidAuthor and ([$c.userContentEdits.nodes[].editor.login] | all(. == $me)) and ($c.body | contains("\r") | not)
+          and ($lines[0] | startswith("Waiting on ")) and $lines[1] == "" and (($lines[2] // "") | test("^Look again by: [0-9T:-]+Z$"))
+          and ($lines[-2:][0] | startswith("Once that has happened, or if nobody is on it any more") and endswith(", anyone can end the wait: `gh ouro-pr merge \($url) --done-waiting \"<what came of it>\"`"))
+          and ($lines[-1:][0] | sub(" --stay-for [0-9,]+`$"; "`")) == "To set a new time or change what it says: `gh ouro-pr wait \($url) \"<all of it again>\" --hold <the link of this comment>`"
+        then "ours" else "same" end
+      elif $new != "" and $is == $new then
+        (if ($texts | length) < 2 or $texts[1] == $was or $texts[1] == $new then "renewed" else "lost\n" + $texts[1] end)
+      elif $is | ends then (if $before == $was then "ended" else "lost\n" + $before end)
+      else "changed" end' <<<"$got" 2>/dev/null || echo unread
+}
+
+# Puts back text ($3) that this run's edit of comment $2 on pull request $1 was written over, because somebody wrote it in the same moment.
+put_back() {
+  if [ -n "$3" ] && gh api --method PATCH "repos/$GH_REPO/issues/comments/$2" --silent -f body="$3" 2>/dev/null; then
+    say "Somebody changed that comment in the same moment, so their text is back in it: $1#issuecomment-$2"
+  else
+    say "Somebody changed that comment in the same moment, and this run wrote over it. GitHub refused to put their text back. It is in the comment's edit history: $1#issuecomment-$2"
+  fi
+}
+
+# Ends the wait in comment $2 on pull request $1, with what came of it ($3), going by what holds read ($4). It rewrites that comment,
+# because GitHub often refuses our account new ones for half an hour or more and still takes an edit (#963). Its first line and
+# marker are those of an end in a comment of its own, so every reader takes it as ended, and what it waited for stays below them,
+# quoted. GitHub lets us edit anybody's comment, so only a wait this tool wrote is rewritten. A person's own words stay as they
+# are, and a new comment ends them. What somebody writes in the comment meanwhile isn't ended: GitHub can't be asked to edit a comment
+# only if it's unchanged, so this looks just before and just after.
+end_wait() {
+  local url=$1 id=$2 came=$3 node was text now out="" posted link="$1#issuecomment-$2" marker="<!-- ouro-hold-ended: $2 -->" try
+  local changed="not merged: somebody changed the waiting comment while this ran, so it still waits. Read it, then run the same command again if that has ended too: $link"
+  read -r node was <<<"$(sed -n "s/^is $id //p" <<<"$4")"
+  now=$(wait_now "$node" "$was" "$url")
+  case ${now%%$'\n'*} in
+    ended) say "Another run has ended that wait already: $link"; return 0 ;;
+    changed|lost) say "$changed"; return 1 ;;
+    ours)
+      # Its time to look again, its place in the queue and how to end it are over with it.
+      text=$(jq -r . <<<"$was" | own_words | sed -E -e '/^Look again by: [^ ]+$/d' -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d')
+      text=$(printf 'No longer waiting: %s\n\n%s\n\nThis wait ended at %s. It was:\n\n%s' "$came" "$marker" "$(utc_minute "$(now_epoch)")" "$(sed 's/^/> /' <<<"$text")")
+      out=$(run gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --jq .html_url -f body="$text" 2>&1) || out="refused: $out"
+      if [ "$dry" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+      # GitHub can make an edit and lose the answer, so the comment itself decides.
+      for try in 1 2 3; do
+        now=$(wait_now "$node" "$was" "$url")
+        case ${now%%$'\n'*} in
+          ended) printf '%s\n' "$link"; return 0 ;;
+          changed) say "$changed"; return 1 ;;
+          lost) say "not merged."; put_back "$url" "$id" "${now#*$'\n'}"; say "Read it, then run the same command again if that has ended too."; return 1 ;;
+        esac
+        [ "$try" = 3 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
+      done
+      if [ "${out#refused: }" = "$out" ]; then
+        say "not merged: GitHub took the edit that ends the wait, but the comment can't be read back to see that nobody changed it meanwhile. Look at $link, then run the same command again."
+        return 1
+      fi ;;
+  esac
+  if posted=$(run gh pr comment "$url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s).\n\n%s' "$came" "$link" "$marker")" 2>&1); then
+    printf '%s\n' "$posted"
+    [ "$dry" = 0 ] || return 0
+    now=$(wait_now "$node" "$was" "$url")
+    case ${now%%$'\n'*} in changed|lost) ;; *) return 0 ;; esac
+    # Our comment would end words nobody here has read.
+    say "$changed"
+    posted=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
+    [ -n "$posted" ] && gh api --method DELETE "repos/$GH_REPO/issues/comments/$posted" --silent 2>/dev/null ||
+      say "But the new comment, which ends it, could not be taken back. Delete that one if the wait goes on: $url"
+    return 1
+  fi
+  # Either may have arrived with its answer lost.
+  if text=$(holds "$url" 2>/dev/null); then
+    if grep -q "^off $id " <<<"$text"; then printf '%s\n' "$link"; return 0; fi
+    say "not merged: GitHub took no comment that ends the wait, so it still stands: $link. Run the same command again later."
+  else
+    say "not merged: GitHub refused the comment that ends the wait or lost its answer, and its comments can't be read now, so this can't tell whether the wait has ended. Look at $link, or run the same command again later."
+  fi
+  [ -z "$out" ] || say "The edit of the waiting comment: ${out#refused: }"
+  say "The new comment: $posted"
+  return 1
+}
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each. One left in the merge queue may not wait that long.
 say_holds() {
@@ -1359,10 +1490,13 @@ merge_status() {
   fi
 }
 
-# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one.
+# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one, unless it ended or changed
+# since this began.
 do_wait() {
-  local url held n behind=""
-  if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
+  local url held n behind="" text
+  # Without this tool's own lines, which hold a "because" of their own.
+  text=$(own_words <<<"$2")
+  if ! printf '%s\n' "$text" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
     say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
   fi
   url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
@@ -1375,39 +1509,37 @@ do_wait() {
   done
   stay_for=$behind
   if [ -n "$hold" ]; then
-    held=$(holds "$url") || exit 1
+    held=$(holds "$url") || {
+      say "So nothing was changed.$([ "$take_out" = 0 ] || printf ' If it is in the merge queue, it is STILL THERE. To take it out now, run this without --hold.')"; exit 1
+    }
     grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
   fi
-  post_wait "$url" "$2"
+  post_wait "$url" "$text" "${held:-}"
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
-# The pull requests of repository $1 named in the text on stdin, one number a line: "#12", "PR 12", "PR#12", "#11/#12" or a link.
+# The pull requests of repository $1 named in the text on stdin, one number a line: "#12", "PR 12", "PR#12", "#11/#12" or a link. A list
+# goes on without the sign, as in "PRs 11, 12 and 13", as long as what follows a number doesn't make it a count, as in "#11 and 12 builds".
 pulls_named() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  jq -Rrs --arg repo "$1" '($repo | gsub("[.]"; "[.]")) as $own | "0*([1-9][0-9]{0,8})\\b" as $number
-    | [match("(?:^|[^\\w/.@-]|(?<=[0-9])/)(?:\($own))?#\($number)|\\b(?:PRs?|pulls?(?: requests?)?) ?#?\($number)|https://github[.]com/\($own)/pull/\($number)"; "gi").captures[].string // empty] | unique[]'
+  jq -Rrs --arg repo "$1" '($repo | gsub("[.]"; "[.]")) as $own
+    | "(?=\\s*$|[,;.)!?](?:\\s|$)|\\s+(?:&|(?:to|and|or|has|have|is|are|both|all|first|then|lands?|merges?|merged|pass|because|before|which)\\b))" as $goes_on
+    | "(0*[1-9][0-9]{0,8}\\b(?:(?:\\s*,)?\\s*(?:,|\\band\\b|\\bor\\b|&)\\s*0*[1-9][0-9]{0,8}\\b\($goes_on))*)" as $numbers
+    | [match("(?:^|[^\\w/.@-]|(?<=[0-9])/)(?:\($own))?#\($numbers)|\\b(?:PRs?|pulls?(?: requests?)?) ?#?\($numbers)|https://github[.]com/\($own)/pull/\($numbers)"; "gi").captures[].string // empty
+      | scan("[0-9]+") | sub("^0+"; "")] | unique[]'
 }
-# The comments of pull request $1 that say it was left in the merge queue, one id a line, ended waits too.
-staying() {
-  gh pr view "$1" --json comments --jq '.comments[] | select(.body | contains("<!-- ouro-stays -->")) | .url | split("-") | last' 2>/dev/null
-}
+# The ids of the standing waits in $1 (from holds) that say it was left in the merge queue, one a line.
+staying() { sed -n '/<!-- ouro-stays -->/s/^is \([0-9]*\) .*/\1/p' <<<"$1"; }
 # Where queued pull request $1 stands in its queue, given the numbers $2 it may wait for, as "<builds>|<why not>|<numbers>" (#1176):
 # how many builds taking it out restarts, or "unknown"; why it can't be left in, or nothing; and those of the numbers that are behind it and
-# can merge there. It can be left in only when the queue merges on its newest green build, so one behind lands it whatever its own build said;
-# when a required check failed on its own build, so it can't land alone, before what it waits for; and when no other wait holds it.
+# can merge there. It can be left in only when the queue merges on its newest green build, so one behind lands it whatever its own build said,
+# and when a required check failed on its own build, so it can't land alone, before what it waits for. One behind it that failed its own build
+# can land the same way. One the queue can't build, for a conflict, can't.
 place_in_queue() {
-  local url=$1 repo n ask="" held id others="" kept seen
+  local url=$1 repo n ask="" seen
   local IFS=$' \t\n' # bash 3.2 runs this with the IFS of the read that takes its answer
   repo=${url#https://github.com/}; repo=${repo%/pull/*}
-  if [ -n "$2" ]; then
-    for n in $2; do ask+=" p$n:pullRequest(number:$n){mergeQueueEntry{position state mergeQueue{id}}}"; done
-    if held=$(holds "$url" 2>/dev/null) && kept=$(staying "$url"); then
-      while read -r id _; do
-        [ -z "$id" ] || [ "$id" = "$hold" ] || grep -qx "$id" <<<"$kept" || others="something else holds it too"
-      done <<<"$(standing "$held")"
-    else others="its comments couldn't be read, and something else may hold it"; fi
-  fi
+  for n in $2; do ask+=" p$n:pullRequest(number:$n){mergeQueueEntry{position state headCommit{oid} mergeQueue{id}}}"; done
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   seen=$(gh api graphql -f url="$url" -F number="${url##*/}" -f owner="${repo%%/*}" -f repo="${repo#*/}" -f query='query($url:URI!,$number:Int!,$owner:String!,$repo:String!){
     resource(url:$url){... on PullRequest{mergeQueueEntry{position headCommit{statusCheckRollup{contexts(first:100){nodes{
@@ -1415,14 +1547,14 @@ place_in_queue() {
       mergeQueue{id configuration{mergingStrategy} entries(first:100){nodes{position headCommit{oid}}}}}}}
     repository(owner:$owner,name:$repo){nameWithOwner'"$ask"'}}' 2>/dev/null) || true
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  jq -er --arg numbers "$2" --arg others "$others" '.data as $data | $data.resource.mergeQueueEntry as $me | ($me.position | numbers) as $place
+  jq -er --arg numbers "$2" '.data as $data | $data.resource.mergeQueueEntry as $me | ($me.position | numbers) as $place
     | ([$me.mergeQueue.entries.nodes[] | select(.position > $place and .headCommit != null)] | length) as $builds
     | [$numbers | splits("\\s+") | select(. != "") | select($data.repository["p" + .].mergeQueueEntry
-        | . != null and .mergeQueue.id == $me.mergeQueue.id and .position > $place and .state != "UNMERGEABLE")] as $behind
+        | . != null and .mergeQueue.id == $me.mergeQueue.id and .position > $place and (.state != "UNMERGEABLE" or .headCommit != null))] as $behind
     | (if $me.mergeQueue.configuration.mergingStrategy != "HEADGREEN" then "its queue needs every build to pass"
         elif any($me.headCommit.statusCheckRollup.contexts.nodes[]?; .isRequired and ((.conclusion // .state) | IN("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE"))) | not
           then "no required check is known to have failed on its own build, so that could still merge it first"
-        else $others end) as $why
+        else "" end) as $why
     | "\($builds)|\($why)|\($behind | join(" "))"' <<<"$seen" 2>/dev/null || echo "unknown|its queue couldn't be read|"
 }
 # What taking it out does to $1 builds, in words.
@@ -1437,9 +1569,10 @@ builds_restart() {
 # Stops $1 merging, for a wait that says $2. It takes it out of the merge queue if it is in one: turning auto-merge off leaves it there, and it would still merge.
 # With --stay-for it returns 3 and leaves it there, when it can be left. Words can't show whether the change is right, so when it could be left
 # for a pull request the wait names, and neither --stay-for nor --take-out says which, it changes nothing and returns 4. A wait that already
-# left it there is only rewritten: the queue has moved on since, and that is no reason to take it out. A dry run looks and says the same.
+# left it there is only rewritten: the queue has moved on since, and that is no reason to take it out, so it returns 5. When another wait
+# doesn't let it stay, it changes nothing and returns 4. $3 is what holds read, for a wait that's rewritten. A dry run looks and says the same.
 stop_merging() {
-  local url=$1 text=$2 info id named="$stay_for" builds why behind place n tried=0 already=0
+  local url=$1 text=$2 held=$3 info id named="$stay_for" builds why behind place n tried=0 already=0 kept other others=""
   # Auto-merge first: with it on, a pull request can join the queue right after the look below. This fails when it was off
   # already, and GitHub ignores it for one that's queued.
   run gh pr merge --disable-auto "$url" >/dev/null 2>&1 || true
@@ -1468,8 +1601,21 @@ stop_merging() {
         [ -n "$stay_for" ] || [ "$take_out" = 1 ] || named=$(pulls_named "$GH_REPO" <<<"$text" | tr '\n' ' ')
         place=$(place_in_queue "$url" "$named")
         IFS='|' read -r builds why behind <<<"$place"
-        [ -z "$hold" ] || ! staying "$url" | grep -x "$hold" >/dev/null || already=1
-        if [ -n "$stay_for" ]; then
+        if [ -n "$held" ] || held=$(holds "$url" 2>/dev/null); then
+          kept=$(staying "$held")
+          while read -r other _; do
+            if [ -z "$other" ]; then continue
+            elif [ "$other" != "$hold" ]; then grep -qx "$other" <<<"$kept" || others+="${others:+ and }$url#issuecomment-$other"
+            elif grep -qx "$other" <<<"$kept"; then already=1; fi
+          done <<<"$(standing "$held")"
+          [ -n "$why" ] || [ -z "$others" ] || why="something else holds it too: $others"
+        else why=${why:-"its comments couldn't be read, and something else may hold it"}; fi
+        if [ "$take_out" = 0 ] && [ "$already" = 1 ] && [ -n "$others" ]; then
+          say "NOTHING WAS CHANGED: something else holds $url too, and it is STILL IN THE MERGE QUEUE, so it can merge before that ends: $others"
+          say "If that has ended, end it there first: gh ouro-pr merge $url --hold <that link> --done-waiting \"<what came of it>\""
+          say "If it still holds, take it out: run this again with --take-out instead. That $(builds_restart "$builds")."
+          return 4
+        elif [ -n "$stay_for" ]; then
           for n in $stay_for; do
             [ -n "$why" ] || [[ " $behind " == *" $n "* ]] || why="#$n isn't behind it in the queue, or can't merge there"
           done
@@ -1478,7 +1624,7 @@ stop_merging() {
             return 3
           elif [ "$already" = 1 ]; then
             say "It stays in the merge queue, as this wait already said, and can merge at any time. The queue has moved on: $why. If it is wrong, take it out: run this again with --take-out instead."
-            return 3
+            return 5
           fi
           say "It can't be left in the merge queue: $why."
         elif [ "$take_out" = 0 ] && [ "$already" = 1 ]; then
@@ -1505,26 +1651,23 @@ stop_merging() {
 }
 # Waits on $1 that say it was left in the merge queue, and stand once it's out, say that no longer. The one being rewritten is written anew.
 unstay() {
-  local url=$1 kept held id body repo
-  kept=$(staying "$url") || kept=unread
-  [ -n "$kept" ] || return 0
-  repo=${url#https://github.com/}
-  if [ "$kept" != unread ] && held=$(holds "$url"); then
-    while read -r id _; do
-      [ -n "$id" ] && [ "$id" != "$hold" ] && grep -qx "$id" <<<"$kept" || continue
-      body=$(gh pr view "$url" --json comments --jq ".comments[] | select(.url | endswith(\"-$id\")) | .body") &&
-        body=$(sed -E -e 's/^It was left in the merge queue.*/It left the merge queue after this was written./' -e 's/ *<!-- ouro-stays -->//g' -e '/^To set a new time/s/ --stay-for [0-9,]+`/`/' <<<"$body") &&
-        run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$id" --silent -f body="$body" ||
-        say "Comment $id still says it was left in the merge queue, and it is out now: GitHub didn't take the edit."
-    done <<<"$(standing "$held")"
-  else say "An earlier wait may still say it was left in the merge queue, and it is out now: its comments couldn't be read."; fi
+  local url=$1 held id body
+  held=$(holds "$url" 2>/dev/null) || { say "An earlier wait may still say it was left in the merge queue, and it is out now: its comments couldn't be read."; return 0; }
+  while read -r id; do
+    [ -n "$id" ] && [ "$id" != "$hold" ] || continue
+    # Where somebody changed the tool's sentence, theirs stays and this follows it.
+    body=$(sed -n "s/^is $id [^ ]* //p" <<<"$held" | jq -r "$queue_words"'[split("\n")[] | gsub("^" + stays; left) | gsub(" *<!-- ouro-stays -->"; "\n\n" + left)
+      | if startswith("To set a new time") then sub(" --stay-for [0-9,]+`"; "`") else . end] | join("\n")') &&
+      run gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --silent -f body="$body" ||
+      say "Comment $id still says it was left in the merge queue, and it is out now: GitHub didn't take the edit."
+  done <<<"$(staying "$held")"
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0 stays="" keep=""
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" merges="Nothing merges it now."
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
-  text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d' -e '/^It (was left in|left) the merge queue/d' -e 's/ *<!-- ouro-stays -->//g')
+  text=$(printf '%s\n' "$text" | sed -E -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d')
   # Programs read the time from a line of its own. One written that way is the one meant; in a sentence, it's the last, since a
   # wait that is set again often names the time that passed first.
   given=$(printf '%s\n' "$text" | grep -iE "$marker$again$time" | tail -n 1 | grep -oiE "$again$time" | head -n 1 || true)
@@ -1549,21 +1692,45 @@ post_wait() {
   grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $first"$'\n'
   grep -qiE 'who looks[*_`]*:' <<<"$text" || lines+="Who looks: anyone who finds it due; start what it needs, end the wait, or set a new time and say what changed."$'\n'
   # Before the comment, which GitHub may refuse: a change that would hurt someone must not merge meanwhile.
-  stop_merging "$url" "$text" || stopped=$?
-  [ "$stopped" != 2 ] || return 1
-  [ "$stopped" != 4 ] || return 2
-  if [ "$stopped" = 3 ]; then
-    stopped=0; keep=" --stay-for ${stay_for// /,}"
+  stop_merging "$url" "$text" "$3" || stopped=$?
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  case $stopped in
+    0) unstay "$url" ;;
+    2) return 1 ;;
+    4) return 2 ;;
+    3) stays="where any green build behind it merges it, because the change is right as it is and its own build failed on something else" ;;
+    5) stays="where it can merge at any time, because the change is right as it is" ;;
+    *) merges="GITHUB CAN STILL MERGE IT, as said above." ;;
+  esac
+  if [ -n "$stays" ]; then
+    stopped=0; keep=" --stay-for ${stay_for// /,}" merges="It is STILL IN THE MERGE QUEUE, so it can merge at any time."
     # shellcheck disable=SC2016 # the backticks are Markdown
-    stays=$(printf '\n\nIt was left in the merge queue, where any green build behind it merges it, because the change is right as it is and its own build failed on something else. If it turns out to be wrong, take it out: `gh ouro-pr wait %s "<the fix>, because <why>" --take-out` <!-- ouro-stays -->' "$url")
+    stays=$(printf 'It was left in the merge queue, %s. If it turns out to be wrong, take it out: `gh ouro-pr wait %s "<the fix>, because <why>" --take-out` <!-- ouro-stays -->' "$stays" "$url")
   fi
-  [ "$stopped" != 0 ] || [ -n "$stays" ] || unstay "$url"
   # shellcheck disable=SC2016 # the backticks are Markdown
   body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>%s`' \
-    "$first" "$deadline" "$lines" "$rest$stays" "${session:+ (it was $session)}" "$url" "$url" "$keep")
+    "$first" "$deadline" "$lines" "$rest${stays:+$'\n\n'$stays}" "${session:+ (it was $session)}" "$url" "$url" "$keep")
   if [ -n "$hold" ]; then
-    repo=${url#https://github.com/}
-    run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
+    # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
+    is=$(grep "^is $hold " <<<"$3")
+    held=$(holds "$url") || { say "so the wait was not changed."; return 1; }
+    if ! grep -qxF -- "$is" <<<"$held"; then
+      say "somebody ended or changed that wait while this ran, so it was not changed: $url#issuecomment-$hold"
+      say "$merges If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+      return 1
+    fi
+    run gh api --method PATCH "repos/$GH_REPO/issues/comments/$hold" --jq .html_url -f body="$body"
+    if [ "$dry" = 0 ]; then
+      read -r _ _ node was <<<"$is"
+      now=$(wait_now "$node" "$was" "$url" "$(jq -n --arg body "$body" '$body')")
+      case ${now%%$'\n'*} in
+        lost)
+          put_back "$url" "$hold" "${now#*$'\n'}"
+          say "So this wait was not written. $merges If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+          return 1 ;;
+        unread) say "The comment can't be read back, so look whether somebody ended or changed it in the same moment: $url#issuecomment-$hold" ;;
+      esac
+    fi
   else
     posted=$(run gh pr comment "$url" --body "$body")
     printf '%s\n' "$posted"
@@ -1572,7 +1739,7 @@ post_wait() {
   if [ "$dry" = 1 ]; then
     say "This was a dry run, so $url doesn't wait on anything yet."
   elif [ -n "$stays" ]; then
-    say "$url now waits on ${first%.}. It is still queued, and any green build behind it merges it. If it turns out to be wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
+    say "$url now waits on ${first%.}. It is still queued and can merge at any time. If it turns out to be wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
   elif [ "$stopped" = 0 ]; then
     say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
   else
@@ -2021,7 +2188,8 @@ gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
   GitHub has no auto-merge for a pull request in a stack, so this waits for its checks and then merges it, or adds it to the
   merge queue where there is one. Open pull requests below it must be merged first.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
-  Ends the wait on it first. --hold says which comment, when more than one holds it.
+  Ends the wait on it first: a wait that gh ouro-pr wrote in its own comment, and one a person wrote in a new comment. --hold
+  says which, when more than one holds it.
 HELP
       ;;
     wait) cat <<'HELP'
@@ -2382,7 +2550,8 @@ without_ai_credit() {
 commit_messages() {
   local ends
   if [ -n "${range:-}" ]; then git log --format=%B "$range"; return; fi
-  ends=$(gh pr view "$1" --json url,baseRefOid,headRefOid --jq '"\(.url | sub("^https://github.com/"; "") | sub("/pull/.*"; ""))/compare/\(.baseRefOid)...\(.headRefOid)"') || return 1
+  ends=$(gh pr view "$1" --json url,baseRefOid,headRefOid --jq '"\(.url | sub("^https://github.com/"; "") | sub("/pull/.*"; ""))/compare/\(.baseRefOid)...\(.headRefOid)"' 2>/dev/null) ||
+    ends=$(rest_pull "$1" '"\(.base.repo.full_name)/compare/\(.base.sha)...\(.head.sha)"') || return 1
   gh api --paginate "repos/$ends?per_page=100" --jq '.commits[].commit.message'
 }
 # Adds the cloud's line to msg_body when a commit of pull request $1 has it, beside any trailers the body ends with.
@@ -2400,8 +2569,9 @@ merge_message() {
   if [ "${2:-}" = just-opened ]; then
     msg_subject="$title (#${pr##*/})"
     msg_body=$(cat "$body_file")
-  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
-    msg_body=$(gh pr view "$pr" --json body --jq .body) || { say "could not read the description of $pr."; return 1; }
+  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null) ||
+      msg_subject=$(rest_pull "$pr" '"\(.title) (#\(.number))"'); then
+    msg_body=$(gh pr view "$pr" --json body --jq .body 2>/dev/null) || msg_body=$(rest_pull "$pr" '.body // ""') || { say "could not read the description of $pr."; return 1; }
   elif [ -n "$title" ]; then
     msg_subject="$title"
     msg_body=$(cat "$body_file")
@@ -2432,6 +2602,80 @@ merge_with_message() {
 merge_with_prepared_message() {
   local pr=${*: -1} flags=("${@:1:$#-1}")
   run gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr"
+}
+
+# auto_merge_on <pull request> <has a queue> <method flag> <command...>: runs the command, which turns auto-merge on, with what it
+# says in $err. landed is set if the pull request has merged, and stopped if it's closed or on hold now.
+#
+# Auto-merge takes GraphQL calls, and all our agents share one hourly allowance of them. Without any left it was simply left off, and
+# each agent guessed when to run this again: ourostack/poopalz#569 passed its checks 13 minutes after it opened, then sat for an
+# hour. So that one refusal is waited out, and any other ends it. REST has an allowance of its own, so where there's no queue
+# rest_merge looks each time whether it may merge now.
+landed="" stopped=""
+say_on() { # what became of pull request $1, which $2 when its checks pass
+  if [ -n "$landed" ]; then say "merged: $1"; return; fi
+  say "auto-merge on: it $2 when its checks pass."
+  say_watch "$1"
+}
+auto_merge_on() {
+  local pr=$1 queue=$2 method=$3 held waits code try=0 tries=${OURO_PR_MERGE_TRIES:-65} wait=${OURO_PR_MERGE_SECONDS:-60}; shift 3
+  landed="" stopped=""
+  until err=$("$@" 2>&1); do
+    # Once it waits, a read that fails is only asked again.
+    grep -qiE "$CALLS_SPENT" <<<"$err" || { [ "$try" != 0 ] && grep -q "could not read the" <<<"$err"; } || return 1
+    if [ "$try" = 0 ]; then
+      ! is_stacked "$pr" || return 1 # it never has auto-merge, and merge_stacked asks REST
+      [ -n "${merge_pr:-}" ] || say_unread # before the wait, so there is time to act on it
+      say "our account has used up this hour's GraphQL calls, which auto-merge takes. Leave this running: it tries again every $wait seconds, and does the rest itself. If it gets cut off, run: gh ouro-pr merge $pr"
+    fi
+    if [ "$queue" != true ]; then
+      code=0; rest_merge "$pr" "$method" || code=$?
+      case $code in
+        0) landed=1; return 0 ;;
+        2) stopped=1 err="it was closed"; return 1 ;;
+      esac
+    fi
+    while :; do
+      try=$((try + 1))
+      [ "$try" -lt "$tries" ] || return 1
+      sleep "$wait"
+      # Somebody may have put it on hold meanwhile, so nothing is asked until that can be read.
+      held=$(holds "$pr" 2>/dev/null) || { err="its comments couldn't be read, so a hold on it can't be seen"; continue; }
+      waits=$(holding "$held")
+      [ -n "$waits" ] || break
+      # Auto-merge that was on from before would go past it.
+      gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || say "couldn't turn auto-merge off, so look whether it is: gh pr view $pr --json autoMergeRequest"
+      say_holds "$pr" "$waits"
+      stopped=1 err="it was put on hold meanwhile"
+      return 1
+    done
+  done
+  # Once its checks have passed, turning auto-merge on merges it there and then. A new one's haven't yet.
+  { [ "$try" = 0 ] && [ -z "${merge_pr:-}" ]; } || [ "$(rest_pull "$pr" .merged)" != true ] || landed=1
+}
+# Merges pull request $1 with method flag $2 over REST. Fails when it can't or may not yet, with 2 when it's closed. GitHub calls it
+# clean, or unstable when only checks nobody requires are left, once auto-merge would merge it: until then it's blocked, for an
+# admin too, whose own merge could otherwise go past the required checks.
+rest_merge() {
+  local pr=$1 path=${1#https://github.com/} ask answer state head onto repo branch held
+  path="repos/${path%/pull/*}/pulls/${pr##*/}"
+  ask='if .merged then "merged" elif .state != "open" then "closed" elif .stack != null then "stacked" else "\(.mergeable_state) \(.head.sha) \(.base.ref) \(.head.repo.full_name) \(.head.ref)" end'
+  answer=$(rest_pull "$pr" "$ask") || return 1
+  read -r state head onto repo branch <<<"$answer"
+  case $state in
+    merged) return 0 ;;
+    closed) return 2 ;;
+    clean | unstable) ;;
+    *) return 1 ;;
+  esac
+  [ "$onto" = "${pr_base:-$base}" ] || return 1 # another branch may require nothing
+  merge_message "$pr" "${just_opened:-}" 2>/dev/null && [[ $msg_subject == *" (#${pr##*/})" ]] || return 1
+  [ "$2" != --squash ] || add_cloud_line "$pr" 2>/dev/null || return 1
+  # Read last: a hold, a newer commit (GitHub can be behind a push) and whether all that still stands.
+  held=$(holds "$pr" 2>/dev/null) && [ -z "$(holding "$held")" ] || return 1
+  [ "$(gh api "repos/$repo/git/ref/heads/$branch" --jq .object.sha 2>/dev/null)" = "$head" ] || return 1
+  [ "$(rest_pull "$pr" "$ask")" = "$answer" ] || return 1
+  gh api --method PUT "$path/merge" -f "sha=$head" -f "merge_method=${2#--}" -f "commit_title=$msg_subject" -f "commit_message=$msg_body" >/dev/null 2>&1
 }
 
 # How branch <base> of <owner/repo> takes a merge: "<auto-merge allowed> <has a queue> <method flag> <required checks>". With no
@@ -2555,11 +2799,13 @@ merge_stacked() {
   say "GitHub hasn't said whether it merged. Look at $pr${uuid:+ and merge request $uuid} before trying again."
   return 1
 }
-# Whether nothing holds pull request $1 now: one may have been put on while its checks ran. $hold is the one just ended.
+# The holds still standing in $1, but for $hold, the one this run ended.
+holding() { standing "$1" | grep -v "^${hold:-none} " || true; }
+# Whether nothing holds pull request $1 now: one may have been put on while its checks ran.
 unheld() {
   local held waits
   held=$(holds "$1") || { say "not merged."; return 1; }
-  waits=$(standing "$held" | grep -v "^${hold:-none} " || true)
+  waits=$(holding "$held")
   [ -n "$waits" ] || return 0
   say "not merged."
   say_holds "$1" "$waits"
@@ -2810,7 +3056,8 @@ if [ -n "$wait_pr" ]; then do_wait "$wait_pr" "$wait_for"; exit 0; fi
 
 # `merge <pr>`: merge a pull request opened some other way, with the same message rules.
 if [ "${merge_pr:-}" ]; then
-  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
+  # A whole address needs no asking when GitHub refuses to say.
+  pr_url=$(gh pr view "$merge_pr" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url) || pr_url=$(rest_pull "$merge_pr" .html_url) || exit 1
   pr_repo=${pr_url#https://github.com/}; pr_repo=${pr_repo%/pull/*}
   GH_REPO=$pr_repo; export GH_REPO
   held=$(holds "$pr_url") || { say "not merged."; exit 1; }
@@ -2818,13 +3065,13 @@ if [ "${merge_pr:-}" ]; then
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
     # A pull request that has only ever had one hold needs no --hold. After a second one, whoever ends one says which, so
     # none is ended unseen and running the same command twice can't end two.
-    if [ -z "$hold" ] && [ "$(wc -l <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
+    if [ -z "$hold" ] && [ "$(grep -cE '^(on|off) ' <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
     if ! grep "^$hold " <<<"$waits" >/dev/null; then
       say "not merged, and no hold ended. Say which one did, with --hold${hold:+ (none standing is $hold)}."
       say_holds "$pr_url" "$waits"
       exit 1
     fi
-    run gh pr comment "$pr_url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s#issuecomment-%s).\n\n<!-- ouro-hold-ended: %s -->' "$done_waiting" "$pr_url" "$hold" "$hold")"
+    end_wait "$pr_url" "$hold" "$done_waiting" "$held" || exit 1
     held=$(sed "s/^on $hold /off $hold /" <<<"$held")
     waits=$(standing "$held")
   fi
@@ -2834,7 +3081,7 @@ if [ "${merge_pr:-}" ]; then
     exit 1
   fi
   warn_queue_replay "$pr_url"
-  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName)
+  pr_base=$(gh pr view "$pr_url" --json baseRefName --jq .baseRefName) || pr_base=$(rest_pull "$pr_url" .base.ref) || exit 1
   info=$(how_it_merges "$pr_repo" "$pr_base") || { nothing_merges_it "$pr_url"; exit 1; }
   read -r _ queue method required <<<"$info"
   if [ "$dry" = 1 ]; then
@@ -2842,10 +3089,9 @@ if [ "${merge_pr:-}" ]; then
   elif [ "$queue" != true ] && [ "$required" = 0 ]; then
     say "no check is required on $pr_base, so GitHub would merge at once: waiting for this PR's own checks, then merging."
     merge_after_checks "$pr_url" "$method" || exit 1
-  elif err=$(merge_with_message --auto "$method" "$pr_url" 2>&1); then
-    say "auto-merge on: it merges itself when its checks pass."
-    say_watch "$pr_url"
-  elif is_stacked "$pr_url"; then
+  elif auto_merge_on "$pr_url" "$queue" "$method" merge_with_message --auto "$method" "$pr_url"; then
+    say_on "$pr_url" "merges itself"
+  elif [ -z "$stopped" ] && is_stacked "$pr_url"; then
     merge_stacked "$pr_url" "$queue" "$method" || exit 1
   elif printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     merge_with_message "$method" --delete-branch "$pr_url"
@@ -3151,19 +3397,18 @@ if [ "$auto" != true ]; then
   exit 0
 fi
 if [ "$queue" = true ]; then
-  if run gh pr merge --auto "$url"; then
-    say "auto-merge on: it joins the merge queue when its checks pass."
-    say_watch "$url"
-  elif ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
+  if auto_merge_on "$url" true "" run gh pr merge --auto "$url"; then
+    [ -z "$err" ] || printf '%s\n' "$err" >&2
+    say_on "$url" "joins the merge queue"
+  elif printf '%s\n' "$err" >&2; [ -n "$stopped" ] || ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
   if [ "$dry" = 1 ]; then
     if [ "$required" -gt 0 ]; then merge_with_message --auto "$method" "$url"; else say "no required checks: would wait for the PR's own checks, then merge"; fi
-  elif [ "$required" -gt 0 ] && err=$(merge_with_message --auto "$method" "$url" 2>&1); then
-    say "auto-merge on: it merges itself when its checks pass."
-    say_watch "$url"
-  elif [ "$required" -gt 0 ] && is_stacked "$url"; then
+  elif [ "$required" -gt 0 ] && auto_merge_on "$url" false "$method" merge_with_message --auto "$method" "$url"; then
+    say_on "$url" "merges itself"
+  elif [ "$required" -gt 0 ] && [ -z "$stopped" ] && is_stacked "$url"; then
     tell_claimants "$name" "$session" "$url" # before it waits for the checks
     merge_stacked "$url" false "$method" || { say_unread; echo "$url"; exit 1; }
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
