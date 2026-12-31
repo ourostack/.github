@@ -621,7 +621,7 @@ begins "a run that renews for a worker still to start" "$run_claims" --handing-o
 begins "a run that renews for a worker that has started" "$a_renews" --handing-out $((NOW + 7200)) --renew < <(said7 70 "$a_claims")
 stub ""; said7 5 "$run_claims" | said; refuse "$posts7"
 expect 0 "a first claim GitHub refuses is still the worker's" ouro "$work/c1/clone" session-a claim 7
-check "and says so" outputs "#7 is yours all the same"
+check "and says so" outputs "#7 is session-a's all the same"
 check "and it's assigned" logged "--method POST repos/ourostack/example/issues/7/assignees"
 # A cloud agent has started by the time it's handed the issue, and never claims.
 handed_started() { ouro "$work/c1/clone" session-a release 7 --to session-b --building "a cloud agent is building it"; }
