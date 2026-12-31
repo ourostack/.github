@@ -1311,6 +1311,10 @@ take_back() {
   gone="$gone $4"
 }
 
+# What somebody wrote for a claim, on standard input. Words copied from an older claim can hold its marks, its "Handed on by" lines or that nobody has started,
+# which would change who has the issue, since when, or whether others may take it.
+plain_words() { tr -d '\r' | sed -E -e 's/<!-- ouro-(claim|tell)/<!-- ouro \1/g' -e 's/^Handed on by /Was handed on by /' -e "s/^((Claimed by [A-Za-z0-9._-]+: b|B)$not_begun)/Before: \1/"; }
+
 # gh ouro-pr claim <issue> --says "<text>": puts text $4 below session $3's newest claim in git, in place of what was there, and takes the
 # notes off its claims before that one: a renewal is a new claim, and a wait on any of them counts. A wait in one that is a comment is
 # struck there. It doesn't renew the claim.
@@ -1328,9 +1332,7 @@ say_on_claim() {
   [ -n "$sha" ] || { say "your claim on #$n is a comment, so edit it there instead: $url"; exit 1; }
   mark="<!-- ouro-claim: $session -->"
   kept=$(commit_claims "$name" "$n") || { say "could not read #$n's claims, so nothing was changed."; exit 1; }
-  # Notes copied from an older claim can hold its marks, its "Handed on by" lines or its words that nobody has started, which would change who has the issue,
-  # since when, or whether others may take it.
-  text=$(printf '%s' "${text//<!-- ouro-claim/<!-- ouro claim}" | tr -d '\r' | sed -E -e 's/^Handed on by /Was handed on by /' -e "s/^((Claimed by [A-Za-z0-9._-]+: b|B)$not_begun)/Before: \1/")
+  text=$(plain_words <<<"$text")
   for url in $links; do
     if [[ $url != */commit/* ]]; then continue; fi
     said=$(jq -r --arg sha "${url##*/}" '.[] | select(.sha == $sha).body' <<<"$kept")
@@ -1491,6 +1493,7 @@ say_takeable() {
 take_over_issue() {
   local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 handed=${8:-} begun=${9:-} gap=$'\n\n' tell=""
   [ -n "$handed" ] || tell="<!-- ouro-tell: $from -->"$'\n'
+  reason=$(plain_words <<<"$reason")
   replaces=$from base=$7
   # The hand-out and the worker it hands to often both take it over, so a second takeover by the same session writes nothing.
   post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n%s<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}${begun:+$gap$begun}" "$tell" "$session")" "it was not taken over" "$assigned"

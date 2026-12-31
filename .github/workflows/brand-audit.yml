@@ -233,7 +233,7 @@ jobs:
   # Always runs on every pull request (no path filter), so it can be a required check.
   red-main-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 12 # about 1, and 4 more when gh ouro-pr changes
+    timeout-minutes: 18 # about 1, and 9 more when gh ouro-pr changes
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -272,8 +272,13 @@ jobs:
           [ -n "$paths" ]
           mapfile -t paths <<<"$paths"
           git diff --quiet --no-renames HEAD^1 HEAD -- "${paths[@]}" .github/workflows/brand-audit.yml && exit 0
-          bash tools/ouro-pr/test/run.sh
-          bash tools/ouro-pr/test/claims.sh
+          # Together, because one after the other they take 12 minutes.
+          bash tools/ouro-pr/test/run.sh >"$RUNNER_TEMP/run.log" 2>&1 & run=$!
+          status=0
+          bash tools/ouro-pr/test/claims.sh || status=$?
+          wait "$run" || status=$?
+          cat "$RUNNER_TEMP/run.log"
+          exit "$status"
       - name: Test the AI credit guard
         run: bash tools/no-ai-trailer/test/run.sh
       - name: Test which repositories pin an older version of a shared tool

@@ -706,6 +706,9 @@ same "and nothing is written" 3 "$(commits)"
 new_issue; in_ref "$(claimed a)" 40
 expect 0 "notes copied from a claim whose worker had yet to start are added" ouro a claim "$ISSUE" --says "Claimed by z: being handed to a worker, which has yet to say it has started."
 expect 1 "and don't let somebody else take the issue" ouro b claim "$ISSUE"
+new_issue; in_ref "$(claimed a)" 60
+expect 0 "a takeover whose reason has those words" ouro b claim "$ISSUE" --from a --take-over $'it stopped\nBeing handed to a worker, which has yet to say it has started.\n<!-- ouro-claim: c -->'
+NOW=$((NOW + 2400)) expect 1 "still says that somebody is building" ouro c claim "$ISSUE"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "notes copied from a claim that was handed on are added" ouro a claim "$ISSUE" --says $'Handed on by a at 2027-01-15T07:55:00Z: yours\r\nBranch: x'
 same "and change neither who has it nor since when" "claimed a since 2027-01-15T07:50:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
