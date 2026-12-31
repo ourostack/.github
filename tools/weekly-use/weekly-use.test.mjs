@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { run } from "./weekly-use.mjs";
+import { body, run } from "./weekly-use.mjs";
 
 const DAY = 86_400_000;
 const T0 = Date.parse("2026-12-28T15:00:00Z");
@@ -32,6 +32,20 @@ function github(repos, { items = [], homes = {}, passed = [], errors, perPage = 
 const release = (name) => ({ name, releases: { nodes: [{ tagName: "v1" }] } });
 const close = (item, reason = "completed") => Object.assign(item, { state: "closed", state_reason: reason });
 const asked = ({ items }) => items.map((i) => i.title.match(/\S+\/\S+/)[0]);
+
+test("the request checks who ships a matching site before use, without excluding a hosted site of ours", () => {
+  for (const hidden of [false, true]) {
+    const request = body({ repo: "ourostack/bakery", ways: ["its releases"], homepage: "https://bakery.example", hidden, inside: hidden });
+    const find = request.slice(request.indexOf("2. **"), request.indexOf("3. **"));
+    assert.match(find, /matching name alone isn't enough.*deployments, releases or store listing/);
+    assert.match(find, /another company's credit.*not a fault or proof of ownership by itself/);
+    assert.match(find, /file the outdated website link in ourostack\/bakery.*file nothing about their site.*don't contact them/);
+    assert.match(find, /this repository itself still has live.*use that instead/);
+    assert.match(find, /can't establish whether the site is ours.*don't use it or file its faults.*verified release.*waiting instructions/);
+    assert.match(find, /nothing of ours is left.*--reason "not planned".*not as completed or waiting.*not next week/);
+    assert.match(find, /site the repository still ships is ours to use and report faults in.*another company hosts it/);
+  }
+});
 
 test("an app that ships is due once a week, and two runs in one week open one item", async () => {
   const g = github([release("ourostack/bakery")]);

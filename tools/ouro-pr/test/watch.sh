@@ -16,6 +16,10 @@ if [ "$1" = event ]; then echo "$*" >>"$STUB_DIR/subscribed"; exit 1; fi
 if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1
   [ ! -f "$STUB_DIR/after-read" ] || { mv "$STUB_DIR/after-read" "$STUB_DIR/after-read.run"; bash "$STUB_DIR/after-read.run"; }; exit; fi
 if [ "$2" = graphql ]; then
+  if [[ "$*" == *'object(oid:'* ]]; then
+    echo "$*" >>"$STUB_DIR/queue-queries"
+    jq -r "${!#}" "$STUB_DIR/graphql.queue"; exit
+  fi
   echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
@@ -102,7 +106,7 @@ checks() { local at=$1 n=$2; shift 2; local IFS=,; answer "commits/$at/check-run
 # judged <n> <merge state> <"" or auto or queue> <draft> <contexts>...: GitHub's own word, from the nth time it's asked.
 judged() {
   local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE","headCommit":null}' ;; esac
   shift 4; local IFS=,
   echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"baseRef\":{\"rules\":{\"nodes\":[{\"parameters\":{}},{\"parameters\":{\"requiredStatusChecks\":[${MUST:-}]}}]},\"refUpdateRule\":${OLD_MUST:-null}},\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
 }
@@ -271,6 +275,58 @@ is "one in the merge queue is waited for" 0 "merged"
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
 run o/r#1
 is "one the queue calls UNMERGEABLE needs you" 1 "in the merge queue, where GitHub calls it UNMERGEABLE"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build names its check and run" 1 "build (https://github.com/o/r/actions/runs/42)"
+is "a failed HEADGREEN build can stay queued" 1 "a build behind it passes"
+is "a failed HEADGREEN build must not stay for its own failure" 1 "unless the failure is its own"
+not "a failed queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"startup",conclusion:"STARTUP_FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/43/job/7",checkSuite:{workflowRun:{url:"https://github.com/o/r/actions/runs/43"}}}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a queue startup failure names its check and workflow run" 1 "startup (https://github.com/o/r/actions/runs/43)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{context:"legacy",state:"ERROR",targetUrl:"https://example.test/check/42"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed legacy queue check names its context and target" 1 "legacy (https://example.test/check/42)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{queuePage:{more:true,cursor:"queue-page-1"},nodes:[range(100) | {name:"passed",conclusion:"SUCCESS"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+echo '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"later","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/44"}]}}}}}}' >"$STUB_DIR/graphql.queue"
+run o/r#1
+is "a queue failure beyond the first page names its check and run" 1 "later (https://github.com/o/r/actions/runs/44)"
+if grep -qF -- '-f oid=abc -f endCursor=queue-page-1' "$STUB_DIR/queue-queries"; then echo "ok   queue pagination uses its own cursor"; else echo "FAIL queue pagination lost its cursor"; fails=1; fi
+
+for queue_state in FAILURE PENDING; do
+  fresh; pull 1 1 open false clean; checks aaa 1 "$red" "$running"
+  judged 1 CLEAN stuck false "$(job shard '"FAILURE"' false 5)" "$(job gate null true 5)"
+  jq --arg state "$queue_state" '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:$state,contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+  run o/r#1
+  is "a $queue_state queue problem does not hide a failed shard before its gate reports" 1 "Its own check failed: shard. Required, in the same run and not reported yet: gate"
+  if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its failed shard is reported at once"; else echo "FAIL its failed shard was delayed"; fails=1; fi
+done
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build does not hide its own required failure" 1 "Its own required checks failed: lint. Fix those rather than leaving it queued."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once"; else echo "FAIL its own failure was delayed"; fails=1; fi
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unreadable queue build is unknown" 1 "reason is not known"
+not "an unreadable queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unknown queue problem does not hide its own required failure" 1 "Its own required checks failed: lint."
+if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its own failure is reported at once even when the queue is unknown"; else echo "FAIL its own failure was delayed"; fails=1; fi
 
 fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
 run o/r#1

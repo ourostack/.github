@@ -123,6 +123,8 @@ case "$*" in
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
     if [ -f "$STUB_DIR/open-pulls" ]; then jq -r "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
+  "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
+    jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
   "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
@@ -183,6 +185,18 @@ case "$*" in
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+  # Over REST: $STUB_DIR/rest-pull is the pull request as GitHub has it, $STUB_DIR/tip its branch's newest commit if that's
+  # another, and a $STUB_DIR/rest-merge-fails file refuses its merge.
+  "api repos/ourostack/example/git/ref/heads/feature "*) cat "$STUB_DIR/tip" 2>/dev/null || jq -r .head.sha "$STUB_DIR/rest-pull" ;;
+  "api repos/ourostack/example/pulls/"[59]" --jq "*)
+    if [ -f "$STUB_DIR/rest-pull" ]; then jq -r "${@: -1}" "$STUB_DIR/rest-pull"; exit; fi
+    case "$*" in
+      *"--jq .commits"*) cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+      *"--jq .stack.number"*) [ ! -f "$STUB_DIR/stack-pr" ] || jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
+      *) exit 1 ;;
+    esac ;;
+  "api --method PUT repos/ourostack/example/pulls/"[59]"/merge "*)
+    if [ -f "$STUB_DIR/rest-merge-fails" ]; then echo "gh: Required status check is expected (HTTP 405)" >&2; exit 1; fi ;;
   "api repos/ourostack/example/pulls/"[59]" --jq .stack.number"*)
     [ -f "$STUB_DIR/stack-pr" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
@@ -223,6 +237,7 @@ case "$*" in
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
+  "api graphql --paginate "*'object(oid:'*) jq -r "${@: -1}" "$STUB_DIR/queue-checks" ;;
   "api graphql "*isInMergeQueue*)
     if [ ! -f "$STUB_DIR/merge-status" ]; then
       [[ "$*" == *"resource(url:"* ]] || exit 1
@@ -267,7 +282,7 @@ case "$*" in
   "pr merge --auto "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: Auto-merge is not supported for stacked pull requests." >&2; exit 1; fi
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
-    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; [ ! -f "$STUB_DIR/pr-while-waiting" ] || mv "$STUB_DIR/pr-while-waiting" "$STUB_DIR/pr"; { cat "$STUB_DIR/merge-error" 2>/dev/null || echo "HTTP 502"; } >&2; exit 1; fi ;;
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;

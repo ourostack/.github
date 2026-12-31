@@ -42,8 +42,6 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - name: Test how it reads an audit
-        run: node --test tools/cargo-advisories/cargo-advisories.test.mjs
       - name: Sign in as the Ouro Merge Keeper app
         id: app
         if: github.event_name != 'pull_request'

@@ -160,7 +160,7 @@ refuse() { printf '%s\n' "$1" >"$work/stub/refuse"; }
 # ouro <clone> <session or ""> <args...>: runs the script in the clone, with the stub gh first on PATH and the clock at NOW.
 ouro() {
   local clone=$1 sess=$2; shift 2
-  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_WATCH_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$clone" && env -u OURO_SESSION ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MERGE_SECONDS=0 OURO_PR_MERGE_TRIES="${OURO_PR_MERGE_TRIES:-3}" OURO_WATCH_SECONDS=0 OURO_PR_MAIN=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 logged() { grep -qF -- "$1" "$work/stub/log"; }
 lacks() { ! grep -qF -- "$1" "$work/stub/log"; }
@@ -1295,7 +1295,7 @@ replay_tests() (
   outputs "a fetch that works" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
   git config --unset core.sshCommand
   git remote set-url Upstream https://github.com/ourostack/example.git
-  jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
+  jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",headCommit:null,position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
   ouro "$PWD" "" status 9 >"$work/out" 2>&1
   outputs "GitHub calls it UNMERGEABLE" && outputs "$first (Choose mine): choice" || exit 1
   if outputs "leave it queued"; then exit 1; fi
@@ -1641,7 +1641,7 @@ check "the branch is pushed" pushed "$work/t1" feature
 check "the PR is opened" logged "pr create"
 # ourostack/poopalz#467, 31 December: the branch was pushed, GitHub refused the pull request, and nobody tried again (#1252).
 creates() { [ "$(grep -c '^pr create --base' "$work/stub/log")" = "$1" ]; }
-for error in "pull request create failed: GraphQL: was submitted too quickly (createPullRequest)" "HTTP 403: You have exceeded a secondary rate limit and have been temporarily blocked from content creation."; do
+for error in "pull request create failed: GraphQL: was submitted too quickly (createPullRequest)" "GraphQL: API rate limit already exceeded for user ID 1." "HTTP 403: You have exceeded a secondary rate limit and have been temporarily blocked from content creation."; do
   new_repo "$work/t2"
   stub "$(claim7 session-b)"; echo "$error" >"$work/stub/create-error"; echo 2 >"$work/stub/create-fails"
   OURO_PR_CREATE_SECONDS=0 expect 0 "a pull request GitHub refuses for now is opened once it takes posts again: ${error:0:40}" ouro "$work/t2/clone" session-b --body-file "$body"
@@ -2055,10 +2055,27 @@ expect 0 "one with its title given as --title=X is published" published joined "
 check "and what GitHub has is read, not guessed" logged "pr view https://github.com/ourostack/example/pull/9 --json number,title"
 OURO_PR_RULES_SECONDS=0 expect 0 "one that took long to open is published" published slow-open "What it does."
 same "and how it merges is read again" 2 "$(grep -c 'api graphql -f owner=ourostack' "$work/stub/log")"
+told_first() { [ "$(grep -c "get a reader now" "$work/out")" = 1 ] && [ "$(grep -nE "get a reader now|Leave this running" "$work/out" | head -1 | grep -c "get a reader")" = 1 ]; }
+echo "GraphQL: API rate limit already exceeded for user ID 1." >"$work/stub/merge-error"; echo 3 >"$work/stub/merge-fails"
+expect 0 "with no GraphQL calls left, a new one waits for auto-merge too" published spent1 "What it does."
+check "until it's on" outputs "auto-merge on: it merges itself when its checks pass."
+check "its writer is told to get a reader before the wait, once" told_first
+echo 99 >"$work/stub/merge-fails"; echo '{"merged": false, "state": "open", "mergeable_state": "clean", "head": {"sha": "head9", "ref": "feature", "repo": {"full_name": "ourostack/example"}}, "base": {"ref": "main"}}' >"$work/stub/rest-pull"
+expect 0 "or merges over REST once it may" published spent2 "What it does."
+check "with the message it opened with" logged "pulls/9/merge -f sha=head9 -f merge_method=squash -f commit_title=Add one (#9) -f commit_message=What it does."
+echo head10 >"$work/stub/tip"
+expect 1 "but not while GitHub still names the commit before this one" published spent4 "What it does."
+check "so it merges nothing" lacks "/pulls/9/merge "
+rm -f "$work/stub/tip"
+rm -f "$work/stub/merge-fails" "$work/stub/rest-pull"
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
-check "with the message at the end" told_last
+echo 2 >"$work/stub/merge-fails"; expect 0 "one for a queue waits for calls as well" published spent3 "What it does."
+check "until it's on" outputs "auto-merge on: it joins the merge queue when its checks pass."
+check "and goes past no queue" lacks "/pulls/9/merge "
+rm -f "$work/stub/merge-error" "$work/stub/merge-fails" "$work/stub/rest-pull"
+check "and says the rest before it waits" told_first
 refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
-check "with the message at the end" told_last
+check "with the message before the wait" told_first
 refused="refUpdateRule|rules/branches/main --jq .*merge_queue"; expect 1 "one whose repository can't be read says so" published last4 "What it does."
 check "and that nothing will merge it" outputs "nothing will merge it until you run: gh ouro-pr merge"
 check "with the message at the end" told_last
@@ -2290,6 +2307,41 @@ check "status says where an extra goes" outputs "leave it queued and put the res
 check "status says to push an overlapping extra now" outputs "push its branch now and open its pull request once this has merged"
 check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
 check "status changes nothing" lacks "dequeuePullRequest"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (. + {state:"UNMERGEABLE",headCommit:{oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$work/stub/merge-status" >"$work/stub/queue-failed"
+cp "$work/stub/queue-failed" "$work/stub/merge-status"
+expect 0 "status reports a failed queue build" ouro "$clone" s status 5
+check "status names the failed queue check and run" outputs "build (https://github.com/o/r/actions/runs/42)"
+check "status explains HEADGREEN" outputs "a build behind it passes"
+check "status distinguishes its own failure" outputs "unless the failure is its own"
+check "status does not call a failed build a conflict" bash -c '! grep -qi conflict "$1"' _ "$work/out"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes = [{name:"startup",conclusion:"STARTUP_FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/43/job/7",checkSuite:{workflowRun:{url:"https://github.com/o/r/actions/runs/43"}}}]' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue startup failure" ouro "$clone" s status 5
+check "status names the startup check and its workflow run" outputs "startup (https://github.com/o/r/actions/runs/43)"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes = [{context:"legacy",state:"ERROR",targetUrl:"https://example.test/check/42"}]' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a failed legacy queue check" ouro "$clone" s status 5
+check "status names the legacy check and target" outputs "legacy (https://example.test/check/42)"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts = {pageInfo:{hasNextPage:true,endCursor:"queue-page-1"},nodes:[range(100) | {name:"passed",conclusion:"SUCCESS"}]}' "$work/stub/queue-failed" >"$work/stub/merge-status"
+echo '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"later","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/44"}]}}}}}}' >"$work/stub/queue-checks"
+expect 0 "status reads a failed check beyond the first queue page" ouro "$clone" s status 5
+check "status names the later failed check and run" outputs "later (https://github.com/o/r/actions/runs/44)"
+check "status continues the queue cursor independently" logged "-f oid=abc -f endCursor=queue-page-1"
+rm "$work/stub/queue-checks"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = null' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue conflict" ouro "$clone" s status 5
+check "status preserves the conflict message" outputs "it conflicts with its base branch or with one ahead of it"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup = null' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports an unknown queue problem" ouro "$clone" s status 5
+check "status does not guess when checks are unreadable" outputs "reason is not known"
+check "status does not call an unknown problem a conflict" bash -c '! grep -qi conflict "$1"' _ "$work/out"
+jq 'del(.data.repository.pullRequest.mergeQueueEntry.headCommit)' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a missing queue commit field as unknown" ouro "$clone" s status 5
+check "status does not mistake a missing field for a null commit" outputs "reason is not known"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.state = "PENDING"' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue build still in progress" ouro "$clone" s status 5
+check "status does not guess while the queue build runs" outputs "reason is not known"
+jq '.data.repository.pullRequest.mergeQueueEntry.mergeQueue.configuration.mergingStrategy = "ALLGREEN"' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a failure in an ALLGREEN queue" ouro "$clone" s status 5
+check "status does not promise HEADGREEN behavior in ALLGREEN" bash -c '! grep -q "a build behind it passes" "$1"' _ "$work/out"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
 check "status does not invent a wait or a count" outputs "It has waited an unknown number of minutes, and an unknown number are behind it"
@@ -2556,6 +2608,10 @@ expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --ho
 same "the other's stays as it was" "${answer#*|}" "$(comment_of 102)"
 expect 1 "running that again without --hold doesn't end the other" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 same "which still stands" "${answer#*|}" "$(comment_of 102)"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment|^pr view .*--json comments'
+expect 0 "a wait read over REST ends in its own comment too" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "which says so" grep -q "^No longer waiting: #9 merged" <(comment_of 101)
+check "and it merges" logged "pr merge --squash"
 stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse 'method PATCH'
 expect 0 "a wait whose edit is refused ends in a new comment" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 check "which says which" logged "pr comment $pull --body No longer waiting: #9 merged"
@@ -2874,6 +2930,82 @@ expect 1 "a refusal twice is an error" ouro "$clone" s merge 5
 check "that says auto-merge is off now, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
 rm -f "$work/stub/merge-fails"
 check "with auto-merge" logged "pr merge --auto --squash"
+
+# ourostack/poopalz#569, 31 December: our agents had used up the hour's GraphQL, which auto-merge takes, so it was left off. Its
+# checks passed 13 minutes after it opened, and it sat for another hour while its agent guessed when to try again.
+out_of_calls="GraphQL: API rate limit already exceeded for user ID 1."
+spent() { stub ""; waiting_pr "$@"; echo "$out_of_calls" >"$work/stub/merge-error"; echo 99 >"$work/stub/merge-fails"; }
+rest_pull() { jq -n --arg state "$1" '{merged: false, state: "open", mergeable_state: $state, head: {sha: "head1", ref: "feature", repo: {full_name: "ourostack/example"}}, base: {ref: "main", sha: "base1", repo: {full_name: "ourostack/example"}}, stack: null, number: 5, title: "A change", body: "What it does", html_url: "https://github.com/ourostack/example/pull/5"} + ($ARGS.positional[0] // "{}" | fromjson)' --args "${@:2}" >"$work/stub/rest-pull"; }
+asked() { [ "$(grep -c '^pr merge --auto' "$work/stub/log")" = "$1" ]; }
+spent; rest_pull blocked; echo 4 >"$work/stub/merge-fails"
+expect 0 "with no calls left, auto-merge goes on once there are some again" ouro "$clone" s merge 5
+check "it asked until it was taken" asked 5
+check "it says that it waits, once" test "$(grep -c "tries again every" "$work/out")" = 1
+check "and what came of it" outputs "auto-merge on: it merges itself when its checks pass."
+check "while a required check is missing, it merges nothing itself" lacks "/pulls/5/merge "
+for state in clean unstable; do
+  spent; rest_pull "$state"
+  expect 0 "one GitHub calls $state is merged over REST meanwhile" ouro "$clone" s merge 5
+  check "with its message, on the commit that passed" logged "api --method PUT repos/ourostack/example/pulls/5/merge -f sha=head1 -f merge_method=squash -f commit_title=A change (#5) -f commit_message=What it does"
+  check "and it says so" outputs "merged: https://github.com/ourostack/example/pull/5"
+done
+for state in blocked behind dirty draft unknown null; do
+  spent; rest_pull "$state"
+  expect 1 "one GitHub calls $state isn't merged over REST" ouro "$clone" s merge 5
+  check "it asks nothing of the kind" lacks "/pulls/5/merge "
+done
+check "it says auto-merge is off, and what to run" outputs "auto-merge is off now. Run: gh ouro-pr merge https://github.com/ourostack/example/pull/5"
+spent; rest_pull clean '{"base": {"ref": "release"}}'
+expect 1 "nor is one that goes to another branch by now" ouro "$clone" s merge 5
+check "it asks nothing of the kind" lacks "/pulls/5/merge "
+spent "OWNER|Waiting on a look, because it is new"; cp "$work/stub/pr" "$work/stub/pr-while-waiting"; waiting_pr; rest_pull clean
+expect 1 "nor is one put on hold a moment ago" ouro "$clone" s merge 5
+check "it asks nothing of the kind" lacks "/pulls/5/merge "
+check "auto-merge from before is turned off" logged "pr merge --disable-auto"
+spent; rest_pull clean '{"stack": {"number": 3}}'
+expect 1 "nor is one in a stack, which would take those below it along" ouro "$clone" s merge 5
+check "it asks nothing of the kind" lacks "/pulls/5/merge "
+spent; rest_pull clean; : >"$work/stub/rest-merge-fails"; echo 3 >"$work/stub/merge-fails"
+expect 0 "a refused merge over REST is no end either" ouro "$clone" s merge 5
+rm -f "$work/stub/rest-merge-fails"
+spent; rest_pull clean '{"merged": true, "state": "closed"}'
+expect 0 "one that merged meanwhile is done" ouro "$clone" s merge 5
+check "and isn't merged again" lacks "/pulls/5/merge "
+spent; rest_pull clean '{"state": "closed"}'
+expect 1 "one that was closed meanwhile ends it" ouro "$clone" s merge 5
+check "after one try" asked 2
+check "and says why" outputs "it was closed"
+echo '{"data":{"repository":{"autoMergeAllowed":true,"squashMergeAllowed":true,"mergeQueue":{"id":"q"}}}}' >"$work/stub/queue"
+spent; rest_pull clean; echo 4 >"$work/stub/merge-fails"
+expect 0 "where there's a merge queue, it only waits" ouro "$clone" s merge 5
+check "and goes past no queue" lacks "/pulls/5/merge "
+rm -f "$work/stub/queue"
+spent; rest_pull blocked; jq '.comments += [{author: {login: "alice"}, authorAssociation: "OWNER", url: "https://github.com/ourostack/example/pull/5#issuecomment-77", body: "Waiting on a look, because it is new"}]' "$work/stub/pr" >"$work/stub/pr-while-waiting"
+expect 1 "a wait put on it meanwhile stops it" ouro "$clone" s merge 5
+check "it says what it waits on" outputs "Waiting on a look, because it is new"
+check "and auto-merge isn't asked for again" asked 2
+spent; rest_pull blocked; jq '.comments = "unreadable"' "$work/stub/pr" >"$work/stub/pr-while-waiting"; : >"$work/stub/rest-comments"
+expect 1 "while its comments can't be read, a wait could be among them" ouro "$clone" s merge 5
+check "so nothing is asked" asked 2
+rm -f "$work/stub/rest-comments"
+# With every GraphQL call refused, not only the one that turns auto-merge on, each read before it is asked of REST.
+nothing_answers() { stub ""; rm -f "$work/stub/pr"; rest_pull "$@"; refuse "^pr |^api graphql"; }
+nothing_answers clean
+expect 0 "with all of GraphQL refused, one that has passed is merged over REST" ouro "$clone" s merge https://github.com/ourostack/example/pull/5
+check "with the title and description REST gave" logged "/pulls/5/merge -f sha=head1 -f merge_method=squash -f commit_title=A change (#5) -f commit_message=What it does"
+nothing_answers blocked
+expect 1 "and one that hasn't isn't" ouro "$clone" s merge https://github.com/ourostack/example/pull/5
+check "though it asked again until its tries were up" asked 6
+check "it merges nothing" lacks "/pulls/5/merge "
+nothing_answers clean; echo '[{"body": "Waiting on a look, because it is new", "html_url": "https://github.com/ourostack/example/pull/5#issuecomment-77", "author_association": "OWNER", "user": {"login": "alice"}}]' >"$work/stub/rest-comments"
+expect 1 "a wait is seen over REST too" ouro "$clone" s merge https://github.com/ourostack/example/pull/5
+check "it says what it waits on" outputs "Waiting on a look, because it is new"
+check "and merges nothing" lacks "/pulls/5/merge "
+rm -f "$work/stub/rest-comments"; stub ""
+spent; rest_pull blocked; echo "GraphQL: Resource not accessible" >"$work/stub/merge-error"
+expect 1 "any other refusal ends it" ouro "$clone" s merge 5
+check "at once" asked 2
+rm -f "$work/stub/merge-error" "$work/stub/merge-fails" "$work/stub/rest-pull"; stub ""; waiting_pr; : >"$work/stub/checks-fail"
 rm -f "$work/stub/checks-fail" "$work/stub/rules"
 rm -f "$work/stub/pr"
 
@@ -3147,9 +3279,12 @@ END
   jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
   FAKE_QUEUE="$tmp/no-queue" publish
   silent "a branch without a queue named one"
-  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE" | .headCommit = null)' "$tmp/queue" >"$tmp/leaving"
   FAKE_QUEUE="$tmp/leaving" publish
   silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(. + {state:"UNMERGEABLE",headCommit:{statusCheckRollup:{state:"FAILURE"}}})' "$tmp/queue" >"$tmp/failed-build"
+  FAKE_QUEUE="$tmp/failed-build" publish
+  same "a failed build ahead can still merge and is compared" "#13 #14 " "$(named)"
   jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
   FAKE_QUEUE="$tmp/long" publish
   same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
