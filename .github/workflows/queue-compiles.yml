@@ -2,7 +2,7 @@ name: Queue compiles
 
 # A pull request can wait a day in ouroboros's merge queue, and by then something it uses may have changed on main. Git merges the
 # two without a conflict, the result doesn't compile, and every build behind it in the queue fails too (#1237). Twice an hour this puts
-# the whole queue on top of main, compiles it on one Linux machine, and takes out each one that doesn't compile on main by itself,
+# the whole queue on top of main, compiles it for Linux, macOS and Windows on one Linux machine, and takes out each one that doesn't compile on main by itself,
 # with a comment that names the error. The rule: agents/prs-merge-within-30-minutes.md.
 #
 # To see what it would do:
@@ -32,8 +32,8 @@ concurrency:
 jobs:
   compile:
     runs-on: ubuntu-latest
-    # 125 queued took 8 minutes on 31 December 2026 (run 52887022787). A bad day needs more: each one that doesn't compile adds up to 2.
-    timeout-minutes: 40
+    # For three systems, 28 minutes covered 118 of 151 queued on 31 December 2026 (run 52916791818), so the rest needs about 13 more. Each one that doesn't compile adds about 3.
+    timeout-minutes: 57
     outputs:
       found: ${{ steps.look.outputs.found }}
     steps:
@@ -75,7 +75,9 @@ jobs:
           persist-credentials: false
       - name: Install the Rust version it asks for
         working-directory: code/engine
-        run: rustup show active-toolchain || rustup toolchain install
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-pc-windows-msvc
       - name: List the queue
         env:
           REPO: ourostack/ouroboros
@@ -87,9 +89,17 @@ jobs:
         env:
           QUEUED: ${{ runner.temp }}/queued.json
           WORKSPACE: engine
-          BUDGET_MIN: "28"
+          BUDGET_MIN: "45"
           CARGO_INCREMENTAL: "1"
           CARGO_PROFILE_DEV_DEBUG: "0"
+          SDKROOT: /
+          CC_aarch64_apple_darwin: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          CXX_aarch64_apple_darwin: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          AR_aarch64_apple_darwin: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          CC_x86_64_pc_windows_msvc: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          CXX_x86_64_pc_windows_msvc: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          AR_x86_64_pc_windows_msvc: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
+          CC_MASM_ASM_x86_64_pc_windows_msvc: ${{ github.workspace }}/tools/queue-compiles/no-c-compiler.sh
         run: node ../tools/queue-compiles/queue-compiles.mjs
 
   take-out:

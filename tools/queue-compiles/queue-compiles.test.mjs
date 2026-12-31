@@ -57,7 +57,7 @@ test("only an error in the code, or a lockfile that no longer fits, takes one ou
   assert.equal(isCertain({ onBase: false, error }), false);
   assert.equal(isCertain({ onBase: null, error }), false);
   assert.equal(isCertain({ onBase: true, error: firstError("error: cannot update the lock file /w/Cargo.lock because --locked was passed to prevent this") }), true);
-  for (const said of ["error: failed to download from `https://index.crates.io`", "error: could not compile `a` (lib)\n  process didn't exit successfully (signal: 9, SIGKILL: kill)", ""]) {
+  for (const said of ["  cargo:warning=src/x.cc:1:11: error: expected constructor before string constant\nerror: failed to run custom build command for `x v1.0.0`", "error: failed to download from `https://index.crates.io`", "error: could not compile `a` (lib)\n  process didn't exit successfully (signal: 9, SIGKILL: kill)", ""]) {
     assert.equal(isCertain({ onBase: true, error: firstError(said) }), false, said);
   }
 });
