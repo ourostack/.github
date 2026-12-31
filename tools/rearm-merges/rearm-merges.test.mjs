@@ -206,6 +206,12 @@ test("a green PR somebody is still waiting on isn't merged until the wait ends (
   assert.equal(readyWithoutAutoMerge(long), false, "an unread comment may hold it");
 });
 
+test("a labelled Dependabot PR taken out for its own code waits for a new commit (#1237)", () => {
+  const at = (committedDate) => ({ ...green, mergeStateStatus: "CLEAN", commits: { nodes: [{ commit: { ...green.commits.nodes[0].commit, committedDate } }] }, comments: { nodes: [keeperSaid("<!-- ourostack:rearm-merges:own-tests -->", "2026-12-31T03:00:00Z")] } });
+  assert.equal(readyWithoutAutoMerge(at("2026-12-30T03:00:00Z")), false);
+  assert.equal(readyWithoutAutoMerge(at("2026-12-31T04:00:00Z")), true);
+});
+
 // Commits with the line Copilot's cloud requires, and a description without it (#749).
 const commitsSaying = (...messages) => ({ nodes: messages.map((message) => ({ commit: { message } })) });
 const cloudy = { ...green, title: "T", number: 7, body: "Why.", messages: commitsSaying("Plain", `Fix it\n\n${CLOUD_LINE}`, `More\n\n${CLOUD_LINE}`) };
