@@ -4,6 +4,8 @@
 
 export const NOBODY = "**Nobody has it**";
 const LAPSE = 2 * 60 * 60 * 1000; // a claim with no push for this long has lapsed, as `gh ouro-pr claim` reads it
+export const UNSTARTED_MS = 30 * 60 * 1000; // how long a claim whose worker has yet to start keeps an issue from others, as unstarted_seconds in tools/ouro-pr/ouro-pr.sh
+const UNSTARTED = /^(?:Claimed by [\w.-]+: b|B)eing handed to a worker, which has yet to say it has started\./; // $not_begun there
 const ARI = "arimendelow";
 const WRITERS = ["OWNER", "MEMBER", "COLLABORATOR"];
 
@@ -43,11 +45,12 @@ function claimsIn({ body, createdAt, updatedAt }) {
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
   const marks = lines.map((line) => /^\s*<!-- ouro-claim(-release)?: ([\w.-]+) -->\s*$/.exec(line)).filter(Boolean)
-    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null }));
+    .map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
+      unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
   const handed = lines.map((line) => /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /.exec(line)).filter((found) => found && Date.parse(found[2]));
   if (!handed.length || marks.length !== 1 || marks[0].release) return marks;
-  return [{ ...marks[0], session: handed[0][1], wait: null }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
-    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null }))];
+  return [{ ...marks[0], session: handed[0][1], wait: null, unstarted: false }, ...handed.map(([, by, when], i) => ({ ...marks[0], session: handed[i + 1]?.[1] ?? marks[0].session, by,
+    at: Math.max(at, Math.min(Date.parse(when), edited)), wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
 }
 
 // The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
@@ -87,7 +90,8 @@ export function keptClaims(commits) {
 export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for.
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for,
+// and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
 export function claimOn(comments) {
   let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
@@ -95,12 +99,14 @@ export function claimOn(comments) {
     const { release, session, from, by, at } = event;
     if (release) { if (held?.session === session) held = null; }
     else if (by ? by === held?.session : !held || held.session === session || at - held.at > LAPSE || from === held.session) {
-      held = { session, at, claims: [...(!by && held?.session === session ? held.claims : []), event] };
+      const same = !by && held?.session === session && at - held.at <= LAPSE;
+      const unstarted = event.unstarted && (!same || held.unstarted) ? (same ? held.unstarted : at) : null;
+      held = { session, at, unstarted, claims: [...(!by && held?.session === session ? held.claims : []), event] };
     }
   }
   if (!held) return null;
   const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
-  return { session: held.session, at: held.at, wait };
+  return { session: held.session, at: held.at, wait, unstarted: held.unstarted };
 }
 
 const plain = (text) => text.replace(/\|/g, "\\|").replace(/<!--.*?-->/g, "").replace(/\s+/g, " ").trim();
@@ -123,28 +129,32 @@ export function waitOn(comments) {
   return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
-// One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or null.
+// A main can be red for several faults, each with its own issue, and whoever has one of them doesn't have the others (on
+// 31 December that hid one for over an hour). So an issue nobody has is named first, unless its last holder is on another.
 export function whoHas(issues, now, pushedAt = () => null) {
-  let left = "";
-  const waits = [];
+  const free = [], has = [], waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments);
+    const held = (how) => has.push({ session: claim.session, line: `\`${claim.session}\` has it${how}` });
     if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
       const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
-      return `\`${claim.session}\` has it, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`;
+      held(`, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`);
+      continue;
     }
-    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) return `\`${claim.session}\` has it: ${link}`;
-    if (claim) left ||= `. \`${claim.session}\` stopped: ${link}`;
+    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
     const wait = waitOn(comments);
-    if (!wait) { left ||= `: ${link}`; continue; }
-    if (Date.parse(wait.until) <= Date.parse(now)) left ||= `. Its wait ran out: ${link}`;
-    else if (wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body))) left ||= `. Its wait was moved ${wait.moves} times: ${link}`;
-    else waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
+    if (why === "") waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    else free.push({ session: claim?.session, line: `${NOBODY}${claim ? `. \`${claim.session}\` stopped` : why ?? ""}: ${link}` });
   }
-  return waits[0] ?? `${NOBODY}${left}`;
+  const nobody = free.find((f) => !f.session || !has.some((h) => h.session === f.session));
+  const others = [...has.map((h) => h.line), ...waits];
+  if (nobody && others.length) return `${nobody.line}. Another fault: ${others[0]}`;
+  return nobody?.line ?? others[0] ?? NOBODY;
 }
 
 const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";

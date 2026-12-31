@@ -9,17 +9,22 @@
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
+jq() { command jq -S "$@"; } # gh sorts the keys of an object that --jq prints
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
-# $STUB_DIR/racing file is a comment another run posts just before an edit, a
+# $STUB_DIR/racing file is a comment another run posts just before an edit, an "after-read" or "before-post" file all the comments as
+# another run left them once they've been read or just before a post, a
 # "slow" file the seconds an edit takes, with a
 # "lost-answer" file its answer fails, and an "edits-left" file says how many more it makes.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
   case "$*" in
-    "api --paginate repos/ourostack/example/issues/7/comments --jq "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
+    "api --paginate repos/ourostack/example/issues/7/comments --jq "*)
+      jq -r "${@: -1}" "$STUB_DIR/comments"
+      if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/comments"; fi
+      exit ;;
     "api repos/ourostack/example/issues/comments/"*) jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
       if [ -f "$STUB_DIR/edits-left" ]; then
@@ -33,6 +38,7 @@ if [ -f "$STUB_DIR/comments" ]; then
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
+      if [ -f "$STUB_DIR/before-post" ]; then mv "$STUB_DIR/before-post" "$STUB_DIR/comments"; fi
       save --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
       echo "https://example.test/7#issuecomment-$(jq length "$STUB_DIR/comments")"; exit ;;
   esac
@@ -52,6 +58,31 @@ if [ -d "$STUB_DIR/github.git" ]; then
       jq -r "${@: -1}" <<<"$pages"; exit ;;
   esac
 fi
+# A comment of the pull request in $STUB_DIR/pr is edited, read with its history and deleted there, whoever wrote it, as GitHub lets
+# anybody with write access. We are alice. "while-stopping", "before-look", "before-edit" and "after-edit" files hold the text bob gives comment 101 at
+# that moment, once. With a "lost-answer" file an edit's answer fails, and an "after-edit-refuse" file is what's refused from then on.
+if [ -f "$STUB_DIR/pr" ]; then
+  save_pr() { jq "$@" "$STUB_DIR/pr" >"$STUB_DIR/pr-new" && mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"; }
+  edited() { save_pr --arg id "$1" --arg by "$2" --arg body "$3" '.comments |= map(if .id == "IC_" + $id then .edits = [{diff: $body, editor: {login: $by}}] + (.edits // [{diff: .body, editor: .author}]) | .body = $body else . end)'; }
+  bob_at() { [ ! -f "$STUB_DIR/$1" ] || { edited 101 bob "$(cat "$STUB_DIR/$1")"; rm "$STUB_DIR/$1"; }; }
+  case "$*" in
+    "api graphql -f id=IC_"*userContentEdits*)
+      bob_at before-look; id=${4#id=}
+      jq --arg id "$id" '{data: {viewer: {login: "alice"}, node: (.comments[] | select(.id == $id) | {databaseId: (.id[3:] | tonumber), body, viewerDidAuthor: (.author.login == "alice"), userContentEdits: {nodes: (.edits // [])}})}}' "$STUB_DIR/pr" | jq -c "${@: -1}"; exit ;;
+    "api graphql "*isInMergeQueue*) bob_at while-stopping ;;
+    "api --method PATCH repos/ourostack/example/issues/comments/1"[0-9][0-9]" "*)
+      id=${4##*/}; body=${*: -1}; bob_at before-edit; edited "$id" alice "${body#body=}"; bob_at after-edit
+      [ ! -f "$STUB_DIR/after-edit-refuse" ] || mv "$STUB_DIR/after-edit-refuse" "$STUB_DIR/refuse"
+      if [ -f "$STUB_DIR/lost-answer" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+      [ "$5" != --jq ] || echo "https://github.com/ourostack/example/pull/5#issuecomment-$id"
+      exit ;;
+    "api --method DELETE repos/ourostack/example/issues/comments/1"[0-9][0-9]" "*) save_pr --arg id "IC_${4##*/}" '.comments |= map(select(.id != $id))'; exit ;;
+    "pr comment https://github.com/ourostack/example/pull/5 --body "*)
+      id=$(jq '.comments | length + 101' "$STUB_DIR/pr")
+      save_pr --arg id "$id" --arg body "$5" '.comments += [{id: ("IC_" + $id), authorAssociation: "OWNER", author: {login: "alice"}, body: $body, url: "https://github.com/ourostack/example/pull/5#issuecomment-\($id)"}]'
+      bob_at after-edit; echo "https://github.com/ourostack/example/pull/5#issuecomment-$id"; exit ;;
+  esac
+fi
 case "$*" in
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then
@@ -63,6 +94,9 @@ case "$*" in
     else echo "ourostack/example main"; fi ;;
   "repo view "*"nameWithOwner"*) echo "ourostack/example" ;;
   "api repos/ourostack/example --jq .full_name") echo "ourostack/example" ;;
+  "api repos/ourostack/example --jq "*.default_branch*) echo "ourostack/example main false" ;;
+  # The branch's own pull request over REST, from $STUB_DIR/rest-own.
+  "api -X GET repos/ourostack/example/pulls -f state=open -f head=ourostack:feature --jq "*) (cat "$STUB_DIR/rest-own" 2>/dev/null || echo "[]") | jq -r "${@: -1}" || exit 1 ;;
   # A $STUB_DIR/allowance file says how many of 15,000 calls are left, back to full at 12:58 UTC.
   "api -i repos/ourostack/.github")
     [ ! -f "$STUB_DIR/allowance" ] || printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Limit: 15000\r\nX-Ratelimit-Remaining: %s\r\nX-Ratelimit-Reset: 1767272280\r\n\r\n{}\n' "$(cat "$STUB_DIR/allowance")" ;;
@@ -92,6 +126,8 @@ case "$*" in
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
     if [ -f "$STUB_DIR/open-pulls" ]; then jq -r "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
+  "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
+    jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
   "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
@@ -109,6 +145,7 @@ case "$*" in
         if [ -f "$STUB_DIR/status-pull" ]; then echo pull; else cat "$STUB_DIR/state"; fi ;;
       *) cat "$STUB_DIR/state" ;;
     esac ;;
+  "pr list "*" --json url,title,body,createdAt") cat "$STUB_DIR/opened-meanwhile" 2>/dev/null || echo "[]" ;;
   "pr list "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     echo "[]" ;;
@@ -151,6 +188,18 @@ case "$*" in
     jq -r "${@: -1}" "$STUB_DIR/pr" || exit 1 ;;
   "api repos/ourostack/example/pulls/5 --jq .commits"*)
     cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+  # Over REST: $STUB_DIR/rest-pull is the pull request as GitHub has it, $STUB_DIR/tip its branch's newest commit if that's
+  # another, and a $STUB_DIR/rest-merge-fails file refuses its merge.
+  "api repos/ourostack/example/git/ref/heads/feature "*) cat "$STUB_DIR/tip" 2>/dev/null || jq -r .head.sha "$STUB_DIR/rest-pull" ;;
+  "api repos/ourostack/example/pulls/"[59]" --jq "*)
+    if [ -f "$STUB_DIR/rest-pull" ]; then jq -r "${@: -1}" "$STUB_DIR/rest-pull"; exit; fi
+    case "$*" in
+      *"--jq .commits"*) cat "$STUB_DIR/commit-count" 2>/dev/null || echo 1 ;;
+      *"--jq .stack.number"*) [ ! -f "$STUB_DIR/stack-pr" ] || jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
+      *) exit 1 ;;
+    esac ;;
+  "api --method PUT repos/ourostack/example/pulls/"[59]"/merge "*)
+    if [ -f "$STUB_DIR/rest-merge-fails" ]; then echo "gh: Required status check is expected (HTTP 405)" >&2; exit 1; fi ;;
   "api repos/ourostack/example/pulls/"[59]" --jq .stack.number"*)
     [ -f "$STUB_DIR/stack-pr" ] || exit 0
     jq -r "${@: -1}" "$STUB_DIR/stack-pr" ;;
@@ -191,6 +240,7 @@ case "$*" in
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
+  "api graphql --paginate "*'object(oid:'*) jq -r "${@: -1}" "$STUB_DIR/queue-checks" ;;
   "api graphql "*isInMergeQueue*)
     if [ ! -f "$STUB_DIR/merge-status" ]; then
       [[ "$*" == *"resource(url:"* ]] || exit 1
@@ -235,11 +285,14 @@ case "$*" in
   "pr merge --auto "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: Auto-merge is not supported for stacked pull requests." >&2; exit 1; fi
     left=$(cat "$STUB_DIR/merge-fails" 2>/dev/null || echo 0)
-    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; echo "HTTP 502" >&2; exit 1; fi ;;
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/merge-fails"; [ ! -f "$STUB_DIR/pr-while-waiting" ] || mv "$STUB_DIR/pr-while-waiting" "$STUB_DIR/pr"; { cat "$STUB_DIR/merge-error" 2>/dev/null || echo "HTTP 502"; } >&2; exit 1; fi ;;
   "pr merge --squash "*)
     if [ -f "$STUB_DIR/stack-pr" ]; then echo "GraphQL: This pull request is part of a stack." >&2; exit 1; fi
     echo "merged by gh"; echo "warning from gh" >&2 ;;
+  "pr create --help") cat "$STUB_DIR/create-help" ;;
   "pr create "*)
+    left=$(cat "$STUB_DIR/create-fails" 2>/dev/null || echo 0)
+    if [ "$left" -gt 0 ]; then echo $((left - 1)) >"$STUB_DIR/create-fails"; cat "$STUB_DIR/create-error" >&2; exit 1; fi
     while [ $# -gt 1 ]; do [ "$1" != --body-file ] || cp "$2" "$STUB_DIR/created-body"; shift; done
     echo "https://github.com/ourostack/example/pull/9" ;;
 esac

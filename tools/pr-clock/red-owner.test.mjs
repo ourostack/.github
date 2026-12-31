@@ -55,6 +55,18 @@ test("no issue is nobody's, and an issue without a claim or a wait is linked", (
   assert.equal(whoHas([issue()], NOW), `**Nobody has it**: ${LINK}`);
 });
 
+test("whoever has one fault doesn't have the others: the issue nobody has comes first, whatever the order", () => {
+  const TWO = "[#27](https://github.com/ourostack/x/issues/27)";
+  const other = (...comments) => issue(comments, { number: 27, url: "https://github.com/ourostack/x/issues/27" });
+  const [live, old] = ["2026-12-27T03:00:00Z", "2026-12-27T01:00:00Z"];
+  const taken = other(claim("a", live));
+  for (const both of [[taken, issue()], [issue(), taken]]) assert.equal(whoHas(both, NOW), `**Nobody has it**: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.equal(whoHas([taken, issue([claim("b", old)])], NOW), `**Nobody has it**. \`b\` stopped: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.match(whoHas([other(said(wait("2026-12-30T19:00Z"))), issue()], NOW), /^\*\*Nobody has it\*\*: \[#26\].*Another fault: Waiting until 2026-12-30/u);
+  assert.equal(whoHas([issue([claim("a", old)]), taken], NOW), `\`a\` has it: ${TWO}`, "its last holder is still on this main");
+  assert.equal(whoHas([taken, issue([claim("b", live)])], NOW), `\`a\` has it: ${TWO}`);
+});
+
 test("only somebody who can write to the repository can claim or hold it", () => {
   assert.equal(whoHas([issue([{ ...claim("stranger", "2026-12-27T03:00:00Z"), authorAssociation: "NONE" }])], NOW), `**Nobody has it**: ${LINK}`);
 });

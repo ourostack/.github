@@ -11,6 +11,7 @@ name: Queue flakes
 #
 # It writes as the Ouro Merge Keeper app, which has issues write on every ourostack repository. A pull request that changes
 # it gets a dry run, which writes nothing.
+# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
 on:
   schedule:
     - cron: "17 */3 * * *"
@@ -22,9 +23,6 @@ on:
       dry-run:
         description: Say what it would record, and write nothing.
         type: boolean
-  push: # Only the tests: the schedule does the rest.
-    branches: [main]
-    paths: ["tools/queue-flakes/**", "tools/rearm-merges/**", "tools/infra/**", ".github/workflows/queue-flakes.yml"]
   pull_request:
     paths: ["tools/queue-flakes/**", "tools/rearm-merges/**", "tools/infra/**", ".github/workflows/queue-flakes.yml"]
 
@@ -32,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: queue-flakes-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
+  group: queue-flakes-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -54,11 +52,9 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - name: Test what is recorded
-        run: node --test tools/queue-flakes/queue-flakes.test.mjs
       - name: Dry run on the last 12 hours
         if: github.event_name == 'pull_request'
-        # GitHub's trouble, or a used-up allowance, doesn't fail the pull request: the tests above do that.
+        # GitHub's trouble, or a used-up allowance, doesn't fail the pull request: red-main-tests does that.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -67,7 +63,7 @@ jobs:
         run: node tools/queue-flakes/queue-flakes.mjs --dry-run 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -75,7 +71,7 @@ jobs:
           owner: ourostack
           permission-issues: write
       - name: Record
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           # Reads runs and job logs in public repositories, which the app may not.

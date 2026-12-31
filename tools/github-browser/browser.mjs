@@ -136,10 +136,14 @@ export function startBudgetMs(env = process.env) {
   return (Number.isFinite(s) && s > 0 ? s : 60) * 1000;
 }
 
+// A page nobody can see runs at macOS's lowest priority unless these are given. On a full Mac (31 December 2026, load 380)
+// GitHub's sign-in page in Chrome hadn't loaded after 14 minutes, and with them it was signed in after 6 seconds (one run each).
+const KEEP_PACE = ["--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--disable-background-timer-throttling"];
+
 // One attempt, polled every 100 ms: starting over (a fresh Edge) throws away the startup already paid for.
 async function launch({ chromium, edge, dir, headful }) {
   const port = 9300 + Math.floor(Math.random() * 500);
-  const args = [`--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, "--no-first-run", "--no-default-browser-check", ...(headful ? [] : ["--headless=new"])];
+  const args = [`--user-data-dir=${dir}`, `--remote-debugging-port=${port}`, "--no-first-run", "--no-default-browser-check", ...KEEP_PACE, ...(headful ? [] : ["--headless=new"])];
   const proc = spawn(edge, args, { stdio: "ignore" });
   let exited = false;
   proc.on("exit", () => { exited = true; });

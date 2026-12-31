@@ -27,4 +27,6 @@ Whoever sees a change take longer says so on that repository's CI-speed issue, w
 
 Desk's [fast-honest-ci skill](https://github.com/ourostack/desk/blob/main/plugins/desk/skills/fast-honest-ci/SKILL.md) has the how: measuring a pipeline, finding its critical path and making each step faster without hiding a failure.
 
+**The [PR clock](https://github.com/ourostack/.github/issues/24) shows it**, under "From ready to live": how many of a repository's last ten changes made 10 minutes, and for each one how long the merge took and then the deploy. To add a repository, give its deploy job an `environment`, end that job only once the live address answers with the new commit, and add a line to `GOES_LIVE` in [`tools/pr-clock/go-live.mjs`](../tools/pr-clock/go-live.mjs). [Poopalz's `deploy-workers.yml`](https://github.com/ourostack/poopalz/blob/main/.github/workflows/deploy-workers.yml) is the example. A repository that publishes releases needs no `environment`. Its line in `GOES_LIVE` has `releases` instead, the start of its release tags, such as `v2-` for ouroboros. A change counts as live once a release containing it is published, which is before people's machines have installed it.
+
 Merging fast is part of this clock: see [Every PR merges fast](prs-merge-within-30-minutes.md).

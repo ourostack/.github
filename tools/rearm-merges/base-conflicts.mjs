@@ -12,7 +12,14 @@ const WARM_RESERVE_MS = 10_000;
 // build behind it. An entry with no build of its own (QUEUED or UNMERGEABLE) restarts nothing: ouroboros#4329 to #4331
 // left on 28 December and the builds behind them carried on.
 export const BUILDING = new Set(["AWAITING_CHECKS", "MERGEABLE", "LOCKED"]);
-const OID = /^[0-9a-f]{40,64}$/;
+export const OID = /^[0-9a-f]{40,64}$/;
+
+export const gitEnv = (token) => ({ ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_COMMITTER_NAME: "Merge keeper",
+  GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+  GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "",
+  // Maintenance runs detached and could still be writing when the clone is deleted.
+  GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" });
 
 function git(dir, args, timeout, env) {
   if (timeout <= 0) return null;
@@ -40,24 +47,22 @@ export function checkBaseConflict(dir, base, head, { queueMethod, deadline = Dat
   return `merge-tree=${merge}, replay=${replay} (disagreement or check failed)`;
 }
 
+// queue-clashes.mjs has just found it clean on its base, and GitHub hasn't tried to build it yet, so there's nothing to look into.
+export const isKnownClean = (entry, onBase) => entry.state !== "UNMERGEABLE" && onBase.has(entry.pullRequest?.id);
+
 // One blobless fetch per repository, with a separate deadline so a slow remote cannot hold the next one.
-export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git } = {}) {
+export function baseConflictChecker(entries, { now = Date.now, token = process.env.GH_TOKEN, runGit = git, onBase = new Set() } = {}) {
   const started = now();
   const repos = new Map();
   // GitHub can call a PR MERGEABLE, which is about its base, while it can't build it in the queue (ourostack/ouroboros#5510).
-  const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state));
+  const candidates = entries.filter((e) => (e.state === "UNMERGEABLE" || ["UNKNOWN", "CONFLICTING"].includes(e.pullRequest?.mergeable)) && !BUILDING.has(e.state) && !isKnownClean(e, onBase));
   // What an entry GitHub couldn't build may clash with. One that can't be built either is in nobody's way: GitHub builds without it.
   const aheadOf = (entry) => entry.state !== "UNMERGEABLE" ? [] : entries.slice(0, entries.indexOf(entry))
     .filter((e) => e.repo === entry.repo && e.base === entry.base && e.state !== "UNMERGEABLE" && OID.test(e.pullRequest?.headRefOid ?? ""));
   const repoCount = new Set(candidates.map((e) => e.repo)).size || 1;
   const repoBudget = Math.min(REPO_BUDGET_MS, Math.floor(RUN_BUDGET_MS / repoCount));
   const dirs = [];
-  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_COMMITTER_NAME: "Merge keeper",
-    GIT_COMMITTER_EMAIL: "merge-keeper@users.noreply.github.com", GIT_CONFIG_COUNT: "2",
-    GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
-    GIT_CONFIG_VALUE_0: token ? `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}` : "",
-    // Maintenance runs detached and could still be writing when close() deletes the clone.
-    GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" };
+  const env = gitEnv(token);
   return {
     check(entry) {
       const { repo, base, baseOid, pullRequest: pr } = entry;

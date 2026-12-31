@@ -90,6 +90,24 @@ test("opens a single timeout and closes only after seven quiet days", async () =
   assert.equal(closed.closed.length, 1);
 });
 
+test("a near-limit job opens one issue with its limit, baseline and timeout count", async () => {
+  const events = [1, 2].map((run) => ({
+    ...event(run, { timeout: true, kind: "near-limit" }), step: "Job time limit: build (ci.yml)",
+    limit: 1800, jobMedian: 1560, timeoutRuns: 2, successfulRuns: 50,
+  }));
+  const writes = [];
+  await reconcile("ourostack/example", events, {
+    get: async () => [], search: noSearch, now: NOW,
+    send: async (method, path, body) => {
+      writes.push({ method, body });
+      return { number: 7, html_url: "https://github.com/ourostack/example/issues/7", ...body };
+    },
+  });
+  assert.equal(writes.length, 1);
+  assert.match(writes[0].body.title, /build/);
+  assert.match(writes[0].body.body, /1800s.*1560s.*50 sampled runs.*2 distinct runs/);
+});
+
 test("does not close an issue until its last sighting is a week old", async () => {
   const body = updateSection("", "ourostack/example", "Install dependencies", [event(1, { age: 6 * 86400 })], [], NOW);
   const calls = [];

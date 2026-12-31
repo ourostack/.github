@@ -41,6 +41,7 @@ Then find where the minutes go, and keep the numbers honest:
 
 - **Don't use `pull_request_target` in a public repository.** GitHub [blocks it there by default](https://docs.github.com/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target) since 2 December 2026: every run ends in `startup_failure`, starts no job and turns no check red. Use `pull_request`, which starts nothing while the pull request conflicts with its base. When the job has to write or needs a secret, use `schedule`, `push` to the default branch, or `workflow_run`, and never run a pull request's code there.
 - **See it run once for real before you call it done,** started by its own event and doing its job, not only dispatched by hand. One that only runs from the default branch can't run before it merges, so look at its first run after the merge.
+- **Test a scheduled job before the merge, not each time it runs.** Put its tests in a required check that starts on every pull request, and on `merge_group` where the repository has a merge queue. A required check that a path filter skips stays pending, and the pull request can't merge. If the job runs its own tests first, one bad test stops the real work: it stopped the merge keeper on 31 December 2026 ([.github#1251](https://github.com/ourostack/.github/issues/1251)).
 - The daily [never-starts scan](../tools/red-main/never-starts.mjs) lists a workflow GitHub keeps refusing to start in an issue in `ourostack/.github`. It reads public repositories only.
 
 ## The steps, per repository
