@@ -1549,7 +1549,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const blockers = new Map();
   const blockedBy = (pr) => {
     if (!blockers.has(pr)) {
-      blockers.set(pr, null);
+      blockers.set(pr, "blocker status could not be confirmed");
       tryOn(pr, () => blockers.set(pr, takenElsewhere(pr, now) ?? waitsForOpenPullRequest(pr)));
     }
     return blockers.get(pr);

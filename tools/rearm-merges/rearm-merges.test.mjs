@@ -1765,6 +1765,7 @@ test("an existing offer pauses for a live issue claim or an open dependency and 
   const offered = (...more) => dropped({ ...and(offerNote, ...more), ...offeredBy("2026-12-29T03:05:00Z") });
   const run = (pr, options) => offers(t, pr, { now: "2026-12-29T03:30:00Z", ...options }).map(([op]) => op);
   assert.deepEqual(run(offered(), { issue: [claim] }), ["removeLabelsFromLabelable"], "a live linked-issue claim withdraws an existing offer");
+  assert.deepEqual(run(offered(), { issue: Object.assign(new Error("unreadable"), { stderr: "HTTP 403" }) }), ["removeLabelsFromLabelable"], "an unreadable blocker state pauses an existing offer");
   const ended = (...more) => dropped({
     ...and(offerNote, ...more),
     labels: { nodes: [] },
