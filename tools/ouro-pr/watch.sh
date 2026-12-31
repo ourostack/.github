@@ -519,14 +519,31 @@ checks() {
 # puts in $answer the environments that list somebody to approve, or nothing. $1 is the run's address.
 approvers() { look "$1/pending_deployments" '[.[] | select((.reviewers // []) | length > 0) | .environment.name] | unique | join(", ")'; }
 
+queue_failed_checks() {
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1#*/}" -f oid="$2" -f endCursor="$3" -f query='
+    query($owner:String!,$repo:String!,$oid:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){
+      object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+        ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+        ... on StatusContext{context state targetUrl}
+      }}}}}}}' --jq '.data.repository.object.statusCheckRollup.contexts.nodes[]?
+        | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+        | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+        | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+        | $name + (if $url == "" then "" else " (" + $url + ")" end)' |
+    jq -Rrs 'split("\n") | map(select(. != "")) | join(", ")'
+}
+
 # question <repository> <pull request> <sign-in or nothing>: asks GraphQL. Runs in a $(...), so the sign-in stays there.
 question() {
+  local got kind oid cursor extra seen=""
   [ -z "$3" ] || export GH_TOKEN=$3
+  # Aliased queue pagination leaves gh --paginate following only the pull request's own checks.
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
-  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
+  got=$(gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1##*/}" -F number="$2" -f query='
 query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){
   state isDraft mergeStateStatus isCrossRepository files(first:100){totalCount nodes{path}} mergeQueue{id} reviewDecision reviewThreads(last:50){nodes{isResolved}} autoMergeRequest{enabledAt} mergeQueueEntry{state mergeQueue{configuration{mergingStrategy}}
-    headCommit{oid statusCheckRollup{state contexts(first:100){nodes{
+    headCommit{oid statusCheckRollup{state contexts(first:100){queuePage:pageInfo{more:hasNextPage cursor:endCursor} nodes{
       ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
       ... on StatusContext{context state targetUrl}
     }}}}}
@@ -547,12 +564,22 @@ query($owner:String!,$repo:String!,$number:Int!,$endCursor:String){repository(ow
       (select(.mergeQueueEntry.state == "UNMERGEABLE") | .mergeQueueEntry
         | (if has("headCommit") and .headCommit == null then "conflict" elif .headCommit.statusCheckRollup.state == "FAILURE" then "failed" else "unknown" end) as $reason
         | [.headCommit.statusCheckRollup.contexts.nodes[]?
-          | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED"))
+          | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
           | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
           | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
           | $name + (if $url == "" then "" else " (" + $url + ")" end)] as $failed
         | ["queue", $reason, (.mergeQueue.configuration.mergingStrategy // ""), (if $failed | length == 0 then "failed check details are unavailable" else $failed | join(", ") end)] | @tsv),
-      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1
+      (select(.mergeQueueEntry.state == "UNMERGEABLE" and .mergeQueueEntry.headCommit.statusCheckRollup.state == "FAILURE" and .mergeQueueEntry.headCommit.statusCheckRollup.contexts.queuePage.more == true)
+        | ["queue-more", .mergeQueueEntry.headCommit.oid, .mergeQueueEntry.headCommit.statusCheckRollup.contexts.queuePage.cursor] | @tsv),
+      ($head.statusCheckRollup.contexts.nodes[]? | ["check", (.startedAt // "9"), ((.checkSuite.workflowRun.workflow.name // "") + "/" + .name), (.conclusion // if .status == "WAITING" then "WAITING" else "PENDING" end), (.isRequired | tostring), .name, (.checkSuite.workflowRun.databaseId // "" | tostring), (.checkSuite.workflowRun.event // ""), (.checkSuite.status // ""), (.checkSuite.workflowRun.workflow.databaseId // "" | tostring)] | @tsv)' 2>&1) || { printf '%s\n' "$got"; return 1; }
+  while IFS=$'\t' read -r kind oid cursor; do
+    [ "$kind" = queue-more ] && [ "$seen" != "$oid" ] || continue
+    seen=$oid
+    extra=$(queue_failed_checks "$1" "$oid" "$cursor" 2>&1) || { printf '%s\n' "$extra"; return 1; }
+    [ -n "$extra" ] || continue
+    got=$(jq -Rr --arg extra "$extra" 'split("\t") | if .[0] == "queue" then .[3] = (if .[3] == "failed check details are unavailable" then $extra else .[3] + ", " + $extra end) else . end | join("\t")' <<<"$got")
+  done <<<"$got"
+  printf '%s\n' "$got"
 }
 # A cancelled workflow can finish an always-running gate as a failure before its replacement has even made that gate.
 # Check the run itself and all newer runs of the same workflow and commit, not just checks with the same name.
@@ -659,8 +686,8 @@ judge() {
       if (state == "MERGED") print "good merged"
       else if (state == "CLOSED") print "you closed without merging"
       else if (state != "OPEN") print "wait"
-      else if (itself == "stuck" && queue_reason == "failed") print (bad != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE: its queue build failed: " queue_failed "." (queue_strategy == "HEADGREEN" ? " In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own." : "") (bad != "" ? " Its own required checks failed: " bad ". Fix those rather than leaving it queued." : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
-      else if (itself == "stuck" && queue_reason == "unknown") print (bad != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE, but the reason is not known." (bad != "" ? " Its own required checks failed: " bad "." : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
+      else if (itself == "stuck" && queue_reason == "failed") print (bad != "" || early != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE: its queue build failed: " queue_failed "." (queue_strategy == "HEADGREEN" ? " In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own." : "") (bad != "" ? " Its own required checks failed: " bad ". Fix those rather than leaving it queued." : "") (early != "" ? " Its own check failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
+      else if (itself == "stuck" && queue_reason == "unknown") print (bad != "" || early != "" || merge == "DIRTY" ? "you" : "idle") " in the merge queue, where GitHub calls it UNMERGEABLE, but the reason is not known." (bad != "" ? " Its own required checks failed: " bad "." : "") (early != "" ? " Its own check failed: " early ". Required, in the same run and not reported yet: " later ", which may depend on it. To wait for that run anyway: gh ouro-pr watch" runs : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
       else if (merge == "DIRTY") print "you conflicts with its base branch"
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"

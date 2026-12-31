@@ -1181,8 +1181,23 @@ say_description_wait() {
   say "If the merge queue runs the awaited test and a required check enforces it, queue the pull request instead of waiting for a separate run."
 }
 
+queue_failed_checks() {
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1#*/}" -f oid="$2" -f endCursor="$3" -f query='
+    query($owner:String!,$repo:String!,$oid:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){
+      object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+        ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+        ... on StatusContext{context state targetUrl}
+      }}}}}}}' --jq '.data.repository.object.statusCheckRollup.contexts.nodes[]?
+        | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+        | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+        | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+        | $name + (if $url == "" then "" else " (" + $url + ")" end)' |
+    jq -Rrs 'split("\n") | map(select(. != "")) | join(", ")'
+}
+
 merge_status() {
-  local url repo number info state queue position enqueued auto held waits id text elapsed behind reason failed strategy
+  local url repo number info state queue position enqueued auto held waits id text elapsed behind reason failed strategy extra oid cursor
   url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
   repo=${url#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   # Like watch.sh, a queue entry takes precedence over autoMergeRequest, which GitHub clears on enqueue.
@@ -1190,7 +1205,7 @@ merge_status() {
   if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
     query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
       state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{configuration{mergingStrategy} entries(first:1){totalCount}}
-        headCommit{oid statusCheckRollup{state contexts(first:100){nodes{
+        headCommit{oid statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage endCursor} nodes{
           ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
           ... on StatusContext{context state targetUrl}
         }}}}} autoMergeRequest{enabledAt}
@@ -1228,10 +1243,18 @@ merge_status() {
           warn_queue_replay "$url" ;;
         failed)
           failed=$(jq -r '[.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes[]?
-            | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED"))
+            | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
             | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
             | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
             | $name + (if $url == "" then "" else " (" + $url + ")" end)] | if length == 0 then "failed check details are unavailable" else join(", ") end' <<<"$info")
+          if [ "$(jq -r '.mergeQueueEntry.headCommit.statusCheckRollup.contexts.pageInfo.hasNextPage // false' <<<"$info")" = true ]; then
+            oid=$(jq -r '.mergeQueueEntry.headCommit.oid' <<<"$info")
+            cursor=$(jq -r '.mergeQueueEntry.headCommit.statusCheckRollup.contexts.pageInfo.endCursor' <<<"$info")
+            extra=$(queue_failed_checks "$repo" "$oid" "$cursor") || { say "could not read the remaining queue check details for $url. Try again."; return 1; }
+            if [ -n "$extra" ]; then
+              if [ "$failed" = "failed check details are unavailable" ]; then failed=$extra; else failed+=", $extra"; fi
+            fi
+          fi
           say "GitHub calls it UNMERGEABLE there: its queue build failed: $failed."
           strategy=$(jq -r '.mergeQueueEntry.mergeQueue.configuration.mergingStrategy // ""' <<<"$info")
           if [ "$strategy" = HEADGREEN ]; then

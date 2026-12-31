@@ -2113,6 +2113,18 @@ check "status names the failed queue check and run" outputs "build (https://gith
 check "status explains HEADGREEN" outputs "a build behind it passes"
 check "status distinguishes its own failure" outputs "unless the failure is its own"
 check "status does not call a failed build a conflict" bash -c '! grep -qi conflict "$1"' _ "$work/out"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes = [{name:"startup",conclusion:"STARTUP_FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/43/job/7",checkSuite:{workflowRun:{url:"https://github.com/o/r/actions/runs/43"}}}]' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue startup failure" ouro "$clone" s status 5
+check "status names the startup check and its workflow run" outputs "startup (https://github.com/o/r/actions/runs/43)"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes = [{context:"legacy",state:"ERROR",targetUrl:"https://example.test/check/42"}]' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a failed legacy queue check" ouro "$clone" s status 5
+check "status names the legacy check and target" outputs "legacy (https://example.test/check/42)"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.contexts = {pageInfo:{hasNextPage:true,endCursor:"queue-page-1"},nodes:[range(100) | {name:"passed",conclusion:"SUCCESS"}]}' "$work/stub/queue-failed" >"$work/stub/merge-status"
+echo '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"later","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/44"}]}}}}}}' >"$work/stub/queue-checks"
+expect 0 "status reads a failed check beyond the first queue page" ouro "$clone" s status 5
+check "status names the later failed check and run" outputs "later (https://github.com/o/r/actions/runs/44)"
+check "status continues the queue cursor independently" logged "-f oid=abc -f endCursor=queue-page-1"
+rm "$work/stub/queue-checks"
 jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = null' "$work/stub/queue-failed" >"$work/stub/merge-status"
 expect 0 "status reports a queue conflict" ouro "$clone" s status 5
 check "status preserves the conflict message" outputs "it conflicts with its base branch or with one ahead of it"

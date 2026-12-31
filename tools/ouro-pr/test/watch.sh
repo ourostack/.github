@@ -16,6 +16,10 @@ if [ "$1" = event ]; then echo "$*" >>"$STUB_DIR/subscribed"; exit 1; fi
 if [ "$1 $2" = "auth token" ]; then echo read >>"$STUB_DIR/asked"; cat "$STUB_DIR/sign-in" 2>/dev/null || echo secret-1
   [ ! -f "$STUB_DIR/after-read" ] || { mv "$STUB_DIR/after-read" "$STUB_DIR/after-read.run"; bash "$STUB_DIR/after-read.run"; }; exit; fi
 if [ "$2" = graphql ]; then
+  if [[ "$*" == *'object(oid:'* ]]; then
+    echo "$*" >>"$STUB_DIR/queue-queries"
+    jq -r "${!#}" "$STUB_DIR/graphql.queue"; exit
+  fi
   echo "${GH_TOKEN:-none}" >>"$STUB_DIR/graphql.with"
   if [ "${GH_TOKEN:-}" = "$(cat "$STUB_DIR/graphql.revoked" 2>/dev/null)" ] && [ -n "${GH_TOKEN:-}" ]; then echo "gh: Bad credentials (HTTP 401)" >&2; exit 1; fi
   n=$(($(cat "$STUB_DIR/graphql.looks" 2>/dev/null || echo 0) + 1)); echo "$n" >"$STUB_DIR/graphql.looks"
@@ -279,6 +283,32 @@ is "a failed queue build names its check and run" 1 "build (https://github.com/o
 is "a failed HEADGREEN build can stay queued" 1 "a build behind it passes"
 is "a failed HEADGREEN build must not stay for its own failure" 1 "unless the failure is its own"
 not "a failed queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"startup",conclusion:"STARTUP_FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/43/job/7",checkSuite:{workflowRun:{url:"https://github.com/o/r/actions/runs/43"}}}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a queue startup failure names its check and workflow run" 1 "startup (https://github.com/o/r/actions/runs/43)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{context:"legacy",state:"ERROR",targetUrl:"https://example.test/check/42"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed legacy queue check names its context and target" 1 "legacy (https://example.test/check/42)"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{queuePage:{more:true,cursor:"queue-page-1"},nodes:[range(100) | {name:"passed",conclusion:"SUCCESS"}]}}}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+echo '{"data":{"repository":{"object":{"statusCheckRollup":{"contexts":{"nodes":[{"name":"later","conclusion":"FAILURE","detailsUrl":"https://github.com/o/r/actions/runs/44"}]}}}}}}' >"$STUB_DIR/graphql.queue"
+run o/r#1
+is "a queue failure beyond the first page names its check and run" 1 "later (https://github.com/o/r/actions/runs/44)"
+if grep -qF -- '-f oid=abc -f endCursor=queue-page-1' "$STUB_DIR/queue-queries"; then echo "ok   queue pagination uses its own cursor"; else echo "FAIL queue pagination lost its cursor"; fails=1; fi
+
+for queue_state in FAILURE PENDING; do
+  fresh; pull 1 1 open false clean; checks aaa 1 "$red" "$running"
+  judged 1 CLEAN stuck false "$(job shard '"FAILURE"' false 5)" "$(job gate null true 5)"
+  jq --arg state "$queue_state" '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:$state,contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+  run o/r#1
+  is "a $queue_state queue problem does not hide a failed shard before its gate reports" 1 "Its own check failed: shard. Required, in the same run and not reported yet: gate"
+  if [ "$(cat "$STUB_DIR/graphql.looks")" = 1 ]; then echo "ok   its failed shard is reported at once"; else echo "FAIL its failed shard was delayed"; fails=1; fi
+done
 
 fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
 jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
