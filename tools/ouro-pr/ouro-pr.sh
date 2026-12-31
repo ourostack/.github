@@ -1796,8 +1796,8 @@ create_flag() {
 # Refuses the flag $1 when what follows it, $2, is missing, starts like a long flag (even a misspelled one) or is a short flag, so
 # its own value was left out. Anything else is the value, such as -wip or "- one".
 needs_value() {
-  if [ $# -ge 2 ] && ! [[ $2 =~ ^--([A-Za-z][A-Za-z-]*(=.*)?)?$ ]] && [ "$2" != -h ]; then
-    [[ $2 == -?* && $2 != *[[:space:]]* ]] || return 0
+  if [ $# -ge 2 ] && ! [[ $2 =~ ^--([^-=[:space:]][^=[:space:]]*(=.*)?)?$ ]] && [ "$2" != -h ]; then
+    [[ $2 == -?* ]] || return 0
     read_create_help "$2"
     [ -n "$(create_flag "$2")" ] || return 0
   fi

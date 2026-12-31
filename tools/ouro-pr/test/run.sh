@@ -919,7 +919,7 @@ refused '--label needs a value' --label
 refused '--label needs a value' --label --fill=true
 for flag in --title --base --body-file; do refused "$flag needs a value" "$flag" --dry-run; done
 for flag in --title --label; do
-  for next in "--body=two words" -- --dryrun -fa; do refused "$flag needs a value" "$flag" "$next"; done
+  for next in "--body=two words" -- --dryrun --dry_run --dryrun2 -fa "-mNext one"; do refused "$flag needs a value" "$flag" "$next"; done
 done
 refused 'I don'"'"'t know "-f.".' -f. stauts
 refused 'nothing goes after --, and "stauts" does' -- stauts
@@ -950,8 +950,8 @@ check "it prints the push" outputs "[dry-run] git push"
 check "and doesn't make it" not_pushed "$work/w1" feature
 stub ""
 expect 0 "flags for gh pr create are passed on with their values" ouro "$work/w1/clone" "" --body-file "$body" \
-  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body "- one" --draft=false --
-check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body - one"
+  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body "- one" --label "--probe now skips it" --body --- --draft=false --
+check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body - one --label --probe now skips it --body ---"
 check "and the branch is pushed" pushed "$work/w1" feature
 # An older gh lists --fill without [=true|false].
 sed -i.new 's/\[=true|false\]/   /' "$work/stub/create-help"
