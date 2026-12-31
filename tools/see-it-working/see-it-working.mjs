@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Lists the fixes a release has just put in people's hands, on one open issue that asks an agent who made none of them to
 // see each working. Why, and how to call it: README.md beside this file.
-// Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [SHIPS=$'v2- engine/\nv0. src/'] node see-it-working.mjs [--dry-run]
+// Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [SHIPS=$'v2- engine/\nv0. src/'] node see-it-working.mjs [--dry-run] [--help]
 import { execFileSync } from "node:child_process";
 
 const LABEL = "see-it-working";
