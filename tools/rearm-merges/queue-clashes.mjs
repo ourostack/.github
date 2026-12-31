@@ -31,10 +31,10 @@ function readChanges(stdout) {
       if (OID.test(oid)) files.set(oid, of = new Set());
       continue;
     }
-    const [, mode, before, after] = parts[i].split(" ");
+    const [was, is, before, after] = parts[i].slice(1).split(" ");
     of?.add(parts[++i]);
     // A submodule's commit isn't in this repository.
-    if (mode !== "160000") for (const oid of [before, after]) if (!/^0+$/.test(oid)) blobs.add(oid);
+    for (const [mode, oid] of [[was, before], [is, after]]) if (mode !== "160000" && !/^0+$/.test(oid)) blobs.add(oid);
   }
   return { files, blobs };
 }
@@ -71,7 +71,8 @@ export function queueClashes(entries, { first = () => false, token = process.env
     if (!/^[\w.-]+\/[\w.-]+$/.test(e.repo) || !/^[\w][\w./-]*$/.test(e.base ?? "")) continue;
     queues.set(e.repo, [...(queues.get(e.repo) ?? []), e]);
   }
-  const todo = [...queues].filter(([, queue]) => queue.slice(1).some((e) => !BUILDING.has(e.state)));
+  const todo = [...queues].filter(([, queue]) => queue.slice(1).some((e) => !BUILDING.has(e.state)))
+    .sort(([, a], [, b]) => a.length - b.length); // the longest last, so it gets the time the others leave
   const env = gitEnv(token);
   const started = now();
   todo.forEach(([repo, queue], i) => {
@@ -87,7 +88,7 @@ export function queueClashes(entries, { first = () => false, token = process.env
       if (!ready) return log(`couldn't test ${repo}'s queue for conflicts: fetch failed or timed out`);
       const head = (e) => e.pullRequest.headRefOid;
       const from = queue.map((e) => [head(e), run(["merge-base", baseOid, head(e)]).stdout?.trim()]).filter(([, at]) => OID.test(at ?? ""));
-      const { files, blobs } = readChanges(run(["diff-tree", "--stdin", "-r", "-z", "--raw", "--no-renames", "--no-abbrev"], from.map((line) => `${line.join(" ")}\n`).join("")).stdout ?? "");
+      const { files, blobs } = readChanges(run(["diff-tree", "--stdin", "--always", "-r", "-z", "--raw", "--no-renames", "--no-abbrev"], from.map((line) => `${line.join(" ")}\n`).join("")).stdout ?? "");
       // One download instead of one for each merge. A merge fetches what's still missing.
       run(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q", "origin", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--stdin"], [...blobs].map((oid) => `${oid}\n`).join(""));
 
@@ -102,9 +103,12 @@ export function queueClashes(entries, { first = () => false, token = process.env
         }
       }
       let unread = 0;
-      for (let i = 0; i < pairs.length; i += PAIRS_AT_ONCE) {
-        const batch = pairs.slice(i, i + PAIRS_AT_ONCE);
+      let batch;
+      for (let i = 0; i < pairs.length; i += batch.length) {
+        batch = pairs.slice(i, i + PAIRS_AT_ONCE);
         const results = readMerges(run(["merge-tree", "--write-tree", "--stdin", "--name-only", "--no-messages"], batch.map((p) => p.line).join("")).stdout ?? "");
+        // Git stops at a pair it can't merge, such as two histories with nothing in common. That one is left, and the rest are tried again.
+        if (results.length < batch.length && now() < deadline) batch.length = results.length + 1;
         batch.forEach(({ at, ahead }, n) => {
           if (results[n] === undefined) {
             found[at].unread++;
@@ -113,7 +117,7 @@ export function queueClashes(entries, { first = () => false, token = process.env
           else if (ahead === -1) onBase.add(asked.find((a) => a.at === at).e.pullRequest.id);
         });
       }
-      if (unread) log(`couldn't test ${unread} of ${pairs.length} pairs in ${repo}'s queue for conflicts in time`);
+      if (unread) log(`couldn't test ${unread} of ${pairs.length} pairs in ${repo}'s queue for conflicts`);
 
       // Front to back: which ones GitHub can build on top of those before them.
       const builds = [];
