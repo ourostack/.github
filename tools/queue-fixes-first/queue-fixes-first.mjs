@@ -5,7 +5,8 @@
 // Without this it would wait behind the failures it fixes (ourostack/ouroboros#4033), or behind everything else while
 // somebody keeps hitting the problem (#998). A jump restarts every build in progress, so it waits until the queue has just
 // restarted anyway, as it does when an entry at the front fails. That may never happen, so after RESTART_MS it goes anyway
-// (#1144), as long as this job's last move in that queue is as long ago. One labelled `fixes-the-queue` goes in front of the
+// (#1144), as long as this job's last move in that queue is as long ago, and at a moment within the next hour when the builds it
+// would restart are still young, if there is one (#1237). One labelled `fixes-the-queue` goes in front of the
 // others, because without it their builds can fail on the very problem it fixes (#1025).
 // One that conflicts with a pull request that stays ahead of it keeps its place and is told so: GitHub couldn't build it there.
 // The rule: agents/prs-merge-within-30-minutes.md ("A fix for the queue or a red main goes first").
@@ -41,6 +42,11 @@ export const LEAD_MS = 3 * 60 * 60 * 1000;
 // fix's own wait isn't enough: one that is queued for longer and only then gets a label is due at once, and on 30 December four of
 // those helped restart the queue six times in 78 minutes, with nothing merged.
 export const RESTART_MS = 2 * 60 * 60 * 1000;
+// Once a move without a restart is due, how long it waits for a moment when the builds it would restart are this young on
+// average. In ouroboros, on 30 and 31 December 2026, such moves threw away builds that were 117, 65 and 29 minutes old. Trying every
+// minute of 16 hours there, waiting up to an hour lost a quarter less work and found such a moment 7 times in 10 (#1237).
+export const YOUNG_MS = 20 * 60 * 1000;
+export const PATIENCE_MS = 60 * 60 * 1000;
 
 // A pull request says it is such a fix with a label, or by closing an open issue: one about its repository's red main, one
 // labelled `priority` because somebody is hitting the problem now, or one that links a run the merge queue started and that failed, as an issue about a test that knocks out entries does.
@@ -217,12 +223,19 @@ export function leftOut(pr) {
 // Every build a jump would restart is new, so that loses a few minutes at most. A build whose checks haven't started counts
 // as new. One that jumped earlier stays ahead of the next jump and keeps its build, so its age doesn't matter.
 export function justRestarted(entries, now) {
-  const built = entries.filter((e) => e.headCommit);
-  return built.length > 0 && built.filter((e) => !e.jump).every((e) => {
-    const started = e.headCommit.checkSuites?.nodes?.[0]?.createdAt;
-    return !started || now - Date.parse(started) < FRESH_MS;
-  });
+  return entries.some((e) => e.headCommit) && agesLost(entries, now).every((age) => age < FRESH_MS);
 }
+
+// How old each build is that a jump would restart.
+const agesLost = (entries, now) => entries.filter((e) => e.headCommit && !e.jump).map((e) => {
+  const started = e.headCommit.checkSuites?.nodes?.[0]?.createdAt;
+  return started ? now - Date.parse(started) : 0;
+});
+
+const areYoung = (entries, now) => {
+  const ages = agesLost(entries, now);
+  return ages.reduce((sum, age) => sum + age, 0) <= ages.length * YOUNG_MS;
+};
 
 // It has waited long enough for a restart, no build of it is running that a jump would throw away, and nothing says the jump
 // would be for nothing: it conflicts, or two tries since then changed nothing.
@@ -230,11 +243,12 @@ const isOverdue = (pr, entries, now) => queuedFor(pr, now) >= RESTART_MS && pr.m
   && moveNotes(pr).filter((note) => now - Date.parse(note.createdAt) < RESTART_MS).length < 2
   && !entries.some((e) => e.headCommit && e.pullRequest?.number === pr.number);
 
-// When this job last moved a pull request in this queue, or 0 if that is longer ago than RESTART_MS. It asks every pull request
+// When this job last moved a pull request in this queue, or 0 if that is too long ago to matter. It asks every pull request
 // that changed since, because one that was moved may have merged or left. GitHub's search missed notes that were
 // up to two hours old. A note with no removal by this app just after it is a move GitHub refused, which restarted nothing. One that
 // GitHub took out and then wouldn't put first does count, because taking it out can restart builds too.
 const MOVE_MS = 60 * 1000;
+const HISTORY_MS = RESTART_MS + PATIENCE_MS;
 async function readLastMove({ owner, name, branch }, gql, now) {
   let last = 0;
   for (let after = null; ;) {
@@ -244,7 +258,7 @@ async function readLastMove({ owner, name, branch }, gql, now) {
       const notes = pr.comments.nodes.filter((c) => c.author?.login === KEEPER && c.body.includes("<!-- queue-fixes-first: ")).map((c) => Date.parse(c.createdAt));
       last = Math.max(last, ...notes.filter((at) => outs.some((out) => out >= at && out - at < MOVE_MS)));
     }
-    if (!pageInfo.hasNextPage || now - Date.parse(nodes.at(-1).updatedAt) >= RESTART_MS) return now - last < RESTART_MS ? last : 0;
+    if (!pageInfo.hasNextPage || now - Date.parse(nodes.at(-1).updatedAt) >= HISTORY_MS) return now - last < HISTORY_MS ? last : 0;
     after = pageInfo.endCursor;
   }
 }
@@ -665,6 +679,12 @@ export async function look({ gql, readFiles = realFiles, readCompare = realCompa
       const restarted = fresh && now() - last >= 2 * FRESH_MS;
       if (!restarted && now() < last + RESTART_MS) {
         log(`${list(prs)} waits until the queue restarts by itself, or until ${new Date(last + RESTART_MS).toISOString().slice(11, 16)} UTC, ${RESTART_MS / 3600000} hours after the last move there`);
+        return null;
+      }
+      // Builds behind a fix for the queue can fail on what it fixes, so finishing them isn't worth a wait.
+      const latest = Math.max(last, Math.min(...prs.filter(goesNow).map((pr) => now() - queuedFor(pr, now())))) + RESTART_MS + PATIENCE_MS;
+      if (!restarted && !prs.some(fixesQueue) && now() < latest && !areYoung(entries, now())) {
+        log(`${list(prs)} waits until the builds it would restart are younger, or until ${new Date(latest).toISOString().slice(11, 16)} UTC`);
         return null;
       }
       return { prs, restarted };
