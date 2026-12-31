@@ -13,7 +13,7 @@ const authors = (oid) => ({ oid, author: { name: "Somebody" }, parents: { totalC
 const merge = (oid, parent, name = BOT) => ({ oid, author: { name }, parents: { totalCount: 2, nodes: [{ oid: parent }] } });
 const UPDATED = [authors(AUTHOR), merge(MERGE, AUTHOR)];
 
-const suites = (runs) => ({ checkSuites: { nodes: runs.map(([conclusion, at]) => ({ createdAt: at, checkRuns: { nodes: [{ conclusion, startedAt: at, detailsUrl: "https://github.com/example/project/actions/runs/1/job/1" }] } })) }, status: null });
+const suites = (runs) => ({ checkSuites: { nodes: runs.map(([conclusion, at]) => ({ createdAt: at, checkRuns: { nodes: [{ conclusion, startedAt: at, detailsUrl: "https://github.com/ourostack/example/actions/runs/1/job/1" }] } })) }, status: null });
 let oid = 0;
 // One of main's commits: what this check said on it, and on the pull request it came from.
 const landed = (at, runs, headRuns = []) => ({ oid: `${++oid}`, committedDate: at, ...suites(runs), associatedPullRequests: { nodes: [{ mergedAt: at, commits: { nodes: [{ commit: suites(headRuns) }] } }] } });
@@ -36,11 +36,11 @@ const pageOf = (commits, after) => {
 function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {}, going = [], onCommit = {}, files = [], versions = {}, now = NOW, fail = () => {}, readJobLog = () => "" } = {}) {
   const calls = [];
   const lines = [];
-  const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), ...rest }, i) => ({
+  const make = ({ checks = [["Tests", "FAILURE", ago(180), ago(170)]], comments = [], commits = [authors(AUTHOR)], pushed = ago(180), detailsUrl = "https://github.com/ourostack/example/actions/runs/2/job/2", ...rest }, i) => ({
     id: `PR${i + 1}`, number: i + 1, url: `https://github.com/ourostack/example/pull/${i + 1}`, state: "OPEN", createdAt: ago(1000 - i), isDraft: false, isInMergeQueue: false, isCrossRepository: false,
     mergeable: "MERGEABLE", baseRefName: "main", headRefOid: commits.at(-1).oid, repository: { nameWithOwner: "ourostack/example" }, mergeQueue: null, autoMergeRequest: { enabledBy: { login: "arimendelow" } },
     labels: { nodes: [] }, closingIssuesReferences: { nodes: [] }, files: { totalCount: 1, nodes: [{ path: "a.js", changeType: "MODIFIED" }] },
-    comments: { totalCount: comments.length, nodes: comments.map((c) => ({ ...c })) }, commits_: commits, checks, pushed, ...rest,
+    comments: { totalCount: comments.length, nodes: comments.map((c) => ({ ...c })) }, commits_: commits, checks, pushed, detailsUrl, ...rest,
   });
   const open = [...prs, ...going.map((checks) => ({ checks, comments: [note(1, 20)], commits: UPDATED, autoMergeRequest: null, pushed: ago(20) }))].map(make);
   const state = (pr) => (pr.checks.some(([, c]) => c === "FAILURE") ? "FAILURE" : pr.checks.some(([, c]) => !c) ? "PENDING" : "SUCCESS");
@@ -80,7 +80,7 @@ function world({ prs = [{}], main = FIXED, beforeUpdate = () => {}, others = {},
     if (query.includes("commits(last:5)")) return { node: { commits: { nodes: nodes(pr) } } };
     if (query.includes("isRequired")) {
       return { node: { commits: { nodes: [{ commit: { statusCheckRollup: { state: state(pr), contexts: { pageInfo: { hasNextPage: false }, nodes: pr.checks.map(([name, conclusion, started, ended, required = true, suite = started]) => (
-        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: "https://github.com/example/project/actions/runs/2/job/2", checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
+        { __typename: "CheckRun", name, conclusion, startedAt: started, completedAt: ended, detailsUrl: pr.detailsUrl, checkSuite: { createdAt: suite }, isRequired: required })) } } } }] } } };
     }
     if (seen.has(pr)) beforeUpdate(pr, act);
     seen.add(pr);
@@ -127,6 +127,28 @@ test("a passing parent does not hide a new failing subtest", () => {
   assert.match(result.calls[0][1].b, /TestParent\/new/);
 });
 
+test("a named pytest setup error is not treated as a pre-test failure", () => {
+  const failed = "ERROR tests/example.py::test_added[missing fixture] - fixture 'new' not found";
+  const base = "tests/example.py::test_existing PASSED";
+  const result = world({ readJobLog: (url) => url.endsWith("/2/job/2") ? failed : base });
+  assert.deepEqual(result.names, ["addComment"]);
+  assert.match(result.calls[0][1].b, /test_added\[missing fixture\]/);
+});
+
+test("a foreign Actions log is not read to authorize a retry", () => {
+  const urls = [];
+  const result = world({
+    prs: [{ detailsUrl: "https://github.com/example-org/project/actions/runs/2/job/2" }],
+    readJobLog: (url) => {
+      urls.push(url);
+      return "Test Case '-[ExampleTests.EditorTests testKeepsTheLine]' passed (1.0 seconds).";
+    },
+  });
+  assert.deepEqual(result.names, []);
+  assert.deepEqual(urls, []);
+  assert.match(result.lines.join("\n"), /can't compare Tests/);
+});
+
 for (const [format, failed, base, name] of [
   ["Go subtests with punctuation", "--- FAIL: TestParent/new-case (0.00s)", "--- PASS: TestParent/old-case (0.00s)", "TestParent/new-case"],
   ["pytest parameters with spaces", "FAILED tests/example.py::test_case[value new] - assertion", "tests/example.py::test_case[value old] PASSED", "tests/example.py::test_case[value new]"],
@@ -154,13 +176,14 @@ test("test result parsing keeps complete identities and distinguishes passes", (
     "test module::test_two - should panic ... ok",
     "tests/example.py::test_a PASSED",
     "FAILED tests/example.py::test_b - assertion",
+    "ERROR tests/example.py::test_setup[missing fixture] - fixture not found",
     "--- FAIL: TestOne/subtest (0.00s)",
     "--- PASS: TestTwo (0.00s)",
     "    --- FAIL: TestOne/new_subtest (0.00s)",
     " FAIL  test/example.test.ts > suite > example",
     " ✓ test/example.test.ts > suite > other 12ms",
   ].join("\n"));
-  assert.deepEqual([...result.failed], ["ExampleTests.EditorTests testLine", "module::test_one", "tests/example.py::test_b", "TestOne/subtest", "TestOne/new_subtest", "test/example.test.ts > suite > example"]);
+  assert.deepEqual([...result.failed], ["ExampleTests.EditorTests testLine", "module::test_one", "tests/example.py::test_b", "tests/example.py::test_setup[missing fixture]", "TestOne/subtest", "TestOne/new_subtest", "test/example.test.ts > suite > example"]);
   assert.deepEqual([...result.passed], ["ExampleTests.OtherTests testLine", "module::test_two", "tests/example.py::test_a", "TestTwo", "test/example.test.ts > suite > other"]);
 });
 

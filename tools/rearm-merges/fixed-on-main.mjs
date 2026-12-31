@@ -267,8 +267,8 @@ export function testResults(log) {
     const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
     const swift = /Test Case '-\[([\w.]+) ([\w]+)\]' (passed|failed) \(/.exec(line);
     const rust = /^test (.+?)(?: - should panic)? \.\.\. (ok|FAILED)$/.exec(line);
-    const python = /^(\S+?::.+?) (PASSED|FAILED)(?:\s|$)/.exec(line);
-    const summary = /^FAILED (\S+?::.+?)(?:\s+-\s+|$)/.exec(line);
+    const python = /^(\S+?::.+?) (PASSED|FAILED|ERROR)(?:\s|$)/.exec(line);
+    const summary = /^(?:FAILED|ERROR) (\S+?::.+?)(?:\s+-\s+|$)/.exec(line);
     const go = /^\s*--- (PASS|FAIL): (\S+)(?:\s|$)/.exec(line);
     const vitest = /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
     const vitestPass = /^\s*[✓✔]\s+(\S.* > .+?)(?:\s+\d+(?:\.\d+)?\s*(?:ms|s))?$/.exec(line);
@@ -283,12 +283,15 @@ export function testResults(log) {
   return { passed, failed };
 }
 
-const ACTION_JOB = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+\/job\/\d+$/;
-function ownFailure(failed, passing, readJobLog) {
-  if (!ACTION_JOB.test(failed.detailsUrl ?? "")) return null;
+const ACTION_JOB = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/actions\/runs\/\d+\/job\/\d+$/;
+function ownFailure(failed, passing, readJobLog, repository) {
+  const failedRepo = ACTION_JOB.exec(failed.detailsUrl ?? "")?.[1];
+  if (!failedRepo) return null;
+  if (failedRepo.toLowerCase() !== repository.toLowerCase()) return { unknown: true };
   const { failed: tests } = testResults(readJobLog(failed.detailsUrl));
   if (!tests.size) return null;
-  if (!ACTION_JOB.test(passing.detailsUrl ?? "")) return { unknown: true };
+  const passingRepo = ACTION_JOB.exec(passing.detailsUrl ?? "")?.[1];
+  if (!passingRepo || passingRepo.toLowerCase() !== repository.toLowerCase()) return { unknown: true };
   const { passed } = testResults(readJobLog(passing.detailsUrl));
   const test = [...tests].find((name) => !passed.has(name));
   return test ? { test, url: failed.detailsUrl } : null;
@@ -338,7 +341,7 @@ export function whyNot(pr, main, now, readJobLog = readLog) {
   });
   if (unfixed) return `${unfixed} hasn't passed on a newer ${pr.baseRefName}`;
   for (const check of failed) {
-    const own = ownFailure(check, passing.get(check.name), readJobLog);
+    const own = ownFailure(check, passing.get(check.name), readJobLog, pr.repository.nameWithOwner);
     if (own?.unknown) return `can't compare ${check.name}'s failing tests with the passing job`;
     if (own) {
       pr.ownTest = { ...own, check: check.name };
