@@ -659,8 +659,8 @@ judge() {
       if (state == "MERGED") print "good merged"
       else if (state == "CLOSED") print "you closed without merging"
       else if (state != "OPEN") print "wait"
-      else if (itself == "stuck" && queue_reason == "failed") print "idle in the merge queue, where GitHub calls it UNMERGEABLE: its queue build failed: " queue_failed "." (queue_strategy == "HEADGREEN" ? " In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own." : "")
-      else if (itself == "stuck" && queue_reason == "unknown") print "idle in the merge queue, where GitHub calls it UNMERGEABLE, but the reason is not known."
+      else if (itself == "stuck" && queue_reason == "failed") print "idle in the merge queue, where GitHub calls it UNMERGEABLE: its queue build failed: " queue_failed "." (queue_strategy == "HEADGREEN" ? " In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own." : "") (bad != "" ? " Its own required checks failed: " bad ". Fix those rather than leaving it queued." : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
+      else if (itself == "stuck" && queue_reason == "unknown") print "idle in the merge queue, where GitHub calls it UNMERGEABLE, but the reason is not known." (bad != "" ? " Its own required checks failed: " bad "." : "") (merge == "DIRTY" ? " The pull request also conflicts with its base branch." : "")
       else if (merge == "DIRTY") print "you conflicts with its base branch"
       else if (bad != "") print "you failed: " bad
       else if (out != "") print "you taken out of the merge queue (" out "): read its queue run before you queue it again"

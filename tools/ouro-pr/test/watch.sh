@@ -280,11 +280,21 @@ is "a failed HEADGREEN build can stay queued" 1 "a build behind it passes"
 is "a failed HEADGREEN build must not stay for its own failure" 1 "unless the failure is its own"
 not "a failed queue build is not called a conflict" "conflicts"
 
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build does not hide its own required failure" 1 "Its own required checks failed: lint. Fix those rather than leaving it queued."
+
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
 jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
 run o/r#1
 is "an unreadable queue build is unknown" 1 "reason is not known"
 not "an unreadable queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$red"; judged 1 CLEAN stuck false "$bad"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unknown queue problem does not hide its own required failure" 1 "Its own required checks failed: lint."
 
 fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
 run o/r#1
