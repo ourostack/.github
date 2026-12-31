@@ -12,14 +12,18 @@ echo "$*" >>"$STUB_DIR/log"
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
-# $STUB_DIR/racing file is a comment another run posts just before an edit, a
+# $STUB_DIR/racing file is a comment another run posts just before an edit, an "after-read" or "before-post" file all the comments as
+# another run left them once they've been read or just before a post, a
 # "slow" file the seconds an edit takes, with a
 # "lost-answer" file its answer fails, and an "edits-left" file says how many more it makes.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
   case "$*" in
-    "api --paginate repos/ourostack/example/issues/7/comments --jq "*) jq -r "${@: -1}" "$STUB_DIR/comments"; exit ;;
+    "api --paginate repos/ourostack/example/issues/7/comments --jq "*)
+      jq -r "${@: -1}" "$STUB_DIR/comments"
+      if [ -f "$STUB_DIR/after-read" ]; then mv "$STUB_DIR/after-read" "$STUB_DIR/comments"; fi
+      exit ;;
     "api repos/ourostack/example/issues/comments/"*) jq --arg id "${2##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "${@: -1}"; exit ;;
     "api --method PATCH repos/ourostack/example/issues/comments/"*)
       if [ -f "$STUB_DIR/edits-left" ]; then
@@ -33,6 +37,7 @@ if [ -f "$STUB_DIR/comments" ]; then
       [ "$5" = --jq ] || exit 0
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | jq -r "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
+      if [ -f "$STUB_DIR/before-post" ]; then mv "$STUB_DIR/before-post" "$STUB_DIR/comments"; fi
       save --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
       echo "https://example.test/7#issuecomment-$(jq length "$STUB_DIR/comments")"; exit ;;
   esac
@@ -197,6 +202,7 @@ case "$*" in
     jq --arg asked "$asked" '($asked | split("\n")) as $asked | .data.repository |= with_entries(select(.key == "nameWithOwner" or (.key | IN($asked[]))))' "$STUB_DIR/queue-place" 2>/dev/null || exit 1 ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
+  "api graphql --paginate "*'object(oid:'*) jq -r "${@: -1}" "$STUB_DIR/queue-checks" ;;
   "api graphql "*isInMergeQueue*)
     if [ ! -f "$STUB_DIR/merge-status" ]; then
       [[ "$*" == *"resource(url:"* ]] || exit 1

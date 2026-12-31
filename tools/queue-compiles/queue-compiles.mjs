@@ -12,15 +12,29 @@ import { pathToFileURL } from "node:url";
 
 export const BATCH = 8;
 
+// GitHub builds this many places of ouroboros's queue at once. One that doesn't compile there is failing builds already, so it's taken out
+// before the rest is read: ouroboros#5394 was found after 5 minutes on 31 December 2026, but the run went on for 28 more.
+export const FRONT = 15;
+
+// Code for just one system is hidden from the others, and a queued build finds it only once a Mac or a Windows machine has come. Checking
+// never links, so Linux can do it for all three, with no-c-compiler.sh in place of the C compilers that build a few crates' C libraries.
+export const SYSTEMS = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"];
+
 // `merge(at, entry)` gives the commit with this one's change on top of `at`, or null for a conflict. `compile(at)` gives { ok, error },
 // or null when there's no time left. One that conflicts with another ahead waits for the next round, which starts again from the base.
-export function findBreakers(entries, { base, merge, compile, batch = BATCH, log = () => {} }) {
+// Once each of the first `front` has been tried or waits, and one of them has to go, it stops, and the next run reads the rest.
+export function findBreakers(entries, { base, merge, compile, batch = BATCH, front = FRONT, log = () => {} }) {
   const result = { base: compile(base), breakers: [], conflicts: [], compiled: [], unread: [] };
   const numbers = (list) => list.map((e) => e.number);
   if (!result.base?.ok) return { ...result, unread: numbers(entries) };
 
+  const first = new Set(numbers(entries.slice(0, front)));
   let [good, rest, waiting, before] = [base, [...entries], [], entries.length];
   for (;;) {
+    if (!rest.some((e) => first.has(e.number)) && result.breakers.some((b) => first.has(b.number) && isCertain(b))) {
+      result.unread = numbers([...rest, ...waiting]);
+      return result;
+    }
     if (!rest.length) {
       // A round in which every one conflicted leaves only those that conflict with the base itself.
       if (waiting.length === before) {
@@ -78,7 +92,8 @@ export function findBreakers(entries, { base, merge, compile, batch = BATCH, log
   }
 }
 
-const IN_CODE = /^\S+:\d+:\d+: error(\[E\d+\])?: /;
+// Only in Rust: a C compiler that stands in for another system's can refuse code that's right there.
+const IN_CODE = /^\S+\.rs:\d+:\d+: error(\[E\d+\])?: /;
 const LOCKFILE = /^error: .*lock file .*--locked/;
 
 // The first error in cargo's `--message-format short` output, such as "crates/a/src/b.rs:3:1: error[E0063]: missing field `x`".
@@ -127,7 +142,7 @@ function main() {
     if (left < 60_000) return null;
     git("checkout", "-q", "--detach", "--force", at);
     const from = Date.now();
-    const r = spawnSync("cargo", ["check", "--workspace", "--all-targets", "--locked", "--message-format", "short"], { cwd: WORKSPACE, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: left });
+    const r = spawnSync("cargo", ["check", "--workspace", "--all-targets", "--locked", "--message-format", "short", ...SYSTEMS.flatMap((s) => ["--target", s])], { cwd: WORKSPACE, env, encoding: "utf8", maxBuffer: 1 << 28, timeout: left });
     if (r.status === null) return null;
     const answer = r.status === 0 ? { ok: true } : { ok: false, error: firstError(r.stderr + r.stdout) };
     say(`${at.slice(0, 9)} ${answer.ok ? "compiles" : answer.error} (${Math.round((Date.now() - from) / 1000)} s)`);

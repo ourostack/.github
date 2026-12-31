@@ -46,6 +46,7 @@
 # Claim an issue before you build it, so two sessions never build the same fix:
 #   gh ouro-pr status <issue>                            # claim, lapse, or the last release
 #   gh ouro-pr claim <issue> [--as name]                  # assigns you to it and says so on the issue
+#   gh ouro-pr claim <issue> --handing-out                # claims it to find a worker for it: the claim says nobody has started
 #   gh ouro-pr claim <issue> --renew                      # renews your own claim after checking the worker
 #   gh ouro-pr claim <issue> --take-over "<reason>" --from <holder> # takes over the named holder's claim
 # In a clone, <issue> can be a number. Its link, or owner/repo#12, works from any folder, so nothing is cloned to claim.
@@ -56,7 +57,7 @@
 # of life for claim_lapse_seconds (two hours). A sign of life is a push since then to an open PR that references the issue,
 # or an explicit renewal comment; editing a claim or posting other comments doesn't count. A claim never stops a pull request: opening one for an open issue with a live claim by another
 # session says who has it and tells them on the issue, with the link. --take-over "<reason>" takes the claim over instead.
-# A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
+# On an open pull request, a push to it counts too. A lapsed claim is said, and nobody is told. OURO_PR_NOW (epoch seconds) replaces the clock; the tests use it.
 # A probe, opened only to read a CI result, is a branch named probe/... or --probe: it gets the probe label and no
 # auto-merge, and is never merged.
 #
@@ -167,6 +168,7 @@ say_published() {
 }
 # The last lines, just above the address that ends the output: writers often keep only the last few (#754).
 say_unread() {
+  tell_claimants "$name" "$session" "$url"
   say_published
   if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
     say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
@@ -258,7 +260,7 @@ say_same_files() {
 }
 # The pull requests in the merge queue that commit $2 conflicts with, the front one first and three at most, into $1/found as
 # "number<tab>title<tab>files", with how the queue merges in $1/method. It leaves out those GitHub says it can't merge as the
-# queue stands, and those behind this one. It moves no branch and changes no file. GitHub lists 100 files at most and no renamed
+# queue stands because it has no build commit, and those behind this one. It moves no branch and changes no file. GitHub lists 100 files at most and no renamed
 # file's old name, so one with more files or with a rename is compared whatever its list shows.
 find_queue_clashes() {
   local number old at=0 size=8 refs=()
@@ -267,12 +269,12 @@ find_queue_clashes() {
   gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
         mergeQueue(branch:$base){configuration{mergeMethod} entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
-          nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
+          nodes{position state headCommit{oid} pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
   jq -rs --rawfile mine "$1/mine" --arg this "${url##*/}" '
       ($mine | split("\n") | map(select(. != ""))) as $mine
       | [.[].data.repository.mergeQueue.entries.nodes[]?] | sort_by(.position)
       | .[:([.[].pullRequest.number | tostring] | index($this)) // length][]
-      | select(.state != "UNMERGEABLE") | .pullRequest
+      | select(.state != "UNMERGEABLE" or (has("headCommit") | not) or .headCommit != null) | .pullRequest
       | select(.changedFiles > 100 or any(.files.nodes[]; .changeType == "RENAMED" or (.path as $f | $mine | index($f))))
       | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
   jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
@@ -568,6 +570,8 @@ utc_when() {
 # to an open PR that references the issue (its head commit's date). A claim that says it waits until a time counts
 # that time as one too (waits_until), so whoever looks again then has these two hours to move it or finish.
 claim_lapse_seconds=7200
+# What a claim says from --handing-out or release --to until its holder claims it itself (#1179). comment_events finds it by these words.
+not_begun="eing handed to a worker, which has yet to say it has started."
 
 # The comments on an issue as "kind|session|login|epoch|created_at|url" lines, oldest first (a takeover line has the
 # session it took the issue from in place of the login). A marker (<!-- ouro-claim: name --> to claim,
@@ -581,7 +585,7 @@ claim_lapse_seconds=7200
 # "Released by <session>." also makes a "release-info" line, dated by its last edit, because the claim sends the next
 # worker to it. A claim handed on by editing it (hand_on_claim) has a line "Handed on by <session> at <time>:" for each time. It
 # makes the first holder's claim, dated by the comment, and a "handed" line each time, with who handed it on in place of the login, dated by that
-# line but never after the last edit. So a takeover posted before the edit still comes first, whoever reads it. A claim with a line that opens
+# line but never after the last edit. One that still says its worker has yet to start ($not_begun) also makes a "handing" line. So a takeover posted before the edit still comes first, whoever reads it. A claim with a line that opens
 # "Blocked" or "Waiting for" and a line "Look again by: <time>", as Desk's drains write on one they keep, also makes a "waits|session|edited|until|until_at|url"
 # line, with the comment's last edit and the latest such time. It needs both: a time alone may be only its writer's own next look. Desk reads the
 # same two lines (issueWaits and paused in its plugins/desk/mcp/src/runtime), so neither may be laxer. A line in a code fence is an example and never counts. gh's own jq reads the JSON and turns the dates into
@@ -614,6 +618,8 @@ comment_jq='
         (if .r and any($lines[]; test("\\S") and (test("^\\s*<!-- ouro-claim(-release)?: [A-Za-z0-9._-]+ -->\\s*$") | not) and (test("^\\s*Released by [A-Za-z0-9._-]+\\.\\s*$") | not)) then
           ["release-info", .s, $who, (($c.updated_at // $c.created_at) | fromdateiso8601), $c.created_at, $c.html_url] | join("|") else empty end),
         ([(if .r then ["release", .s, $who] elif $from then ["takeover", .s, $from] else ["claim", .s, $who] end)[], $t, $iso, $c.html_url] | join("|")) end,
+      (if $writer and ($ms | length) == 1 and ($ms[0].r | not) and any($lines[]; test("^(Claimed by [A-Za-z0-9._-]+: b|B)'"$not_begun"'"))
+        then ["handing", $ms[0].s, $who, $t, $iso, $c.html_url] | join("|") else empty end),
       (if $writer and ($ms | length) == 1 and ($ms[0].r | not) and ($lines | keeps) then
         [$lines[] | capture("^ {0,3}Look again by:[ \\t]*(?<m>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\\s*$")
           | (.m + ":00Z") as $m | (try ($m | fromdateiso8601) catch empty) | select(todateiso8601 == $m)] | max // empty
@@ -660,8 +666,8 @@ claim_events() {
   comment_events "$1" "$2" | awk -F'|' '$1 == "handed" { later = later $0 "\n"; next } { print } END { printf "%s", later }' | sort -s -t'|' -k4,4n
 }
 
-# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), as
-# "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, and empty for the
+# The open PRs that reference issue $2 (they close, fix or resolve it, or refs, relate to or say they are part of it), and $2 itself when it's an open PR, as
+# "push|how||epoch|date|url" lines, where how is "fixes" for one that closes, fixes or resolves it, "own" for $2 itself, and empty for the
 # others. Publishing doesn't count "part of" (closing_issues): a larger issue's holder keeps it, and hears nothing of each piece.
 # A body can name the issue by number, as owner/repo#number or by its link, as GitHub allows. They're dated by GitHub's
 # own record of the last push to each PR's branch. A push since a claim is a sign of life. A commit's date isn't used: it can
@@ -671,9 +677,10 @@ claim_events() {
 open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
+  # shellcheck disable=SC2016 # jq variables, not shell ones
   refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
-    .[] | select((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'")) | [.html_url, (.head.repo.full_name // empty), .head.ref,
-      (if (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
+    .[] | (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
+      (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
     [ -n "$url" ] || continue
     # shellcheck disable=SC2016 # jq variables, not shell ones
@@ -710,27 +717,40 @@ waits_until() {
 # or "unknown" when it looks lapsed but the pushes could not be read. Given a session too, it prints instead the links of that
 # session's claims that came second and that it hasn't released, one a line. With a fourth argument, a free issue gives
 # "free|session|released_at|release_url|" for the last release that actually freed it, or "free||||" if never released.
+# With "worker" there, it prints instead "<1 when that claim says its worker has yet to start>|<1 when that worker has claimed it all the same>".
+# The worker has when, since the holder got the issue, one of its claims says something else, however the two landed. A claim that says so over
+# the lapse after the one before it is for another worker, because --handing-out posts none while the claim before it stands.
 claim_status() {
-  local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events
+  local now=$1 lapse=$2 second=${3:-} include_release=${4:-} kind sess from epoch iso url events waiting begun="" says=""
   local hs="" hep="" hiso="" hurl="" hurls="" wait_ep wait_iso last_ep last_iso claim_state lost="" released=""
   events=$(cat)
+  waiting=$'\n'$(awk -F'|' '$1 == "handing" { print $2 "|" $6 }' <<<"$events")$'\n'
   while IFS='|' read -r kind sess from epoch iso url; do
     case $kind in
       claim|takeover)
         if [ -z "$hs" ] || [ "$sess" = "$hs" ] || [ $((epoch - hep)) -gt "$lapse" ] || [ "$kind|$from" = "takeover|$hs" ]; then
-          [ "$sess" = "$hs" ] || hurls=""
+          [ "$sess" = "$hs" ] || hurls="" begun=""
+          if [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]]; then begun=1; elif [ -n "$hs" ] && [ $((epoch - hep)) -gt "$lapse" ]; then begun=""; fi
           hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls+="$url "; released=""
         elif [ "$sess" = "$second" ]; then lost+="$url"$'\n'
         fi ;;
-      handed) if [ "$from" = "$hs" ]; then hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; fi ;;
+      handed) if [ "$from" = "$hs" ]; then
+          hs=$sess; hep=$epoch; hiso=$iso; hurl=$url; hurls="$url "; begun=1
+          [[ $waiting != *$'\n'"$sess|$url"$'\n'* ]] || begun=""
+        fi ;;
       release)
-        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; hurls=""; released="$sess|$iso|$url"; fi
+        if [ -n "$hs" ] && [ "$sess" = "$hs" ]; then hs=""; hurls=""; begun=""; released="$sess|$iso|$url"; fi
         if [ "$sess" = "$second" ]; then lost=""; fi ;;
     esac
   done <<<"$events"
   if [ -n "$second" ]; then printf '%s' "$lost"; return 0; fi
   if [ -z "$hs" ]; then
     [ -z "$include_release" ] || printf 'free|%s|\n' "${released:-||}"
+    return 0
+  fi
+  if [ "$include_release" = worker ]; then
+    [[ $waiting != *$'\n'"$hs|$hurl"$'\n'* ]] || says=1
+    printf '%s|%s\n' "$says" "$begun"
     return 0
   fi
   last_ep=$hep; last_iso=$hiso
@@ -823,27 +843,39 @@ unassign_user() {
 # the read and the comment. Stops this run (exit 1) unless $3 has it, and then deletes its claim. GitHub can be a moment
 # behind, so it looks three times, and another session has the issue only once this run's own comment ($posted) shows too:
 # until then, the claim it just took over looks as if it still stands. $4 is who was assigned before the claim.
+# It leaves what it read in confirmed. With must_show=1, this run's comment has to show even when $3 already had the issue.
+# With still_held=1 it corrects a claim the session already has, so it's deleted when the session let go before it landed, as a renewal is.
+# let_go is the exit status when that happened, so say_begun can tell it from a comment GitHub refused.
+confirmed="" must_show="" again="" still_held="" let_go=1
 confirm_claim() {
-  local name=$1 n=$2 session=$3 before=$4 try events claim_state="" who="" since="" url="" holder
+  local name=$1 n=$2 session=$3 before=$4 try events claim_state="" who="" since="" url="" holder what="your renewal"
+  [ "$still_held" != 1 ] || [ "${renew_claim:-0}" = 1 ] || what="the comment that says it's being built"
+  confirmed=""
   for try in 1 2 3; do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     events=$(claim_events "$name" "$n") || continue
     IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
     if [ "$claim_state|$who" = "live|$session" ]; then
-      [ "${renew_claim:-0}" = 1 ] || return 0
+      confirmed=$events
+      if [ "${renew_claim:-0}" != 1 ] && [ "$still_held" != 1 ]; then
+        # An older claim of its own can make it look settled before this one shows.
+        [ "$must_show" = 1 ] && [[ $'\n'$events$'\n' != *"|$posted"$'\n'* ]] || return 0
+        continue
+      fi
       # An early renewal needs its new comment, not just the old live claim, to have appeared.
       if awk -F'|' -v session="$session" -v url="$posted" \
         '$1 == "claim" && $2 == session && $6 == url { found = 1 } END { exit !found }' <<<"$events"; then
-        # The worker may have released it between the read and the comment, which would then claim it again for nobody.
-        IFS='|' read -r _ holder _ <<<"$(awk -F'|' -v url="$posted" '$6 == url { exit } { print }' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+        # The worker may have released it between the read and the comment, which would then claim it again for nobody. So it asks
+        # who has it without that comment, and not who had it before: one handed on in the same second can be listed after it.
+        IFS='|' read -r _ holder _ <<<"$(awk -F'|' -v url="$posted" '$6 != url' <<<"$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
         [ "$holder" != "$session" ] || return 0
         if gh api --method DELETE "repos/$name/issues/comments/${posted##*#issuecomment-}" >/dev/null; then
           [ -z "$user_login" ] || unassign_user "$name" "$n" "$session"
-          say "#$n was released just before your renewal was posted, so the renewal was deleted. Nobody holds it now."
+          say "#$n was released just before $what was posted, so that was deleted. Nobody holds it now."
         else
-          say "#$n was released just before your renewal was posted, and the renewal ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
+          say "#$n was released just before $what was posted, and that ($posted) could not be deleted. Run gh ouro-pr release https://github.com/$name/issues/$n --as $session, or it looks taken."
         fi
-        exit 1
+        exit "$let_go"
       fi
     fi
     if [ "$claim_state" = live ] && [ "$who" != "$session" ] && [[ $'\n'$events$'\n' == *"|$posted"$'\n'* ]]; then
@@ -862,7 +894,7 @@ confirm_claim() {
   if [ "${renew_claim:-0}" = 1 ]; then
     say "your renewal on #$n may have been posted, but could not read it back. Check gh ouro-pr status https://github.com/$name/issues/$n before retrying; the claim may not have been accepted."
   else
-    say "claimed #$n as $session, but could not read it back. Claim it again before you build. If that keeps happening, ${user_login:-this account} may not be able to write to $name, and then its claims don't count."
+    say "claimed #$n as $session, but could not read it back. Claim it again before you build${again:+, with $again}. If that keeps happening, ${user_login:-this account} may not be able to write to $name, and then its claims don't count."
   fi
   exit 1
 }
@@ -886,7 +918,7 @@ find_saved_work() {
   IFS='|' read -r pr_state pr into <<<"$found"
   [ -z "$into" ] || into=", but only into the branch $into"
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
-  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
+  IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $2 != "own" && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
   if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
     saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
@@ -938,6 +970,7 @@ find_saved_work() {
 }
 
 # Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it.
+posted=""
 issue_comment() {
   if ! posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3"); then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
 }
@@ -1013,9 +1046,9 @@ post_claim() {
   confirm_claim "$name" "$n" "$session" "$6"
 }
 
-# Takes an issue over from its live claimant. The comment carries the new session's marker, so the issue is claimed by it.
+# Takes an issue over from its live claimant. $7 is a paragraph for the comment, such as that its worker has yet to start. The comment carries the new session's marker, so the issue is claimed by it.
 take_over_issue() {
-  local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 gap=$'\n\n' events who="" since="" url=""
+  local name=$1 n=$2 session=$3 from=$4 reason=$5 assigned=$6 begun=${7:-} gap=$'\n\n' events who="" since="" url=""
   # Everything read since the claim can take most of a minute on a busy machine, long enough for another run to have taken
   # it over. The hand-out and the worker it hands to often both do, so a second takeover by the same session posts nothing.
   if [ "$dry" != 1 ] && events=$(claim_events "$name" "$n"); then
@@ -1023,6 +1056,7 @@ take_over_issue() {
     if [ "$who" = "$session" ]; then
       read_user
       assign_user "$name" "$n"
+      confirmed=$events
       say "#$n was just taken over by $session ($url), so nothing more was posted."
       return 0
     elif [ -n "$who" ] && [ "$who" != "$from" ]; then
@@ -1030,7 +1064,7 @@ take_over_issue() {
       exit 1
     fi
   fi
-  post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}" "$session")" "it was not taken over" "$assigned"
+  post_claim "$name" "$n" "$session" "$(printf 'Taken over by %s from %s: %s%s\n\n<!-- ouro-claim: %s -->' "$session" "$from" "$reason" "${saved_note:+$gap$saved_note}${begun:+$gap$begun}" "$session")" "it was not taken over" "$assigned"
   if [ "$dry" = 1 ]; then say "dry run: #$n would be taken over from $from."; return 0; fi
   say "took #$n over from $from."
 }
@@ -1042,7 +1076,8 @@ take_over_issue() {
 # finished work is, which find_saved_work dates by the comment's last edit. Only the holder may do this: two sessions that take a claim
 # over must each leave a comment, or both could think they have it.
 hand_on_claim() {
-  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body line at timed try who
+  local name=$1 n=$2 session=$3 to=$4 why=$5 events=$6 now url id body line at timed try who words='"b'"$not_begun"'"' gone='""'
+  [ "$building" != 1 ] || { words='"building this now."'; gone='"B'"$not_begun"'"'; }
   now=$(now_epoch)
   IFS='|' read -r _ _ _ url _ <<<"$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")"
   id=${url##*#issuecomment-}
@@ -1056,9 +1091,12 @@ hand_on_claim() {
     | select(($b | test("`{3}|~{3}|Ready for review:|Look again by:") | not) and [$lines[] | select(contains("<!--"))] == [$mark])
     | (if $b | startswith($claimed) then "Claimed by '"$to"': " + ($b | ltrimstr($claimed))
        elif $b | startswith($taken) then "Taken over by '"$to"' from " + ($b | ltrimstr($taken)) else empty end)
-    | split("\n") | map(select(. != $mark) | (capture("^(?<by>Handed on by [A-Za-z0-9._-]+ at )(?<t>[0-9T:-]+Z)(?<why>: .*)$") // null) as $h
+    | split("\n") | map(select(. != $mark and (. == "" or . != '"$gone"')) | sub("^(?<by>Claimed by [A-Za-z0-9._-]+: )(building this now[.]|b'"$not_begun"')"; "\(.by)" + '"$words"')
+        | (capture("^(?<by>Handed on by [A-Za-z0-9._-]+ at )(?<t>[0-9T:-]+Z)(?<why>: .*)$") // null) as $h
         | if $h != null and $h.t > $edited then $h.by + $edited + $h.why else . end) | join("\n")' 2>/dev/null) || return 1
   [ -n "$body" ] || return 1
+  # Only where comment_events finds them: a reason that quotes these words says nothing of the new holder.
+  [ "$building" = 1 ] || grep -qE "^(Claimed by [A-Za-z0-9._-]+: b|B)$not_begun" <<<"$body" || why="$why"$'\n\n'"B$not_begun"
   # GitHub's own time for the edit decides whether a takeover came first, and it isn't known yet. So the line says a later time, which
   # every reader cuts to the comment's last edit, and then the time GitHub gave, which later edits don't move. When that second edit
   # fails, the next hand-on writes the time in before it edits.
@@ -1091,6 +1129,42 @@ hand_on_claim() {
   done
   say "edited $url to hand #$n on to $to, but could not read it back. Check who holds it before anybody builds."
   exit 1
+}
+
+# Posts $4, a claim that says session $3 has started on issue $2, on one that is its own already. $5 is who was assigned. When GitHub doesn't
+# take the comment or doesn't show it, the issue is still this session's, so that is said and the command goes on. It stops when the session let
+# go of the issue meanwhile, or somebody else has it.
+say_begun() {
+  local name=$1 n=$2 session=$3 status=0 events who=""
+  must_show=1 still_held=1
+  if [ "$dry" = 1 ]; then post_claim "$name" "$n" "$session" "$4" "" "$5"; return 0; fi
+  read_user
+  (let_go=3; post_claim "$name" "$n" "$session" "$4" "the claim still says nobody has started" "$5") || status=$?
+  # Never read again after that one: the list can still show the comment that was just deleted.
+  [ "$status" != 3 ] || exit 1
+  if [ "$status" != 0 ]; then
+    events=$(claim_events "$name" "$n") || exit "$status"
+    IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$events")"
+    [ "$who" = "$session" ] || exit "$status"
+    say "#$n is $session's all the same. Its claim may still say nobody has started, so have $session run this later: gh ouro-pr claim https://github.com/$name/issues/$n --as $session"
+  fi
+  assign_user "$name" "$n"
+}
+
+# After session $3's claim or takeover of issue $2: when the claim that stands says its worker has yet to start, and that worker has, posts
+# one that says so. A hand-out and the worker it hands to often claim together, and either comment can land first. It posts and never edits:
+# an edit could undo a hand-on made since the comment was read, while a claim posted after one counts for nothing.
+settle_begun() {
+  local name=$1 n=$2 session=$3 who says begun
+  [ "$dry" != 1 ] && [ -n "$confirmed" ] || return 0
+  IFS='|' read -r _ who _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$confirmed")"
+  IFS='|' read -r says begun <<<"$(claim_status 0 "$claim_lapse_seconds" "" worker <<<"$confirmed")"
+  [ "$who" = "$session" ] && [ -n "$says" ] || return 0
+  if [ -n "$again" ]; then
+    [ -n "$begun" ] || return 0
+    say "#$n has its worker's claim too, made at the same moment, so the claim has to say it's being built."
+  elif [ -n "$posted" ]; then return 0; fi # Its own comment says so, and a run whose comment came after that sees it.
+  say_begun "$name" "$n" "$session" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "$user_login"
 }
 
 # Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
@@ -1189,15 +1263,34 @@ say_description_wait() {
   say "If the merge queue runs the awaited test and a required check enforces it, queue the pull request instead of waiting for a separate run."
 }
 
+queue_failed_checks() {
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  gh api graphql --paginate -f owner="${1%%/*}" -f repo="${1#*/}" -f oid="$2" -f endCursor="$3" -f query='
+    query($owner:String!,$repo:String!,$oid:GitObjectID!,$endCursor:String){repository(owner:$owner,name:$repo){
+      object(oid:$oid){... on Commit{statusCheckRollup{contexts(first:100,after:$endCursor){pageInfo{hasNextPage endCursor} nodes{
+        ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+        ... on StatusContext{context state targetUrl}
+      }}}}}}}' --jq '.data.repository.object.statusCheckRollup.contexts.nodes[]?
+        | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+        | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+        | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+        | $name + (if $url == "" then "" else " (" + $url + ")" end)' |
+    jq -Rrs 'split("\n") | map(select(. != "")) | join(", ")'
+}
+
 merge_status() {
-  local url repo number info state queue position enqueued auto held waits id text elapsed behind
+  local url repo number info state queue position enqueued auto held waits id text elapsed behind reason failed strategy extra oid cursor
   url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
   repo=${url#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   # Like watch.sh, a queue entry takes precedence over autoMergeRequest, which GitHub clears on enqueue.
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
     query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-      state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{entries(first:1){totalCount}}} autoMergeRequest{enabledAt}
+      state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{configuration{mergingStrategy} entries(first:1){totalCount}}
+        headCommit{oid statusCheckRollup{state contexts(first:100){pageInfo{hasNextPage endCursor} nodes{
+          ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+          ... on StatusContext{context state targetUrl}
+        }}}}} autoMergeRequest{enabledAt}
     }}}' --jq '.data.repository.pullRequest' 2>/dev/null); then
     say "could not read merge status for $url. Try again."
     return 1
@@ -1225,8 +1318,32 @@ merge_status() {
       if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
     say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
     if [ "$(jq -r '.mergeQueueEntry.state // ""' <<<"$info")" = UNMERGEABLE ]; then
-      say "GitHub calls it UNMERGEABLE there: it conflicts with its base branch or with one ahead of it, and the queue can't merge it like that."
-      warn_queue_replay "$url"
+      reason=$(jq -r '.mergeQueueEntry | if has("headCommit") and .headCommit == null then "conflict" elif .headCommit.statusCheckRollup.state == "FAILURE" then "failed" else "unknown" end' <<<"$info")
+      case $reason in
+        conflict)
+          say "GitHub calls it UNMERGEABLE there: it conflicts with its base branch or with one ahead of it, and the queue can't merge it like that."
+          warn_queue_replay "$url" ;;
+        failed)
+          failed=$(jq -r '[.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes[]?
+            | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED","STARTUP_FAILURE"))
+            | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+            | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+            | $name + (if $url == "" then "" else " (" + $url + ")" end)] | if length == 0 then "failed check details are unavailable" else join(", ") end' <<<"$info")
+          if [ "$(jq -r '.mergeQueueEntry.headCommit.statusCheckRollup.contexts.pageInfo.hasNextPage // false' <<<"$info")" = true ]; then
+            oid=$(jq -r '.mergeQueueEntry.headCommit.oid' <<<"$info")
+            cursor=$(jq -r '.mergeQueueEntry.headCommit.statusCheckRollup.contexts.pageInfo.endCursor' <<<"$info")
+            extra=$(queue_failed_checks "$repo" "$oid" "$cursor") || { say "could not read the remaining queue check details for $url. Try again."; return 1; }
+            if [ -n "$extra" ]; then
+              if [ "$failed" = "failed check details are unavailable" ]; then failed=$extra; else failed+=", $extra"; fi
+            fi
+          fi
+          say "GitHub calls it UNMERGEABLE there: its queue build failed: $failed."
+          strategy=$(jq -r '.mergeQueueEntry.mergeQueue.configuration.mergingStrategy // ""' <<<"$info")
+          if [ "$strategy" = HEADGREEN ]; then
+            say "In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own."
+          fi ;;
+        *) say "GitHub calls it UNMERGEABLE there, but the reason is not known." ;;
+      esac
     else
       say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
     fi
@@ -1499,7 +1616,11 @@ check_claims() {
     status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
     [ -n "$status" ] || continue
     IFS='|' read -r claim_state who since url last <<<"$status"
-    if [ "$who" = "$session" ]; then continue; fi
+    # Whoever publishes has started, whatever the claim says. In its own shell: the pull request goes out even when GitHub refuses the comment.
+    if [ "$who" = "$session" ]; then
+      (confirmed=$events; settle_begun "$name" "$n" "$session") || true
+      continue
+    fi
     if [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
       continue
@@ -1508,6 +1629,8 @@ check_claims() {
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
       # In its own shell: a refused assignment is said, and the pull request still goes out.
       [ "$dry" = 1 ] || (say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session") || true
+      (settle_begun "$name" "$n" "$session") || true
+      posted=""
       continue
     fi
     if [ "$claim_state" = unknown ]; then
@@ -1540,6 +1663,7 @@ tell_claimants() {
     done
     say "couldn't tell $who on #$n, or see whether the comment arrived. If it isn't there: gh issue comment https://github.com/$name/issues/$n --body \"$note\""
   done <<<"$claimed_by_others"
+  claimed_by_others=""
 }
 
 # Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
@@ -1548,12 +1672,21 @@ where_else() {
   say "Once you know the cause, write it in one sentence with no tool, language or file in it (\"a saved copy goes stale\", not \"the price page is old\"). Then look for every other place that sentence is true, and keep looking after you find one. Put the sentence and what you found in the pull request, and file each place as its own issue, so this fix stays small. If you later take on more under this claim, hand part of it on or file a follow-up, comment on the issue who has that part, or that it is free."
 }
 
+# After a claim: what its builder looks for, or, when it's still to be handed out, what its worker runs first.
+what_next() {
+  if [ "$handing_out" = 1 ]; then say "have its worker run this before anything else, so the claim says it has started: gh ouro-pr claim https://github.com/$1/issues/$2 --as $3"
+  else where_else; fi
+}
+
 # gh ouro-pr claim <issue>: assigns this session's gh user and says so on the issue. A live claim by another session
 # refuses, unless --take-over takes it over; a lapsed one is said and replaced. When two sessions claim together, the first wins
 # and the second's claim is deleted.
-# This session's own live claim is left alone unless --renew is requested in its last hour.
+# This session's own live claim is left alone unless --renew is requested in its last hour, or it says its worker has yet to start: then
+# this is the worker, so it posts one that says it's building. --handing-out claims an issue for a worker still to be found, and leaves those words.
 do_claim() {
-  local name=$1 n=$2 session=$3 now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder opening="Claimed by $session: building this now."
+  local name=$1 n=$2 session=$3 refused="nothing was claimed" now issue_state assigned events status claim_state who since url last ends plain_ends plain waits holder handing="" begun="" opening="Claimed by $session: building this now."
+  [ "$handing_out" != 1 ] || opening="Claimed by $session: b$not_begun"
+  [ "$handing_out" != 1 ] || must_show=1 again="gh ouro-pr claim https://github.com/$name/issues/$n --as $session --handing-out"
   [ -n "$session" ] || { say "claim needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   now=$(now_epoch)
   issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was claimed."; exit 1; }
@@ -1562,6 +1695,9 @@ do_claim() {
   events=$(issue_events "$name" "$n") || { say "could not read #$n's comments, so nothing was claimed."; exit 1; }
   find_saved_work "$name" "$n" "$events"
   status=$(printf '%s\n' "$events" | claim_status "$now" "$claim_lapse_seconds")
+  # Whether the claim that stands is this session's own and says its worker has yet to start, and whether that worker has claimed it all the same.
+  IFS='|' read -r _ who _ <<<"$status"
+  if [ -n "$status" ] && [ "$who" = "$session" ]; then IFS='|' read -r handing begun <<<"$(claim_status "$now" "$claim_lapse_seconds" "" worker <<<"$events")"; fi
   if [ "$renew_claim" = 1 ]; then
     IFS='|' read -r claim_state who since url last <<<"$status"
     if [ -z "$status" ] || [ "$who" != "$session" ]; then
@@ -1573,7 +1709,7 @@ do_claim() {
     if [ -z "$status" ]; then
       say "#$n has no claim; expected $take_over_from, so nothing was claimed."
       exit 1
-    elif [ "$who" != "$take_over_from" ]; then
+    elif [ "$who" != "$take_over_from" ] && { [ -z "$handing" ] || [ "$handing_out" = 1 ]; }; then # A run may have taken it over for this worker already.
       say "#$n is claimed by $who since $since ($url), not $take_over_from; nothing was claimed."
       exit 1
     fi
@@ -1592,10 +1728,30 @@ do_claim() {
         who=$session; claim_state=live
       fi
       if [ "$renew_claim" = 1 ] && [ $((plain_ends - now)) -le $((claim_lapse_seconds / 2)) ]; then
-        opening="Claim renewed by $session: still working on this."
+        # A renewal keeps what the claim said of its worker, except that a worker's own says it has started.
+        [ -z "$begun" ] || opening="Claim renewed by $session: still working on this."
         say "renewing your claim on #$n before it lapses."
+      elif [ -n "$handing" ] && [ "$handing_out" = 1 ] && [ -n "$begun" ]; then
+        # An earlier run was cut off before it could put this right.
+        opening="Claimed by $session: building this now."
+        say "the worker of #$n has claimed it, but the claim said nobody had started, so this one says it's being built."
+        say_begun "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$assigned"
+        [ -z "$saved_say" ] || say "$saved_say"
+        if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
+        say_assigned "$n"
+        return 0
+      elif [ -n "$handing" ] && [ "$handing_out" != 1 ]; then
+        say "#$n is yours. Its claim said nobody had started, so this one says you have."
+        say_begun "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$assigned"
+        [ -z "$saved_say" ] || say "$saved_say"
+        if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
+        say_assigned "$n"
+        [ "$renew_claim" = 1 ] || where_else
+        return 0
       else
-        if [ "$renew_claim" = 1 ]; then
+        if [ -z "$handing" ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ]; then
+          say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC, and its claim says it's being built, so nothing was changed. If nobody is building it any more, release it and claim it again."
+        elif [ "$renew_claim" = 1 ]; then
           say "#$n is yours until $(utc_when "$ends" "$now") UTC, so nothing was posted. If your worker is still going, renew it from $(utc_when $((plain_ends - claim_lapse_seconds / 2)) "$now") UTC."
         elif [ -n "$waits" ]; then
           say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC: two hours after the time it says it waits until. Move that time if it still waits then. If the work goes on, run this with --renew first, then take the wait out."
@@ -1604,7 +1760,7 @@ do_claim() {
         fi
         [ -z "$saved_say" ] || say "$saved_say"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
-        [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || where_else
+        [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || [ "$handing_out" = 1 ] || where_else
         # An earlier run may have been cut off before it assigned.
         read_user
         case ",$assigned," in *",${user_login:-,},"*) return 0 ;; esac
@@ -1615,7 +1771,12 @@ do_claim() {
       fi
     fi
     if [ "$who" = "$session" ] && [ "$claim_state" != live ]; then
-      opening="Claim renewed by $session: still working on this."
+      if [ "$claim_state" = unknown ] && [ "$handing_out" = 1 ] && [ "$renew_claim" != 1 ] && [ -n "$begun" ]; then
+        say "#$n has been $session's since $since ($url), and its worker may still be on it: its pull requests couldn't be read. So nothing was changed. Try again in a few minutes."
+        exit 1
+      fi
+      # Once it has lapsed, only a renewal is about the worker that had it: --handing-out is for the next one.
+      if [ -n "$begun" ] && { [ "$handing_out" != 1 ] || [ "$renew_claim" = 1 ]; }; then opening="Claim renewed by $session: still working on this."; fi
       if [ "$claim_state" = lapsed ]; then say "your claim on #$n lapsed (no activity since $last), so claiming it again renews it."
       else say "your claim on #$n may have lapsed: its pull requests couldn't be read. Claiming it again renews it."; fi
     elif [ "$who" = "$session" ]; then :
@@ -1625,9 +1786,10 @@ do_claim() {
     elif [ "$claim_state" = lapsed ]; then
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
-      take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned"
+      take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned" "${handing_out:+B$not_begun}"
+      settle_begun "$name" "$n" "$session"
       [ -z "$saved_say" ] || say "$saved_say"
-      [ "$dry" = 1 ] || { say_assigned "$n"; where_else; }
+      [ "$dry" = 1 ] || { say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out}"; what_next "$name" "$n" "$session"; }
       return 0
     else
       # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
@@ -1638,18 +1800,19 @@ do_claim() {
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"
-      say "#$n is claimed by $who since $since ($url).$(still_waits "$last" "$events") Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
+      say "#$n is claimed by $who since $since ($url).$(still_waits "$last" "$events") Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
       exit 1
     fi
   fi
   # The claim first, so that whatever is refused after it, the issue is claimed.
   # It assigns even if the issue looked assigned before: another session's release may have unassigned it since.
-  post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed" "$assigned"
+  post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "$refused" "$assigned"
+  settle_begun "$name" "$n" "$session"
   [ -z "$saved_say" ] || say "$saved_say"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say_assigned "$n"
   say "claimed #$n as $session."
-  where_else
+  what_next "$name" "$n" "$session"
 }
 
 # Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release's comment, and
@@ -1748,8 +1911,13 @@ do_release() {
     assigned=${issue_state#*|}; issue_state=${issue_state%%|*}
     [ "$issue_state" = open ] || { say "#$n is $issue_state: nothing to hand over."; exit 1; }
     says=$(printf '%s' "$left" | tr '\r\n' '  ')
-    hand_on_claim "$name" "$n" "$session" "$to" "$says" "$events" || take_over_issue "$name" "$n" "$to" "$session" "$says" "$assigned"
-    [ "$dry" = 1 ] || say_assigned "$n" "gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
+    must_show=1 again="gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
+    [ "$building" = 1 ] || again+=" --handing-out"
+    hand_on_claim "$name" "$n" "$session" "$to" "$says" "$events" || take_over_issue "$name" "$n" "$to" "$session" "$says" "$assigned" "$([ "$building" = 1 ] || printf 'B%s' "$not_begun")"
+    settle_begun "$name" "$n" "$to"
+    [ "$dry" != 1 ] || return 0
+    [ "$building" = 1 ] || say "if $to hasn't claimed #$n itself yet, have it run this before anything else, so the claim says it has started: gh ouro-pr claim https://github.com/$name/issues/$n --as $to"
+    say_assigned "$n" "$again"
     return 0
   fi
   say "Release makes #$n free. To hand it to a named session instead, use: gh ouro-pr release https://github.com/$name/issues/$n --to <name> \"<why>\"."
@@ -1840,7 +2008,7 @@ little_allowance() {
 }
 
 main() {
-title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 selected_repo="" command=""
+title="" body_file="" base="" dry=0 merge_pr="" wait_pr="" stay_for="" take_out=0 wait_for="" done_waiting="" hold="" as="" probe=0 claim_cmd="" claim_issue="" claim_repo="" left="" to="" takes="" take_over="" take_over_from="" take_over_set=0 renew_claim=0 handing_out="" building="" selected_repo="" command=""
 extra=()
 repo_args=()
 # `gh ouro-pr <command> --help`: that command's own help.
@@ -1876,9 +2044,12 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--hold <com
 HELP
       ;;
     claim) cat <<'HELP'
-gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--renew | --take-over "<reason>" --from <holder>]
+gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--handing-out] [--renew | --take-over "<reason>" --from <holder>]
   Claims the issue for this session and assigns it. A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   The name comes from --as or OURO_SESSION. Another session's live claim refuses, unless --take-over says why.
+  --handing-out claims it before you've found a worker: others leave it alone, and the claim says nobody has started. The worker's own
+  claim, under the name you claimed with or gave it with release --to, changes that to "building this now". So claim first when you're
+  handed an issue, even though it's already in your name.
   To hand your own claim to a named session: gh ouro-pr release <issue> --to <name> "<why>". It usually posts no new comment.
   Taking another session's claim always posts one: gh ouro-pr claim <issue> --as <name> --take-over "<why>" --from <holder>.
   With --from, take over only if that session still holds the claim; otherwise say who holds it and stop. Always give it: without
@@ -1887,14 +2058,15 @@ gh ouro-pr claim <issue> [-R owner/repo] [--as <name>] [--renew | --take-over "<
   When the issue says "Ready for review: <commit>", it says what to do with that commit, so nobody builds it again.
   Claiming again renews your own claim once it has lapsed: two hours after you claimed it or last pushed to its pull request.
   After checking your worker is still working, use claim <issue> --renew to renew your own claim in its last hour, or after it
-  lapses. Earlier runs and immediate repeats post nothing. Editing the claim comment does not renew it; no timer renews it.
+  lapses. Earlier runs and immediate repeats post nothing, unless the claim says you have yet to start. Editing the claim comment does not renew it; no timer renews it.
 HELP
       ;;
     release|unclaim) cat <<'HELP'
-gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--to <name>]
+gh ouro-pr release <issue> ["<what is left>"] [-R owner/repo] [--as <name>] [--to <name> [--building]]
   Says this session has stopped working on it, and unassigns you so others can find it. unclaim is the same. Only the session that claimed it can release it.
   Release makes the issue free. To hand it to a named session instead, without a gap: gh ouro-pr release <issue> --to <name> "<why>".
   This transfers your claim, by editing its comment when it's under an hour old; if it fails, do not release it. --as names the current holder, not the recipient.
+  The claim then says <name> has yet to start, until it claims the issue itself. Add --building when it has started already and won't claim it, such as a cloud agent whose draft is open.
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Say what you leave, so the next session can start without asking: "nothing was started", or the branch, commit or pull request.
   If it waits for something, put "Look again by: 2026-12-26T22:00Z" beside what it waits for, and somebody looks then.
@@ -1915,7 +2087,7 @@ HELP
 }
 usage() {
   echo "Usage: gh ouro-pr [--title T] [--body-file F] [--base B] [--as name] [--take-over \"<reason>\"] [--probe] [--dry-run] [gh pr create flags]"
-  echo "       gh ouro-pr claim <issue> [--as name] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
+  echo "       gh ouro-pr claim <issue> [--as name] [--handing-out] [--renew | --take-over \"<reason>\" --from holder] | release|unclaim <issue> [\"<what is left>\"] [--as name] [--to name]"
   echo "       gh ouro-pr watch <pr, run or url>... [--all] [--for <minutes>] [--checks] [--comments | --since <time>] [--skip <app or link>] [--hear <pr>]"
   echo "       gh ouro-pr status <issue-or-pr>"
   echo "       gh ouro-pr merge <pr-or-url> [[--hold <comment>] --done-waiting \"<what came of it>\"] | wait <pr-or-url> \"<what>, because <why>\" [--hold <comment>] [--stay-for <pr> | --take-out]"
@@ -2080,7 +2252,7 @@ while [ $# -gt 0 ]; do
   esac
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
-      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--take-over|claim:--from|release:--as|release:--to) ;;
+      *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|wait:--stay-for|wait:--take-out|claim:--as|claim:--renew|claim:--handing-out|claim:--take-over|claim:--from|release:--as|release:--to|release:--building) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
@@ -2101,6 +2273,8 @@ while [ $# -gt 0 ]; do
     --dry-run) dry=1; only_help=$((only_help - 1)); shift ;;
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --renew) [ "$command" = claim ] || { say "--renew is only for claim"; exit 2; }; renew_claim=1; shift ;;
+    --handing-out) [ "$command" = claim ] || { say "--handing-out is only for claim"; exit 2; }; handing_out=1; shift ;;
+    --building) [ "$command" = release ] || { say "--building goes with release --to"; exit 2; }; building=1; shift ;;
     --to)
       if [ -n "$to" ] || [ $# -lt 2 ] || ! [[ $2 =~ ^[A-Za-z0-9._-]+$ ]]; then
         say "--to needs one session name (letters, digits, dots, underscores or dashes)."; exit 2
@@ -2182,6 +2356,7 @@ if [ "$take_over_set" = 1 ]; then
   [ -n "${take_over//[[:space:]]/}" ] || { say "--take-over needs a reason, such as --take-over \"the claimant stopped; this is its plan\"."; exit 2; }
   [ -n "$session" ] || { say "--take-over needs a session name: set OURO_SESSION or pass --as <name>."; exit 2; }
 fi
+if [ "$building" = 1 ] && [ -z "$to" ]; then say "--building goes with release --to <name>. Nothing was released."; exit 2; fi
 if [ -n "$to" ]; then
   [ -n "$session" ] || { say "--to needs your session name: set OURO_SESSION or pass --as <name>."; exit 2; }
   [ "$to" != "$session" ] || { say "--to needs a different session name."; exit 2; }
@@ -2222,7 +2397,10 @@ add_cloud_line() {
 }
 merge_message() {
   local pr=$1
-  if msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
+  if [ "${2:-}" = just-opened ]; then
+    msg_subject="$title (#${pr##*/})"
+    msg_body=$(cat "$body_file")
+  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
     msg_body=$(gh pr view "$pr" --json body --jq .body) || { say "could not read the description of $pr."; return 1; }
   elif [ -n "$title" ]; then
     msg_subject="$title"
@@ -2233,11 +2411,12 @@ merge_message() {
   fi
   msg_body=$(without_ai_credit "$msg_body")
 }
-# gh pr merge <flags> <pr> with that message.
+# gh pr merge <flags> <pr> with that message. Auto-merge on a pull request this run just opened asks GitHub nothing first: on a
+# full Mac each call can take a minute, and five of them held a site change back for minutes after its checks had passed.
 merge_with_message() {
-  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0
-  case " ${flags[*]} " in *" --auto "*) auto=1 ;; esac
-  if ! merge_message "$pr" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
+  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0 opened=""
+  case " ${flags[*]} " in *" --auto "*) auto=1 opened=${just_opened:-} ;; esac
+  if ! merge_message "$pr" "$opened" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
     # Auto-merge left on would merge with an older message.
     run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
     say "Not merged, and auto-merge is off. Try again: gh ouro-pr merge $pr"
@@ -2246,7 +2425,7 @@ merge_with_message() {
   local ask=(gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr")
   if [ "$auto" = 0 ]; then run "${ask[@]}"; return; fi
   # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
-  run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
+  [ -n "$opened" ] || run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
   run "${ask[@]}" || { ! is_stacked "$pr" && run "${ask[@]}"; } || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
 # gh pr merge with a message already prepared by merge_with_message's caller.
@@ -2901,7 +3080,7 @@ fi
 
 probe_labels=()
 if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
-held="" new_pr=0
+held="" new_pr=0 info="" just_opened=""
 if [ -z "$url" ]; then
   new_pr=1
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
@@ -2912,7 +3091,14 @@ if [ -z "$url" ]; then
   else
     same_work=$(printf '%s\n' "${closing:-}" | awk -F'\t' '$1 ~ /^[0-9]+$/ { print "#" $1 "([^0-9]|$)" }' | sort -u | paste -sd '|' -)
     same_work="$same_work${ids:+${same_work:+|}$ids}"
+    # Read before it opens, so that turning on auto-merge is the next thing that happens. A refused read is asked again below,
+    # and so is one that got old while GitHub refused to open it.
+    [ "$probe" = 1 ] || info=$(how_it_merges "$name" "$base" 2>/dev/null) || info=""
+    read_at=$SECONDS
     url=$(open_pr --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+    [ $((SECONDS - read_at)) -lt "${OURO_PR_RULES_SECONDS:-300}" ] || info=""
+    # A flag passed on as it was, such as --title=X, can give it another title or description than the ones here.
+    case " ${extra[*]+"${extra[*]}"}" in *" --title"* | *" --body"* | *" --fill"* | *" -"[tbFf]*) ;; *) just_opened=just-opened ;; esac
   fi
 else
   say "PR already open: $url"
@@ -2920,8 +3106,6 @@ else
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
-
-tell_claimants "$name" "$session" "$url"
 
 if [ -z "$(standing "$held")" ]; then
   description=""
@@ -2941,6 +3125,7 @@ fi
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.
 if [ "$probe" = 1 ]; then
   say "probe: auto-merge stays off, because a probe is never merged. Read its CI result, then close it."
+  tell_claimants "$name" "$session" "$url"
   say_published
   echo "$url"
   exit 0
@@ -2956,7 +3141,7 @@ if [ -n "$waits" ]; then
 fi
 
 # How this repository merges: a merge queue decides its own method; otherwise prefer squash.
-info=$(how_it_merges "$name" "$base") || { nothing_merges_it "$url"; say_unread; echo "$url"; exit 1; }
+[ -n "$info" ] || info=$(how_it_merges "$name" "$base") || { nothing_merges_it "$url"; say_unread; echo "$url"; exit 1; }
 read -r auto queue method required <<<"$info"
 
 if [ "$auto" != true ]; then
@@ -2969,7 +3154,7 @@ if [ "$queue" = true ]; then
   if run gh pr merge --auto "$url"; then
     say "auto-merge on: it joins the merge queue when its checks pass."
     say_watch "$url"
-  elif ! is_stacked "$url" || ! merge_stacked "$url" true "$method"; then say_unread; echo "$url"; exit 1; fi
+  elif ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
@@ -2979,6 +3164,7 @@ else
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$url"
   elif [ "$required" -gt 0 ] && is_stacked "$url"; then
+    tell_claimants "$name" "$session" "$url" # before it waits for the checks
     merge_stacked "$url" false "$method" || { say_unread; echo "$url"; exit 1; }
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     say "could not turn on auto-merge: $err"

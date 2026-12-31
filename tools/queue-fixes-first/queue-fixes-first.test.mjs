@@ -384,9 +384,12 @@ test("a long comment is searched for a test's name in no time", () => {
     [`z > renders nothing ${"filler ".repeat(6)}`.repeat(1000), vitest, false],
     [`${"a".repeat(64900)} > card > renders nothing`, vitest, false],
   ]) {
-    const began = process.cpuUsage().user;
-    assert.equal(namesTest(text, name), named, text.trim().slice(0, 30));
-    const ms = (process.cpuUsage().user - began) / 1000;
+    // The fastest of three, because a busy machine can slow any one of them.
+    const ms = Math.min(...[1, 2, 3].map(() => {
+      const began = process.cpuUsage().user;
+      assert.equal(namesTest(text, name), named, text.trim().slice(0, 30));
+      return (process.cpuUsage().user - began) / 1000;
+    }));
     assert.ok(ms < 500, `${text.trim().slice(0, 30)}: ${ms} ms`);
   }
 });
