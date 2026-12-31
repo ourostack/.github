@@ -1202,7 +1202,11 @@ rest_comments() {
   gh api --paginate "repos/${repo%/pull/*}/issues/${1##*/}/comments?per_page=100" 2>/dev/null |
     jq -s '{comments: (add | map({body, url: .html_url, authorAssociation: .author_association, author: {login: .user.login}}))}'
 }
-rest_pull() { local repo=${1#https://github.com/}; gh api "repos/${repo%/pull/*}/pulls/${1##*/}" --jq "$2" 2>/dev/null; }
+rest_pull() {
+  local repo=${1#https://github.com/}
+  [[ $1 == https://github.com/*/pull/* ]] || return 1 # a dry run has no pull request to ask about
+  gh api "repos/${repo%/pull/*}/pulls/${1##*/}" --jq "$2" 2>/dev/null
+}
 standing() { sed -n 's/^on //p' <<<"$1"; }
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each.
