@@ -9,7 +9,6 @@ on:
     workflows:
       - art prompts
       - brand audit
-      - cargo advisories on main
       - No AI trailer on main
       - API allowance tests
       - AX Feel findings tests
