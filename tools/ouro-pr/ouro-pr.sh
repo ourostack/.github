@@ -939,6 +939,41 @@ issue_comment() {
   if ! posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3"); then say "GitHub refused the comment on #$2, so $4."; exit 1; fi
 }
 
+# gh pr create with "$@". GitHub refuses every new post from our shared account for about half an hour once it has posted too
+# much, and the branch is pushed by then: ourostack/poopalz#467 had no pull request 40 minutes later, because its agent had
+# stopped meanwhile (#1252). So that one refusal is waited out, and any other failure ends it. A refusal after the pull
+# request opened, over its labels say, gives a link or says "update failed", and isn't tried again. A run that was cut off can
+# be repeated: GitHub opens no second pull request for a branch. The checks for another one with the same work ran before the
+# wait, so each try looks whether one opened since. same_work is what it would name, or nothing.
+same_work=""
+open_pr() {
+  local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-45} wait=${OURO_PR_CREATE_SECONDS:-60}
+  err=$(mktemp) since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  until link=$(gh pr create "$@" 2>"$err"); do
+    try=$((try + 1))
+    if [ -n "$link" ] || grep -qi 'update failed' "$err" || ! grep -qiE 'submitted too quickly|secondary rate limit|blocked from content creation' "$err"; then
+      cat "$err" >&2; rm -f "$err"; [ -z "$link" ] || say "it did open: $link"
+      return 1
+    fi
+    if [ "$try" = 1 ]; then
+      cat "$err" >&2
+      say "GitHub refuses new posts from this account for now, usually for about half an hour. The branch is pushed. Leave this running: it tries again every $wait seconds and opens the pull request itself. If it gets cut off, run the same command again."
+    fi
+    if [ "$try" -ge "$tries" ]; then
+      say "GitHub still refuses new posts from this account, so there's no pull request yet. The branch is pushed. Run the same command again later."
+      rm -f "$err"; return 1
+    fi
+    sleep "$wait"
+    [ -n "$same_work" ] || continue
+    other=$(gh pr list --repo "$name" --state open --limit 100 --json url,title,body,createdAt 2>/dev/null | jq -r --arg since "$since" --arg re "$same_work" '[.[] | select((.createdAt // "") >= $since) | select((.title + " " + (.body // "")) | test($re; "i")) | .url] | first // empty' || true)
+    if [ -n "$other" ]; then
+      say "$other opened meanwhile and may have the same work, so this stopped. The branch is pushed. Read that one, then run the same command again if yours is still needed."
+      rm -f "$err"; return 1
+    fi
+  done
+  cat "$err" >&2; rm -f "$err"; printf '%s\n' "$link"
+}
+
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 user_login="" assign_got=""
@@ -2587,8 +2622,9 @@ if [ -z "$body_file" ]; then
   } >"$body_file"
   # Never publish an empty body: GitHub shows "No description provided", which helps no one.
   [ -s "$body_file" ] && grep -q '[^[:space:]]' "$body_file" || echo "$title." >"$body_file"
-elif [ "$body_file" = - ] || { [ -e "$body_file" ] && [ ! -f "$body_file" ]; }; then
-  # A body from a pipe can be read once, and the checks below read it first.
+elif [ "$body_file" = - ] || [ -e "$body_file" ]; then
+  # A body from a pipe can be read once, and the checks below read it first. A file is copied too: opening the pull request can
+  # wait (open_pr), and what another session writes at that path meanwhile was never checked.
   piped=$body_file
   body_file=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-body.XXXXXX")
   cat "$piped" >"$body_file"
@@ -2734,7 +2770,9 @@ if [ -z "$url" ]; then
     say "body would be:"; cat "$body_file" >&2
     url="(new PR)"
   else
-    url=$(gh pr create --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+    same_work=$(printf '%s\n' "${closing:-}" | awk -F'\t' '$1 ~ /^[0-9]+$/ { print "#" $1 "([^0-9]|$)" }' | sort -u | paste -sd '|' -)
+    same_work="$same_work${ids:+${same_work:+|}$ids}"
+    url=$(open_pr --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
   fi
 else
   say "PR already open: $url"
