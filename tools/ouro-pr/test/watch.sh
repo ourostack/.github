@@ -102,7 +102,7 @@ checks() { local at=$1 n=$2; shift 2; local IFS=,; answer "commits/$at/check-run
 # judged <n> <merge state> <"" or auto or queue> <draft> <contexts>...: GitHub's own word, from the nth time it's asked.
 judged() {
   local n=$1 merge=$2 auto=null queue=null draft=$4 out=${OUT:-}
-  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE"}' ;; esac
+  case $3 in auto) auto='{"enabledAt":"2026-01-01T00:00:00Z"}' ;; queue) queue='{"state":"QUEUED"}' ;; stuck) queue='{"state":"UNMERGEABLE","headCommit":null}' ;; esac
   shift 4; local IFS=,
   echo "{\"data\":{\"repository\":{\"pullRequest\":{\"state\":\"${STATE:-OPEN}\",\"isDraft\":$draft,\"baseRef\":{\"rules\":{\"nodes\":[{\"parameters\":{}},{\"parameters\":{\"requiredStatusChecks\":[${MUST:-}]}}]},\"refUpdateRule\":${OLD_MUST:-null}},\"mergeStateStatus\":\"$merge\",\"autoMergeRequest\":$auto,\"mergeQueueEntry\":$queue,\"timelineItems\":{\"nodes\":[$out]},\"commits\":{\"nodes\":[{\"commit\":{\"committedDate\":\"2026-01-01T01:00:00Z\",\"statusCheckRollup\":{\"contexts\":{\"nodes\":[$*]}}}}]}}}}}" >"$STUB_DIR/graphql.$n"
 }
@@ -271,6 +271,20 @@ is "one in the merge queue is waited for" 0 "merged"
 fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
 run o/r#1
 is "one the queue calls UNMERGEABLE needs you" 1 "in the merge queue, where GitHub calls it UNMERGEABLE"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (.headCommit = {oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "a failed queue build names its check and run" 1 "build (https://github.com/o/r/actions/runs/42)"
+is "a failed HEADGREEN build can stay queued" 1 "a build behind it passes"
+is "a failed HEADGREEN build must not stay for its own failure" 1 "unless the failure is its own"
+not "a failed queue build is not called a conflict" "conflicts"
+
+fresh; pull 1 1 open false clean; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = {oid:"abc",statusCheckRollup:null}' "$STUB_DIR/graphql.1" >"$STUB_DIR/new"; mv "$STUB_DIR/new" "$STUB_DIR/graphql.1"
+run o/r#1
+is "an unreadable queue build is unknown" 1 "reason is not known"
+not "an unreadable queue build is not called a conflict" "conflicts"
 
 fresh; pull 1 1 open false clean; pull 1 50 closed true unknown; checks aaa 1 "$passing"; judged 1 CLEAN stuck false "$good"; judged 2 CLEAN queue false "$good"
 run o/r#1

@@ -257,7 +257,7 @@ say_same_files() {
 }
 # The pull requests in the merge queue that commit $2 conflicts with, the front one first and three at most, into $1/found as
 # "number<tab>title<tab>files", with how the queue merges in $1/method. It leaves out those GitHub says it can't merge as the
-# queue stands, and those behind this one. It moves no branch and changes no file. GitHub lists 100 files at most and no renamed
+# queue stands because it has no build commit, and those behind this one. It moves no branch and changes no file. GitHub lists 100 files at most and no renamed
 # file's old name, so one with more files or with a rename is compared whatever its list shows.
 find_queue_clashes() {
   local number old at=0 size=8 refs=()
@@ -266,12 +266,12 @@ find_queue_clashes() {
   gh api graphql --paginate -f owner="${name%%/*}" -f repo="${name##*/}" -f base="$base" -f query='
       query($owner:String!,$repo:String!,$base:String!,$endCursor:String){repository(owner:$owner,name:$repo){
         mergeQueue(branch:$base){configuration{mergeMethod} entries(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}
-          nodes{position state pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
+          nodes{position state headCommit{oid} pullRequest{number title headRefOid changedFiles files(first:100){nodes{path changeType}}}}}}}}' >"$1/queue" || return 0
   jq -rs --rawfile mine "$1/mine" --arg this "${url##*/}" '
       ($mine | split("\n") | map(select(. != ""))) as $mine
       | [.[].data.repository.mergeQueue.entries.nodes[]?] | sort_by(.position)
       | .[:([.[].pullRequest.number | tostring] | index($this)) // length][]
-      | select(.state != "UNMERGEABLE") | .pullRequest
+      | select(.state != "UNMERGEABLE" or (has("headCommit") | not) or .headCommit != null) | .pullRequest
       | select(.changedFiles > 100 or any(.files.nodes[]; .changeType == "RENAMED" or (.path as $f | $mine | index($f))))
       | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
   jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
@@ -1182,14 +1182,18 @@ say_description_wait() {
 }
 
 merge_status() {
-  local url repo number info state queue position enqueued auto held waits id text elapsed behind
+  local url repo number info state queue position enqueued auto held waits id text elapsed behind reason failed strategy
   url=$(gh pr view "$1" --json url --jq .url) || { say "could not read the pull request."; return 1; }
   repo=${url#https://github.com/}; number=${repo##*/}; repo=${repo%/pull/*}
   # Like watch.sh, a queue entry takes precedence over autoMergeRequest, which GitHub clears on enqueue.
   # shellcheck disable=SC2016 # GraphQL variables, not shell ones
   if ! info=$(gh api graphql -f owner="${repo%%/*}" -f repo="${repo#*/}" -F number="$number" -f query='
     query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){
-      state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{entries(first:1){totalCount}}} autoMergeRequest{enabledAt}
+      state isInMergeQueue mergeQueueEntry{state position enqueuedAt mergeQueue{configuration{mergingStrategy} entries(first:1){totalCount}}
+        headCommit{oid statusCheckRollup{state contexts(first:100){nodes{
+          ... on CheckRun{name conclusion detailsUrl checkSuite{workflowRun{url}}}
+          ... on StatusContext{context state targetUrl}
+        }}}}} autoMergeRequest{enabledAt}
     }}}' --jq '.data.repository.pullRequest' 2>/dev/null); then
     say "could not read merge status for $url. Try again."
     return 1
@@ -1217,8 +1221,24 @@ merge_status() {
       if $behind >= 0 then $behind else "an unknown number" end' <<<"$info")
     say "It has waited $elapsed minutes, and $behind are behind it now. Taken out, it goes to the back."
     if [ "$(jq -r '.mergeQueueEntry.state // ""' <<<"$info")" = UNMERGEABLE ]; then
-      say "GitHub calls it UNMERGEABLE there: it conflicts with its base branch or with one ahead of it, and the queue can't merge it like that."
-      warn_queue_replay "$url"
+      reason=$(jq -r '.mergeQueueEntry | if has("headCommit") and .headCommit == null then "conflict" elif .headCommit.statusCheckRollup.state == "FAILURE" then "failed" else "unknown" end' <<<"$info")
+      case $reason in
+        conflict)
+          say "GitHub calls it UNMERGEABLE there: it conflicts with its base branch or with one ahead of it, and the queue can't merge it like that."
+          warn_queue_replay "$url" ;;
+        failed)
+          failed=$(jq -r '[.mergeQueueEntry.headCommit.statusCheckRollup.contexts.nodes[]?
+            | select((.conclusion // .state // "") | IN("FAILURE","ERROR","CANCELLED","TIMED_OUT","ACTION_REQUIRED"))
+            | ((.name // .context // "check") | gsub("[[:cntrl:]]"; " ")) as $name
+            | (.checkSuite.workflowRun.url // .detailsUrl // .targetUrl // "") as $url
+            | $name + (if $url == "" then "" else " (" + $url + ")" end)] | if length == 0 then "failed check details are unavailable" else join(", ") end' <<<"$info")
+          say "GitHub calls it UNMERGEABLE there: its queue build failed: $failed."
+          strategy=$(jq -r '.mergeQueueEntry.mergeQueue.configuration.mergingStrategy // ""' <<<"$info")
+          if [ "$strategy" = HEADGREEN ]; then
+            say "In this HEADGREEN queue, it can stay queued and still merge if a build behind it passes, unless the failure is its own."
+          fi ;;
+        *) say "GitHub calls it UNMERGEABLE there, but the reason is not known." ;;
+      esac
     else
       say "Something to add? If it is right as it is, leave it queued and put the rest in a second pull request. If that needs this change or touches the same lines, push its branch now and open its pull request once this has merged (gh ouro-pr --help says how)."
     fi

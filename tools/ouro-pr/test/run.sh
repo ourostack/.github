@@ -1123,7 +1123,7 @@ replay_tests() (
   outputs "a fetch that works" && logged "pr merge --auto --squash --subject Choice (#9)" || exit 1
   git config --unset core.sshCommand
   git remote set-url Upstream https://github.com/ourostack/example.git
-  jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
+  jq '.data.repository.pullRequest |= (. + {state:"OPEN",isInMergeQueue:true,mergeQueueEntry:{state:"UNMERGEABLE",headCommit:null,position:1,enqueuedAt:"2027-01-15T07:50:00Z"},autoMergeRequest:null})' "$work/stub/queue" >"$work/stub/merge-status"
   ouro "$PWD" "" status 9 >"$work/out" 2>&1
   outputs "GitHub calls it UNMERGEABLE" && outputs "$first (Choose mine): choice" || exit 1
   if outputs "leave it queued"; then exit 1; fi
@@ -2106,6 +2106,29 @@ check "status says where an extra goes" outputs "leave it queued and put the res
 check "status says to push an overlapping extra now" outputs "push its branch now and open its pull request once this has merged"
 check "status says how to take a wrong one out" outputs 'take it out: gh ouro-pr wait https://github.com/ourostack/example/pull/5'
 check "status changes nothing" lacks "dequeuePullRequest"
+jq '.data.repository.pullRequest.mergeQueueEntry |= (. + {state:"UNMERGEABLE",headCommit:{oid:"abc",statusCheckRollup:{state:"FAILURE",contexts:{nodes:[{name:"build",conclusion:"FAILURE",detailsUrl:"https://github.com/o/r/actions/runs/42"}]}}}} | .mergeQueue.configuration.mergingStrategy = "HEADGREEN")' "$work/stub/merge-status" >"$work/stub/queue-failed"
+cp "$work/stub/queue-failed" "$work/stub/merge-status"
+expect 0 "status reports a failed queue build" ouro "$clone" s status 5
+check "status names the failed queue check and run" outputs "build (https://github.com/o/r/actions/runs/42)"
+check "status explains HEADGREEN" outputs "a build behind it passes"
+check "status distinguishes its own failure" outputs "unless the failure is its own"
+check "status does not call a failed build a conflict" bash -c '! grep -qi conflict "$1"' _ "$work/out"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit = null' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue conflict" ouro "$clone" s status 5
+check "status preserves the conflict message" outputs "it conflicts with its base branch or with one ahead of it"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup = null' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports an unknown queue problem" ouro "$clone" s status 5
+check "status does not guess when checks are unreadable" outputs "reason is not known"
+check "status does not call an unknown problem a conflict" bash -c '! grep -qi conflict "$1"' _ "$work/out"
+jq 'del(.data.repository.pullRequest.mergeQueueEntry.headCommit)' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a missing queue commit field as unknown" ouro "$clone" s status 5
+check "status does not mistake a missing field for a null commit" outputs "reason is not known"
+jq '.data.repository.pullRequest.mergeQueueEntry.headCommit.statusCheckRollup.state = "PENDING"' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a queue build still in progress" ouro "$clone" s status 5
+check "status does not guess while the queue build runs" outputs "reason is not known"
+jq '.data.repository.pullRequest.mergeQueueEntry.mergeQueue.configuration.mergingStrategy = "ALLGREEN"' "$work/stub/queue-failed" >"$work/stub/merge-status"
+expect 0 "status reports a failure in an ALLGREEN queue" ouro "$clone" s status 5
+check "status does not promise HEADGREEN behavior in ALLGREEN" bash -c '! grep -q "a build behind it passes" "$1"' _ "$work/out"
 echo '{"data":{"repository":{"pullRequest":{"state":"OPEN","isInMergeQueue":true,"mergeQueueEntry":{"position":1,"enqueuedAt":"bad","mergeQueue":{"entries":{"totalCount":0}}},"autoMergeRequest":null}}}}' >"$work/stub/merge-status"
 expect 0 "status still gives advice when queue details are inconsistent" ouro "$clone" s status 5
 check "status does not invent a wait or a count" outputs "It has waited an unknown number of minutes, and an unknown number are behind it"
@@ -2864,9 +2887,12 @@ END
   jq 'del(.data.repository.mergeQueue.entries)' "$tmp/none" >"$tmp/no-queue"
   FAKE_QUEUE="$tmp/no-queue" publish
   silent "a branch without a queue named one"
-  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE")' "$tmp/queue" >"$tmp/leaving"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(.state = "UNMERGEABLE" | .headCommit = null)' "$tmp/queue" >"$tmp/leaving"
   FAKE_QUEUE="$tmp/leaving" publish
   silent "one that GitHub is dropping was named"
+  jq '.data.repository.mergeQueue.entries.nodes |= map(. + {state:"UNMERGEABLE",headCommit:{statusCheckRollup:{state:"FAILURE"}}})' "$tmp/queue" >"$tmp/failed-build"
+  FAKE_QUEUE="$tmp/failed-build" publish
+  same "a failed build ahead can still merge and is compared" "#13 #14 " "$(named)"
   jq '.data.repository.mergeQueue.entries.nodes |= map(.pullRequest |= (.changedFiles = 101 | .files.nodes = []))' "$tmp/queue" >"$tmp/long"
   FAKE_QUEUE="$tmp/long" publish
   same "one whose list of files is cut short is still compared" "#13 #14 " "$(named)"
