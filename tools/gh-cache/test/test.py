@@ -81,6 +81,7 @@ class Cache(unittest.TestCase):
             f.write("2026-01-01T00:30:00Z\tcharged\tPOST\t/graphql PullRequestForRun\t/private/folder\n")
             f.write("2026-01-01T00:31:00Z\tcharged\tPOST\t/graphql?query=x\t/private/folder\n")
             f.write("2026-01-01T00:32:00Z\tfree\tGET\t/repos/example/private\t/private/folder\n")
+            f.write("2026-01-01T00:32:30Z\trefused\tGET\t/repos/example/private\t/private/folder\t\t\n")
             f.write("2026-01-01T00:33:00Z\tinvoked\tGH\tgh api\t/private/folder\n")
             f.write("2026-01-01T01:00:00Z\tcharged\tGET\t/repos/example/private\t/private/folder\n")
         command = [self.home + "/.local/share/gh-cache/bin/gh-cache", "totals", "2026-01-01"]
@@ -106,7 +107,7 @@ class Cache(unittest.TestCase):
         self.assertNotIn("private", incomplete.stderr)
         for fields in ("charged\tGET\t\t/private", "charged\tGET\t/repos/example\t\tcore",
                        "unknown\tGET\t/repos/example\t/private", "charged\tbad method\t/repos/example\t/private",
-                       "charged\tGET\tnot-a-path\t/private"):
+                       "charged\tGET\tnot-a-path\t/private", "refused\tGET\t/repos/example\t/private"):
             with open(store + "/calls-2026-01-01.tsv", "w") as f:
                 f.write("2026-01-01T00:00:00Z\t" + fields + "\n")
             malformed = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=60)

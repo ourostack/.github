@@ -19,6 +19,7 @@ def main():
             if (len(fields) != 5 or not all(fields) or not fields[4].split("\t", 1)[0] or not line.endswith("\n")
                     or fields[1] not in ("charged", "free", "kept", "refused", "invoked")
                     or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", fields[2])
+                    or (fields[1] == "refused" and len(fields[4].split("\t")) < 3)
                     or (fields[1] != "invoked" and not fields[3].startswith("/"))):
                 raise ValueError("the call log contains an incomplete line")
             when = datetime.datetime.strptime(fields[0], "%Y-%m-%dT%H:%M:%SZ")
