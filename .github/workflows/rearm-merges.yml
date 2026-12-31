@@ -18,9 +18,9 @@ on:
   workflow_dispatch:
   push: # Only the tests: the schedule does the rest.
     branches: [main]
-    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", "tools/queue-flakes/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/no-ai-trailer/**", "tools/red-main/**", "tools/dev-box/**", "tools/queue-flakes/**", ".github/workflows/rearm-merges.yml", ".github/workflows/auto-revert*.yml"]
 
 permissions:
   contents: read
@@ -39,7 +39,9 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            .github/workflows
+            tools
       - name: The checkout failed or hung, so move it aside and try once more
         if: steps.checkout.outcome != 'success'
         run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
@@ -47,7 +49,9 @@ jobs:
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
         with:
-          sparse-checkout: tools
+          sparse-checkout: |
+            .github/workflows
+            tools
       - name: Test the message cleaner and the detection
         run: node --test tools/rearm-merges/rearm-merges.test.mjs
       - name: Sign in as the Ouro Merge Keeper app

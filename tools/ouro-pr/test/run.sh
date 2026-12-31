@@ -11,6 +11,7 @@ script="$here/../ouro-pr.sh"
 work="$here/.scratch-$$"
 rm -rf "$work"; mkdir -p "$work/bin" "$work/stub"
 trap 'rm -rf "$work"' EXIT
+real_gh=$(command -v gh)
 ln -s "$here/stub-gh.sh" "$work/bin/gh"
 fails=0
 ok() { echo "ok   $1"; }
@@ -888,6 +889,77 @@ check "the label is printed, not created" outputs "[dry-run] gh label create pro
 check "the PR is printed" outputs "[dry-run] gh pr create"
 check "the printed PR carries the probe label" outputs "--label probe"
 check "nothing is pushed in a dry run" not_pushed "$work/r10" feature
+
+# A word or flag nobody knows is refused before the push, and the value of a passed-on flag gets through (#1208). The flags are
+# read from gh's own help, so the real gh gives it here: a gh that words its help another way fails these.
+"$real_gh" pr create --help >"$work/stub/create-help"
+new_repo "$work/w1"
+refused() { # refused <what it says> <args...>
+  local says=$1; shift
+  stub ""
+  expect 2 "refused: $*" ouro "$work/w1/clone" "" --body-file "$body" "$@"
+  check "it says: $says" outputs "$says"
+  check "nothing is pushed and no PR is opened" bash -c "! grep -q 'pr create --base' '$work/stub/log' && ! git --git-dir='$work/w1/origin.git' rev-parse -q --verify refs/heads/feature"
+}
+stub ""
+expect 2 "a mistyped command is refused" ouro "$work/w1/clone" "" stauts 1184
+check "it names the likely one" outputs 'I don'"'"'t know "stauts". Did you mean status?'
+check "it lists the commands" outputs "gh ouro-pr status <issue-or-pr>"
+check "it pushes nothing" not_pushed "$work/w1" feature
+check "it asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+refused 'I don'"'"'t know "list". Nothing' list
+refused 'I don'"'"'t know "the".' --title Fix the thing
+refused 'I don'"'"'t know "bug".' --label=ui bug
+refused 'I don'"'"'t know "bug".' --fill bug
+refused 'I don'"'"'t know "--dryrun". Did you mean --dry-run?' --dryrun
+refused 'I don'"'"'t know "--lable". Did you mean --label?' --lable bug
+refused 'I don'"'"'t know "-z".' -z
+refused '--label needs a value' --label --dry-run
+refused '--label needs a value' --label
+refused '--label needs a value' --label --fill=true
+for flag in --title --base --body-file; do refused "$flag needs a value" "$flag" --dry-run; done
+for flag in --title --label; do
+  for next in "--body=two words" -- --dryrun --dry_run --dryrun2 -fa "-mNext one"; do refused "$flag needs a value" "$flag" "$next"; done
+done
+refused 'I don'"'"'t know "-f.".' -f. stauts
+refused 'nothing goes after --, and "stauts" does' -- stauts
+refused 'help goes first' --title Add help
+for flag in --draft=true -d=true -fd; do refused 'no drafts' "$flag"; done
+refused '--dry-run is true or false' --dry-run=yes
+refused '--done-waiting goes with a command' --done-waiting "all fixed"
+refused '--hold goes with a command' --hold 5 --done-waiting "all fixed"
+refused 'merge goes first: gh ouro-pr merge' merge 12
+for words in help "--dry-run help" "help claim" "help help" --help=true; do
+  stub ""
+  # shellcheck disable=SC2086 # one argument a word
+  expect 0 "$words prints help" ouro "$work/w1/clone" "" $words
+  check "it is help" outputs "gh ouro-pr claim <issue>"
+  check "it pushes nothing" not_pushed "$work/w1" feature
+  check "it asks GitHub nothing" bash -c "! grep -q . '$work/stub/log'"
+done
+stub ""
+expect 2 "help for a mistyped command is refused" ouro "$work/w1/clone" "" help cliam
+check "it names the likely one" outputs "Did you mean claim?"
+mkdir -p "$work/alone/bin"; cp "$script" "$work/alone/ouro-pr.sh"
+printf '#!/bin/sh\nexit 1\n' >"$work/alone/bin/gh"; cp "$work/alone/bin/gh" "$work/alone/bin/curl"; chmod +x "$work/alone/bin/"*
+expect 2 "help that can't be fetched fails" env OURO_PR_MAIN=1 PATH="$work/alone/bin:$PATH" bash "$work/alone/ouro-pr.sh" help watch
+check "and doesn't call the command unknown" silent "I don't know"
+stub ""
+expect 0 "--dry-run=true is a dry run" ouro "$work/w1/clone" "" --body-file "$body" --dry-run=true
+check "it prints the push" outputs "[dry-run] git push"
+check "and doesn't make it" not_pushed "$work/w1" feature
+stub ""
+expect 0 "flags for gh pr create are passed on with their values" ouro "$work/w1/clone" "" --body-file "$body" \
+  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body "- one" --label "--probe now skips it" --body --- --draft=false --
+check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit --label -wip --label=--odd --body - one --label --probe now skips it --body ---"
+check "and the branch is pushed" pushed "$work/w1" feature
+# An older gh lists --fill without [=true|false].
+sed -i.new 's/\[=true|false\]/   /' "$work/stub/create-help"
+new_repo "$work/w1"
+refused 'I don'"'"'t know "bug".' --fill bug
+stub ""
+expect 0 "an older gh's flags are passed on too" ouro "$work/w1/clone" "" --body-file "$body" --fill --label bug
+check "with their values" logged "--fill --label bug"
 
 # The tip merges cleanly, but replaying the original edit loses the merge's resolution.
 replay_tests() (
@@ -2562,7 +2634,10 @@ same_files_tests() (
 case "$*" in
   *refUpdateRule*) echo "true true --squash 1" ;;
   "repo view "*) echo "o/r main" ;;
+  "ouro-pr same-files "*) shift; exec bash "$FAKE_SCRIPT" "$@" ;;
+  "api --paginate --slurp repos/o/r/pulls/4565/files?per_page=100 "*) cat "${FAKE_FILES:-/dev/null}" ;;
   "pr view "*"--json title,body"*) echo 'titled "x", and its description starts "y"' ;;
+  "pr view "*"--json "*files*) cat "$FAKE_MINE" ;;
   "pr view "*) exit 1 ;;
   "pr create "*) echo "https://github.com/o/r/pull/$FAKE_NEW" ;;
   "pr list "*changedFiles*) [ -z "${FAKE_NO_READ:-}" ] || exit 1; [ -z "${FAKE_SLOW:-}" ] || exec sleep 60; cat "$FAKE_OPEN" ;;
@@ -2574,7 +2649,7 @@ GH
   git config user.email t@example.com; git config user.name t
   git remote add origin "$tmp/origin.git"
   git commit -q --allow-empty -m base && git push -q origin main
-  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open"
+  export PATH="$tmp/bin:$PATH" OURO_PR_MAIN=1 FAKE_OPEN="$tmp/open" FAKE_MINE="$tmp/mine" FAKE_SCRIPT="$script"
   branch() { # branch <name> <file...>: a branch from main that changes them
     git checkout -q -b "$1" main; shift
     for f in "$@"; do mkdir -p "$(dirname "$f")"; echo "$f" >"$f"; done
@@ -2605,6 +2680,10 @@ Read by: a fresh agent.
 Caught by: the voice tests, on #4537's Linux check.
 BODY
   branch voice "$voice/media_actuator.rs" "$voice/media_plane.rs" "$voice/support/mod.rs"
+  jq -n --arg body "$(cat "$tmp/body")" --arg oid "$(git rev-parse HEAD)" \
+    --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '{url:"https://github.com/o/r/pull/4565",title:"Keep the voice tests ports",body:$body,baseRefName:"main",
+      files:[$a,$b,$c] | map({path:.}),changedFiles:3,commits:[{oid:$oid,messageHeadline:"Change some tests",messageBody:""}]}' >"$tmp/mine"
   publish 4565 "Keep the voice tests' ports from being taken by other tests"
   tail -n 4 "$tmp/out" >"$tmp/end"
   diff - "$tmp/end" >&2 <<'END' || fail "the voice pair's end is different"
@@ -2616,9 +2695,37 @@ END
   FAKE_NO_READ=1 publish 4565 "Keep the voice tests' ports"
   silent "a failed read named one"
   grep -q "auto-merge on" "$tmp/out" || fail "a failed read stopped auto-merge"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a failed read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry didn't compare the published pull request"
+  jq '.body = "Replaces #4551."' "$tmp/mine" >"$tmp/named"
+  FAKE_MINE="$tmp/named" $retry >"$tmp/retry" 2>&1 || fail "a retry with a named pull request failed"
+  [ ! -s "$tmp/retry" ] || fail "a retry named the pull request it replaces"
+  jq '.changedFiles = 101' "$tmp/mine" >"$tmp/incomplete"
+  if FAKE_MINE="$tmp/incomplete" $retry >"$tmp/retry" 2>&1; then fail "a retry accepted an incomplete file list"; fi
+  grep -qF "couldn't compare" "$tmp/retry" || fail "an incomplete file list wasn't reported"
+  jq -n --arg a "$voice/media_actuator.rs" --arg b "$voice/media_plane.rs" --arg c "$voice/support/mod.rs" \
+    '[$a,$b,$c] + [range(0;98) | "extra\(.)"]' >"$tmp/files"
+  FAKE_MINE="$tmp/incomplete" FAKE_FILES="$tmp/files" $retry >"$tmp/retry" 2>&1 || fail "a retry couldn't read all pages of files"
+  [ ! -s "$tmp/retry" ] || fail "a large pull request was compared with only its first files"
   FAKE_SLOW=1 OURO_PR_FILES_WAIT=1 publish 4565 "Keep the voice tests' ports"
   silent "a read that hangs named one"
+  retry=$(sed -n 's/^ouro-pr: .* \(gh ouro-pr same-files https:\/\/github.com\/o\/r\/pull\/4565\).*$/\1/p' "$tmp/out")
+  [ -n "$retry" ] || fail "a hanging read didn't say how to compare"
+  $retry >"$tmp/retry" 2>&1 || fail "the retry after a hanging read failed"
+  grep -qF '#4551 ' "$tmp/retry" || fail "the retry after a hanging read didn't name the earlier pull request"
   tail -n 1 "$tmp/out" | grep -q "pull/4565$" || fail "a read that hangs kept the link back"
+  echo 'not json' >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "invalid JSON wasn't reported"
+  : >"$tmp/bad-open"
+  FAKE_OPEN="$tmp/bad-open" publish 4565 "Keep the voice tests' ports"
+  grep -qF 'gh ouro-pr same-files https://github.com/o/r/pull/4565' "$tmp/out" || fail "an empty read wasn't reported"
+  echo '[]' >"$tmp/empty"
+  FAKE_OPEN="$tmp/empty" publish 4565 "Keep the voice tests' ports"
+  silent "an empty comparison named one"
+  if grep -qF 'gh ouro-pr same-files' "$tmp/out"; then fail "a successful empty comparison was reported as a failure"; fi
   publish 4565 "Keep the voice tests' ports" --probe
   silent "a probe was told"
 
