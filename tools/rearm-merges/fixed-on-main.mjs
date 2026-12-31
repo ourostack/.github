@@ -56,6 +56,11 @@ const DETAIL = `query($id:ID!){node(id:$id){... on PullRequest{id number url sta
 const SUITES = `checkSuites(first:20){nodes{createdAt checkRuns(first:1,filterBy:{checkName:$check,checkType:LATEST}){nodes{conclusion startedAt}}}} status{context(name:$check){state createdAt}}`;
 // Ten commits a page: GitHub refuses a larger question in a repository with many checks.
 const PAGES = 20;
+// The workflow stops this job after 9 minutes, and one question can take all those pages. So every pull request first gets a quick
+// look, those that are ready are updated, and only then come the long looks, starting with another pull request each time.
+const QUICK_PAGES = 2;
+const QUICK_LOOKS_MS = 4 * MINUTE;
+const ALL_LOOKS_MS = 6.5 * MINUTE;
 const history = (of) => `query($owner:String!,$name:String!,$ref:String!,$check:String!,$after:String){repository(owner:$owner,name:$name){ref(qualifiedName:$ref){target{... on Commit{
   history(first:10,after:$after){pageInfo{hasNextPage endCursor} nodes{oid ${of}}}}}}}}`;
 const ON_BASE = history(`committedDate parents(first:1){nodes{oid}} ${SUITES} associatedPullRequests(first:1){nodes{mergedAt}}`);
@@ -66,7 +71,7 @@ const UPDATE = `mutation($id:ID!,$head:GitObjectID!){updatePullRequestBranch(inp
 const ADD = `mutation($id:ID!,$b:String!){addComment(input:{subjectId:$id,body:$b}){commentEdge{node{id}}}}`;
 const EDIT = `mutation($id:ID!,$b:String!){updateIssueComment(input:{id:$id,body:$b}){clientMutationId}}`;
 const DELETE = `mutation($id:ID!){deleteIssueComment(input:{id:$id}){clientMutationId}}`;
-const NEWEST = `query($id:ID!){node(id:$id){... on PullRequest{state headRefOid isInMergeQueue autoMergeRequest{enabledAt} commits(last:5){nodes{commit{${COMMIT}}}}}}}`;
+const NEWEST = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:5){nodes{commit{${COMMIT}}}}}}}`;
 
 export function candidates() {
   const all = [];
@@ -96,32 +101,6 @@ function verdict(commit) {
 
 const landedAt = (commit) => Date.parse(commit.associatedPullRequests?.nodes?.[0]?.mergedAt ?? commit.committedDate);
 
-// When main last got to where this check passes, so that a pull request tested before then may pass now, and when that began (null
-// if these commits don't show it). `at` is NaN while main fails it, or when nothing says it passes. Newest commit first; `merged`
-// has the checks each commit's pull request passed before it merged, for commits on which main didn't run this one. `more` says
-// that an older commit could still change the answer.
-export function passesOn(commits, merged, now) {
-  const said = commits.map((commit) => ({ landed: landedAt(commit), ...verdict(commit) }));
-  const mainRuns = said.some((it) => it.passed || it.failed || it.going);
-  const from = said.findIndex((it) => it.failed);
-  // When main broke: the oldest of its failures since it last passed.
-  const passed = said.findIndex((it, i) => i > from && it.passed);
-  const broke = from < 0 ? NaN : said.slice(from, passed < 0 ? undefined : passed).filter((it) => it.failed).at(-1).landed;
-  const passes = [];
-  let more = false;
-  for (const [i, it] of said.slice(0, from < 0 ? undefined : from).entries()) {
-    if (it.passed) passes.push(it.landed);
-    else if (!it.going && !(mainRuns && now - it.landed < MAIN_STARTS_MS)) {
-      // It passed as a pull request. After main broke, that counts only if it was tested with a main that was broken.
-      const own = verdict(merged.get(commits[i].oid));
-      if (!own.passed) continue;
-      if (own.testedAt < broke) more ||= passed < 0;
-      else passes.push(it.landed);
-    }
-  }
-  return { at: passes[0] ?? NaN, since: from >= 0 && passes.length ? passes.at(-1) : null, first: passes.at(-1), broken: from >= 0, more };
-}
-
 // The commits main itself went through. A merge commit brings a pull request's own commits into the history too.
 function ownLine(commits) {
   const byOid = new Map(commits.map((commit) => [commit.oid, commit]));
@@ -130,36 +109,91 @@ function ownLine(commits) {
   return line;
 }
 
-function mainReader(now) {
+class NeedsLongerLook extends Error {}
+
+// Whether each of these is true, as far as it takes to know if any is. Throws only if that hangs on one that needs a longer look.
+function find(names, isTrue) {
+  let longer = null;
+  for (const name of names) {
+    try {
+      if (isTrue(name)) return name;
+    } catch (err) {
+      if (!(err instanceof NeedsLongerLook)) throw err;
+      longer = err;
+    }
+  }
+  if (longer) throw longer;
+  return null;
+}
+
+// Says when a check began to pass on main. `look` holds how far back it may read now, and until when.
+function mainReader(now, look) {
   const known = new Map();
-  // Reads back until it knows whether the check passes on a main newer than `until`. With `whole`, it also finds out whether main
-  // broke and was fixed again after `until`.
-  return (repo, base, check, until, whole = false) => {
+  const reader = (repo, base, check) => {
     const key = `${repo} ${base} ${check}`;
     if (!known.has(key)) known.set(key, { pages: [], merged: new Map() });
     const { pages, merged } = known.get(key);
     const [owner, name] = repo.split("/");
-    const ask = (query, after) => gql(query, { owner, name, ref: `refs/heads/${base}`, check, ...(after ? { after } : {}) }).repository?.ref?.target?.history;
-    for (let count = 1; ; count++) {
-      if (count > pages.length) {
-        const after = pages.at(-1)?.pageInfo.endCursor;
-        const page = ask(ON_BASE, after);
-        if (!page) return passesOn([], merged, now);
-        pages.push({ ...page, after });
+    const ask = (query, after) => {
+      if (look.clock() > look.until) throw new NeedsLongerLook();
+      return gql(query, { owner, name, ref: `refs/heads/${base}`, check, ...(after ? { after } : {}) }).repository?.ref?.target?.history;
+    };
+    const more = () => {
+      const last = pages.at(-1)?.pageInfo;
+      if (pages.length >= PAGES || last?.hasNextPage === false) return false;
+      if (pages.length >= look.pages) throw new NeedsLongerLook();
+      const page = ask(ON_BASE, last?.endCursor);
+      if (!page) return false;
+      pages.push({ ...page, after: last?.endCursor });
+      return true;
+    };
+    // Main's commits, newest first, and what main's own run said on each: as many as it takes for `enough` to be true of one.
+    const readTo = (enough) => {
+      for (;;) {
+        const line = ownLine(pages.flatMap(({ nodes }) => nodes)).map((commit) => ({ oid: commit.oid, landed: landedAt(commit), ...verdict(commit) }));
+        const end = line.findIndex(enough);
+        if (end >= 0 || !more()) return { line, end };
       }
-      const commits = ownLine(pages.slice(0, count).flatMap(({ nodes }) => nodes));
-      const page = pages[count - 1];
-      const verdicts = commits.map(verdict);
-      const end = verdicts.findIndex((it) => it.failed || (it.passed && !whole));
-      const silent = (end < 0 ? commits : commits.slice(0, end)).filter((_, i) => !verdicts[i].passed && !verdicts[i].going);
-      if (!page.asked && page.nodes.some((commit) => silent.includes(commit))) {
-        for (const commit of ask(ON_MERGED, page.after)?.nodes ?? []) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
-        page.asked = true;
+    };
+    // When main broke: the oldest of its failures since it last passed.
+    const brokeAt = (from) => {
+      const { line, end } = readTo((it, i) => i > from && it.passed);
+      return line.slice(from, end < 0 ? undefined : end).filter((it) => it.failed).at(-1).landed;
+    };
+    // What a commit's pull request said before it merged, where main ran nothing. After main broke, a pass counts only if it was
+    // tested with a main that was broken. Main's own run gets an hour to start, if main runs this check at all.
+    const passedBefore = (it, mainRuns, broke) => {
+      if (it.passed || it.going || (mainRuns && now - it.landed < MAIN_STARTS_MS)) return it.passed;
+      if (!merged.has(it.oid)) {
+        const page = pages.find(({ nodes }) => nodes.some(({ oid }) => oid === it.oid));
+        for (const { oid } of page.nodes) merged.set(oid, undefined);
+        const asked = ask(ON_MERGED, page.after)?.nodes ?? [];
+        for (const commit of asked) merged.set(commit.oid, commit.associatedPullRequests?.nodes?.[0]?.commits?.nodes?.[0]?.commit);
       }
-      const answer = passesOn(commits, merged, now);
-      const settled = whole ? answer.broken || answer.first < until : answer.broken || answer.at > 0 || landedAt(commits.at(-1)) < until;
-      if ((settled && !answer.more) || !page.pageInfo.hasNextPage || count >= PAGES) return answer;
-    }
+      const own = verdict(merged.get(it.oid));
+      return own.passed && !(own.testedAt < broke);
+    };
+    return { readTo, brokeAt, passedBefore };
+  };
+  return {
+    // Whether the check passes now on a main that is newer than this.
+    passesSince(repo, base, check, time) {
+      const { readTo, brokeAt, passedBefore } = reader(repo, base, check);
+      const { line, end } = readTo((it) => it.passed || it.failed);
+      const newer = line.slice(0, end < 0 ? undefined : end + 1).filter((it) => it.landed > time && !it.failed);
+      if (!newer.length) return false;
+      const broke = line[end]?.failed ? brokeAt(end) : NaN;
+      return newer.some((it) => passedBefore(it, end >= 0 || line.some(({ going }) => going), broke));
+    },
+    // Whether main itself failed the check, and a fix came after this.
+    fixedSince(repo, base, check, time) {
+      const { readTo, brokeAt, passedBefore } = reader(repo, base, check);
+      const { line, end } = readTo((it) => it.failed || (it.passed && it.landed < time));
+      if (!line[end]?.failed) return false;
+      const broke = brokeAt(end);
+      const first = line.slice(0, end).findLast((it) => passedBefore(it, true, broke));
+      return Boolean(first) && first.landed > time;
+    },
   };
 }
 
@@ -174,8 +208,8 @@ function passedOn(pr, oid, check) {
 
 // How many new runs each check has had since it last passed, and when the last one began (null if the next needn't wait for it).
 export function triesSoFar(pr) {
-  const note = retryNote(pr);
-  if (note?.commit !== authorsCommit(pr)) return { tries: {}, at: null };
+  const note = lastNote(pr);
+  if (!note.commit) return { tries: {}, at: null };
   const commits = branch(pr);
   const first = commits.findIndex((commit) => isRetryCommit(commit, note));
   if (first < 0 && note.outcome === "updated") return { tries: note.before, at: null };
@@ -212,32 +246,43 @@ function obstacle(pr) {
 }
 const NOT_ALLOWED = "It and its base have both changed the same workflow file, and GitHub doesn't let the merge keeper write those.";
 
-// Why this one gets no new run now, or null. Leaves what it found out on the pull request.
-export function whyNot(pr, passes, now) {
+// Why nothing may update this one, whatever its checks say, or null.
+function offLimits(pr) {
   if (pr.state !== "OPEN" || pr.isDraft || !pr.autoMergeRequest || pr.isInMergeQueue || pr.isCrossRepository) return "it isn't waiting to merge";
-  if (pr.mergeable !== "MERGEABLE") return "GitHub can't merge it as it is";
+  if (pr.mergeable === "CONFLICTING") return "it has a conflict";
   if (standingWaits(pr).length || (pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return "it's on hold";
   if (pr.comments?.totalCount > 100) return "it has more than 100 comments, and one of them may put it on hold";
+  return null;
+}
+
+// Why this one gets no new run now, or null. Leaves what it found out on the pull request.
+export function whyNot(pr, main, now) {
+  if (offLimits(pr)) return offLimits(pr);
+  if (pr.mergeable !== "MERGEABLE") return "GitHub doesn't say yet whether it has a conflict";
   const failed = failedRuns(pr);
   if (!failed.length) return "no required check failed";
   const pushed = Date.parse(pr.commits.nodes[0].commit.committedDate);
   const going = unfinishedRuns(pr).filter(({ startedAt }) => now - (startedAt || pushed) < STUCK_MS);
   if (going.length) return `${going.map(({ name }) => name).join(", ")} hasn't ended yet`;
   if (now - Math.max(...failed.map(({ endedAt }) => endedAt)) < GRACE_MS) return "it failed less than half an hour ago, and its author may be on it";
-  const passesSince = (name, until, whole) => passes(pr.repository.nameWithOwner, pr.baseRefName, name, until, whole);
-  const unfixed = failed.filter(({ name, testedAt }) => !(passesSince(name, testedAt).at > testedAt));
-  if (unfixed.length) return `${unfixed.map(({ name }) => name).join(", ")} hasn't passed on a newer ${pr.baseRefName}`;
-  pr.soFar = triesSoFar(pr);
+  const where = [pr.repository.nameWithOwner, pr.baseRefName];
+  const names = failed.map(({ name }) => name);
+  const testedAt = Object.fromEntries(failed.map((it) => [it.name, it.testedAt]));
+  const unfixed = find(names, (name) => !main.passesSince(...where, name, testedAt[name]));
+  if (unfixed) return `${unfixed} hasn't passed on a newer ${pr.baseRefName}`;
+  pr.soFar ??= triesSoFar(pr);
   const { tries, at } = pr.soFar;
-  const fixedSince = (name, time) => passesSince(name, time, true).since > time;
-  const most = Math.max(...failed.map(({ name }) => tries[name] ?? 0));
+  const most = Math.max(...names.map((name) => tries[name] ?? 0));
   const next = at + waitAfter(most);
-  if (at && most && now < next && !failed.some(({ name }) => tries[name] && fixedSince(name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
+  if (at && most && now < next && !find(names.filter((name) => tries[name]), (name) => main.fixedSince(...where, name, at))) return `it failed again after ${most} new run(s), so the next one is due at ${new Date(next).toISOString().slice(0, 16)}Z`;
+  const { told } = lastNote(pr);
+  pr.told = told && names.every((name) => told.checks.includes(name)) && !find(names, (name) => main.fixedSince(...where, name, told.at)) ? told : undefined;
   pr.obstacle = obstacle(pr);
-  const note = retryNote(pr);
-  pr.told = note?.outcome === "refused" && note.commit === authorsCommit(pr) && !failed.some(({ name }) => !note.checks.includes(name) || fixedSince(name, note.toldAt));
   return pr.obstacle && pr.told ? "this app can't update it, and its owner was told" : null;
 }
+
+// Our note, while it's about what the author last pushed.
+const lastNote = (pr) => { const note = retryNote(pr); return note?.commit === authorsCommit(pr) ? note : {}; };
 
 function noteText(pr, note, why) {
   const base = `\`${pr.baseRefName}\``;
@@ -259,24 +304,25 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
   const before = pr.soFar.tries;
   const tries = { ...before, ...Object.fromEntries(checks.map((name) => [name, (before[name] ?? 0) + 1])) };
   const old = retryNote(pr);
-  const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before };
+  const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before, told: pr.told };
   if (dryRun) {
     log(`would ${pr.obstacle ? "tell the owner of" : "merge main into"} ${label(pr)}: ${names} has since passed on main`);
     return !pr.obstacle;
   }
   const add = (body) => gql(ADD, { id: pr.id, b: body }).addComment.commentEdge.node.id;
-  // Always a new comment, because GitHub tells nobody about an edited one.
+  // Anything its owner has to know is a new comment, because GitHub tells nobody about an edited one.
   const tell = (why, rest) => {
-    add(noteText(pr, { ...note, outcome: "refused", toldAt: now, ...rest }, why));
+    add(noteText(pr, { ...note, outcome: "refused", told: { at: now, checks }, ...rest }, why));
     log(`told the owner of ${label(pr)} to merge main in: ${why}`);
   };
   if (pr.obstacle) {
     tell(pr.obstacle, { tries: before });
     return false;
   }
-  // The keeper merges main in too, for the one whose turn it is, and this read the pull request a while ago.
-  const newest = gql(NEWEST, { id: pr.id }).node;
-  if (newest?.state !== "OPEN" || newest.headRefOid !== pr.headRefOid || newest.isInMergeQueue || !newest.autoMergeRequest) {
+  // This read the pull request a while ago. Since then somebody may have put it on hold, or the merge keeper merged main in for
+  // its turn.
+  const newest = gql(DETAIL, { id: pr.id }).node;
+  if (!newest || newest.headRefOid !== pr.headRefOid || offLimits(newest)) {
     log(`left ${label(pr)} alone: it has changed since it was read`);
     return false;
   }
@@ -290,22 +336,23 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
     // GitHub may have merged it and still answered with an error.
     if (!madeBy(pr, note)) {
       const text = errorText(err).trim();
+      // After one of these it may still turn out merged, so the comment stays as it is, and the branch says whether the run counts.
+      if (TRANSIENT.test(text) || QUOTA_OUT.test(text)) throw err;
       if (NO_WORKFLOW_SCOPE.test(text)) {
-        if (pr.told) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "refused", github: true, toldAt: old.toldAt }, NOT_ALLOWED) });
+        if (pr.told) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "refused", github: true }, NOT_ALLOWED) });
         else {
           tell(NOT_ALLOWED, { github: true });
           putBack();
         }
         return false;
       }
-      if (ALREADY_CURRENT.test(text) || HEAD_MOVED.test(text)) {
-        putBack();
-        log(`left ${label(pr)} alone: somebody got there first`);
-        return false;
-      }
-      // After a timeout it may still turn out merged, so the comment stays as it is, and the branch says whether the run counts.
-      if (!TRANSIENT.test(text) && !QUOTA_OUT.test(text)) gql(EDIT, { id, b: noteText(pr, { ...note, outcome: "failed", tries: before }, text.split("\n")[0]) });
-      throw err;
+      const why = text.split("\n")[0];
+      const known = ALREADY_CURRENT.test(text) || HEAD_MOVED.test(text) ? "somebody got there first" : old?.outcome === "failed" && old.why === why && `GitHub still says: ${why}`;
+      if (!known) add(noteText(pr, { ...note, outcome: "failed", tries: before, why }, why));
+      putBack();
+      if (!known) throw err;
+      log(`left ${label(pr)} alone: ${known}`);
+      return false;
     }
   }
   log(`merged main into ${label(pr)}: ${names} has since passed on main (run ${Math.max(...checks.map((name) => tries[name]))})`);
@@ -320,9 +367,11 @@ function isGoing(pr, now) {
   return isExtraRun(pr) && (contexts.length ? age < STUCK_MS && contexts.some(isUnfinished) : age < NEW_RUN_STARTS_MS);
 }
 
-export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log } = {}) {
+export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.now(), log = console.log, clock = Date.now } = {}) {
+  const started = clock();
+  const look = { clock };
   const { open, red, updated: ours } = candidates();
-  const passes = mainReader(now);
+  const passing = mainReader(now, look);
   let updated = 0;
   let failed = 0;
   let spent = false;
@@ -331,6 +380,7 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
     try {
       return act();
     } catch (err) {
+      if (err instanceof NeedsLongerLook) throw err;
       const msg = errorText(err).trim().split("\n")[0];
       if (QUOTA_OUT.test(msg) || TRANSIENT.test(msg)) {
         log(`::warning title=infra::${label(pr)}: ${msg}; the next run tries again`);
@@ -350,32 +400,50 @@ export function run({ dryRun = process.argv.includes("--dry-run"), now = Date.no
     }
     return read.get(id);
   };
-  const ready = red.map((it) => each(it, () => {
-    const pr = whole(it);
-    if (!pr) return null;
-    const why = whyNot(pr, passes, now);
-    if (why) log(`left ${label(it)} alone: ${why}`);
-    return why ? null : pr;
-  })).filter(Boolean);
   const triesOf = (pr) => Math.max(0, ...failedRuns(pr).map(({ name }) => pr.soFar.tries[name] ?? 0));
-  ready.sort((a, b) => triesOf(a) - triesOf(b) || isUrgent(b) - isUrgent(a) || Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  const order = (a, b) => triesOf(a) - triesOf(b) || isUrgent(b) - isUrgent(a) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
   const running = new Map();
   // One it can't read may still be going, so it counts.
   const goingIn = (repo) => ours.filter((it) => it.repository.nameWithOwner === repo && (each(it, () => { const pr = whole(it); return Boolean(pr) && isGoing(pr, now); }) ?? true)).length;
-  for (const pr of ready) {
-    const repo = pr.repository.nameWithOwner;
-    if (!pr.obstacle) {
-      if (!running.has(repo)) running.set(repo, goingIn(repo));
-      if (running.get(repo) >= AT_ONCE) {
-        log(`${label(pr)} is next: ${AT_ONCE} others in its repository have such a run going`);
-        continue;
+  const updateReady = (ready) => {
+    for (const pr of ready.sort(order)) {
+      const repo = pr.repository.nameWithOwner;
+      if (!pr.obstacle) {
+        if (!running.has(repo)) running.set(repo, goingIn(repo));
+        if (running.get(repo) >= AT_ONCE) {
+          log(`${label(pr)} is next: ${AT_ONCE} others in its repository have such a run going`);
+          continue;
+        }
+      }
+      if (each(pr, () => update(pr, { dryRun, now, log }))) {
+        running.set(repo, running.get(repo) + 1);
+        updated++;
       }
     }
-    if (each(pr, () => update(pr, { dryRun, now, log }))) {
-      running.set(repo, running.get(repo) + 1);
-      updated++;
-    }
+  };
+  const first = red.length ? Math.floor(now / (10 * MINUTE)) % red.length : 0;
+  let left = [...red.slice(first), ...red.slice(0, first)];
+  for (const [pages, ms] of [[QUICK_PAGES, QUICK_LOOKS_MS], [PAGES, ALL_LOOKS_MS]]) {
+    Object.assign(look, { pages, until: started + ms });
+    const ready = [];
+    left = left.filter((it) => {
+      if (clock() > look.until) return true;
+      try {
+        each(it, () => {
+          const pr = whole(it);
+          const why = pr ? whyNot(pr, passing, now) : "it's gone";
+          if (why) log(`left ${label(it)} alone: ${why}`);
+          else ready.push(pr);
+        });
+        return false;
+      } catch (err) {
+        if (!(err instanceof NeedsLongerLook)) throw err;
+        return true;
+      }
+    });
+    updateReady(ready);
   }
+  for (const it of left) log(`left ${label(it)} for a later run: there was no time to look far enough back`);
   log(`${open} open pull requests in ${ORG}, ${red.length} red with auto-merge on, main merged into ${updated}${dryRun ? " (dry run)" : ""}.`);
   if (failed) process.exitCode = 1;
   return { updated, failed };
