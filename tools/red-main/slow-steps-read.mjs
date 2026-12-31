@@ -1,6 +1,6 @@
 // Read all events, not just pushes to the default branch. Completed jobs are immutable within an attempt.
 const DAY = 86400000;
-const SHORT = 180000; // detect() names a stall only when a step took at least this much longer than usual
+const SHORT = 60000; // GitHub job time limits are at least one minute
 const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export async function runsInRange(repo, from, to, get) {
@@ -51,8 +51,8 @@ export async function runsInRange(repo, from, to, get) {
   });
 }
 
-// Keep every rerun, and every failure or cancellation long enough to hold a stall: one that was never rerun can only be a
-// stall, never a recovered failure. A skipped run has no steps to read, and a scratch branch's run
+// Keep every rerun, and every failure or cancellation long enough to hold a timed-out job. A skipped run has no steps to
+// read, and a scratch branch's run
 // (agents/scratch-runs-end-green.md) may hang on code that never reaches main (#1018). Sample successful first attempts across each
 // workflow/day, in an order that doesn't shift as the day grows, so the next scan picks mostly the runs it already has.
 const spread = (id) => Math.imul(id | 0, 0x9e3779b1) >>> 0;
@@ -120,6 +120,7 @@ async function chosenRuns(repo, now, get, cache, onCache) {
 }
 
 export async function readRecords(repo, now, get, cache = {}, onCache = () => {}, lanes = 6) {
+  if (cache.lists?.version !== 2) cache.lists = { version: 2 };
   const runs = await chosenRuns(repo, now, get, cache, onCache);
   const present = new Set(runs.map((run) => String(run.id)));
   for (const key of Object.keys(cache)) {

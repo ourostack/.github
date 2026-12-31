@@ -45,6 +45,21 @@ test("reads earlier attempts and caches completed jobs", async () => {
   assert.equal(calls.filter((path) => path.includes("/attempts/")).length, 2);
 });
 
+test("refreshes old sampled day lists when short timeouts become eligible", async () => {
+  const old = run(1, { created_at: new Date(now - 3 * 86400000).toISOString(), conclusion: "cancelled",
+    run_started_at: new Date(now - 3 * 86400000).toISOString(), updated_at: new Date(now - 3 * 86400000 + 60000).toISOString() });
+  const cache = { lists: { "example/project": { [old.created_at.slice(0, 10)]: [] } } };
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) {
+      const runs = path.includes(old.created_at.slice(0, 10)) ? [old] : [];
+      return { total_count: runs.length, workflow_runs: runs };
+    }
+    return { total_count: 1, jobs: [{ id: 1, name: "test", status: "completed", conclusion: "cancelled", steps: [] }] };
+  }, cache);
+  assert.equal(records.length, 1);
+  assert.equal(cache.lists.version, 2);
+});
+
 test("refuses an incomplete run listing", async () => {
   await assert.rejects(runsInRange("example/project", now - 10000, now, async () => ({
     total_count: 2, workflow_runs: [run(1)],
@@ -145,13 +160,14 @@ test("one unfinished job in a finished run doesn't stop the repository, and isn'
   assert.deepEqual(Object.keys(cache).filter((k) => k !== "lists"), ["example/project/2/1"]);
 });
 
-test("leaves out a failed or cancelled first attempt too short to hold a stall", () => {
+test("keeps a failed or cancelled run long enough for a one-minute job limit", () => {
   const lasting = (seconds) => ({ run_started_at: new Date(now).toISOString(), updated_at: new Date(now + seconds * 1000).toISOString() });
   const sampled = sampleRuns([
-    run(1, { conclusion: "cancelled", ...lasting(179) }), run(2, { conclusion: "failure", ...lasting(180) }),
+    run(1, { conclusion: "cancelled", ...lasting(59) }), run(2, { conclusion: "failure", ...lasting(60) }),
     run(3, { conclusion: "failure", run_attempt: 2, ...lasting(20) }), run(4, lasting(20)),
+    run(5, { conclusion: "cancelled", ...lasting(60) }),
   ]);
-  assert.deepEqual(sampled.map((r) => r.id).sort(), [2, 3, 4]);
+  assert.deepEqual(sampled.map((r) => r.id).sort(), [2, 3, 4, 5]);
 });
 
 test("lists the runs again when a rerun shortens the list mid-read", async () => {

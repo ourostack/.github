@@ -89,7 +89,7 @@ for (const agent of ["dynamic/copilot-swe-agent/copilot", "dynamic/agents/copilo
     assert.deepEqual(await scan("example/project", now, get), []);
     assert.ok(calls.every((url) => url.includes("?created=")), "none of their jobs are read");
 
-    const cache = { lists: { "example/project": {} } };
+    const cache = { lists: { version: 2, "example/project": {} } };
     for (const run of runs) {
       const { id, path, created_at, html_url, run_attempt } = run;
       (cache.lists["example/project"][created_at.slice(0, 10)] ??= []).push({ id, path, created_at, html_url, run_attempt });
