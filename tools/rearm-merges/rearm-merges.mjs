@@ -368,8 +368,8 @@ export function readableData(stdout, log = console.error) {
   return body.data;
 }
 
-export function gql(query, vars) {
-  if (transport) return transport(query, vars);
+export function gql(query, vars, { delays = RETRY_DELAYS_MS } = {}) {
+  if (transport) return transport(query, vars, delays);
   const args = ghArgs(query, vars);
   return withRetry(() => {
     try {
@@ -379,7 +379,7 @@ export function gql(query, vars) {
       if (data) return data;
       throw err;
     }
-  });
+  }, { delays });
 }
 
 export function rest(path) {
@@ -575,16 +575,26 @@ function unsayMessageProblem(pr, { dryRun = false, log = console.log } = {}) {
 // that leaves the branch behind isn't a new reason to tell its owner.
 const BASE_POSITION = `query($id:ID!,$head:String!){node(id:$id){... on PullRequest{baseRef{target{... on Commit{history{totalCount}}} compare(headRef:$head){behindBy}}}}}`;
 const positions = new WeakMap();
+const UNPLACED = new WeakSet(); // the failures of this question
 const headOid = (pr) => headCommit(pr)?.oid ?? "unknown";
 function basePosition(pr, head = headOid(pr)) {
   if (!positions.has(pr)) positions.set(pr, new Map());
   const known = positions.get(pr);
   if (!known.has(head)) {
-    const base = gql(BASE_POSITION, { id: pr.id, head }).node?.baseRef;
-    const behind = base?.compare?.behindBy;
-    const at = base?.target?.history?.totalCount - behind;
-    known.set(head, Number.isFinite(at) ? { at: `base-${at}`, behind } : null);
+    // Asked once a look and never retried: for a commit that's gone GitHub gives the same error every time, and a wait for each
+    // old notice could use up the whole run. The next look asks again.
+    try {
+      const base = gql(BASE_POSITION, { id: pr.id, head }, { delays: [] }).node?.baseRef;
+      const behind = base?.compare?.behindBy;
+      const at = base?.target?.history?.totalCount - behind;
+      known.set(head, Number.isFinite(at) ? { at: `base-${at}`, behind } : null);
+    } catch (failure) {
+      UNPLACED.add(failure);
+      known.set(head, { failure });
+    }
   }
+  const { failure } = known.get(head) ?? {};
+  if (failure) throw failure;
   return known.get(head);
 }
 
@@ -777,12 +787,16 @@ export function processPrs(open, args, opts = {}) {
   const skipped = [];
   const now = opts.now ?? Date.now();
   const prs = open.map((pr) => withTurnChecks(pr, now, log));
-  // Each failed call is retried for most of a minute, so in an outage the rest of the owners' notices wait for the next look, and
-  // the other PRs still get theirs. One PR GitHub can't answer about isn't an outage, and mustn't silence every other owner.
+  // Most failed calls are retried for most of a minute, so in an outage the rest of the owners' notices wait for the next look, and
+  // the other PRs still get theirs. PRs GitHub can't answer about aren't an outage, and mustn't silence every other owner: asking
+  // where a branch is costs no wait, so however many of those fail, only the calls that waited count towards the limit.
   let noticesDown = false;
-  let unanswered = 0;
-  const isOutage = () => {
-    if (++unanswered >= 5) return true;
+  let waited = 0;
+  const seen = new Set();
+  const isOutage = (err) => {
+    if (seen.has(err)) return false;
+    seen.add(err);
+    if (!UNPLACED.has(err) && ++waited >= 5) return true;
     try {
       gql("query{viewer{login}}", {});
       return false;
@@ -797,7 +811,7 @@ export function processPrs(open, args, opts = {}) {
     } catch (err) {
       log(`couldn't ${what} ${label(pr)}: ${errorText(err).trim().split("\n")[0]}`);
       if (!passes(err)) return null;
-      noticesDown = isOutage();
+      noticesDown = isOutage(err);
       return false;
     }
   };
@@ -815,15 +829,18 @@ export function processPrs(open, args, opts = {}) {
   const turns = new Map();
   for (const pr of prs) if (pr.mergeQueue === null && isLanding(pr, now)) turns.set(lane(pr), pr);
   // One GitHub hasn't settled yet gets no update below, so its owner's turn is kept here.
+  const mayKeep = (pr) => (turns.get(lane(pr)) ?? pr) === pr;
   const keepFor = (pr) => {
-    if (!turns.has(lane(pr))) turns.set(lane(pr), pr);
-    if (turns.get(lane(pr)) === pr) keptForOwner.add(pr);
+    if (!mayKeep(pr)) return;
+    turns.set(lane(pr), pr);
+    keptForOwner.add(pr);
   };
   for (const pr of ownerTurns) {
-    if (needsUpdate(pr)) continue;
-    keepFor(pr);
-    // Told now, so the turn runs out even if GitHub never settles this one.
-    if (keptForOwner.has(pr) && !opts.dryRun && keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log })).failed) failed++;
+    if (needsUpdate(pr) || !mayKeep(pr)) continue;
+    // Told first, because the turn runs from the notice: one kept for an owner who can't be told would never run out.
+    const { kept, failed: untold } = opts.dryRun ? { kept: true } : keepsTurn(pr, "tell the owner of", () => sayUpdateProblem(pr, { now, log }));
+    if (untold) failed++;
+    if (kept) keepFor(pr);
   }
   for (const pr of [...prs].sort((a, b) => stopped(a) - stopped(b) || isUrgent(b) - isUrgent(a) || goesFirst(b) - goesFirst(a) || byTurn(now)(a, b))) {
     const blocker = pr.mergeQueue === null && !pr.isInMergeQueue

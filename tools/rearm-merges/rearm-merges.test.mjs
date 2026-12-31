@@ -786,16 +786,21 @@ test("a workflow PR whose message only its owner can fix is told once, and takes
 
 // A repository without a queue, where GitHub refuses the keeper an update of the PRs named in `refused`.
 function ownerLane(t, { versions = aboutWorkflow({ baseChanged: true }), refused = ["P1"] } = {}) {
-  const seen = { comments: [], updates: [], armings: [], reopened: [], reads: 0, versions, heads: {}, moved: 0, behindBy: 1, down: null, now: Date.parse("2026-12-29T18:00:00Z") };
-  setTransport((q, vars) => {
+  const seen = { comments: [], updates: [], armings: [], reopened: [], reads: 0, waited: 0, versions, heads: {}, moved: 0, behindBy: 1, down: null, now: Date.parse("2026-12-29T18:00:00Z") };
+  setTransport((q, vars, delays) => {
     const { id, b } = vars;
+    const wait = () => (seen.waited += delays.reduce((sum, ms) => sum + ms, 0));
     if (seen.down?.(q, id)) {
       seen.reads++;
-      throw Object.assign(new Error("down"), { stderr: "HTTP 502: Bad Gateway" });
+      wait();
+      throw Object.assign(new Error("down"), { stderr: seen.refusal ?? "HTTP 502: Bad Gateway" });
     }
     const answer = seen.versions(q);
     if (answer) return answer;
-    if (seen.gone && vars.head === seen.gone) throw new Error("gh: Something went wrong while executing your query. Please include `ABCD` when reporting this issue.");
+    if (seen.gone && [seen.gone].flat().includes(vars.head)) {
+      wait();
+      throw new Error("gh: Something went wrong while executing your query. Please include `ABCD` when reporting this issue.");
+    }
     if (q.includes("behindBy")) {
       const behind = seen.behindBy === null ? null : seen.heads[vars.head] + seen.moved;
       return { node: { baseRef: { target: { history: { totalCount: 9 + seen.moved } }, compare: Number.isFinite(behind) ? { behindBy: behind } : null } } };
@@ -1190,6 +1195,55 @@ test("one PR GitHub can't answer about doesn't silence other owners (#1130)", (t
   const elsewhere = { repository: { ...racing.repository, nameWithOwner: "o/other" } };
   for (let look = 0; look < 3; look++) lane.tick(lane.pr(1, PENDING("bad")), lane.pr(2), lane.pr(3, elsewhere));
   assert.deepEqual(lane.comments.map((c) => c.pr), ["P2", "P3"]);
+});
+
+test("however many branches or old notices GitHub can't place, the other owners hear and the run doesn't wait for them (#1130)", (t) => {
+  const ids = [1, 2, 3, 4, 5, 6];
+  const lane = ownerLane(t, { refused: [...ids, 7].map((n) => `P${n}`) });
+  lane.gone = ids.map((n) => `bad${n}`);
+  const elsewhere = { repository: { ...racing.repository, nameWithOwner: "o/other" } };
+  for (let look = 0; look < 3; look++) lane.tick(...ids.map((n) => lane.pr(n, PENDING(`bad${n}`))), lane.pr(7, elsewhere));
+  assert.deepEqual(lane.comments.map((c) => c.pr), ["P7"]);
+  assert.equal(lane.waited, 0);
+
+  const old = ownerLane(t);
+  for (const head of ["a", "b", "c", "d"]) {
+    old.behindBy = null;
+    old.tick(old.pr(1, PENDING(head)));
+    old.comments.at(-1).id = head;
+    old.comments.at(-1).body = `x <!-- ourostack:rearm-merges:workflow-update:${head} -->`;
+  }
+  old.gone = ["a", "b", "c", "d"];
+  old.behindBy = 1;
+  old.tick(old.pr(1, PENDING("now")), old.pr(2));
+  assert.equal(old.waited, 0);
+  assert.deepEqual(old.updates, ["P2"]);
+});
+
+test("no turn is kept for an owner who can't be told about it, and it starts in full once they can (#1130)", (t) => {
+  for (const refusal of ["HTTP 502: Bad Gateway", "HTTP 403: Resource not accessible by integration"]) {
+    const lane = ownerLane(t);
+    const settling = () => {
+      const pr = lane.pr(1, { mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN" });
+      pr.commits.nodes[0].commit.statusCheckRollup.state = "SUCCESS";
+      return pr;
+    };
+    lane.behindBy = 3;
+    lane.tick(lane.pr(1));
+    lane.behindBy = 1;
+    lane.down = (q) => q.includes("addComment");
+    lane.refusal = refusal;
+    lane.tick(settling(), lane.pr(2));
+    assert.deepEqual(lane.updates.splice(0), ["P2"], refusal);
+    lane.down = null;
+    lane.tick(settling(), lane.pr(2));
+    assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+    lane.now += 29 * 60_000;
+    lane.down = (q) => q.includes("comments(");
+    lane.tick(settling(), lane.pr(2));
+    assert.deepEqual(lane.updates, [], "a turn already announced outlasts an outage");
+    assert.equal(lane.comments.length, 2);
+  }
 });
 
 test("an owner who updated keeps the turn even if GitHub hasn't settled the branch at each look after a merge (#1130)", (t) => {
