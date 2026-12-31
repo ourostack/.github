@@ -14,13 +14,16 @@ on:
         description: Say what it would do for another commit of ouroboros, and change nothing
         default: ""
   pull_request:
-    paths: ["tools/cargo-advisories/**", "tools/npm-advisories/**", ".github/workflows/cargo-advisories.yml"]
+    paths: ["tools/cargo-advisories/**", "tools/npm-advisories/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/cargo-advisories.yml"]
+  push:
+    branches: [main]
+    paths: ["tools/cargo-advisories/**", "tools/npm-advisories/**", "tools/rearm-merges/retry-note.mjs", ".github/workflows/cargo-advisories.yml"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: cargo-advisories-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: cargo-advisories-${{ (github.event_name == 'pull_request' || github.event_name == 'push') && github.ref || 'main' }}
   cancel-in-progress: false
 
 jobs:
@@ -46,7 +49,7 @@ jobs:
         run: node --test tools/cargo-advisories/cargo-advisories.test.mjs
       - name: Sign in as the Ouro Merge Keeper app
         id: app
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.event_name != 'push'
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: Iv23lieT9cDMxqkJuA11
@@ -63,7 +66,7 @@ jobs:
         continue-on-error: true
         with:
           repository: ourostack/ouroboros
-          ref: ${{ github.event_name == 'pull_request' && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
+          ref: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
           path: ouroboros
           token: ${{ steps.app.outputs.token || github.token }}
       - name: The checkout failed or hung, so move it aside and try once more
@@ -74,7 +77,7 @@ jobs:
         timeout-minutes: 2
         with:
           repository: ourostack/ouroboros
-          ref: ${{ github.event_name == 'pull_request' && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
+          ref: ${{ (github.event_name == 'pull_request' || github.event_name == 'push') && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
           path: ouroboros
           token: ${{ steps.app.outputs.token || github.token }}
       # The same release as ouroboros's own check (rustsec advisories in its rust-v2.yml).
@@ -89,7 +92,7 @@ jobs:
       - name: Fix main's advisories
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
-          APPLY: ${{ (github.event_name == 'pull_request' || inputs.ref) && ' ' || '--apply' }}
+          APPLY: ${{ ((github.event_name == 'pull_request' || github.event_name == 'push') || inputs.ref) && ' ' || '--apply' }}
         shell: bash
         run: |
           git -C ouroboros config user.name "ouro-merge-keeper[bot]"
