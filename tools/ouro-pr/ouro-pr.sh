@@ -2877,7 +2877,8 @@ no_workflows_for_pr() (
       raise "invalid events" unless events.is_a?(Hash)
       events.each do |trigger, options|
         event = trigger.to_s
-        next if %w[pull_request pull_request_target schedule workflow_dispatch].include?(trigger)
+        # workflow_run only follows a run of another workflow, and every workflow is read here.
+        next if %w[pull_request pull_request_target schedule workflow_dispatch workflow_run].include?(trigger)
         if trigger == "push" && options.is_a?(Hash) && (options.keys - %w[branches branches-ignore paths paths-ignore]).empty?
           branches = options["branches"]
           ignored = options["branches-ignore"]
