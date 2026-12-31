@@ -21,6 +21,7 @@ export const CALLERS = [
   "ourostack/drift/.github/workflows/auto-revert.yml",
   "ourostack/homebrew-tap/.github/workflows/auto-revert.yml",
   "ourostack/hackamore/.github/workflows/auto-revert.yml",
+  "ourostack/brand/.github/workflows/auto-revert.yml",
   "ourostack/.github/.github/workflows/auto-revert-own.yml",
   "ourostack/shepherd/.github/workflows/auto-revert.yml",
   "ourostack/housesitter/.github/workflows/auto-revert.yml",

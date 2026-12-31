@@ -24,16 +24,20 @@ const feel = (sha, conclusion) => ({ name: `Feel at ${sha}`, conclusion, steps: 
 const publish = { name: "Publish", conclusion: "success", steps: [step("Publish it", "success")] };
 
 // Reports `it`, given each run's jobs, and returns what it wrote.
-async function report(it, { jobs = {}, issues = [], others = [], notes = {}, apply = true } = {}) {
+async function report(it, { jobs = {}, issues = [], others = [], notes = {}, apply = true, branch = "main" } = {}) {
   const writes = [];
   const a = {
     get: async (path) => {
+      if (path === `/repos/${REPO}`) return { default_branch: branch };
       const jobsRun = /\/actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
       if (jobsRun) return { jobs: jobs[jobsRun] ?? [] };
       const noted = /\/check-runs\/(\d+)\/annotations/.exec(path)?.[1];
       if (noted) return notes[noted] ?? [];
       if (path.endsWith(`/actions/runs/${it.id}`)) return it;
-      if (path.includes(`/workflows/${WORKFLOW}/runs?`)) return { total_count: others.length + 1, workflow_runs: [it, ...others] };
+      if (path.includes(`/workflows/${WORKFLOW}/runs?`)) {
+        const runs = [it, ...others].filter((r) => r.head_branch === new URLSearchParams(path.split("?")[1]).get("branch"));
+        return { total_count: runs.length, workflow_runs: runs };
+      }
       if (path.includes("/issues?")) return path.includes("creator=github-actions%5Bbot%5D") ? issues : [];
       const [, from, to] = /\/compare\/(\w+)\.\.\.(\w+)$/.exec(path) ?? [];
       if (from) return { status: ORDER.indexOf(to) > ORDER.indexOf(from) ? "ahead" : "behind" };
@@ -66,6 +70,15 @@ test("a later release that gets past the failed step closes the issue, even when
   const closed = [{ number: 9, state: "closed", state_reason: "completed" }];
   assert.deepEqual(await report(run(5, MID, "success"), { jobs: { 5: [archive(MID, "success")] }, issues: [tracked(9, failure(OLD))] }), closed);
   assert.deepEqual(await report(run(5, MID, "failure"), { jobs: { 5: [archive(MID, "success"), noMac] }, issues: [tracked(9, failure(OLD))] }), closed);
+});
+
+test("in a repository that lands on another branch, that branch's releases are main's (#1283)", async () => {
+  const ours = (id, sha, conclusion) => run(id, sha, conclusion, { head_branch: "ouro" });
+  const failed = { jobs: { 5: [archive(OLD, "failure")], 6: [archive(MID, "success")] }, branch: "ouro" };
+  assert.equal((await report(ours(5, OLD, "failure"), failed)).length, 1);
+  assert.deepEqual(await report(ours(5, OLD, "failure"), { ...failed, others: [ours(6, MID, "success")] }), [], "a later one got past it");
+  assert.equal((await report(ours(5, OLD, "failure"), { ...failed, others: [run(6, MID, "success")] })).length, 1, "one on a side branch doesn't count");
+  assert.deepEqual(await report(run(5, OLD, "failure"), failed), []);
 });
 
 test("a run that passed without doing the failed step closes nothing", async () => {

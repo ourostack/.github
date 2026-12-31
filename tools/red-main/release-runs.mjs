@@ -17,6 +17,7 @@
 //   another job never got a Mac. A release that passed and did its publish step clears everything, because the step that
 //   failed can be in a job that runs only as a second try.
 import { pathToFileURL } from "node:url";
+import { defaultBranch } from "./red-main.mjs";
 import { api, isIssue, openIssue, runJobs, runList, wholeList } from "./auto-revert.mjs";
 
 const EVENTS = ["workflow_run", "workflow_dispatch"];
@@ -75,7 +76,8 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, publishSte
     throw new Error("needs a repository, the release workflow's file name, a run id, the run name's prefix and the publish step's name");
   }
   const say = (did, would) => log(`${repo}: ${apply ? did : would}`);
-  const isRelease = (r) => EVENTS.includes(r.event) && r.head_branch === "main" && r.path?.split("@")[0] === `.github/workflows/${workflow}` && releaseSha(r.name, prefix) !== null;
+  const branch = await defaultBranch(repo, (path) => a.get(path));
+  const isRelease = (r) => EVENTS.includes(r.event) && r.head_branch === branch && r.path?.split("@")[0] === `.github/workflows/${workflow}` && releaseSha(r.name, prefix) !== null;
   const judged = (r) => r.status === "completed" && FINISHED.includes(r.conclusion);
   const started = (r) => r.run_started_at ?? r.created_at;
   const jobsOf = async (r) => {
@@ -112,7 +114,7 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, publishSte
 
   const run = await a.get(`/repos/${repo}/actions/runs/${runId}`);
   if (!isRelease(run)) {
-    log(`${repo}: run ${runId} ("${run.name}") isn't a release of main named "${prefix}<commit>" from ${workflow}; nothing to report`);
+    log(`${repo}: run ${runId} ("${run.name}") isn't a release of ${branch} named "${prefix}<commit>" from ${workflow}; nothing to report`);
     return;
   }
   if (!judged(run) && run.conclusion !== "cancelled") {
@@ -145,7 +147,7 @@ export async function reportReleaseRun(repo, workflow, runId, prefix, publishSte
   }
   // An old release run again can fail at what a newer one has already got past.
   if (failing.length) {
-    const path = `/repos/${repo}/actions/workflows/${workflow}/runs?branch=main&status=completed&per_page=100`;
+    const path = `/repos/${repo}/actions/workflows/${workflow}/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=100`;
     const later = runList(await a.get(path), path, { perPage: 100 })
       .filter((r) => r.id !== run.id && isRelease(r) && judged(r) && Date.parse(r.created_at) > Date.parse(run.created_at));
     for (const r of later) {

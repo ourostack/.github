@@ -118,7 +118,7 @@ import { dirname, join, posix } from "node:path";
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { pathToFileURL } from "node:url";
-import { ARTIFACT_SERVICE, RUNNER_LOST, neverStarted } from "./red-main.mjs";
+import { ARTIFACT_SERVICE, RUNNER_LOST, defaultBranch, neverStarted } from "./red-main.mjs";
 
 export const CONFIG = JSON.parse(readFileSync(new URL("./auto-revert.json", import.meta.url), "utf8"));
 
@@ -353,9 +353,10 @@ export const BISECT = "auto-revert/bisect-";
 // LIST_FRESH_MS, when page 1 reaches into it and its older runs had all completed: a red main once sent every tick through
 // six pages of each workflow's runs, about 40 of a judgement's 67 calls (2026-12-05, 1,113 an hour on the installation's
 // 15,000).
-export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], asOf = null, perPage = PAGE, maxPages = MAX_PAGES, cache = null, now = Date.now() } = {}) {
+export async function readHistory(repo, get, { workflows = null, ignore = [], tagRuns = [], bisectRuns = [], probed = [], branch = "main", asOf = null, perPage = PAGE, maxPages = MAX_PAGES, cache = null, now = Date.now() } = {}) {
   const created = asOf ? `&created=${encodeURIComponent(`<=${new Date(asOf).toISOString()}`)}` : "";
   const stemOf = (w) => w.replace(/\.ya?ml$/, "");
+  const pushesTo = `branch=${encodeURIComponent(branch)}&event=push`;
   // A run list GitHub answered without its runs (`{}`, `null`), or with runs it doesn't count or records without their
   // fields, says nothing of main: read as no runs, it made a red main green and its verify branches were pruned (#640, #643).
   // It throws (runList), so the tick judges nothing and prunes nothing.
@@ -387,7 +388,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     // This list's own runs: a workflow's list ends at its own newest green, whatever another workflow's list found. Judged
     // over every list read so far, one red workflow sent each list after it to maxPages, 5 pages of 50 runs each for nothing.
     let own = [];
-    const filter = tags ? "event=workflow_dispatch" : "branch=main&event=push";
+    const filter = tags ? "event=workflow_dispatch" : pushesTo;
     const query = `${base}?${filter}&per_page=${perPage}`;
     const kept = !asOf && cache?.lists?.[query];
     let raw = [], tail = null, at = now, complete = false;
@@ -466,7 +467,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     const scan = before && now - before.at < HIDDEN_SCAN_MS ? { at: before.at, next: { ...before.next } } : { at: now, next: { failure: 1, timed_out: 1 } };
     const listed = [];
     for (const status of ["failure", "timed_out"]) {
-      const path = `/repos/${repo}/actions/runs?branch=main&event=push&status=${status}&per_page=100`;
+      const path = `/repos/${repo}/actions/runs?${pushesTo}&status=${status}&per_page=100`;
       const read = async (page) => {
         const p = page === 1 ? path : `${path}&page=${page}`;
         const got = runList(await get(`${p}${created}`), p, { page, perPage: 100 });
@@ -479,7 +480,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (whole) delete scan.next[status];
       else scan.next[status] = page;
     }
-    if (!asOf) notBehind(pushed, listed, `/repos/${repo}/actions/runs?branch=main&event=push&per_page=${perPage}`);
+    if (!asOf) notBehind(pushed, listed, `/repos/${repo}/actions/runs?${pushesTo}&per_page=${perPage}`);
     const failed = listed
       .map((r) => replay(r, asOf))
       .filter((r) => r && failing(r) && r.workflow_id != null && !ignored(r, ignore))
@@ -519,7 +520,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
         continue;
       }
       const base = `/repos/${repo}/actions/workflows/${id}/runs`;
-      const kept = () => (asOf ? null : cache?.lists?.[`${base}?branch=main&event=push&per_page=${perPage}`]);
+      const kept = () => (asOf ? null : cache?.lists?.[`${base}?${pushesTo}&per_page=${perPage}`]);
       if (turns >= HIDDEN_READS) {
         // Not when it lacks a run this tick knows of, or has one from before it finished: a verdict from it would be an old one.
         const list = kept(), known = [failure, ...(seen.get(id) ?? [])].filter(Boolean);
@@ -548,7 +549,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       const { own, complete: whole, passes } = await readList({ base, tags: false, failed: known });
       // With no pass as far as those pages reach, its last one is read by itself, so it isn't taken for one that never had one.
       if (!whole && own.length && !own.some(isGreen)) {
-        const path = `${base}?branch=main&event=push&status=success&per_page=1`;
+        const path = `${base}?${pushesTo}&status=success&per_page=1`;
         const pass = (passes ?? runList(await get(`${path}${created}`), path, { page: 1, perPage: 1 })).map((r) => replay(r, asOf)).filter((r) => r && isGreen(r) && !ignored(r, ignore));
         own.push(...pass);
         if (kept()) kept().pass = pass;
@@ -2908,7 +2909,7 @@ const RELEASE_FRESH_MS = 6 * 3600_000;
 export async function rerunReleases(repo, cfg, { apply, a = api, now = Date.now(), log = console.log, cache = null } = {}) {
   if (cfg.rerun === false) return;
   const newest = async (name) => {
-    const path = `/repos/${repo}/actions/workflows/${name}.yml/runs?branch=main&per_page=50`;
+    const path = `/repos/${repo}/actions/workflows/${name}.yml/runs?branch=${encodeURIComponent(cfg.branch ?? "main")}&per_page=50`;
     return runList(await a.get(path), path, { page: 1, perPage: 50 }).filter((r) => !/^pull_request/.test(r.event) && r.conclusion !== "skipped").sort((x, y) => y.id - x.id)[0];
   };
   const attempt = async (what, run) => {
@@ -3552,7 +3553,7 @@ async function runsFrom(a, path, from, to, margin) {
 // and passes in between, so its red at an older commit is often a run created after the range began (a consuming app,
 // 2026-11-28: a window test family failed main's bursts at three commits before a pull request's tree, and that pull
 // request was blamed for it twice). A red run judged on a bisect branch reads them as a push run does.
-export async function earlierReds(repo, run, before, { a, files, cache = null, src = null, hours = KNOWN_HOURS, max = KNOWN_RUNS, until = before, bisect = false, keep = null, history = null }) {
+export async function earlierReds(repo, run, before, { a, files, cache = null, src = null, hours = KNOWN_HOURS, max = KNOWN_RUNS, until = before, bisect = false, keep = null, history = null, branch = "main" }) {
   const from = ms(before) - hours * 3600000;
   const to = Math.max(ms(until), ms(before));
   const admit = keep ?? ((r) => r.event === "push" && ms(r.created_at) < ms(before));
@@ -3567,7 +3568,7 @@ export async function earlierReds(repo, run, before, { a, files, cache = null, s
     return covers ? inRange.filter((r) => ms(r.created_at) >= from) : null;
   };
   const list = [
-    ...(fromHistory("push") ?? (await runsFrom(a, `${base}?branch=main&event=push`, from, to, hours * 3600000))),
+    ...(fromHistory("push") ?? (await runsFrom(a, `${base}?branch=${encodeURIComponent(branch)}&event=push`, from, to, hours * 3600000))),
     ...(bisect ? (fromHistory("workflow_dispatch") ?? (await runsFrom(a, `${base}?event=workflow_dispatch`, from, to, hours * 3600000))).filter((r) => String(r.head_branch ?? "").startsWith(BISECT)) : []),
   ];
   const reds = list
@@ -4091,18 +4092,23 @@ function catFile(at) {
   return read;
 }
 
+const mainRef = (branch = "main") => `refs/remotes/origin/${branch}`;
+
 // A clone to read commits and files from: `dir` as given, or a blobless clone of the repo's main of its own.
-export async function gitSource(repo, { dir = null, asOf = null } = {}) {
+// "main" is `branch`, the repository's default one, kept under its own name so a person's own clone stays true.
+export async function gitSource(repo, { dir = null, asOf = null, branch = "main" } = {}) {
   let at = ["-C", dir];
   if (!dir) {
     dir = join(process.env.RUNNER_TEMP ?? join(homedir(), ".cache"), "auto-revert", repo.replace("/", "__"));
     if (!existsSync(join(dir, "HEAD"))) {
       mkdirSync(dirname(dir), { recursive: true });
-      await git([], ["clone", "-q", "--bare", "--filter=blob:none", "--single-branch", "--branch", "main", `https://github.com/${repo}.git`, dir]);
+      await git([], ["clone", "-q", "--bare", "--filter=blob:none", "--single-branch", "--branch", branch, `https://github.com/${repo}.git`, dir]);
     }
     at = ["--git-dir", dir];
   }
-  await git(at, ["fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main"]).catch(() => {});
+  const main = mainRef(branch);
+  // Offline, what the clone last fetched of it is read; never another branch in its place.
+  await git(at, ["fetch", "-q", "origin", `+refs/heads/${branch}:${main}`]).catch((err) => git(at, ["rev-parse", "-q", "--verify", main]).catch(() => { throw err; }));
   const lists = new Map();
   const reads = new Map();
   const until = asOf ? [`--until=${new Date(asOf).toISOString()}`] : [];
@@ -4139,7 +4145,7 @@ export async function gitSource(repo, { dir = null, asOf = null } = {}) {
     },
     // Main's first-parent commits, newest last: sha -> position, so runs are judged in commit order, not by finish time.
     async order() {
-      const shas = (await git(at, ["rev-list", "--first-parent", "--max-count=2000", ...until, "refs/remotes/origin/main"])).split("\n").filter(Boolean);
+      const shas = (await git(at, ["rev-list", "--first-parent", "--max-count=2000", ...until, main])).split("\n").filter(Boolean);
       return new Map(shas.map((sha, i) => [sha, shas.length - i]));
     },
     // A commit's whole message (its trailers too).
@@ -4148,7 +4154,7 @@ export async function gitSource(repo, { dir = null, asOf = null } = {}) {
     },
     // Commits on main after `sha` (up to asOf), with their messages, to see a fix or revert that already landed.
     async later(sha) {
-      const out = await git(at, ["log", "--first-parent", ...until, "--format=%x1e%H%x1f%P%x1f%cI%x1f%s%x1f%b", `${sha}..refs/remotes/origin/main`]);
+      const out = await git(at, ["log", "--first-parent", ...until, "--format=%x1e%H%x1f%P%x1f%cI%x1f%s%x1f%b", `${sha}..${main}`]);
       return out.split("\x1e").filter((s) => s.trim()).map((rec) => {
         const [sha, , at, subject, body] = rec.split("\x1f");
         return { sha, at, subject, body };
@@ -4164,7 +4170,7 @@ export async function gitSource(repo, { dir = null, asOf = null } = {}) {
     },
     async mergeChecks() {
       try {
-        return JSON.parse(await git(at, ["cat-file", "blob", "refs/remotes/origin/main:.github/merge-checks.json"])).required ?? null;
+        return JSON.parse(await git(at, ["cat-file", "blob", `${main}:.github/merge-checks.json`])).required ?? null;
       } catch {
         return null;
       }
@@ -4718,7 +4724,7 @@ export async function waitingFor(repo, workflows, a = api, cache = null) {
 export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = null, cache = null, log = console.log, source = gitSource, rerunOnly = false }) {
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
   a = withoutStarts(withoutJobs(a, cfg.ignoreJobs), cfg.startsRuns);
-  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
+  const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), branch: cfg.branch, asOf, cache, now });
   if (runs.unread) log(`::warning::${repo}: ${runs.unread} more workflows may be red past the newest push runs: a tick reads ${HIDDEN_READS}${cache ? ", and a later one reads them" : ""}`);
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
@@ -4735,7 +4741,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   let openPrs = null;
   let src = null;
   let order = null;
-  const getSrc = async () => (src ??= await source(repo, { dir: gitDir, asOf }));
+  const getSrc = async () => (src ??= await source(repo, { dir: gitDir, asOf, branch: cfg.branch }));
   // Red by push order: judged again by commit order before anything acts, so an older commit's run that finished after a
   // newer one's never makes main red.
   if (red.length) {
@@ -5395,7 +5401,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
         else await openPrsNow();
         const later = await s.later(r.newest.head_sha);
         const after = new Set(later.map((c) => c.sha));
-        const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, "refs/remotes/origin/main")).filter((c) => after.has(c.sha)) : [];
+        const changedLater = later.length && s.commits ? (await s.commits(r.newest.head_sha, mainRef(cfg.branch))).filter((c) => after.has(c.sha)) : [];
         for (const whole of cs.slice(0, 5)) {
           const { c, openPrs: others, held: fixing } = unfixed(whole, openPrs);
           for (const x of changedLater.length ? c.failures : []) x.spared = await otherTestsOnly(s, x.failure, changedLater, x.failedAt ?? r.newest.head_sha, [x.blame, ...(x.blame?.ties ?? [])].map((b) => b?.file).concat(x.blame?.setup ? x.failure.setup ?? [] : []));
@@ -5426,7 +5432,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
               for (const x of c.failures) {
                 const before = x.base?.created_at ?? x.first.created_at;
                 const key = `${wfKey(r.newest)}|${before}|${c.parent ?? ""}`;
-                if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before), history: asOf ? null : runs }).catch(unlessLimited([])));
+                if (!earlier.has(key) && !x.touched && !x.cleared) earlier.set(key, await earlierReds(repo, r.newest, before, { a, files: await s.files(r.newest.head_sha), cache, src: s, until: now, bisect: bisects(r.newest), keep: beforeTree(order, c.parent, before), history: asOf ? null : runs, branch: cfg.branch }).catch(unlessLimited([])));
                 earlierOf.set(x, earlier.get(key) ?? []);
                 reasons.push(knownBefore(x, { pr: c.pr, earlier: earlierOf.get(x), flakes: await flakesNow(r.newest.head_sha), flakeDoc: cfg.knownFlakes }));
                 const seen = reasons.at(-1) && !x.touched && !x.cleared ? seenBefore(x.failure, earlierOf.get(x)) : null;
@@ -5620,13 +5626,16 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
   console.log(apply ? "auto-revert: applying" : `auto-revert: dry run${asOf ? ` as of ${asOf}` : ""} (pass --apply to act)`);
   if (central) console.log(`${self}: the central cron still reports here, so this only re-runs`);
   const repos = self ? { [self]: { ...CONFIG.repos[self], enabled: true } } : CONFIG.repos;
-  for (const [repo, cfg] of Object.entries(repos)) {
+  for (const [repo, row] of Object.entries(repos)) {
     if (only && only !== repo) continue;
-    if (!cfg.enabled && !only) {
+    if (!row.enabled && !only) {
       console.log(`${repo}: disabled in auto-revert.json`);
       continue;
     }
     try {
+      // "main" is whatever branch the repository lands on: a fork's may have another name, and asked for "main" GitHub
+      // answers no runs, which reads as a green one (#1283).
+      const cfg = { ...row, branch: await defaultBranch(repo, a.get) };
       await check(repo, cfg, { a, now: asOf ? ms(asOf) : now, apply: apply && cfg.enabled, asOf, gitDir: opt("--git"), cache, source, rerunOnly });
       // Only from a repository's own caller: the central job's app may not re-run anything.
       if (self && !asOf) await rerunReleases(repo, cfg, { a, now, apply: apply && cfg.enabled, cache });

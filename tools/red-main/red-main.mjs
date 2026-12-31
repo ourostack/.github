@@ -284,12 +284,20 @@ const slimRun = (r) => ({ id: r.id, name: r.name, path: r.path, event: r.event, 
 
 const iso = (t) => new Date(t).toISOString().replace(/\.\d+Z$/, "Z");
 
+// The branch a repository lands on, whose checks "main" means everywhere here. It isn't always called main.
+export async function defaultBranch(repo, get = ghGet) {
+  const path = `/repos/${repo}`;
+  const branch = (await get(path))?.default_branch;
+  if (typeof branch !== "string" || !branch) throw new Error(`GET ${path}: no default_branch`);
+  return branch;
+}
+
 // The API returns at most 1000 runs per query, so read the window in `created` ranges and halve any range that
 // reports more than 1000 until each fits.
-export async function fetchRange(repo, from, to, get = ghGet) {
+export async function fetchRange(repo, from, to, get = ghGet, branch = "main") {
   const runs = new Map();
   const range = async (from, to) => {
-    const q = `/repos/${repo}/actions/runs?branch=main&event=push&created=${encodeURIComponent(`${iso(from)}..${iso(to)}`)}&per_page=100`;
+    const q = `/repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&event=push&created=${encodeURIComponent(`${iso(from)}..${iso(to)}`)}&per_page=100`;
     const first = await get(`${q}&page=1`);
     if (first.total_count > 1000 && to - from >= 2000) {
       const mid = Math.floor((from + to) / 2000) * 1000;
@@ -313,8 +321,11 @@ const dayKey = (t) => new Date(t).toISOString().slice(0, 10);
 
 // The window's runs, read a UTC day at a time. A day that ended before `now` and whose runs had all finished is kept in
 // `cache.days[repo]` and never read again; only uncached days and today are fetched (today through ETag'd pages).
-export async function fetchMainRuns(repo, since, get = ghGet, now = Date.now(), cache = null) {
-  if (!cache) return fetchRange(repo, since, now, get);
+export async function fetchMainRuns(repo, since, get = ghGet, now = Date.now(), cache = null, branch = "main") {
+  if (!cache) return fetchRange(repo, since, now, get, branch);
+  // Days kept of another branch say nothing about this one; a cache from before branches were kept is main's.
+  if ((cache.branches?.[repo] ?? "main") !== branch) delete cache.days?.[repo];
+  (cache.branches ??= {})[repo] = branch;
   const days = ((cache.days ??= {})[repo] ??= {});
   const runs = [];
   for (let start = Math.floor(since / DAY) * DAY; start <= now; start += DAY) {
@@ -324,7 +335,7 @@ export async function fetchMainRuns(repo, since, get = ghGet, now = Date.now(), 
       continue;
     }
     // The range ends at the day's end even for today, so its URL (and ETag) is the same on every run.
-    const got = await fetchRange(repo, start, start + DAY - 1000, get);
+    const got = await fetchRange(repo, start, start + DAY - 1000, get, branch);
     runs.push(...got);
     if (start + DAY <= now && got.every((r) => r.status === "completed")) days[key] = got.map(slimRun);
   }
@@ -479,7 +490,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now()) {
       let row;
       try {
         const memo = cache ? ((cache.infra ??= {})[repo] ??= {}) : null;
-        const runs = await markInfra(repo, await fetchMainRuns(repo, since, get, now, cache), get, memo);
+        const runs = await markInfra(repo, await fetchMainRuns(repo, since, get, now, cache, await defaultBranch(repo, get)), get, memo);
         row = { repo, m: measure(runs, { since, now }) };
         if (row.m.open) {
           // When this can't be read, the red stands.

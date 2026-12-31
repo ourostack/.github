@@ -266,6 +266,7 @@ test("a red whose workflow was disabled or removed ends at the next green head",
   const read = async (files, state = "active") => {
     let out;
     globalThis.fetch = async (url) => {
+      if (/\/repos\/[^/]+\/[^/]+$/.test(url)) return reply({ default_branch: "main" });
       if (url.includes("/actions/runs?")) return reply({ total_count: 2, workflow_runs: runs.map((r, i) => ({ ...r, id: i + 1 })) });
       if (url.endsWith("/contents/.github/workflows")) return Array.isArray(files) ? reply(files) : { ...reply({}), status: files, ok: false, statusText: "" };
       if (url.endsWith("/actions/workflows/ci.yml")) return reply({ state });
@@ -322,6 +323,23 @@ test("fetchMainRuns with a cache reads finished days once and only today again",
   assert.deepEqual(Object.keys(cache.days["o/r"]), ["2026-11-16", "2026-11-17"]);
 });
 
+test("a cache kept of one default branch is read again when the repository lands on another (#1283)", async () => {
+  const NOW2 = Date.UTC(2026, 10, 17, 12, 0);
+  const asked = [];
+  const get = async (p) => {
+    const branch = new URLSearchParams(p.split("?")[1]).get("branch");
+    asked.push(branch);
+    return { total_count: 1, workflow_runs: [{ id: 1, name: branch, event: "push", head_sha: "a", status: "completed", conclusion: "success", created_at: at(0), updated_at: at(1) }] };
+  };
+  const cache = {};
+  const names = async (branch) => (asked.length = 0, new Set((await fetchMainRuns("o/r", NOW2 - 2 * 86400000, get, NOW2, cache, branch)).map((r) => r.name)));
+  await names("main");
+  delete cache.branches; // as kept before branches were
+  assert.deepEqual([await names("main"), asked.length], [new Set(["main"]), 1], "an older cache of main still saves its reads");
+  assert.deepEqual([await names("ouro"), asked.length], [new Set(["ouro"]), 3]);
+  assert.deepEqual([await names("ouro"), asked.length], [new Set(["ouro"]), 1]);
+});
+
 test("markInfra reads only the first failing commit of a red stretch, and again after a green head", async () => {
   const runs = [
     run("a", "ci", "failure", 0, 5, { id: 1 }),
@@ -366,7 +384,7 @@ test("a cache kept before runs had their workflow's file is read again, and what
   writeFileSync(file, JSON.stringify({ infra: { [repo]: { 7: "x" } }, days: { [repo]: { "2026-11-16": old } }, etags: { "/old": { etag: "x", body: { workflow_runs: old } } } }));
   process.env.GH_TOKEN = "t";
   const fresh = run("a", "ci", "success", 0, 5, { id: 1, path: ".github/workflows/ci.yml" });
-  globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ total_count: 1, workflow_runs: [fresh] }) });
+  globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ default_branch: "main", total_count: 1, workflow_runs: [fresh] }) });
   console.error = console.log = () => {};
   try {
     await main(["--days", "1", "--cache", file], Date.UTC(2026, 10, 17, 12));
@@ -485,12 +503,17 @@ test("the default run says what it has read and keeps its cache as each repo fin
   const said = [];
   let cacheAtFirstProgress = null;
   process.env.GH_TOKEN = "t";
-  globalThis.fetch = async () => ({ status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ total_count: 0, workflow_runs: [] }) });
+  const branches = new Set();
+  globalThis.fetch = async (url) => {
+    if (/[?&]branch=/.test(url)) branches.add(new URL(url).searchParams.get("branch"));
+    return { status: 200, ok: true, headers: { get: () => null }, text: async () => JSON.stringify({ default_branch: "ours", total_count: 0, workflow_runs: [] }) };
+  };
   console.error = (m) => { said.push(String(m)); if (cacheAtFirstProgress === null) cacheAtFirstProgress = existsSync(file); };
   console.log = () => {};
   try {
     await main(["--days", "1", "--cache", file], Date.UTC(2026, 10, 17, 12));
     assert.equal(cacheAtFirstProgress, true);
+    assert.deepEqual([...branches], ["ours"], "each repository's own default branch is read (#1283)");
     const read = said.map((l) => /^red-main: \d+\/(\d+) (\S+) read/.exec(l)).filter(Boolean);
     assert.equal(read.length, Number(read[0][1]));
     // A repository only auto-revert.json, a caller or LEFT_OUT names is counted too.

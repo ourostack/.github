@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +9,7 @@ import { OWNERS } from "./red-main.mjs";
 import {
   pruneVerify,
   CONFIG, OutOfDate, REPORT_MARKER, unknownIssue, unknownTitle, SUSPECT_MARKER, reportLines, takesFiles, earnedOf, commentOnly, codeBlame, analyse, envFor, ghError, check, classifyFailure, culprit, culprits, decide, distances, fixLanded, unfixed, otherSuspects, fixPrOpen, ignored, main, report, reportTitle,
-  KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
+  KNOWN_MARKER, MAX_PAGES, FLAKE_MARKER, graphqlData, passedIn, verifyBranch, codeNames, gateStep, isGate, skipsOncePassed, isJob, jobBlocks, jobNeeds, isRateLimit, resetIn, untilReset, flakeIssue, reproducedNow, otherTestsOnly, earlierReds, evidence, gitSource, jobKey, knownBefore, laterPass, loneCleared, ciOnlyCleared, messageNamed, openFlakes, softJob, softJobs, markPartial, mentions, parseLog, parseLog1e, parseNotes, PARSE_VERSION, LIST_FRESH_MS, HIDDEN_FRESH_MS, HIDDEN_READS, HIDDEN_KEPT_MS, HIDDEN_SCAN_MS, PAGE, mayRerun, readHistory, references, revertOf, prefetchJobs, runFailures, runJobs, scannedDirs, settledBy, stepBlock, textNamed, verdicts, withoutJobs, pinned } from "./auto-revert.mjs";
 import { rerunFailed, probeRuns, forgetProbes, verifyRefs, forgetVerifyRefs, overFaults, transport, suspectIssue, postKnown, getTagged, endpointOf, waitingFor } from "./auto-revert.mjs";
 import { bisectBranch, branchFiles, causeBranch, causeGen, causeOf, causePrefix, causeRepeats, causeVerdict, causeWf, dispatchAt, dispatchCause, dispatchScan, dispatchVerify, namedFiles, namedJobs } from "./auto-revert.mjs";
 
@@ -89,6 +90,7 @@ function fakeGitHub(runs, logs, { open = [], checks = {}, dispatched = [], jobsO
     calls,
     get: async (p) => {
       calls.push(["get", p]);
+      if (/^\/repos\/[^/]+\/[^/]+$/.test(p)) return { default_branch: "main" };
       if (p.includes("event=workflow_dispatch")) return { workflow_runs: dispatched };
       if (p.includes("event=pull_request")) return { workflow_runs: prRuns };
       const one = /\/actions\/runs\/(\d+)$/.exec(p);
@@ -2727,7 +2729,7 @@ test("git log parsing: each first-parent commit's files, and its PR when it is a
   assert.deepEqual([moved.files, moved.added, moved.deleted], [["test/b.test.ts", "test/c.test.ts"], ["test/b.test.ts"], ["test/a.test.ts", "test/c.test.ts"]], "a rename adds its new path and removes its old one");
 });
 
-test("main --self checks only that repo; a green ci and green Mac guards are three calls each (the runs and the newest failed and timed-out ones), and the open issues one; --as-of never acts", async () => {
+test("main --self checks only that repo; a green ci and green Mac guards are three calls each (the runs and the newest failed and timed-out ones), and the default branch and open issues one each; --as-of never acts", async () => {
   const lines = [];
   const orig = console.log;
   console.log = (l) => lines.push(l);
@@ -2736,8 +2738,132 @@ test("main --self checks only that repo; a green ci and green Mac guards are thr
   } finally {
     console.log = orig;
   }
-  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 7 API calls (7 read, 0 write); most read: 3 actions/workflows/ci.yml/runs, 3 actions/workflows/mac-guards.yml/runs, 1 issues"]);
+  assert.deepEqual(lines, ["auto-revert: dry run (pass --apply to act)", "teams-microsoft/tandem: main is not red", "auto-revert: 8 API calls (8 read, 0 write); most read: 3 actions/workflows/ci.yml/runs, 3 actions/workflows/mac-guards.yml/runs, 1 /repos/teams-microsoft/tandem, 1 issues"]);
   await assert.rejects(main(["--self", "o/r", "--apply", "--as-of", at(5)], NOW, fakeGitHub([], {})), /never acts/);
+});
+
+test("main: a repository that lands on a branch not called main has that branch's runs, code and releases read (#1283)", async (t) => {
+  const ours = (over) => run({ head_branch: "ours/v1", ...over });
+  const g = ours({ conclusion: "success", head_sha: sha("g"), created_at: at(70) });
+  const b = ours({ head_sha: sha("b"), updated_at: at(35) });
+  const n = ours({ head_sha: sha("n"), updated_at: at(2) });
+  const pages = ours({ name: "pages", path: ".github/workflows/pages.yml", event: "workflow_run", workflow_id: 7 });
+  const logs = { [b.id]: TAP("x works", "test/x.test.ts"), [n.id]: TAP("x works", "test/x.test.ts") };
+  const said = async (args) => {
+    const gh = fakeGitHub([n, b, g], logs);
+    const get = gh.get;
+    // As GitHub answers: asked for a branch nobody pushes to, it lists no runs.
+    gh.get = async (p) => {
+      if (/^\/repos\/o\/r$/.test(p)) return { default_branch: "ours/v1" };
+      const asked = new URLSearchParams(p.split("?")[1]).get("branch");
+      const got = p.includes("/workflows/pages.yml/runs") ? (gh.calls.push(["get", p]), { workflow_runs: [pages] }) : await get(p);
+      return asked && got.workflow_runs ? { ...got, workflow_runs: got.workflow_runs.filter((r) => r.head_branch === asked) } : got;
+    };
+    const lines = [], cloned = [], ranged = [];
+    const log = t.mock.method(console, "log", (l) => lines.push(l));
+    CONFIG.repos["o/r"] = { workflows: ["ci"], minRedMinutes: 0, rerunReleases: ["pages"] };
+    try {
+      await main(["--self", "o/r", ...args], NOW, gh, { source: async (_, { branch }) => (cloned.push(branch), src({ later: async () => [{ sha: sha("f"), at: at(1), subject: "later", body: "" }], commits: async (base, head) => (ranged.push(head), head.startsWith("refs/") ? [] : src().commits(base, head)) })) });
+    } finally {
+      log.mock.restore();
+      delete CONFIG.repos["o/r"];
+    }
+    assert.deepEqual(cloned, ["ours/v1"]);
+    assert.deepEqual([...new Set(ranged.filter((r) => r.startsWith("refs/")))], ["refs/remotes/origin/ours/v1"]);
+    const branches = gh.calls.map(([, p]) => /[?&]branch=([^&]+)/.exec(p)?.[1]).filter(Boolean);
+    assert.deepEqual([...new Set(branches)], ["ours%2Fv1"]);
+    return { gh, text: lines.join("\n") };
+  };
+  const live = await said([]);
+  assert.match(live.text, /would report #11: /);
+  assert.match(live.text, new RegExp(`run ${pages.id}`), "its failed release is seen");
+  // Replaying, the runs before the range are read from a list of their own.
+  const past = await said(["--as-of", new Date(NOW).toISOString()]);
+  assert.ok(past.gh.calls.some(([, p]) => /created=[^&]+&branch=ours%2Fv1/.test(p)), "the runs before it are that branch's");
+});
+
+test("readHistory: older failures, last passes and lists kept for the next tick are read on the branch it's given (#1283)", async () => {
+  // One workflow that failed on every run its own pages reach, and more than a tick reads, so the next one uses kept lists.
+  const reds = Array.from({ length: 320 }, (_, i) => deploy({ run_number: 1000 - i, created_at: at(400 + i), updated_at: at(400 + i) }));
+  const green = deploy({ run_number: 1, conclusion: "success", created_at: at(5000), updated_at: at(4990) });
+  const others = Array.from({ length: 2 * HIDDEN_READS }, (_, i) => deploy({ workflow_id: 10 + i, name: `w${i}`, created_at: at(3000 + i), updated_at: at(3000 + i) }));
+  const push = [...busy(320), ...reds, ...others, green];
+  const ticks = async (branch) => {
+    const cache = {}, calls = [], states = [];
+    for (let tick = 0; tick < 3; tick++) {
+      const gh = lists(push);
+      const got = await readHistory("o/r", gh.get, { cache, now: NOW + tick * 600000, branch });
+      calls.push(...gh.calls);
+      states.push(verdicts(got).map((v) => [v.workflow, v.state, v.green?.id]));
+    }
+    // A replay reads the last pass its own way.
+    const replayed = lists(push);
+    states.push(verdicts(await readHistory("o/r", replayed.get, { asOf: NOW, now: NOW, branch })).map((v) => [v.workflow, v.state, v.green?.id]));
+    calls.push(...replayed.calls);
+    return { calls, states };
+  };
+  const ours = await ticks("ours/v1"), main = await ticks(undefined);
+  assert.ok(ours.calls.some((p) => p.includes("status=success")), "a last pass read by itself");
+  assert.ok(ours.states[0].some(([w, , pass]) => w === "deploy" && pass === green.id));
+  assert.deepEqual(ours.calls.map((p) => p.replace("branch=ours%2Fv1", "branch=main")), main.calls);
+  assert.ok(ours.calls.every((p) => !p.includes("branch=main")));
+  assert.deepEqual(ours.states, main.states);
+});
+
+test("gitSource: reads the default branch under its own name, from a person's clone or its own, and leaves origin/main true (#1283)", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "red-main-branch-"));
+  const env = { RUNNER_TEMP: root, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${root}/.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/" };
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    rmSync(root, { recursive: true, force: true });
+  });
+  const git = (dir, ...args) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  const origin = join(root, "o/r.git"), clone = join(root, "clone");
+  execFileSync("git", ["init", "-q", "-b", "main", origin]);
+  git(origin, "commit", "-q", "--allow-empty", "-m", "upstream");
+  const upstream = git(origin, "rev-parse", "HEAD");
+  git(origin, "checkout", "-q", "-b", "ouro");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "ours");
+  const ours = git(origin, "rev-parse", "HEAD");
+  execFileSync("git", ["clone", "-q", origin, clone]);
+  const read = async (opts) => {
+    const s = await gitSource("o/r", opts);
+    try {
+      return [[...(await s.order()).keys()], (await s.later(upstream)).map((c) => c.sha)];
+    } finally {
+      s.close();
+    }
+  };
+  const want = { ouro: [[ours, upstream], [ours]], main: [[upstream], []] };
+  Object.assign(process.env, env);
+  for (const branch of ["ouro", "main"]) assert.deepEqual(await read({ dir: clone, branch }), want[branch], branch);
+  assert.equal(git(clone, "rev-parse", "origin/main"), upstream, "the clone's record of main stays true");
+
+  // Its own clone, of a repository that has no main at all.
+  git(origin, "branch", "-D", "main");
+  assert.deepEqual(await read({ branch: "ouro" }), want.ouro);
+  assert.deepEqual(await read({ branch: "ouro" }), want.ouro, "and again from the kept clone");
+
+  // Offline, a clone that has the branch still replays; one that hasn't says so and reads no other branch.
+  git(clone, "remote", "set-url", "origin", join(root, "gone"));
+  assert.deepEqual(await read({ dir: clone, branch: "ouro" }), want.ouro);
+  git(clone, "update-ref", "-d", "refs/remotes/origin/ouro");
+  await assert.rejects(read({ dir: clone, branch: "ouro" }), /git fetch failed/);
+});
+
+test("main: a repository whose default branch can't be read is not called green (#1283)", async (t) => {
+  const gh = fakeGitHub([], {});
+  const get = gh.get;
+  gh.get = async (p) => (p === "/repos/o/r" ? {} : get(p));
+  const lines = [];
+  t.mock.method(console, "log", (l) => lines.push(l));
+  const before = process.exitCode;
+  await main(["--self", "o/r"], NOW, gh, { source: async () => src() });
+  assert.equal(process.exitCode, 1);
+  process.exitCode = before;
+  assert.match(lines.join("\n"), /o\/r: could not check: .*no default_branch/);
+  assert.doesNotMatch(lines.join("\n"), /is not red/);
 });
 
 test("main: a caller only re-runs while the central cron still reports for its repository, and reports once its row is gone (#997)", async () => {
@@ -6546,6 +6672,7 @@ function tickWorld({ repo = "teams-microsoft/tandem", ci = [], guards = [], jobs
       w.after?.(method, path);
       return {};
     }
+    if (rest === "") return { default_branch: "main" };
     let m;
     if ((m = /^\/actions\/workflows\/([^/]+)\/runs$/.exec(rest))) return page(byQuery(w.lists[m[1]] ?? (m[1] === "mac-guards.yml" ? w.guards : w.ci), q), q);
     if (rest === "/actions/runs") return page(byQuery(all(), q), q);
@@ -6669,8 +6796,8 @@ const zSrc = (over = {}) => src({ files: async () => new Set([...FILES, "test/z.
 // default row (every push workflow, re-runs on). Each world is ticked twice, five minutes apart, unchanged.
 const BEFORE = { green: [4, 4], tandem: [21, 7], plain: [21, 7] };
 // The reads a tick adds to check its run lists aren't out of date (#1197): the newest failed and timed-out runs of each list,
-// and the newest pass of one that may read red.
-const CHECKS = { green: 4, tandem: 5, plain: 3 };
+// and the newest pass of one that may read red. And the default branch's name (#1283).
+const CHECKS = { green: 5, tandem: 6, plain: 4 };
 const TICK_WORLDS = {
   green: ["teams-microsoft/tandem", () => ({ ...tandemMain(), ci: tandemMain().ci.slice(3) })],
   tandem: ["teams-microsoft/tandem", twoCulprits],
@@ -6695,22 +6822,24 @@ const ticked = async (name, { between = () => {}, second = {} } = {}) => {
 test("tick spend (#583): an unchanged tick and its repeat read each list once, and a green main reads only its runs", async (t) => {
   // Each workflow's list, and its newest failed and timed-out runs, which say whether the list is out of date (#1197).
   const lists = { "GET actions/workflows/ci.yml/runs": 3, "GET actions/workflows/mac-guards.yml/runs": 3 };
+  // Which branch is main (#1283).
+  const branch = (repo) => ({ [`GET /repos/${repo}`]: 1 }), repo = branch("teams-microsoft/tandem");
   const logs = { graphql: 2, "GET actions/jobs/N/logs": 8 };
   // Each new report reads its culprit's comments once, for a report closed before (#465).
   const reported = { "GET pulls/N": 2, "GET issues/N/comments": 2, "POST issues": 2, "POST issues/N/comments": 2 };
   const want = {
     // Green: no open pull requests, the open issues once per green run, and verify branches only until a read finds none.
-    green: [{ ...lists, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 }, lists],
+    green: [{ ...lists, ...repo, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 }, { ...lists, ...repo }],
     // Red: each list once, the open pull requests once, and the open fixes-main issues once for both culprits when nothing
     // was opened since (the first tick opens two, so the second report reads it again and finds the first).
     tandem: [
-      { ...lists, "GET actions/workflows/ci.yml/runs": 4, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { ...lists, "GET actions/workflows/ci.yml/runs": 4, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, ...repo, "GET actions/workflows/ci.yml/runs": 4, ...logs, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...lists, ...repo, "GET actions/workflows/ci.yml/runs": 4, "GET actions/runs": 1, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
     // The default row's push runs list also gives earlierReds its workflow's runs: no `created=` list of its own.
     plain: [
-      { "GET actions/runs": 5, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
-      { "GET actions/runs": 5, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...branch("ourostack/flow-review"), "GET actions/runs": 5, ...logs, "GET pulls": 1, "GET issues": 2, ...reported, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
+      { ...branch("ourostack/flow-review"), "GET actions/runs": 5, "GET pulls": 1, "GET issues": 1, "GET git/matching-refs/heads/auto-revert/verify-": 1 },
     ],
   };
   const rows = ["| World | First tick, before | First tick, after | Repeat, before | Repeat, after |", "| --- | --- | --- | --- | --- |"];
