@@ -4,7 +4,8 @@
 // "No AI co-author credit" rejects, so the PR shows BLOCKED with every check green and never merges. The one line the
 // ruleset accepts, Copilot's cloud's own, is put in the squash message when a commit has it (#749).
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
-// It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
+// It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets, and green Ouro
+// Current updates whose auto-merge couldn't be turned on.
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
 // One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
@@ -155,6 +156,14 @@ const queueGaveUp = (pr) => {
 export const MERGE_LABEL = "merge-when-green";
 export function wantsMergeWhenGreen(pr) {
   return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
+}
+
+// An Ouro Current update merges by auto-merge. GitHub won't turn that on where the repository doesn't allow it, nor once every
+// check has passed, and such an update then waits for somebody for ever (ourostack/theonlywaytocook#71). Ouro Current writes
+// this sentence only on one it wants merged. Auto-merge that was on and got turned off stays off.
+export function isPassedUpdate(pr) {
+  return pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("this pull request merges itself when they pass"))
+    && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent";
 }
 
 // Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out, unless
@@ -606,7 +615,7 @@ export function processPrs(open, args, opts = {}) {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
           log(`turned auto-merge back on for ${label(pr)}, which this took out of the queue`);
         }
-      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr)) && readyWithoutAutoMerge(pr)) {
+      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr)) && readyWithoutAutoMerge(pr)) {
         acted++;
         mergeNow(pr, opts);
       }
@@ -854,8 +863,12 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
         if (why === "failed-checks") {
           comment(pr, `Taken out of the merge queue: required checks failed (see the PR's Checks tab). Fix them and push; ${comesBack(entry)}`, log);
         } else if (why === "conflict") {
-          const action = blocker ? "Rebase onto" : "Rebase or merge";
-          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action} \`${entry.base}\` and resolve the conflict; ${comesBack(entry)}`, log);
+          // Its writer hears of it here first. Told only to rebase, most opened a new pull request instead (ourostack/ouroboros#4394). The lease names
+          // the writer's own last push: any other could write over another agent's commit, since agents share an account. The branch is pushed by name,
+          // because HEAD in the middle of a rebase would leave the pull request empty.
+          const action = entry.queueMethod === "REBASE" ? `If you pushed this branch's last commit yourself, keep this pull request: rebase onto \`${entry.base}\`, resolve the conflict and run \`git push --force-with-lease=${pr.headRefName}:<the commit you last pushed> origin ${pr.headRefName}\`. If you only fetched that commit, open a replacement that says \`Replaces #${pr.number}\` in its description. After a push here, `
+            : `${blocker ? "Rebase onto" : "Rebase or merge"} \`${entry.base}\` and resolve the conflict; `;
+          comment(pr, `Taken out of the merge queue: it conflicts with \`${entry.base}\`. ${action}${comesBack(entry)}`, log);
         } else {
           // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
           // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
@@ -896,6 +909,8 @@ function comment(pr, text, log) {
 
 // ---- A queued PR that conflicts with one ahead of it: GitHub can't build it, and drops it when that one merges (#1156). ----
 
+// Agents share an account, so its name on a commit doesn't show whose push it was.
+const NOT_YOURS = "A commit you only fetched isn't yours, even under our shared account's name.";
 const CLASH = (numbers) => `<!-- ourostack:rearm-merges:clash:${numbers.join(",")} -->`;
 const CLASHES = /<!-- ourostack:rearm-merges:clash:([\d,]+) -->/;
 const numbered = (numbers) => numbers.map((n) => `#${n}`).join(", ").replace(/, (?=[^,]*$)/, " and ");
@@ -917,7 +932,9 @@ function clashText(pr, numbers) {
     `**When to settle it:** once ${many ? "one of them" : them} is being built at the front of the queue. Before that it's likely to be wasted work.${isUrgent(pr) ? ` This one is urgent, so it may go to the front first. Then ordinary ones that conflict with it are redone, not this. So bring in only those that stay ahead of it: other urgent ones, and any already moved to the front or being built.` : ""}`,
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`. Otherwise a Dev Box may be offered it.`,
     `**To get it ready:** don't push here or take it out of the queue. Start a new branch from the latest ${base}. Bring in ${them} first, ${many ? "in that order and each " : ""}as a commit of its own: \`git fetch origin pull/<number>/head\`, \`git merge --squash FETCH_HEAD\`, commit. Then do the same with this one, settle the conflict, keep what each side does, test it and commit once, so that this one's whole change is the last commit. Push the branch without opening a pull request, and say here which branch and commit it is, and which commit of this pull request it was made from. If this pull request changes after that, or conflicts with another one ahead, make a new branch the same way instead of adding to it.`,
-    `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Test it and publish it with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one with a link to it.`,
+    `**Once ${them} ${many ? "have" : "has"} merged:** start another branch from the latest ${base}, \`git cherry-pick\` only that last commit onto it, unless this pull request has newer commits than it was made from: then settle it again from here. Finish the cherry-pick, check that \`git diff origin/${pr.baseRefName ?? "main"}...<new branch>\` shows this one's whole change and nothing else, and test it.`,
+    `**If you pushed this pull request's last commit yourself, keep it.** ${NOT_YOURS} Wait until it's out of the queue, because GitHub refuses a push before that. Then run \`git push --force-with-lease=<this one's branch>:<the commit you last pushed there> origin <new branch>:<this one's branch>\`.`,
+    `**If you didn't, or that push is refused as stale,** open a replacement. A stale refusal means somebody has pushed since, so first settle it again from this pull request's newest commit. Publish the new branch with \`gh ouro-pr\`. Write \`Replaces #${pr.number}\` and the issues this one names in its description, then close this one without a comment: GitHub shows the link by itself.`,
     `**If ${them} ${many ? "leave" : "leaves"} without merging,** this one needs nothing.`,
   ].join("\n\n") + `\n\n${CLASH(numbers)}`;
 }
@@ -1104,12 +1121,13 @@ function takenElsewhere(pr, now) {
   return by ? `#${by.number} replaces it` : null;
 }
 
-// A worker who takes this inherits the branch, and no rule of ours lets it rewrite one it didn't push last: the first two boxes stopped at an
-// earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). On a REBASE queue a push on top doesn't help either:
-// the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
+// A worker who takes this nearly always inherits the branch, and no rule of ours lets it rewrite one it didn't push last: the first two boxes
+// stopped at an earlier wording that said to (ourostack/ouroboros#5169 and #5294, 30 December 2026). One who did push last keeps the number
+// (ourostack/ouroboros#4394), and pushes the branch by name, because HEAD in a stopped rebase would leave the pull request empty.
+// On a REBASE queue a push on top doesn't help either: the keeper only drops a PR there when its commits don't replay, and a later commit can't repair an earlier one (ourostack/ouroboros#5031).
 function replaceIt(pr, base) {
   const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, and it was made from this pull request's newest commit, `git cherry-pick` only its last commit there instead of that merge. " : "";
-  return `**How to settle it:** open one replacement, and don't push to this branch. This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. Never force-push it: the comment above that says to rebase is for whoever pushed this branch last. Start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. ${settled}Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one with a link to it. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
+  return `**How to settle it:** open one replacement, and don't push to this branch unless you pushed its last commit yourself. ${NOT_YOURS} This queue replays each commit on ${base} by itself, so the one that conflicts would stop it again, even once GitHub calls this mergeable. If you did push it, keep this pull request: rebase on the latest ${base}, settle the conflict, finish the rebase, test it and, while it's out of the queue, run \`git push --force-with-lease=<branch>:<the commit you last pushed there> origin <branch>\`. Open a replacement after all if somebody else is still working on the branch or that push is refused as stale. If you didn't push its last commit, never force-push it. For a replacement, start a new branch from the latest ${base}, run \`git fetch origin pull/${pr.number}/head\` and \`git merge --squash FETCH_HEAD\`, settle the conflict, test it and commit once. ${settled}Publish it with \`gh ouro-pr\`, and write \`Replaces #${pr.number}\` and the issues this one names in its description. Then close this one without a comment: GitHub shows the link by itself. If somebody still uses this one, leave it open and take its \`${BOX_LABEL}\` label off.`;
 }
 
 function mergeIt(pr, base, method) {
@@ -1134,7 +1152,7 @@ function clashOffer(pr, numbers) {
   return [
     "**Nobody seems to be on the conflict named above, so it's offered to a Dev Box while this waits in the merge queue.**",
     `**If you're on it,** run \`gh ouro-pr claim https://github.com/${pr.repository.nameWithOwner}/issues/${pr.number}\`, and no box takes it.`,
-    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. ${numbers.length > 1 ? "If one of them has left the queue without merging, leave it out. If they all have" : "If it has left the queue without merging"}, bring in the others named above that are being built now, and stop if none is. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that publishes it.`,
+    `**If you're the one who takes it:** it's due now, whatever that comment says about when. Follow its steps, and bring in only ${numbered(numbers)}. ${numbers.length > 1 ? "If one of them has left the queue without merging, leave it out. If they all have" : "If it has left the queue without merging"}, bring in the others named above that are being built now, and stop if none is. Look first for a branch that is named here already. Use it if it was made from this pull request's newest commit and holds exactly those; otherwise make a new one. Until ${numbers.length > 1 ? "one of them" : "that one"} has merged, stop once the branch is pushed and named here, and hand this back as finished until then. Don't start a comment with \`Waiting on\`: that would put this pull request on hold. Whoever takes it after that finishes it as described above.`,
   ].join("\n\n") + `\n\n${OFFERED_MARKER}`;
 }
 

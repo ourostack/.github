@@ -1037,6 +1037,7 @@ replay_tests() (
   fixture REBASE
   ouro "$PWD" "" --base release/stable --body-file "$body" >"$work/out" 2>&1
   outputs "$first (Choose mine): choice" && outputs "Warning: the REBASE queue replays each commit" && outputs "one commit" || exit 1
+  outputs "If you pushed this branch's last commit yourself, keep the pull request" && outputs "git merge-base HEAD origin/release/stable" || exit 1
   logged "pr merge --auto https://github.com/ourostack/example/pull/9"
   git remote add Upstream https://github.com/ourostack/example.git
   ouro "$PWD" "" merge 9 >"$work/out" 2>&1
@@ -1811,6 +1812,18 @@ echo '[{"type": "required_status_checks", "parameters": {"required_status_checks
 merges_by null; expect 0 "one that merges itself is published" published last1 "What it does."
 check "the post-open watch advice explains --all" outputs "With several, it ends when the first one merges. If you have nothing to do until the last, add --all."
 check "with the message at the end" told_last
+# On a full Mac each call to GitHub can take a minute, and five came between the two: ourostack/poopalz#558's checks had passed
+# minutes before anything could merge it. The look at the merge queue runs beside this, so its calls aren't counted.
+after_opening() { sed -n '/^pr create --base/,$p' "$work/stub/log" | grep -E '^(pr|api) ' | grep -v -e '^api graphql --paginate' -e '^pr create' | head -1; }
+same "turning on auto-merge is the first thing it asks GitHub after opening it" "pr merge --auto --squash --subject Add one (#9) --body What it does." "$(after_opening)"
+rm -rf "$work/told-after"; new_repo "$work/told-after"; stub "$(claim7 session-a)"; printf 'Relates to #7\n\nRead by: a test\n' >"$work/told-after.md"
+expect 0 "one for an issue somebody has is published" ouro "$work/told-after/clone" session-b --title "Add one" --body-file "$work/told-after.md"
+same "auto-merge comes first there too" "pr merge --auto --squash --subject Add one (#9) --body Relates to #7" "$(after_opening)"
+same "and the claimant hears once" 1 "$(grep -c 'POST .*/issues/7/comments' "$work/stub/log")"
+expect 0 "one with its title given as --title=X is published" published joined "What it does." --title="Another title"
+check "and what GitHub has is read, not guessed" logged "pr view https://github.com/ourostack/example/pull/9 --json number,title"
+OURO_PR_RULES_SECONDS=0 expect 0 "one that took long to open is published" published slow-open "What it does."
+same "and how it merges is read again" 2 "$(grep -c 'api graphql -f owner=ourostack' "$work/stub/log")"
 merges_by '{"id":"q"}'; expect 0 "one for a merge queue is published" published last2 "What it does."
 check "with the message at the end" told_last
 refused="pr merge --auto"; expect 1 "one the queue won't take says so" published last3 "What it does."
@@ -2838,7 +2851,7 @@ END
 
   jq '.data.repository.mergeQueue.configuration.mergeMethod = "REBASE"' "$tmp/queue" >"$tmp/rebase"
   FAKE_QUEUE="$tmp/rebase" publish
-  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
+  grep -q "rebase this branch onto main, resolve the conflict, push with --force-with-lease=<branch>:<the commit you last pushed>" "$tmp/out" || fail "a queue that skips merge commits was told to merge"
   # Queued itself already, in front of 14 and behind 13.
   jq -s '.[0].data.repository.mergeQueue.entries.nodes += .[1].data.repository.mergeQueue.entries.nodes | .[0]
     | .data.repository.mergeQueue.entries.nodes += [{position: 13.5, state: "QUEUED", pullRequest: {number: 50, title: "This", headRefOid: "x", changedFiles: 1, files: {nodes: []}}}]' "$tmp/queue" >"$tmp/within"

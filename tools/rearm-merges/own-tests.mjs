@@ -89,7 +89,7 @@ export function whatFailed(log) {
   let error, linted, scenarios = false;
   for (const raw of log.split("\n")) {
     const line = raw.replace(/^\uFEFF?\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").trimEnd();
-    const test = /^test (.+?) \.\.\. FAILED$/.exec(line) ?? /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
+    const test = /^test (.+?)(?: - should panic)? \.\.\. FAILED$/.exec(line) ?? /^\s*FAIL\s+(\S.* > .+)$/.exec(line);
     if (test) said.add(test[1]);
     const at = error && /^\s*--> (.+?):\d+:\d+$/.exec(line);
     if (at) said.add(`${error} in ${at[1].replaceAll("\\", "/")}`);
