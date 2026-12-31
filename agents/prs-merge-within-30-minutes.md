@@ -79,6 +79,8 @@ It comments "Waiting on ...", turns auto-merge off and takes the pull request ou
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
 ```
 
+A wait that `gh ouro-pr` wrote is ended in its own comment, which then says that it ended, when and what came of it, with what it waited for quoted below. So this works while GitHub refuses new comments from our shared account, which can last half an hour or more. A wait a person typed or changed keeps its words, and a new comment ends it. If somebody changes the wait while the command runs, it stays and nothing merges: read it, then run the command again if that has ended too. Nothing merges either if GitHub takes no comment that ends it.
+
 A pull request can wait on several things. `gh ouro-pr merge <pr>` lists each one with the command that ends it (`--hold <comment>` says which), and it merges once all of them have ended. An end written by hand counts only while one hold stands.
 
 Only wait for what can happen before this pull request merges, such as a test of a build of its branch, or another pull request. A wait for a release made after the merge can never end. Put that test on the issue, and start a sentence of the description with `Relates to #n`, not `Fixes #n`, so the issue doesn't close before anyone has tried the change. Then end the wait. In repositories that run [`see-it-working`](../tools/see-it-working/README.md), somebody is asked to try it once it's out. Elsewhere, say on the issue who will.

@@ -1166,30 +1166,133 @@ settle_begun() {
   say_begun "$name" "$n" "$session" "$(printf 'Claimed by %s: building this now.\n\n<!-- ouro-claim: %s -->' "$session" "$session")" "$user_login"
 }
 
-# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...".
+# Every hold on pull request $1, oldest first, as "on <comment id> <its first line>", then those that ended, as "off ...", and
+# last "is <comment id> <its node id> <its whole text as JSON>" for each that stands.
 # A hold is a "Waiting on ..." comment by somebody with write access. A "No longer waiting ..." one ends the hold its marker
-# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. The PR clock's standingWaits reads them the same
-# way. A failed read is said and fails, since what it missed may be a hold.
+# names (<!-- ouro-hold-ended: id -->), or the only one standing when it names none and no end before it did. A quoted line is neither. One
+# whose marker names itself is a wait that ended in its own comment (end_wait). The PR clock's everyWait reads them the same way. A failed read is said and fails, since what it missed may be a hold.
 holds() {
   local found
   # shellcheck disable=SC2016 # jq variables, not shell ones
   if ! found=$(gh pr view "$1" --json comments --jq '
     [.comments[] | select((.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")) or .author.login == "arimendelow")
-     | {id: (.url | split("-") | last), body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
+     | {id: (.url | split("-") | last), node: .id, body, said: (.body | split("\n")[0] | gsub("[*]{2}|^[\\s_*]+|\\s+$"; ""))}]
     | reduce .[] as $c ({on: [], off: [], named: false};
         if ($c.said | test("^waiting on"; "i")) then .on += [$c]
         elif ($c.said | test("^no longer waiting( on|:|$)"; "i")) then
           [$c.body | capture("<!-- ouro-hold-ended: (?<id>[0-9]+) -->").id][0] as $end
           | ($end // (if (.on | length) == 1 and (.named | not) then .on[0].id else null end)) as $id
-          | .named = (.named or $end != null) | .off += [.on[] | select(.id == $id)] | .on |= map(select(.id != $id))
+          | .named = (.named or $end != null) | .off += [(.on[], (select($end == $c.id) | $c)) | select(.id == $id)] | .on |= map(select(.id != $id))
         else . end)
-    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)")' 2>/dev/null); then
+    | (.on[] | "on \(.id) \(.said)"), (.off[] | "off \(.id) \(.said)"), (.on[] | "is \(.id) \(.node) \(.body | tojson)")' 2>/dev/null); then
     say "could not read the comments on $1, so a hold on it can't be seen. Try again."
     return 1
   fi
   printf '%s' "$found"
 }
 standing() { sed -n 's/^on //p' <<<"$1"; }
+
+# The text comment $1 (its node id) has had since it was written, newest first, against the text this run read ($2, as JSON). Says
+# "unread" when GitHub doesn't answer. Otherwise the first line is what it is now:
+#   ours     as read, and a wait that this tool wrote on pull request $3 under our account and nobody else has changed
+#   same     as read, and somebody's own words
+#   ended    a wait that ended in its own comment, with nothing unread before that
+#   lost     as ended, or as this run's new wait ($4, as JSON), but written over text this run never read, which follows
+#   renewed  this run's new wait, written over the text it read
+#   changed  something else
+wait_now() {
+  local got
+  # shellcheck disable=SC2016 # GraphQL variables, not shell ones
+  got=$(gh api graphql -f id="$1" -f query='query($id:ID!){viewer{login} node(id:$id){... on IssueComment{databaseId body viewerDidAuthor userContentEdits(first:100){nodes{diff editor{login}}}}}}' --jq '.data | select(.node.body)' 2>/dev/null) && [ -n "$got" ] || { echo unread; return 0; }
+  # A comment nobody has edited has no history. A person's edit on the web leaves \r\n, which this tool never writes.
+  # shellcheck disable=SC2016 # jq variables, not shell ones
+  jq -r --argjson was "$2" --arg url "$3" --argjson new "${4:-null}" '
+    def plain: gsub("\r"; "") | sub("\\s+$"; "");
+    .viewer.login as $me | .node as $c | ($was | plain) as $was | (($new // "") | plain) as $new
+    | def ends: startswith("No longer waiting: ") and contains("<!-- ouro-hold-ended: \($c.databaseId) -->");
+    [$c.userContentEdits.nodes[] | .diff // "" | plain] as $texts
+    | (if ($texts | length) == 0 then [$c.body | plain] else $texts end) as $texts
+    | ([$texts[] | select(ends | not)][0] // $was) as $before
+    | ($c.body | plain) as $is | ($is | split("\n")) as $lines
+    | if $is == $was then
+        if $c.viewerDidAuthor and ([$c.userContentEdits.nodes[].editor.login] | all(. == $me)) and ($c.body | contains("\r") | not)
+          and ($lines[0] | startswith("Waiting on ")) and $lines[1] == "" and (($lines[2] // "") | test("^Look again by: [0-9T:-]+Z$"))
+          and ($lines[-2:][0] | startswith("Once that has happened, or if nobody is on it any more") and endswith(", anyone can end the wait: `gh ouro-pr merge \($url) --done-waiting \"<what came of it>\"`"))
+          and $lines[-1:][0] == "To set a new time or change what it says: `gh ouro-pr wait \($url) \"<all of it again>\" --hold <the link of this comment>`"
+        then "ours" else "same" end
+      elif $new != "" and $is == $new then
+        (if ($texts | length) < 2 or $texts[1] == $was or $texts[1] == $new then "renewed" else "lost\n" + $texts[1] end)
+      elif $is | ends then (if $before == $was then "ended" else "lost\n" + $before end)
+      else "changed" end' <<<"$got" 2>/dev/null || echo unread
+}
+
+# Puts back text ($3) that this run's edit of comment $2 on pull request $1 was written over, because somebody wrote it in the same moment.
+put_back() {
+  if [ -n "$3" ] && gh api --method PATCH "repos/$GH_REPO/issues/comments/$2" --silent -f body="$3" 2>/dev/null; then
+    say "Somebody changed that comment in the same moment, so their text is back in it: $1#issuecomment-$2"
+  else
+    say "Somebody changed that comment in the same moment, and this run wrote over it. GitHub refused to put their text back. It is in the comment's edit history: $1#issuecomment-$2"
+  fi
+}
+
+# Ends the wait in comment $2 on pull request $1, with what came of it ($3), going by what holds read ($4). It rewrites that comment,
+# because GitHub often refuses our account new ones for half an hour or more and still takes an edit (#963). Its first line and
+# marker are those of an end in a comment of its own, so every reader takes it as ended, and what it waited for stays below them,
+# quoted. GitHub lets us edit anybody's comment, so only a wait this tool wrote is rewritten. A person's own words stay as they
+# are, and a new comment ends them. What somebody writes in the comment meanwhile isn't ended: GitHub can't be asked to edit a comment
+# only if it's unchanged, so this looks just before and just after.
+end_wait() {
+  local url=$1 id=$2 came=$3 node was text now out="" posted link="$1#issuecomment-$2" marker="<!-- ouro-hold-ended: $2 -->" try
+  local changed="not merged: somebody changed the waiting comment while this ran, so it still waits. Read it, then run the same command again if that has ended too: $link"
+  read -r node was <<<"$(sed -n "s/^is $id //p" <<<"$4")"
+  now=$(wait_now "$node" "$was" "$url")
+  case ${now%%$'\n'*} in
+    ended) say "Another run has ended that wait already: $link"; return 0 ;;
+    changed|lost) say "$changed"; return 1 ;;
+    ours)
+      # Its time to look again and how to end it are over with it.
+      text=$(jq -r . <<<"$was" | sed -E -e '/^Look again by: [^ ]+$/d' -e '/^Once that has happened, or if nobody is on it any more/d' -e '/^To set a new time or change what it says:/d')
+      text=$(printf 'No longer waiting: %s\n\n%s\n\nThis wait ended at %s. It was:\n\n%s' "$came" "$marker" "$(utc_minute "$(now_epoch)")" "$(sed 's/^/> /' <<<"$text")")
+      out=$(run gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" --jq .html_url -f body="$text" 2>&1) || out="refused: $out"
+      if [ "$dry" = 1 ]; then printf '%s\n' "$out"; return 0; fi
+      # GitHub can make an edit and lose the answer, so the comment itself decides.
+      for try in 1 2 3; do
+        now=$(wait_now "$node" "$was" "$url")
+        case ${now%%$'\n'*} in
+          ended) printf '%s\n' "$link"; return 0 ;;
+          changed) say "$changed"; return 1 ;;
+          lost) say "not merged."; put_back "$url" "$id" "${now#*$'\n'}"; say "Read it, then run the same command again if that has ended too."; return 1 ;;
+        esac
+        [ "$try" = 3 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
+      done
+      if [ "${out#refused: }" = "$out" ]; then
+        say "not merged: GitHub took the edit that ends the wait, but the comment can't be read back to see that nobody changed it meanwhile. Look at $link, then run the same command again."
+        return 1
+      fi ;;
+  esac
+  if posted=$(run gh pr comment "$url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s).\n\n%s' "$came" "$link" "$marker")" 2>&1); then
+    printf '%s\n' "$posted"
+    [ "$dry" = 0 ] || return 0
+    now=$(wait_now "$node" "$was" "$url")
+    case ${now%%$'\n'*} in changed|lost) ;; *) return 0 ;; esac
+    # Our comment would end words nobody here has read.
+    say "$changed"
+    posted=$(sed -nE 's/.*#issuecomment-([0-9]+).*/\1/p' <<<"$posted" | head -n 1)
+    [ -n "$posted" ] && gh api --method DELETE "repos/$GH_REPO/issues/comments/$posted" --silent 2>/dev/null ||
+      say "But the new comment, which ends it, could not be taken back. Delete that one if the wait goes on: $url"
+    return 1
+  fi
+  # Either may have arrived with its answer lost.
+  if text=$(holds "$url" 2>/dev/null); then
+    if grep -q "^off $id " <<<"$text"; then printf '%s\n' "$link"; return 0; fi
+    say "not merged: GitHub took no comment that ends the wait, so it still stands: $link. Run the same command again later."
+  else
+    say "not merged: GitHub refused the comment that ends the wait or lost its answer, and its comments can't be read now, so this can't tell whether the wait has ended. Look at $link, or run the same command again later."
+  fi
+  [ -z "$out" ] || say "The edit of the waiting comment: ${out#refused: }"
+  say "The new comment: $posted"
+  return 1
+}
 
 # Says what pull request $1 still waits on ($2, from standing), and how to end each.
 say_holds() {
@@ -1308,7 +1411,8 @@ merge_status() {
   fi
 }
 
-# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one.
+# gh ouro-pr wait <pr> "<what>, because <why>". With --hold, it rewrites that wait instead of adding one, unless it ended or changed
+# since this began.
 do_wait() {
   local url held
   if ! printf '%s\n' "$2" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
@@ -1320,7 +1424,7 @@ do_wait() {
     held=$(holds "$url") || exit 1
     grep -q "^on $hold " <<<"$held" || { say "comment $hold is no standing wait on $url, so nothing was changed."; exit 1; }
   fi
-  post_wait "$url" "$2"
+  post_wait "$url" "$2" "${held:-}"
 }
 # $1 (epoch seconds) as the minute a "Look again by:" line gives.
 utc_minute() { date -u -d "@$1" +%Y-%m-%dT%H:%MZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%MZ; }
@@ -1361,7 +1465,7 @@ stop_merging() {
   done
 }
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" repo posted id=$hold stopped=0
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -1396,8 +1500,26 @@ post_wait() {
   stop_merging "$url" || stopped=$?
   [ "$stopped" != 2 ] || return 1
   if [ -n "$hold" ]; then
-    repo=${url#https://github.com/}
-    run gh api --method PATCH "repos/${repo%/pull/*}/issues/comments/$hold" --jq .html_url -f body="$body"
+    # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
+    is=$(grep "^is $hold " <<<"$3")
+    held=$(holds "$url") || { say "so the wait was not changed."; return 1; }
+    if ! grep -qxF -- "$is" <<<"$held"; then
+      say "somebody ended or changed that wait while this ran, so it was not changed: $url#issuecomment-$hold"
+      say "Nothing merges it now. If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+      return 1
+    fi
+    run gh api --method PATCH "repos/$GH_REPO/issues/comments/$hold" --jq .html_url -f body="$body"
+    if [ "$dry" = 0 ]; then
+      read -r _ _ node was <<<"$is"
+      now=$(wait_now "$node" "$was" "$url" "$(jq -n --arg body "$body" '$body')")
+      case ${now%%$'\n'*} in
+        lost)
+          put_back "$url" "$hold" "${now#*$'\n'}"
+          say "So this wait was not written. Nothing merges it now. If it still has to wait, run this again, without --hold if that wait has ended. If not: gh ouro-pr merge $url"
+          return 1 ;;
+        unread) say "The comment can't be read back, so look whether somebody ended or changed it in the same moment: $url#issuecomment-$hold" ;;
+      esac
+    fi
   else
     posted=$(run gh pr comment "$url" --body "$body")
     printf '%s\n' "$posted"
@@ -1853,7 +1975,8 @@ gh ouro-pr merge <pr-or-url> [-R owner/repo] [--dry-run]
   GitHub has no auto-merge for a pull request in a stack, so this waits for its checks and then merges it, or adds it to the
   merge queue where there is one. Open pull requests below it must be merged first.
 gh ouro-pr merge <pr-or-url> --done-waiting "<what came of it>" [--hold <comment>]
-  Ends the wait on it first. --hold says which comment, when more than one holds it.
+  Ends the wait on it first: a wait that gh ouro-pr wrote in its own comment, and one a person wrote in a new comment. --hold
+  says which, when more than one holds it.
 HELP
       ;;
     wait) cat <<'HELP'
@@ -2637,13 +2760,13 @@ if [ "${merge_pr:-}" ]; then
   if [ -n "$waits" ] && [ -n "$done_waiting" ]; then
     # A pull request that has only ever had one hold needs no --hold. After a second one, whoever ends one says which, so
     # none is ended unseen and running the same command twice can't end two.
-    if [ -z "$hold" ] && [ "$(wc -l <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
+    if [ -z "$hold" ] && [ "$(grep -cE '^(on|off) ' <<<"$held")" -eq 1 ]; then hold=${waits%% *}; fi
     if ! grep "^$hold " <<<"$waits" >/dev/null; then
       say "not merged, and no hold ended. Say which one did, with --hold${hold:+ (none standing is $hold)}."
       say_holds "$pr_url" "$waits"
       exit 1
     fi
-    run gh pr comment "$pr_url" --body "$(printf 'No longer waiting: %s\n\nThat ends [this hold](%s#issuecomment-%s).\n\n<!-- ouro-hold-ended: %s -->' "$done_waiting" "$pr_url" "$hold" "$hold")"
+    end_wait "$pr_url" "$hold" "$done_waiting" "$held" || exit 1
     held=$(sed "s/^on $hold /off $hold /" <<<"$held")
     waits=$(standing "$held")
   fi
