@@ -42,5 +42,5 @@ jobs:
       - if: runner.os == 'macOS'
         run: bash tools/ouro-pr/test/mac-ruby.sh
       - run: bash tools/ouro-pr/test/${{ matrix.script }}.sh
-      - if: matrix.os == 'macos-15' && matrix.script == 'claims' # the shorter of the two Mac jobs
-        run: bash tools/ouro-pr/test/wait-macos.sh
+      - if: matrix.script == 'claims' # the shorter of the two Mac jobs
+        run: bash tools/ouro-pr/test/wait.sh

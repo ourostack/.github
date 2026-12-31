@@ -2489,7 +2489,7 @@ for text in "$needs_6" "#6 to merge, because it needs this one" "ourostack/examp
   check "it still writes the wait: $text" logged "pr comment https://github.com/ourostack/example/pull/5"
 done
 for text in $'a run, because the checks don\'t show it.\n\nWhat ends the wait: [the fault](https://github.com/ourostack/example/pull/5#issuecomment-9) is fixed.' \
-  "OUROSTACK/EXAMPLE#5, because it needs this change" "__#5__ to land" "http://github.com/ourostack/example/pull/5" "the colour #5f5f5f and #5."; do
+  "OUROSTACK/EXAMPLE#5, because it needs this change" "__#5__ to land" "http://github.com/ourostack/example/pull/5" "the colour #5f5f5f and #5." "https://example.com/board/#5, step_#5 and #5."; do
   stub ""; waiting_pr; target_pr "OWNER|Waiting on $text"
   expect 0 "a wait that names one waiting back in other words" ouro "$clone" s wait 5 "$needs_6"
   check "it finds this pull request in: $text" outputs "The wait on #6 $mutual"
@@ -2510,7 +2510,7 @@ says_nothing_new() {
   check "it writes the wait that names $1" logged "pr comment https://github.com/ourostack/example/pull/5"
 }
 stub ""; waiting_pr; target_pr; says_nothing_new "one with no wait"
-stub ""; waiting_pr; target_pr "OWNER|Waiting on #55, other/example#5, the colour #5f5f5f and a #5th try"; says_nothing_new "one that waits for something else"
+stub ""; waiting_pr; target_pr "OWNER|Waiting on #55, other/example#5, the colour #5f5f5f, a #5th try, step_#5 and https://example.com/board/#5"; says_nothing_new "one that waits for something else"
 stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one" "OWNER|No longer waiting: it landed"; says_nothing_new "one whose wait has ended"
 stub ""; waiting_pr; target_pr "OWNER|Waiting on #5, because it needs this one"; echo closed >"$work/stub/target-pr-state"; says_nothing_new "one that has merged or closed"
 rm -f "$work/stub/target-pr-state"; refuse 'pull/6 --json comments'; says_nothing_new "one whose comments can't be read"

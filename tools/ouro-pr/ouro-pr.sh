@@ -1346,13 +1346,15 @@ say_holds() {
 }
 
 # The pull requests and issues that text $2, written in repository $1, names as #6, owner/repo#6 or a link: each once, as
-# owner/repo#6 in small letters. As on GitHub, _#6_ names one, and the colour #6b6b6b and #6th don't.
+# owner/repo#6 in small letters. As on GitHub, _#6_ names one, and the colour #6b6b6b, step_#6 and #6th don't. Another site's
+# address is passed over whole, with any #6 in it.
 named_in() {
   # shellcheck disable=SC2016 # jq variables, not shell ones
   jq -nr --arg repo "$1" --arg text "$2" '
-    [$text | ascii_downcase
-     | scan("(?:(?<![a-z0-9.-])(?:https?://)?(?:www\\.)?github\\.com/([a-z0-9_-]+/[a-z0-9._-]+)/(?:pull|issues)/|(?<![a-z0-9])([a-z0-9][a-z0-9_-]*/[a-z0-9._-]+)#|(?<![a-z0-9&])#)([0-9]+)(?![a-z0-9])")
-     | "\(.[0] // .[1] // ($repo | ascii_downcase))#\(.[2])"] | unique[]'
+    "[^\\s<>()\\[\\]\"]*" as $to_its_end
+    | [$text | ascii_downcase
+     | scan("(?:(?<![a-z0-9.-])(?:https?://)?(?:www\\.)?github\\.com/([a-z0-9_-]+/[a-z0-9._-]+)/(?:pull|issues)/|(?<![a-z0-9])([a-z0-9][a-z0-9_-]*/[a-z0-9._-]+)#|(?<![a-z0-9&])(?<![a-z0-9]_)(?<![a-z0-9]__)#)([0-9]+)(?!_*[a-z0-9])|https?://" + $to_its_end + "|(?<![a-z0-9])(?:[a-z0-9-]+\\.)+[a-z]{2,}/" + $to_its_end)
+     | select(.[2]) | "\(.[0] // .[1] // ($repo | ascii_downcase))#\(.[2])"] | unique[]'
 }
 # Says which open pull requests named in the wait $2 on pull request $1 have a standing wait that names $1 too (#1147). It only
 # tells, since two waits can name each other without being stuck, and passes over whatever can't be read.
@@ -1372,18 +1374,27 @@ say_mutual_waits() {
     say "The wait on $label names this pull request too, so neither may be able to go first. If each waits for the other, decide which goes first, and move the other's condition to it: $url"
   done
 }
-# The same, for 30 seconds at most.
+# The same, for 30 seconds at most, however this command ends: the look has its own process group with its own timer in it, and
+# what it finds goes through a file, so it never holds this command's output open.
 look_for_mutual_waits() {
-  local pid watcher status=0
-  set -m # a process group of its own, so that ending it ends the gh it started too
-  say_mutual_waits "$1" "$2" </dev/null &
+  local pid found status=0
+  found=$(mktemp "${TMPDIR:-/tmp}/ouro-pr.XXXXXX") || return 0
+  set -m
+  {
+    set +m
+    # shellcheck disable=SC2016 # the inner sh's parent: this group's number, which bash 3.2 has no name for. Copilot refuses kill 0.
+    pid=$(exec sh -c 'echo "$PPID"')
+    (sleep "${OURO_PR_MUTUAL_WAIT:-30}"; rm -f "$found"; kill -- "-$pid") &
+    say_mutual_waits "$1" "$2"
+  } </dev/null >/dev/null 2>"$found" &
   pid=$!
   set +m
-  (sleep "${OURO_PR_MUTUAL_WAIT:-30}" && kill -- "-$pid") >/dev/null 2>&1 &
-  watcher=$!
+  exec 7<"$found"
   wait "$pid" 2>/dev/null || status=$?
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
+  kill -- "-$pid" 2>/dev/null || true
+  cat <&7 >&2
+  exec 7<&-
+  rm -f "$found"
   [ "$status" = 0 ] || say "ran out of time seeing whether every pull request it names waits for this one."
 }
 
