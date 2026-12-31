@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { mock, test } from "node:test";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
+import { queueClashes } from "./queue-clashes.mjs";
 import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
@@ -20,6 +21,8 @@ import {
   owedAutoMerge,
   offerDropped,
   sayClashes,
+  bothLooks,
+  dueNow,
   rearm,
   settledAfterFailure,
   MERGE_LABEL,
@@ -931,7 +934,7 @@ test("a dropped PR that heard of its conflict while it was queued is offered at 
 test("dropped PRs and queued ones don't keep each other from a box (#1156)", (t) => {
   const queued = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `q${n}` })), out = [1, 2, 3, 4, 5, 6].map((n) => dropped({ id: `d${n}` }));
   const ids = queued.map((pr) => pr.id);
-  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const given = offers(t, [...queued, ...out], { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
   assert.deepEqual(given.toSorted(), ["d1", "d2", "d3", "d4", "d5", "q1", "q2", "q3", "q4", "q5"]);
 });
 
@@ -940,7 +943,7 @@ const behindOne = (over = {}) => dropped({
   mergeable: "UNKNOWN", isInMergeQueue: true, comments: { totalCount: 0, nodes: [] },
   lastMove: { nodes: [{ __typename: "AddedToMergeQueueEvent", createdAt: "2026-12-29T02:00:00Z" }] }, joined: { nodes: [{ createdAt: "2026-12-29T02:00:00Z" }] }, ...over,
 });
-const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]) });
+const clash = (numbers = [7]) => ({ clashes: new Map([["out", numbers]]), due: new Map([["out", numbers]]) });
 const clashNote = (numbers = "7", at = "2026-12-29T03:05:01Z") => keeperSaid(`<!-- ourostack:rearm-merges:clash:${numbers} -->`, at);
 const says = (...nodes) => ({ comments: { totalCount: nodes.length, nodes } });
 
@@ -966,6 +969,123 @@ test("a queued PR is told which one ahead it conflicts with, once for each (#115
   assert.equal(tell(behindOne(says(clashNote("7", "2026-12-29T01:00:00Z")))).writes.length, 1, "it left and joined again since");
   assert.deepEqual(tell(behindOne({ isInMergeQueue: false })).writes, [], "it left while this ran");
   assert.deepEqual(tell(behindOne(), [7], { dryRun: true }), { told: ["out"], writes: [] });
+
+  const many = Array.from({ length: 25 }, (_, i) => behindOne({ id: `n${i}` }));
+  many.push(behindOne({ id: "urgent", labels: { nodes: [{ name: "priority" }] } }));
+  const writesAll = recordMutations(t, () => assert.fail("no reads"));
+  sayClashes(many, new Map(many.map((pr) => [pr.id, [7]])), { log: () => {} });
+  assert.deepEqual([writesAll.length, writesAll[0][1].id], [20, "urgent"], "the next run tells the others");
+});
+
+test("only a conflict that is worth settling now is offered (#1156)", () => {
+  const urgent = { labels: { nodes: [{ name: "priority" }] } };
+  const at = (id, number, state, over = {}, more = {}) => ({ repo: "o/r", state, pullRequest: { id, number, ...more }, ...over });
+  const queue = [at("moved", 1, "QUEUED", { jump: true }), at("built", 2, "AWAITING_CHECKS"), at("plain", 3, "QUEUED"), at("fix", 4, "QUEUED", {}, urgent),
+    at("a", 5, "QUEUED", {}, urgent), at("other", 7, "AWAITING_CHECKS", { repo: "o/other" }), at("b", 6, "UNMERGEABLE"),
+    at("q", 8, "QUEUED", {}, { labels: { nodes: [{ name: "fixes-the-queue" }] } })];
+  const due = (id, numbers) => dueNow(queue.map((e) => e.pullRequest), queue, new Map([[id, numbers]])).get(id);
+  assert.deepEqual([[1], [2], [4], [3, 4]].map((numbers) => due("a", numbers)), [[1], [2], [4], [4]], "without the ordinary one it goes past");
+  assert.deepEqual([due("q", [4]), due("q", [2, 4])], [undefined, [2]], "a fix for the queue goes past other urgent ones");
+  assert.equal(due("a", [3]), undefined, "it goes past an ordinary one, which is redone instead");
+  assert.equal(due("a", [7]), undefined, "another repository's");
+  assert.equal(due("plain", [1, 2]), undefined, "it may come to nothing");
+  assert.deepEqual(due("b", [3]), [3], "GitHub couldn't build it");
+});
+
+test("a conflict that isn't due isn't offered, and an offer ends once nothing ahead conflicts (#1156)", (t) => {
+  const far = { clashes: new Map([["out", [7]]]), told: new Set(["out"]) };
+  assert.deepEqual(offers(t, behindOne(), far), []);
+  assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told earlier, due now");
+  const offered = behindOne({ ...says(clashNote("7", "2026-12-29T02:10:00Z")), ...offeredBy("2026-12-29T02:10:01Z") });
+  assert.deepEqual(offers(t, offered, { clear: new Set(["out"]) }).map(([op]) => op), ["removeLabelsFromLabelable"]);
+});
+
+test("a conflict that only one of the two looks found still counts (#1156)", () => {
+  const queue = [[1], [2], [3], [4], [5, "a"], [6, "b"]].map(([number, id]) => ({ repo: "o/r", pullRequest: { number, id } }));
+  const both = bothLooks({ clashes: new Map([["a", [1, 2]]]), clear: new Set(["b", "c"]) }, new Map([["a", [2, 3]], ["b", [4]]]), queue);
+  assert.deepEqual([[...both.clashes], [...both.clear]], [[["a", [1, 2, 3]], ["b", [4]]], ["c"]]);
+});
+
+test("every queued PR is tested against all of those ahead, before GitHub has looked at it (#1156)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keeper-origin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q");
+  git("config", "user.name", "Test");
+  git("config", "user.email", "test@example.com");
+  git("config", "uploadpack.allowFilter", "true");
+  git("config", "uploadpack.allowAnySHA1InWant", "true");
+  const commit = (files) => {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text);
+    git("add", ".");
+    git("commit", "-qm", "c");
+    return git("rev-parse", "HEAD");
+  };
+  const old = commit({ a: "0", b: "0", c: "0", "d é": "0", e: "0" });
+  const base = commit({ e: "main" });
+  git("update-ref", "refs/heads/main", base);
+  let number = 0;
+  const pr = (files, state = "QUEUED", from = base) => {
+    git("checkout", "-q", "--detach", from);
+    const headRefOid = commit(files);
+    git("update-ref", `refs/pull/${++number}/head`, headRefOid);
+    return entry({ baseOid: base, queueMethod: "REBASE", state }, { id: `P${number}`, number, mergeable: "UNKNOWN", headRefOid });
+  };
+  const queue = [
+    pr({ a: "1" }, "AWAITING_CHECKS"),
+    pr({ a: "2" }, "AWAITING_CHECKS"), // GitHub is building it, so it's left alone whatever this finds
+    pr({ b: "3" }),
+    pr({ a: "4", b: "4", c: "4" }), // conflicts with #1 to #3, so GitHub will build without it
+    pr({ c: "5" }), // conflicts only with #4
+    pr({ "d é": "6" }),
+    pr({ "d é": "7", c: "7" }), // conflicts with #4, #5 and #6
+    pr({ e: "8" }, "QUEUED", old), // conflicts with main
+    pr({ f: "9" }),
+  ];
+  const run = (entries, opts) => {
+    const logs = [];
+    const { clashes, clear, onBase } = queueClashes(entries, { token: "", remote: () => `file://${dir}`, log: (m) => logs.push(m), ...opts });
+    return { clashes: [...clashes], clear: [...clear], onBase: [...onBase].sort(), logs };
+  };
+  const { clashes, clear, onBase, logs } = run(queue);
+  assert.deepEqual(clashes, [["P4", [1, 2, 3]], ["P7", [5, 6]]]);
+  assert.deepEqual(clear, ["P3", "P6", "P9"]);
+  assert.deepEqual(onBase, ["P3", "P4", "P5", "P6", "P7", "P9"]);
+  assert.match(logs[0], /9 queued, \d+ pairs tested/);
+  const [, ...rest] = queue;
+  const moved = [rest[0], queue[8], queue[6], ...rest.filter((e) => ![queue[6], rest[0], queue[8]].includes(e))];
+  assert.ok(run(moved).clashes.some(([id, by]) => id === "P5" && by.includes(7)), "one that was moved ahead later is caught too");
+  const none = run(queue, { budget: 0 });
+  assert.deepEqual([none.clashes, none.clear, none.onBase], [[], [], []], "out of time says nothing about any of them");
+  assert.match(none.logs[0], /couldn't test/);
+
+  // One with nothing in it, and one whose history has nothing in common with the others, don't hide what is behind them.
+  git("checkout", "-q", "--detach", base);
+  git("commit", "-q", "--allow-empty", "-m", "empty");
+  git("update-ref", `refs/pull/${++number}/head`, "HEAD");
+  const empty = entry({ baseOid: base, queueMethod: "REBASE", state: "QUEUED" }, { id: "empty", number, mergeable: "UNKNOWN", headRefOid: git("rev-parse", "HEAD") });
+  git("checkout", "-q", "--orphan", "alone");
+  const alone = commit({ a: "alone" });
+  git("update-ref", `refs/pull/${++number}/head`, alone);
+  const strange = entry({ baseOid: base, queueMethod: "REBASE", state: "QUEUED" }, { id: "alone", number, mergeable: "UNKNOWN", headRefOid: alone });
+  const odd = run([queue[0], empty, strange, queue[2], queue[3]]);
+  assert.deepEqual(odd.clashes, [["P4", [1, 3]]]);
+  assert.ok(odd.clear.includes("empty"));
+
+  // A base with two roots, and a PR from each: Git stops at that pair, and what comes after it is still tested.
+  git("checkout", "-q", "--detach", base);
+  git("merge", "-q", "--no-edit", "--allow-unrelated-histories", "-X", "ours", alone);
+  const twoRoots = git("rev-parse", "HEAD");
+  git("update-ref", "refs/heads/main", twoRoots);
+  const stops = [pr({ z: "1" }), pr({ z: "2" }, "QUEUED", alone), pr({ a: "v" }, "QUEUED", twoRoots), pr({ a: "w" }, "QUEUED", twoRoots)].map((e) => ({ ...e, baseOid: twoRoots }));
+  const after = run(stops);
+  assert.deepEqual(after.clashes, [[stops[3].pullRequest.id, [stops[2].pullRequest.number]]]);
+  assert.match(after.logs[0], /couldn't test 1 of/);
+
+  const writes = recordMutations(t, (q) => assert.fail(q));
+  const checker = { check: (e) => (assert.equal(e.pullRequest.number, 8), "clean"), close: () => {} };
+  processQueue(queue, { checker, onBase: new Set(onBase), log: () => {} });
+  assert.deepEqual(writes, [], "none is taken out, and only what this didn't find clean is tested again");
 });
 
 test("a queued PR that conflicts with one ahead is offered at once, urgent ones first, while nobody is on it (#1156)", (t) => {
@@ -974,6 +1094,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   assert.deepEqual(writes.map(([op]) => op), ["addLabelsToLabelable", "addComment"]);
   assert.match(writes[1][1].b, /<!-- ourostack:rearm-merges:offered -->/);
   assert.match(writes[1][1].b, /while this waits in the merge queue/);
+  assert.match(writes[1][1].b, /due now, whatever that comment says about when.*bring in only #7\./);
   assert.doesNotMatch(writes[1][1].b, /queue dropped it/);
   assert.equal(offers(t, behindOne(says(clashNote("7", "2026-12-29T02:10:00Z"))), clash()).length, 2, "told by an earlier run, when somebody was on it");
   const issue = [writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-29T01:30:00Z")];
@@ -988,7 +1109,7 @@ test("a queued PR that conflicts with one ahead is offered at once, urgent ones 
   const many = [1, 2, 3, 4, 5, 6].map((n) => behindOne({ id: `n${n}` }));
   many.push(behindOne({ id: "urgent", labels: { nodes: [{ name: "priority" }] } }));
   const ids = many.map((pr) => pr.id);
-  const given = offers(t, many, { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  const given = offers(t, many, { clashes: new Map(ids.map((id) => [id, [7]])), told: new Set(ids), due: new Map(ids.map((id) => [id, [7]])) }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
   assert.deepEqual([given[0], given.length], ["urgent", 5]);
 });
 
