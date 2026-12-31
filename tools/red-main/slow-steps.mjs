@@ -72,6 +72,37 @@ export function detect(records, now = Date.now()) {
     }
   }
 
+  // Compare whole jobs, not their last step: a job can outgrow its limit without any one step stalling.
+  const jobGroups = new Map();
+  for (const record of records) {
+    const ended = time(record.job.completed_at);
+    const began = Math.min(...(record.job.steps ?? []).map((s) => time(s.started_at)).filter(Number.isFinite));
+    if (!Number.isFinite(began) || !Number.isFinite(ended) || ended < began || ended > now || began < now - 7 * DAY) continue;
+    const k = JSON.stringify([record.run.path, record.job.name]);
+    if (!jobGroups.has(k)) jobGroups.set(k, { successes: new Map(), timeouts: new Map() });
+    const group = jobGroups.get(k);
+    if (record.job.conclusion === "success" && ended >= now - DAY) {
+      const previous = group.successes.get(record.run.id);
+      if (!previous || record.attempt > previous.attempt) group.successes.set(record.run.id, { attempt: record.attempt, seconds: (ended - began) / 1000 });
+    } else if (record.job.conclusion === "timed_out" && Number.isFinite(record.job.timeoutLimit) && record.job.timeoutLimit > 0) {
+      const limit = record.job.timeoutLimit;
+      if (!group.timeouts.has(limit)) group.timeouts.set(limit, new Map());
+      group.timeouts.get(limit).set(record.run.id, { record, began });
+    }
+  }
+  for (const { successes, timeouts } of jobGroups.values()) {
+    if (successes.size < 10) continue;
+    const typical = median([...successes.values()].map((s) => s.seconds));
+    for (const [limit, stopped] of timeouts) {
+      if (stopped.size < 2 || typical < limit * 0.8) continue;
+      for (const { record, began } of stopped.values()) {
+        add(record, { name: `Job time limit: ${record.job.name} (${record.run.path})`, started_at: new Date(began).toISOString() }, "near-limit", {
+          limit, jobMedian: typical, timeoutRuns: stopped.size, successfulRuns: successes.size,
+        });
+      }
+    }
+  }
+
   // A job that waits for others and only repeats their failure, such as "every check passed", fails within seconds of starting, after they did.
   const attemptsOf = new Map();
   for (const record of records) {

@@ -80,16 +80,20 @@ export function sampleRuns(runs, limit = 50) {
 
 // GitHub ends a job at its time limit as cancelled, and only its annotation says why.
 async function ranOutOfTime(repo, job, get) {
-  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return false;
+  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return null;
   const notes = await get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
   if (!Array.isArray(notes)) throw new Error("Annotation list is malformed");
-  return notes.some((n) => /exceeded the maximum execution time/.test(n.message));
+  const note = notes.find((n) => /exceeded the maximum execution time/.test(n.message));
+  if (!note) return null;
+  const match = /execution time of\s+(?:(\d+)\s*h)?(?:(\d+)\s*m(?:inutes?)?)?(?:(\d+)\s*s)?\b/i.exec(note.message);
+  const limit = match ? Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0;
+  return { limit: limit || null };
 }
 
 // Only what detect() reads: whole run objects, repeated for every job, would outgrow the cache file.
-function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
+function record({ id, path, created_at, html_url }, job, attempt, timeout) {
   const steps = job.steps?.filter((s) => s.conclusion !== "skipped").map(({ name, status, conclusion, started_at, completed_at }) => ({ name, status, conclusion, started_at, completed_at }));
-  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion, completed_at: job.completed_at, steps }, attempt };
+  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion: timeout ? "timed_out" : job.conclusion, completed_at: job.completed_at, steps, ...(timeout ? { timeoutLimit: timeout.limit } : {}) }, attempt };
 }
 
 // A Copilot agent's run lasts as long as the task it was given, so its usual time says nothing about CI (#1134). GitHub runs these
@@ -127,6 +131,7 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
   async function readRun(run) {
     const cacheKey = `${repo}/${run.id}/${run.run_attempt}`;
     let read = cache[cacheKey];
+    if (read?.some((r) => r.job.conclusion === "timed_out" && !Object.hasOwn(r.job, "timeoutLimit"))) read = null;
     if (!read) {
       let unfinished = false;
       const attempts = [];
@@ -155,7 +160,7 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
             unfinished = true;
             continue;
           }
-          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get) ? "timed_out" : job.conclusion));
+          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get)));
         }
       }
       read = attempts;

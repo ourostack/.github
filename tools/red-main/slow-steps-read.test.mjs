@@ -86,8 +86,22 @@ test("counts a cancelled job as out of time only when its annotation says so", a
     return [{ message: path.includes("/7/") ? "The job has exceeded the maximum execution time of 10m0s" : "The operation was canceled." }];
   });
   assert.deepEqual(records.map((r) => r.job.conclusion), ["timed_out", "cancelled", "cancelled"]);
+  assert.equal(records[0].job.timeoutLimit, 600);
   assert.deepEqual(asked, [7, 8].map((id) => `/repos/example/project/check-runs/${id}/annotations?per_page=100`));
   assert.deepEqual(Object.keys(records[0].run), ["id", "path", "created_at", "html_url"]);
+});
+
+test("reads timeout limits from annotations and refreshes old cached timeouts", async () => {
+  const cache = { "example/project/1/1": [{ job: { conclusion: "timed_out" } }] };
+  const step = { name: "Run tests", status: "completed", conclusion: "cancelled" };
+  const records = await readRecords("example/project", now, async (path) => {
+    if (path.includes("?created=")) return { total_count: 1, workflow_runs: [run(1, { conclusion: "cancelled" })] };
+    if (path.includes("/jobs?")) return { total_count: 3, jobs: [1, 2, 3].map((id) => ({ id, name: `job ${id}`, status: "completed", conclusion: "cancelled", steps: [step] })) };
+    const messages = ["The job has exceeded the maximum execution time of 30m0s", "The job has exceeded the maximum execution time of 2h0m0s", "The job has exceeded the maximum execution time"];
+    return [{ message: messages[Number(path.match(/check-runs\/(\d+)/)[1]) - 1] }];
+  }, cache);
+  assert.deepEqual(records.map((r) => r.job.timeoutLimit), [1800, 7200, null]);
+  assert.deepEqual(cache["example/project/1/1"].map((r) => r.job.timeoutLimit), [1800, 7200, null]);
 });
 
 test("overlaps split ranges so boundary runs cannot fall through", async () => {
