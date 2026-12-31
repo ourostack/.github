@@ -19,6 +19,10 @@
 //                        is going, after LIST_FRESH_MS, and for LIST_FRESH_MS after it dispatches another there, and when a read
 //                        of the verify branches found none, so a green main within LIST_FRESH_MS doesn't read them again
 //
+// A run list GitHub answers out of date is not judged from: when a filtered read of the same runs (the newest failed one, or
+// for a list that may read red the newest pass) is newer than every run in it, the tick judges nothing for that repository,
+// warns and stays green (notBehind, #1197).
+//
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
 // newest completed run dispatched on a release tag of a commit on main; for one in "bisectRuns", its runs dispatched on an
@@ -273,6 +277,15 @@ export const isServiceTime = (t) => typeof t === "string" && ISO_TIME.test(t) &&
 // A write a list gates, skipped this tick because the list can't be told: check logs it and prunes nothing.
 export class Unlisted extends Error {}
 const unlisted = (what, path) => new Unlisted(`${what} can't be told from what GitHub listed (GET ${path})`);
+// A run list GitHub answered can end long before the runs do: the newest push runs listed were a day older than failed ones,
+// and main was judged from them (#1197). A filtered read's runs are all in the whole list too, so one newer than every run
+// `listed` holds says the list is out of date: check judges nothing.
+export class OutOfDate extends Error {}
+function notBehind(listed, filtered, path) {
+  const newest = Math.max(-Infinity, ...listed.map((r) => ms(r.created_at)));
+  const ahead = filtered.find((r) => ms(r.created_at) > newest);
+  if (ahead) throw new OutOfDate(`GET ${path}: the run list is out of date: run ${ahead.id}, created ${ahead.created_at}, is newer than every run in it`);
+}
 // Every page of the array list at `path` (its per_page, read until a page is short), or null when a page isn't an array of
 // records `valid` accepts, or MAX_PAGES are full.
 export async function wholeList(get, path, valid, { pages = MAX_PAGES } = {}) {
@@ -367,12 +380,15 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     }
     all = all.filter((r) => !gone(r));
   };
-  // One list's runs, back to its workflows' green ones; whether that was every run it lists (`complete`).
-  const readList = async ({ base, tags }) => {
+  // One list's runs, back to its workflows' green ones; whether that was every run it lists (`complete`). It throws when a
+  // filtered read is ahead of it (notBehind): of its failed runs, or `failed` where the caller has read them, and, when the
+  // list may read red, of its newest pass (`passes`).
+  const readList = async ({ base, tags, failed = null }) => {
     // This list's own runs: a workflow's list ends at its own newest green, whatever another workflow's list found. Judged
     // over every list read so far, one red workflow sent each list after it to maxPages, 5 pages of 50 runs each for nothing.
     let own = [];
-    const query = `${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}`;
+    const filter = tags ? "event=workflow_dispatch" : "branch=main&event=push";
+    const query = `${base}?${filter}&per_page=${perPage}`;
     const kept = !asOf && cache?.lists?.[query];
     let raw = [], tail = null, at = now, complete = false;
     for (let page = 1; page <= maxPages; page++) {
@@ -398,6 +414,24 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (!fromCache && pageRuns.length < perPage) complete = true;
       if (done || pageRuns.length < perPage) break;
     }
+    let passes = null;
+    // Not for a replay, which never acts.
+    if (!asOf) {
+      const newestOne = async (status) => {
+        const path = `${base}?${filter}&status=${status}&per_page=1`;
+        const got = runList(await get(path), path, { page: 1, perPage: 1 });
+        notBehind(raw, got, path);
+        return got;
+      };
+      if (failed) notBehind(raw, failed, query);
+      // An incomplete list of every push run has its failed runs read by readBeyond, which checks them.
+      else if (workflows?.length || complete) {
+        await newestOne("failure");
+        await newestOne("timed_out");
+      }
+      // An older list that reads red may be missing the passes since. A release tag's runs aren't in commit order.
+      if ([...groupBy(own, wfKey).values()].some(tags ? (rs) => rs.some(maybeFailed) : mayBeRed)) passes = await newestOne("success");
+    }
     if (!asOf && workflows?.length && !tags && raw.length && raw[0].workflow_id != null) {
       rawByWf.set(`${raw[0].workflow_id}|push`, { runs: raw, complete });
     }
@@ -407,13 +441,13 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       for (const [id, runs] of groupBy(raw.filter((r) => r.workflow_id != null), (r) => r.workflow_id)) rawByWf.set(`${id}|push`, { runs, complete, reach: raw.at(-1).created_at });
     }
     if (cache && !asOf) (cache.lists ??= {})[query] = { at, runs: raw.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
-    return { own, complete };
+    return { own, complete, raw, passes };
   };
-  let complete = true;
+  let complete = true, pushed = [];
   for (const list of lists) {
     const read = await readList(list);
     all.push(...read.own);
-    complete = read.complete;
+    ({ complete, raw: pushed } = read);
   }
   // The newest push runs cover a short while in a repository with many workflows on each merge (#1129): a workflow that runs
   // for a few files only may have its last pass, or its last failure, further back. When they aren't every push run, one
@@ -428,7 +462,8 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
     // ourostack/desk's failed runs held 8 days'), maxPages a tick: `scan.next` is where the next tick goes on. In between
     // `open` keeps each failure once it has been listed.
     const before = cache && !asOf ? cache.hiddenScan?.[repo] : null;
-    const scan = before && now - before.at < HIDDEN_SCAN_MS ? before : { at: now, next: { failure: 1, timed_out: 1 } };
+    // A copy: a tick that finds the push runs' list out of date keeps none of its progress, so these pages are read again.
+    const scan = before && now - before.at < HIDDEN_SCAN_MS ? { at: before.at, next: { ...before.next } } : { at: now, next: { failure: 1, timed_out: 1 } };
     const listed = [];
     for (const status of ["failure", "timed_out"]) {
       const path = `/repos/${repo}/actions/runs?branch=main&event=push&status=${status}&per_page=100`;
@@ -444,7 +479,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       if (whole) delete scan.next[status];
       else scan.next[status] = page;
     }
-    if (cache && !asOf) (cache.hiddenScan ??= {})[repo] = scan;
+    if (!asOf) notBehind(pushed, listed, `/repos/${repo}/actions/runs?branch=main&event=push&per_page=${perPage}`);
     const failed = listed
       .map((r) => replay(r, asOf))
       .filter((r) => r && failing(r) && r.workflow_id != null && !ignored(r, ignore))
@@ -509,11 +544,12 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
           continue;
         }
       }
-      const { own, complete: whole } = await readList({ base, tags: false });
+      const known = [failure, ...(seen.get(id) ?? []), ...listed.filter((r) => r.workflow_id === id)].filter(Boolean);
+      const { own, complete: whole, passes } = await readList({ base, tags: false, failed: known });
       // With no pass as far as those pages reach, its last one is read by itself, so it isn't taken for one that never had one.
       if (!whole && own.length && !own.some(isGreen)) {
         const path = `${base}?branch=main&event=push&status=success&per_page=1`;
-        const pass = runList(await get(`${path}${created}`), path, { page: 1, perPage: 1 }).map((r) => replay(r, asOf)).filter((r) => r && isGreen(r) && !ignored(r, ignore));
+        const pass = (passes ?? runList(await get(`${path}${created}`), path, { page: 1, perPage: 1 })).map((r) => replay(r, asOf)).filter((r) => r && isGreen(r) && !ignored(r, ignore));
         own.push(...pass);
         if (kept()) kept().pass = pass;
       }
@@ -527,6 +563,7 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
         });
       }
     }
+    if (cache && !asOf) (cache.hiddenScan ??= {})[repo] = scan;
     return untold;
   };
   // With "workflows", each already has its own list.
@@ -578,6 +615,13 @@ const newestFirst = (order) => (a, b) => {
   return (b.run_number ?? 0) - (a.run_number ?? 0) || ms(b.created_at) - ms(a.created_at);
 };
 const isGreen = (r) => r.status === "completed" && (r.conclusion === "success" || r.recovered === true);
+// A run that may make main red (verdicts): a failed one, or a cancelled one, which may hold a failed job.
+const maybeFailed = (r) => !isGreen(r) && ["failure", "timed_out", "cancelled"].includes(r.conclusion);
+// Whether one workflow's runs may make it red: the newest of its passes and those runs isn't a pass.
+const mayBeRed = (runs) => {
+  const last = [...runs].sort(newestFirst(null)).find((r) => isGreen(r) || maybeFailed(r));
+  return last !== undefined && !isGreen(last);
+};
 // As of `asOf`: a run created later doesn't exist yet; one that finished later is still running.
 function replay(r, asOf) {
   if (!asOf) return r;
@@ -5587,6 +5631,11 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       // Only from a repository's own caller: the central job's app may not re-run anything.
       if (self && !asOf) await rerunReleases(repo, cfg, { a, now, apply: apply && cfg.enabled, cache });
     } catch (err) {
+      // GitHub's answer, not a fault here: a later tick reads again, and the run stays green.
+      if (err instanceof OutOfDate) {
+        console.log(`::warning::${repo}: judged nothing: ${err.message}`);
+        continue;
+      }
       console.log(`${repo}: could not check: ${err.message}`);
       // A throw that isn't GitHub's answer is this script's own: its stack names the line (2026-12-03, six hours of
       // "Cannot read properties of undefined (reading 'failure')" with no line to fix).

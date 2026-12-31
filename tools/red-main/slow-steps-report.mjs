@@ -41,6 +41,9 @@ export function updateSection(body, repo, step, events, related, now = Date.now(
     start,
     `Last seen: ${new Date(lastSeen).toISOString()}`,
     `Checked: ${new Date(now).toISOString()}`,
+    ...(events.at(-1)?.kinds.includes("near-limit") ? [
+      `Job limit: ${events.at(-1).limit}s; median successful job time: ${Math.round(events.at(-1).jobMedian)}s across ${events.at(-1).successfulRuns} sampled runs in one day; stopped at this limit in ${events.at(-1).timeoutRuns} distinct runs in seven days.`,
+    ] : []),
     ...events.slice(-30).map((e) => `- ${e.kinds.join(", ")} in [${e.job} / ${e.step}](${e.url})${e.seconds ? `; ${Math.round(e.seconds)}s vs ${Math.round(e.median)}s median` : ""}${e.timeout ? "; job timed out" : ""}`),
     ...(related === null ? ["", "GitHub's search didn't answer this time, so reports from other repositories aren't listed."] : []),
     ...(related?.length ? ["", "Related reports for this step in other repositories:", ...related.map((i) => `- [${i.title}](${i.html_url})`)] : []),

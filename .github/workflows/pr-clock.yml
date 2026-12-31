@@ -4,23 +4,21 @@ name: PR clock
 # arimendelow that has been open 30 minutes or more, what is holding it, and its likely owner.
 # The rule: agents/prs-merge-within-30-minutes.md. It also leads the issue with the seat guard's
 # line (agents/one-paid-seat.md): one license-consuming account across ourostack and spoonjoy.
+# Its tests run in brand-audit.yml's red-main-tests, before a merge. Here a failing one would stop the job (#1263).
 on:
   schedule:
     # Off the hour: GitHub delays or drops scheduled runs at busy times, worst at minute 0.
     - cron: "4-59/10 * * * *"
   workflow_dispatch:
-  push: # Only the tests: the schedule does the rest.
-    branches: [main]
-    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", "tools/red-main/**", ".github/workflows/pr-clock.yml", ".github/workflows/auto-revert*.yml"]
   pull_request:
-    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/github-browser/**", "tools/red-main/**", ".github/workflows/pr-clock.yml", ".github/workflows/auto-revert*.yml"]
+    paths: ["tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", ".github/workflows/pr-clock.yml"]
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: pr-clock-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
+  group: pr-clock-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: true
 
 jobs:
@@ -42,15 +40,13 @@ jobs:
         timeout-minutes: 1
         with:
           sparse-checkout: tools
-      - name: Test the clock
-        run: node --test tools/pr-clock/pr-clock.test.mjs tools/pr-clock/queue-pace.test.mjs tools/pr-clock/red-owner.test.mjs tools/pr-clock/loop.test.mjs tools/pr-clock/go-live.test.mjs tools/pr-clock/seat-guard.test.mjs tools/infra/infra.test.mjs tools/github-browser/browser.test.mjs tools/github-browser/passkey.test.mjs tools/github-browser/sudo.test.mjs
       # Optional: a read-only GitHub App (pull requests, checks, statuses, contents, actions)
       # installed on arimendelow lets the clock count late PRs in its private repositories; the
       # issue is public, so it never names them. Without it the workflow token reads every public
       # repository, which today is every repository with PRs.
       - name: App token for private repositories
         id: app
-        if: github.event_name != 'push' && vars.PR_CLOCK_APP_CLIENT_ID != ''
+        if: vars.PR_CLOCK_APP_CLIENT_ID != ''
         uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
         with:
           client-id: ${{ vars.PR_CLOCK_APP_CLIENT_ID }}
@@ -63,7 +59,7 @@ jobs:
         shell: bash
         run: node tools/pr-clock/pr-clock.mjs 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Update the pinned issue
-        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           ISSUE_TOKEN: ${{ github.token }}
