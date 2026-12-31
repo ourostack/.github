@@ -105,13 +105,10 @@ set -euo pipefail
 
 # Runs $2... for $1 seconds at most. Everything that starts is in one process group and has ended when this returns: Git leaves the programs it
 # started running when it's killed. If this script is killed first, they end once the seconds are over. (Copilot's shell refuses "kill 0".)
-# Ctrl-C reaches only the group this script is in, so it ends the others, and then itself by the same signal: a shell goes on after a command that just fails.
 briefly() (
   group="" watcher="" seconds=$1; shift
   exec 3>&2 2>/dev/null # bash reports each group it ends
-  end_both() { for job in $group $watcher; do kill -KILL -- "-$job" || true; done; }
-  trap end_both EXIT
-  for signal in INT TERM HUP; do trap "end_both; trap - EXIT $signal; exec sh -c 'kill -$signal \$\$'" "$signal"; done
+  trap 'for job in $group $watcher; do kill -KILL -- "-$job" || true; done' EXIT
   set -m
   "$@" </dev/null 2>&3 3>&- &
   group=$!
@@ -335,13 +332,7 @@ end_queue_clashes() {
   rm -rf "$queue_at"
   queue_at=""
 }
-leave() {
-  end_queue_clashes
-  [ -n "$claims_tmp" ] || return 0
-  rm -rf "$claims_tmp" 2>/dev/null || { sleep 0.2; rm -rf "$claims_tmp"; } # a Git that is just ending may have added to it
-}
-# After Ctrl-C the script waits for the command it runs, and then goes on if that one only failed. A subshell that writes has to say this again.
-stop_on_interrupt() { trap 'exit 130' INT; }
+leave() { end_queue_clashes; rmdir "$git_silent" 2>/dev/null || true; }
 say_queue_clash() {
   [ -n "${queue_at:-}" ] || return 0
   local watcher number title files links="" it="it" them="It" found="" method="" late="" again
@@ -649,13 +640,11 @@ commit_claims() {
 # git can't be reached it asks GitHub which commit is newest, and for the list from that one, which can't be behind. No such ref is a 404, or a 409 in an
 # empty repository. With claims_from it reads them there, in a repository they were fetched into. A read took up to 5 seconds on a busy Mac, so Git gets
 # 15 (OURO_PR_CLAIMS_WAIT). A command reads many times, so once Git let that pass, the folder git_silent sends its other reads straight to GitHub.
-# claims_tmp holds that and the repositories, so that nothing is left when a signal ends the shell that made one.
-claims_from="" claims_tmp="" git_silent=""
-claims_dir() { mktemp -d "${claims_tmp:-${TMPDIR:-/tmp}}/ouro-pr-claims.XXXXXX"; }
+claims_from="" git_silent=${TMPDIR:-/tmp}/ouro-pr-git-silent.$$
 claim_commits() {
   local got=0 dir newest
   if [ -n "$claims_from" ]; then commits_in "$claims_from"; return; fi
-  if [ ! -d "$git_silent" ] && dir=$(claims_dir); then
+  if [ ! -d "$git_silent" ] && dir=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-claims.XXXXXX"); then
     claims_until=$((SECONDS + ${OURO_PR_CLAIMS_WAIT:-15}))
     if git init -q --bare "$dir/git" 2>/dev/null && fetch_claims "$dir" "${OURO_PR_CLAIMS_GIT:-https://github.com}/$1.git" "$2"; then
       commits_in "$dir/git" || got=1
@@ -663,7 +652,7 @@ claim_commits() {
       return "$got"
     fi
     rm -rf "$dir"
-    [ "$SECONDS" -lt "$claims_until" ] || [ -z "$git_silent" ] || mkdir "$git_silent" 2>/dev/null || true
+    [ "$SECONDS" -lt "$claims_until" ] || mkdir "$git_silent" 2>/dev/null || true
   fi
   newest=$(gh api "repos/$1/git/ref/ouro-claims/$2" --jq .object.sha 2>&1) || case $newest in
     *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
@@ -1197,7 +1186,7 @@ write_claim() {
   if [ "$dry" = 1 ]; then for text in "$@"; do posted=$(run git push "$url" "<a commit that says: $text>:refs/ouro-claims/$n"); done; return 0; fi
   [ -n "$user_login" ] || read_user
   [ -n "$user_login" ] || return 1
-  dir=$(claims_dir) || return 1
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/ouro-pr-claims.XXXXXX") || return 1
   claims_until=$((SECONDS + ${OURO_PR_CLAIMS_WAIT:-20}))
   if git init -q --bare "$dir/git" 2>/dev/null && tree=$(git --git-dir="$dir/git" mktree </dev/null); then
     for _ in 1 2 3 4 5; do
@@ -1360,7 +1349,6 @@ same_work=""
 # What GitHub says once our account has used up the hour's calls of one kind. It has them again within the hour.
 CALLS_SPENT='API rate limit (already )?exceeded'
 open_pr() {
-  stop_on_interrupt
   local err link other since try=0 tries=${OURO_PR_CREATE_TRIES:-65} wait=${OURO_PR_CREATE_SECONDS:-60}
   err=$(mktemp) since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   until link=$(gh pr create "$@" 2>"$err"); do
@@ -1498,7 +1486,7 @@ say_begun() {
   local name=$1 n=$2 session=$3 base=$6 status=0 events who="" renew_claim=1 renewal="the claim that says it's being built"
   if [ "$dry" = 1 ]; then post_claim "$name" "$n" "$session" "$4" "" "$5"; return 0; fi
   read_user
-  (stop_on_interrupt; let_go=3; post_claim "$name" "$n" "$session" "$4" "the claim still says nobody has started" "$5") || status=$?
+  (let_go=3; post_claim "$name" "$n" "$session" "$4" "the claim still says nobody has started" "$5") || status=$?
   # Never read again after that one: the list can still show the comment that was just deleted.
   [ "$status" != 3 ] || exit 1
   if [ "$status" != 0 ]; then
@@ -1514,7 +1502,6 @@ say_begun() {
 # one that says so. A hand-out and the worker it hands to often claim together, and either can land first. looked has the issue's claims.
 settle_begun() {
   local name=$1 n=$2 session=$3 who at says begun
-  stop_on_interrupt
   [ "$dry" != 1 ] && [ -n "$looked" ] || return 0
   IFS='|' read -r _ who _ at _ <<<"$(claim_status "$(now_epoch)" "$claim_lapse_seconds" <<<"$looked")"
   IFS='|' read -r says begun <<<"$(claim_status 0 "$claim_lapse_seconds" "" worker <<<"$looked")"
@@ -3672,7 +3659,5 @@ echo "$url"
 if [ -z "${OURO_PR_LIB:-}" ]; then
   run_main_copy "$@"
   trap leave EXIT
-  stop_on_interrupt
-  claims_tmp=$(claims_dir) && git_silent=$claims_tmp/silent || claims_tmp=""
   main "$@"
 fi
