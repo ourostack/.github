@@ -2019,7 +2019,9 @@ test("no pull request merges with a failing test of a scheduled job, and a faili
   assert.doesNotMatch(required, /^ {4}(if|continue-on-error):/m);
   assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
   const testing = required.split(/\n(?= {6}- )/).filter((step) => /--test |\/test\/run\.sh/.test(step));
-  assert.deepEqual(testing.filter((step) => /^ +(- )?(if|continue-on-error):|\|\|/m.test(step)), [], "a failing test here doesn't fail the check");
+  // GitHub takes the last command of a pipe at its word, unless the step asks for bash by name or sets pipefail.
+  const pipes = (step) => /[^|]\|[^|]/.test(step.replace(/run: \|/, "")) && !/shell: bash$|pipefail/m.test(step);
+  assert.deepEqual(testing.filter((step) => /^ +(- )?(if|continue-on-error):|\|\|/m.test(step) || pipes(step)), [], "a failing test here doesn't fail the check");
 
   // brand-audit.yml is scheduled too, but its tests are jobs of their own that nothing waits for.
   assert.doesNotMatch(audit, /^ {4}needs:/m);
@@ -2039,9 +2041,10 @@ test("no pull request merges with a failing test of a scheduled job, and a faili
   assert.ok(tools.size >= 15, [...tools].join(", "));
   const suitesOf = (tool) => {
     const node = ["", "test/"].flatMap((sub) => list(`../${tool}/${sub}`).filter((name) => name.endsWith(".test.mjs")).map((name) => `tools/${tool}/${sub}${name}`));
-    // Without one of these, it's the shell script that has the tests, or there are none.
-    return node.length ? node : [`tools/${tool}/test/run.sh`];
+    // Where there are none of these, the shell script has the tests.
+    return node.length ? node : list(`../${tool}/test/`).filter((name) => name === "run.sh").map((name) => `tools/${tool}/test/${name}`);
   };
+  assert.deepEqual([...tools].filter((tool) => !suitesOf(tool).length), [], "a scheduled job runs these tools, and they have no tests");
   const commands = testing.join("\n").split(/\s+/);
   const runs = (suite) => commands.includes(suite) || commands.includes(suite.replace(/[^/]+$/, "*.test.mjs"));
   assert.deepEqual([...tools].flatMap(suitesOf).filter((suite) => !runs(suite)), [], "no required check runs these");
