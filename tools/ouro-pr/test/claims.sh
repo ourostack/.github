@@ -26,9 +26,10 @@ ouro() {
   local sess=$1; shift
   local now=$NOW
   [ ! -f "$work/stub/clock" ] || now=""
-  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/stub" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
+  (cd "$work" && env -u OURO_SESSION -u GH_REPO ${sess:+"OURO_SESSION=$sess"} OURO_PR_NOW="$now" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="${claims_git:-$work/stub}" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@")
 }
 ISSUE=https://github.com/ourostack/example/issues/7
+nogit() { claims_git=$work/nowhere ouro "$@"; } # the same for a session that can't reach git, whose claims are comments
 # new_issue: an unclaimed issue 7, with no claims ref and no comments.
 new_issue() {
   rm -rf "$work/stub"; mkdir -p "$work/stub"; : >"$work/stub/log"; : >"$work/stub/pushes"; echo "[]" >"$work/stub/comments"; echo open >"$work/stub/state"
@@ -154,7 +155,7 @@ new_issue; expect 0 "a dry run" ouro a claim "$ISSUE" --dry-run
 same "writes nothing" "0 0" "$(commits) $(comments)"
 new_issue; : >"$work/stub/is-pull"
 expect 0 "a claim on a pull request" ouro a claim "$ISSUE"
-same "is a comment" "0 1" "$(commits) $(comments)"
+same "is in git too" "1 0" "$(commits) $(comments)"
 
 for where in in_ref in_comment; do
   new_issue; $where "$(claimed a)" 100
@@ -166,7 +167,8 @@ done
 new_issue; elsewhere in_ref "$(claimed b)" 0
 expect 1 "a session whose push came second to another's doesn't get the issue" ouro a claim "$ISSUE"
 has "it's told who does" "b claimed #7 first"
-same "and its claim is taken back" "claimed b 3 0" "$(standing) $(commits) $(comments)"
+has "and that it wrote nothing" "so nothing was claimed"
+same "so only theirs is there" "claimed b 1 0" "$(standing) $(commits) $(comments)"
 in_ref "$(released b "done")" 0
 same "so it doesn't have the issue once the first is released" "free released-by" "$(standing)"
 new_issue; elsewhere in_ref "$(released b "done")" 0
@@ -182,13 +184,13 @@ new_issue; elsewhere in_comment "$(claimed b)" -1 # The other gives way too, and
 goes_too
 expect 0 "when both give way, the one that finishes last claims it again" ouro a claim "$ISSUE"
 same "so somebody has it" "claimed a 3 0" "$(standing) $(commits) $(comments)"
-new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; elsewhere in_comment "$(taken c b)" -1; goes_too
+new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1; goes_too
 expect 0 "when two takeovers give way to each other, the one that finishes last takes it over again" ouro a claim "$ISSUE" --take-over "it stopped" --from b
 same "so it isn't left with who had stopped" "claimed a" "$(standing)"
 new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1; goes_too
 expect 0 "a hand-on and a takeover that give way to each other" ouro b release "$ISSUE" --to a "it's yours"
 same "leave it with a new holder too" "claimed a" "$(standing)"
-new_issue; in_ref "$(claimed b)" 60; echo "$no_comments" >"$work/stub/refuse"; elsewhere in_comment "$(taken c b)" -1
+new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1
 expect 1 "a takeover gives way to one that stays" ouro a claim "$ISSUE" --take-over "it stopped" --from b
 has "and is told whose it is" "c claimed #7 at the same moment"
 same "which has the issue" "claimed c" "$(standing)"
@@ -225,7 +227,7 @@ for ((i = 0; i < 600; i++)); do [ ! -f "$work/stub/b-exit" ] || break; sleep 0.1
 cat "$work/stub/b-out" >>"$work/out"
 same "when two sessions give way and GitHub still lists both claims, one of them gets the issue" "0 1 claimed a" "$(cat "$work/stub/a-exit" "$work/stub/b-exit" | tr '\n' ' ')$(standing)"
 has "and the other is told which" "a claimed #7 first"
-has "after giving way" "deleted your claim on #7"
+has "after giving way" "so your claim was taken back"
 # The other way round: b, whose claim is a comment, gives way last, and its next list doesn't show yet that a withdrew.
 new_issue; in_ref "$(claimed a)" 1; first=$(tip); in_ref "ouro-claim withdraws $first" 0; second=$(tip); github update-ref -d refs/ouro-claims/7
 cat >"$work/stub/on-list" <<END
@@ -235,8 +237,7 @@ case "\$(jq length "$work/stub/comments") \$at" in
   "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second; echo $first >"$work/stub/old-tip" ;;
 esac
 END
-nowhere() { env -u GH_REPO OURO_SESSION=b OURO_PR_NOW="$NOW" OURO_PR_REREAD_SECONDS=0 OURO_PR_MAIN=1 OURO_PR_CLAIMS_GIT="$work/nowhere" STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash "$script" "$@"; }
-expect 0 "a session that gives way to a claim already withdrawn looks again, and gets the issue" nowhere claim "$ISSUE"
+expect 0 "a session that gives way to a claim already withdrawn looks again, and gets the issue" nogit b claim "$ISSUE"
 same "so somebody has it" "claimed b" "$(standing)"
 new_issue; elsewhere in_comment "$(claimed b)" -1; : >"$work/stub/old-list"
 expect 1 "a claim that was taken back isn't called made while GitHub still lists it" ouro a claim "$ISSUE"
@@ -250,7 +251,7 @@ same "because the other came second, and the renewal stands" "claimed a last-act
 for where in in_ref in_comment; do
   new_issue; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
   expect 1 "a session gives way to another account's ($where)" ouro a claim "$ISSUE"
-  same "and its own account is taken off the issue" 1 "$(unassigned)"
+  same "and its own account isn't left on the issue" "$([ $where = in_ref ] && echo 0 0 || echo 1 1)" "$(unassigned) $(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
   new_issue; echo bob,alice >"$work/stub/assignees"; elsewhere $where "$(claimed b)" $([ $where = in_ref ] && echo 0 || echo -1) bob
   expect 1 "a session whose account was on the issue before gives way ($where)" ouro a claim "$ISSUE"
   same "and leaves it there" 0 "$(unassigned)"
@@ -263,6 +264,184 @@ expect 0 "a claim after a commit whose date is later than now" ouro a claim "$IS
 same "is dated no earlier" "claimed a since 2027-01-15T08:05:00Z" "$(ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-4)"
 same "a claim's date is GitHub's, whatever this machine's clock says" 1800000000 \
   "$(env -u OURO_PR_NOW OURO_PR_LIB=1 STUB_DIR="$work/stub" PATH="$work/bin:$PATH" bash -c '. "$1"; github_epoch' _ "$script")"
+
+# Races between a claim in git and one in a comment. on-list runs before each list of comments, and reads counts them from when a's claim is in git.
+hook() { { echo "cd \"$work/stub\""; cat; } >"$work/stub/on-list"; }
+at_list() { hook <<END
+if git --git-dir=github.git rev-parse -q --verify refs/ouro-claims/7 >/dev/null; then
+  n=\$((\$(cat reads 2>/dev/null || echo 0) + 1)); echo \$n >reads
+  $1
+fi
+END
+}
+later_by() { NOW=$((NOW + $1)) "${@:2}"; }
+fails_read='echo "HTTP 502" >&2; exit 1'
+answer() { # answer <file> <function> <args...>: puts what issue 7's comments are after that in the file, and leaves them as they were
+  cp "$work/stub/comments" "$work/kept-comments"; "${@:2}"; mv "$work/stub/comments" "$work/stub/$1"; mv "$work/kept-comments" "$work/stub/comments"
+}
+
+# A claim whose run ended before it looked again, while another session was told yes.
+new_issue; at_list "$fails_read"
+expect 1 "a claim that's in git but can't be read back isn't called made" ouro a claim "$ISSUE"
+has "in words boxes read" "but could not read it back"
+rm "$work/stub/on-list"; in_comment "$(claimed b)" -1
+expect 1 "claiming again doesn't get what another session was given meanwhile" later_by 120 ouro a claim "$ISSUE"
+has "it's told who has it" "b claimed #7 at the same moment"
+has "in words boxes read" "so your claim was taken back"
+same "and that one has it" "claimed b" "$(standing)"
+new_issue; at_list "if [ \$n -gt 1 ]; then $fails_read; fi"
+expect 1 "one look isn't enough" ouro a claim "$ISSUE"
+has "and it says so" "but could not read it back"
+after_kill() { # after_kill <name> <command...>: a's claim is in git, and b, who saw none, claimed in a comment a minute later
+  new_issue; in_ref "$(claimed a)" 1; in_comment "$(claimed b)" 0
+  expect 1 "after a run that was killed, $1" ouro a "${@:2}"
+  same "leaves it with the one that was told yes" "claimed b" "$(standing)"
+}
+after_kill "claiming again" claim "$ISSUE"
+after_kill "a renewal" claim "$ISSUE" --renew
+after_kill "a takeover" claim "$ISSUE" --take-over "it stopped" --from b
+after_kill "a hand-on" release "$ISSUE" --to c "it's theirs"
+after_kill "a note" claim "$ISSUE" --says "Branch: x"
+new_issue; in_ref "$(claimed z)" 60; in_ref "$(taken a z)" 1; in_comment "$(taken b z)" 0
+expect 1 "after a takeover that was killed, the same takeover" ouro a claim "$ISSUE" --take-over "it stopped"
+same "leaves it with the other taker" "claimed b" "$(standing)"
+new_issue; in_ref "$(claimed a)" 1
+expect 0 "a claim nobody else made meanwhile is still its own" ouro a claim "$ISSUE"
+
+# Claims that can't be taken back.
+for no in 'method (DELETE|PATCH) repos/ourostack/example/issues/comments' 'issues/comments/'; do
+  new_issue; in_ref "$(claimed d)" 0; first=$(tip); in_ref "ouro-claim withdraws $first" 0; second=$(tip); github update-ref -d refs/ouro-claims/7; echo "$no" >"$work/stub/refuse"
+  hook <<END
+if [ "\$(jq length comments)" = 1 ]; then
+  n=\$((\$(cat reads 2>/dev/null || echo 0) + 1)); echo \$n >reads
+  if [ \$n = 1 ]; then git --git-dir=github.git update-ref refs/ouro-claims/7 $first; elif [ \$n = 5 ]; then git --git-dir=github.git update-ref refs/ouro-claims/7 $second; fi
+fi
+END
+  expect 0 "a claim in a comment that can't be removed waits for the one in git to go ($no)" nogit a claim "$ISSUE"
+  same "and then has it" "claimed a" "$(standing)"
+done
+new_issue; in_ref "$(claimed d)" 0; first=$(tip); github update-ref -d refs/ouro-claims/7; echo 'issues/comments/' >"$work/stub/refuse"
+hook <<END
+if [ "\$(jq length comments)" = 1 ]; then git --git-dir=github.git update-ref refs/ouro-claims/7 $first; fi
+END
+expect 1 "one that can't be removed while the other stays" nogit a claim "$ISSUE"
+has "is told so, in words boxes read" "d claimed #7 at the same moment"
+has "and that its claim is still there" "your claim could not be taken back"
+same "and isn't told that it's gone" 0 "$(grep -c 'was taken back' "$work/out")"
+rm "$work/stub/refuse" "$work/stub/on-list"
+nogit a release "$ISSUE" --to d "they have it" >/dev/null 2>&1
+same "what it's told to run leaves the other with it" "claimed d" "$(standing)"
+new_issue; in_ref "$(claimed d)" 0; first=$(tip); github update-ref -d refs/ouro-claims/7
+hook <<END
+if [ "\$(jq length comments)" = 1 ]; then
+  git --git-dir=github.git update-ref refs/ouro-claims/7 $first
+  jq '.[0].body += "\n\nBranch: x" | .[0].updated_at = "2027-01-15T08:00:09Z"' comments >new && mv new comments
+fi
+END
+expect 1 "a claim in a comment that was edited gives way" nogit a claim "$ISSUE"
+same "it loses its claim and keeps its notes" "claimed d 0 1" "$(standing) $(grep -c 'ouro-claim: a' "$work/stub/comments") $(grep -c 'Branch: x' "$work/stub/comments")"
+new_issue; elsewhere in_comment "$(claimed b)" -1; at_list "rm -f ourostack/example.git"
+expect 1 "a claim in git that git won't take back" ouro a claim "$ISSUE"
+same "goes to the other by a comment" "claimed b" "$(standing)"
+new_issue; elsewhere in_comment "$(claimed b)" -1; at_list "rm -f ourostack/example.git"; echo "$no_comments" >"$work/stub/refuse"
+expect 1 "when GitHub refuses that too" ouro a claim "$ISSUE"
+has "it's told whose it is, in words boxes read" "b claimed #7 at the same moment"
+has "and that its claim is still there" "your claim could not be taken back"
+rm "$work/stub/refuse" "$work/stub/on-list"; ln -s ../github.git "$work/stub/ourostack/example.git"
+expect 0 "what it's told to run hands the claim on" later_by 120 ouro a release "$ISSUE" --to b "they have it"
+same "to the other" "claimed b" "$(standing)"
+
+# A holder who answers a takeover keeps the issue.
+answers() { # answers <name>, with a's takeover from b set up
+  expect 1 "$1" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+  has "is told that the holder is still on it ($1)" "b still has #7"
+  same "who has it ($1)" "claimed b" "$(standing)"
+}
+for where in in_ref in_comment; do
+  new_issue; in_ref "$(claimed b)" 60; elsewhere $where "$(claimed b)" 0
+  answers "a takeover whose holder answers just before it lands ($where)"
+  # a and c both take it over and give way. b answers just before a's second takeover lands.
+  new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1
+  answer b-says in_comment "$(claimed b)" -2
+  if [ $where = in_comment ]; then last="mv '$work/stub/b-says' '$work/stub/comments'"
+  else last="t=\\\$(git rev-parse refs/ouro-claims/7); git update-ref refs/ouro-claims/7 \\\$(printf '%s\\n' 'Claimed by b: still on it.' '' '<!-- ouro-claim: b -->' | GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=x@y GIT_COMMITTER_NAME=alice GIT_COMMITTER_EMAIL=x@y GIT_AUTHOR_DATE='@$((NOW + 120)) +0000' GIT_COMMITTER_DATE='@$((NOW + 120)) +0000' git commit-tree \\\$(git mktree </dev/null) -p \\\$t)"; fi
+  cat >>"$work/stub/meanwhile" <<END
+cat >'$work/stub/meanwhile' <<'THEN'
+echo '[]' >'$work/stub/comments'
+cat >'$work/stub/meanwhile' <<'LAST'
+$(printf '%s' "$last" | sed 's/\\\$/$/g')
+LAST
+THEN
+END
+  answers "a second takeover whose holder answers just before it lands ($where)"
+done
+new_issue; in_ref "$(claimed b)" 60; cp "$work/stub/comments" "$work/stub/before"; elsewhere in_comment "$(claimed b)" -1
+at_list "if [ \$n -gt 3 ]; then list=before; fi"
+answers "a takeover whose holder's answer is missing from later lists"
+new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1; goes_too; at_list "if [ \$n = 2 ]; then $fails_read; fi"
+expect 0 "a takeover whose read fails once isn't answered by the claim it replaces" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+same "so it has the issue" "claimed a" "$(standing)"
+# The holder runs what the guide says, before the taker has looked and after.
+new_issue; in_ref "$(claimed b)" 60
+hook <<END
+if [ "\${OURO_SESSION:-}" = a ] && [ ! -f b-began ] && [ "\$(git --git-dir=github.git rev-list --count refs/ouro-claims/7)" = 2 ]; then
+  : >b-began; OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) bash "$script" claim "$ISSUE" --take-over "I'm still on it" --from a >b-out 2>&1 </dev/null; echo \$? >b-exit
+fi
+END
+answers "a takeover whose holder takes it back as the guide says"
+same "and the holder is told yes" 0 "$(cat "$work/stub/b-exit")"
+new_issue; in_ref "$(claimed b)" 60; ouro a claim "$ISSUE" --take-over "it stopped" --from b >/dev/null 2>&1
+expect 1 "a holder who only claims after a takeover" ouro b claim "$ISSUE"
+has "is told how to take it back" "--take-over \"I'm still on it\" --from a"
+same "as the guide says" 1 "$(grep -c -- "--take-over \"I'm still on it\" --from " "$here/../../../agents/claim-before-building.md")"
+expect 0 "which works" ouro b claim "$ISSUE" --take-over "I'm still on it" --from a
+same "so it has the issue" "claimed b" "$(standing)"
+
+# Lists of comments that are behind.
+new_issue; elsewhere in_comment "$(claimed b)" -1; echo "[]" >"$work/stub/before"; at_list "if [ \$n = 1 ]; then list=before; fi"
+expect 1 "a claim another session's comment is missing from the first look of gives way" ouro a claim "$ISSUE"
+same "to the other" "claimed b" "$(standing)"
+new_issue; answer with-b in_comment "$(claimed b)" -1; at_list "list=with-b"
+expect 0 "a comment that's listed but gone sends nobody away" ouro a claim "$ISSUE"
+same "so the issue is taken" "claimed a" "$(standing)"
+
+# A push that got no answer, and could land once its session has left.
+new_issue; elsewhere in_comment "$(claimed b)" -1; echo "sleep 8" >>"$work/stub/meanwhile"
+OURO_PR_CLAIMS_WAIT=3 expect 1 "a push without an answer gives way" ouro a claim "$ISSUE"
+sleep 8
+same "and can't land any more" "claimed b" "$(standing)"
+new_issue; elsewhere in_comment "$(claimed b)" -1; echo "rm -f '$work/stub/ourostack/example.git'; sleep 8" >>"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
+OURO_PR_CLAIMS_WAIT=3 expect 1 "when nothing can stop it" ouro a claim "$ISSUE"
+has "it's told that it may still appear" "so it may still appear"
+has "in words boxes read" "b claimed #7 at the same moment"
+has "with what they look for" "your claim could not be taken back"
+
+# What else boxes read.
+new_issue; echo '/assignees' >"$work/stub/refuse"
+expect 1 "a claim GitHub doesn't assign" ouro a claim "$ISSUE"
+has "says so in words boxes read" "but GitHub didn't assign it"
+same "and is made" "claimed a" "$(standing)"
+new_issue; in_ref "$(claimed a)" 10; echo "sleep 8" >"$work/stub/meanwhile"; echo "$no_comments" >"$work/stub/refuse"
+OURO_PR_CLAIMS_WAIT=3 expect 1 "a release that got no answer" ouro a release "$ISSUE" "nothing was started"
+has "says so in words boxes read" "GitHub refused the comment on #7 and didn't say whether"
+new_issue; ouro a claim "$ISSUE" >/dev/null 2>&1
+expect 0 "a box adds its start note to the claim it just made" ouro a claim "$ISSUE" --says "Started on box 1."
+same "in git" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Started on box 1')"
+new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1
+: >"$work/stub/is-pull"
+expect 1 "on a pull request a claim in git gives way to a comment too" ouro a claim "$ISSUE" --take-over "it stopped" --from b
+new_issue; : >"$work/stub/is-pull"; rm "$work/stub/ourostack/example.git"
+expect 0 "a claim on a pull request in a repository it can't push to" ouro a claim "$ISSUE"
+same "is a comment" "claimed a 0 1" "$(on_pull) $(commits) $(comments)"
+# Three rounds in which both give way.
+new_issue; hook <<END
+if git --git-dir=github.git log -1 --format=%B refs/ouro-claims/7 2>/dev/null | grep '^Claimed by a' >/dev/null; then
+  jq -n '[{body: "Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", created_at: "2027-01-15T08:01:00Z", updated_at: "2027-01-15T08:01:00Z", html_url: "https://example.test/7#issuecomment-1", author_association: "MEMBER", user: {login: "alice"}}]' >comments
+else echo '[]' >comments; fi
+END
+expect 1 "two that keep giving way stop" ouro a claim "$ISSUE"
+has "in words boxes read" "so nobody has it"
+same "and it's true" "free no-release" "$(standing)"
 
 # Where git or GitHub refuses.
 new_issue; rm "$work/stub/ourostack/example.git"
@@ -299,18 +478,18 @@ expect 0 "and released" ouro b release "$ISSUE" "nothing was started"
 same "with no comment at all" "free released-by 3 0" "$(standing) $(commits) $(comments)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a takeover" ouro b claim "$ISSUE" --take-over "it stopped" --from a
-same "is a comment while GitHub takes one, so the holder sees it" "claimed b 1 1" "$(standing) $(commits) $(comments)"
+same "is in git, and a comment tells the holder" "claimed b 2 1" "$(standing) $(commits) $(comments)"
 expect 0 "a release too" ouro b release "$ISSUE" "nothing was started"
-same "for whoever looks next" "free released-by 1 2" "$(standing) $(commits) $(comments)"
+same "for whoever looks next" "free released-by 2 2" "$(standing) $(commits) $(comments)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 same "in git" "claimed b 2 0" "$(standing) $(commits) $(comments)"
 new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed a)" 100
 expect 0 "a claim on a pull request is handed on" ouro a release "$ISSUE" --to b "it's theirs"
-same "in a comment" "0 2" "$(commits) $(comments)"
+same "in git" "1 1" "$(commits) $(comments)"
 echo "$no_comments" >"$work/stub/refuse"
 expect 0 "it is released while GitHub refuses comments" ouro b release "$ISSUE" "nothing was started"
-same "in git" "free released-by 1 2" "$(on_pull) $(commits) $(comments)"
+same "in git too" "free released-by 2 1" "$(on_pull) $(commits) $(comments)"
 new_issue; : >"$work/stub/is-pull"; echo "$no_comments" >"$work/stub/refuse"
 expect 0 "a pull request is claimed while GitHub refuses comments" ouro a claim "$ISSUE"
 ouro "" status "$ISSUE" >"$work/out" 2>&1
@@ -339,6 +518,10 @@ expect 1 "nor does claim" ouro a claim "$ISSUE"
 new_issue; : >"$work/stub/is-pull"; pull_status
 same "a pull request nobody claimed has no claim to status" 0 "$(grep -c 'claim' "$work/out")"
 expect 0 "nor to claim" ouro a claim "$ISSUE"
+new_issue; : >"$work/stub/is-pull"; in_ref "$(claimed b)" 5; echo closed >"$work/stub/state"; pull_status
+same "a closed pull request isn't called claimed" 0 "$(grep -c 'claimed' "$work/out")"
+expect 2 "nor can it be claimed" ouro a claim "$ISSUE"
+has "because it's closed" "#7 is closed"
 
 # Notes on a claim.
 new_issue; in_ref "$(claimed a)" 130

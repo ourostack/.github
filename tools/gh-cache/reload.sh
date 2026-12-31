@@ -12,8 +12,20 @@ ask() {
 # A sandbox may not load it, and launchctl gives every failure the same number. But a sandbox may not start another one either, which
 # gives 71.
 sandboxed() { sandbox-exec -p '(version 1)(allow default)' /usr/bin/true; [ "$?" = 71 ]; }
-fine() { rm -f "$state/stopped"; exit 0; }
+fine() { rm -f "$state/stopped" "$state/stale"; exit 0; }
 stopped() { [ ! -e "$plist" ] || printf 'gh-cache: %s\n' "$1" >"$state/stopped"; exit 0; } # with no plist, it was uninstalled just now
+loaded() {
+  [ -z "$(/usr/bin/find "$state/attempt" -mmin -120 2>/dev/null)" ] || fine
+  # A Mac may have just woken. An observation before a sleep or reboot doesn't count as its first look now.
+  wake=$(sysctl -n kern.boottime kern.waketime 2>/dev/null)
+  if [ ! -e "$state/stale" ] || [ "$state/attempt" -nt "$state/stale" ] || [ "$(cat "$state/stale")" != "$wake" ]; then
+    printf '%s\n' "$wake" >"$state/stale" || exit 0
+    rm -f "$state/stopped"
+    exit 0
+  fi
+  [ -z "$(/usr/bin/find "$state/stale" -mmin -10 2>/dev/null)" ] || exit 0
+  stopped "its updater is loaded but still hasn't recorded a recent attempt, so this Mac may be missing new versions. To see why: launchctl print $job"
+}
 
 [ -e "$plist" ] || exit 0
 mkdir -p "$state"
@@ -28,13 +40,14 @@ tries=1
 if about=$(ask print "$job"); then
   from=$(sed -n 's/^[[:space:]]*path = //p' <<<"$about")
   # launchd knows a job by its name alone, so another home folder's can be loaded in this one's place.
-  if [ -z "$from" ] || [ "$from" -ef "$plist" ]; then fine; fi
+  if [ -z "$from" ] || [ "$from" -ef "$plist" ]; then loaded; fi
   if [ -e "$from" ]; then
     stopped "this Mac gets no new versions here, because the updater that's loaded is another home folder's: $from"
   fi
   ask bootout "$job" # that home folder has gone
   tries=20 # it can still be ending when bootout returns
 fi
+rm -f "$state/stale"
 while :; do
   ! ask bootstrap "${job%/*}" "$plist" || fine
   tries=$((tries - 1))
@@ -44,7 +57,7 @@ done
 # Another gh, or an install, may have loaded it in between.
 if about=$(ask print "$job"); then
   from=$(sed -n 's/^[[:space:]]*path = //p' <<<"$about")
-  if [ -z "$from" ] || [ "$from" -ef "$plist" ]; then fine; fi
+  if [ -z "$from" ] || [ "$from" -ef "$plist" ]; then loaded; fi
 fi
 if sandboxed; then
   echo >"$state/refused"

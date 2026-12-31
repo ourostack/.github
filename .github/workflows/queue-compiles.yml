@@ -1,0 +1,161 @@
+name: Queue compiles
+
+# A pull request can wait a day in ouroboros's merge queue, and by then something it uses may have changed on main. Git merges the
+# two without a conflict, the result doesn't compile, and every build behind it in the queue fails too (#1237). Twice an hour this puts
+# the whole queue on top of main, compiles it on one Linux machine, and takes out each one that doesn't compile on main by itself,
+# with a comment that names the error. The rule: agents/prs-merge-within-30-minutes.md.
+#
+# To see what it would do:
+#   gh workflow run queue-compiles.yml -R ourostack/.github -f dry-run=true
+#
+# `compile` runs the pull requests' own code, so it gets no secret and no token. `take-out` signs in as the Ouro Merge Keeper app and runs none of it.
+on:
+  schedule:
+    - cron: "13,43 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Say what it would take out, and take nothing out.
+        type: boolean
+  push: # Only the tests: the schedule does the rest.
+    branches: [main]
+    paths: ["tools/queue-compiles/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/queue-compiles.yml", ".github/workflows/auto-revert*.yml"]
+  pull_request:
+    paths: ["tools/queue-compiles/**", "tools/rearm-merges/**", "tools/pr-clock/**", "tools/infra/**", "tools/red-main/**", "tools/dev-box/**", ".github/workflows/queue-compiles.yml", ".github/workflows/auto-revert*.yml"]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: queue-compiles-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && github.sha || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    # 125 queued took 8 minutes on 31 December 2026 (run 52887022787). A bad day needs more: each one that doesn't compile adds up to 2.
+    timeout-minutes: 40
+    outputs:
+      found: ${{ steps.look.outputs.found }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+          persist-credentials: false
+      - name: Test how it finds one, and what it says
+        run: node --test tools/queue-compiles/queue-compiles.test.mjs
+      - name: On a pull request, try it on the queue only when it changes this
+        id: wanted
+        if: github.event_name != 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          look=true
+          if [ -n "$PR" ]; then
+            changed=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[].filename')
+            grep -qE '^tools/queue-compiles/|^\.github/workflows/queue-compiles\.yml$' <<< "$changed" || look=false
+          fi
+          echo "look=$look" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: code
+        if: steps.wanted.outputs.look == 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          repository: ourostack/ouroboros
+          fetch-depth: 0
+          path: code
+          persist-credentials: false
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.wanted.outputs.look == 'true' && steps.code.outcome != 'success'
+        run: if [ -e code ]; then mv code code-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.wanted.outputs.look == 'true' && steps.code.outcome != 'success'
+        timeout-minutes: 3
+        with:
+          repository: ourostack/ouroboros
+          fetch-depth: 0
+          path: code
+          persist-credentials: false
+      - name: Install the Rust version it asks for
+        if: steps.wanted.outputs.look == 'true'
+        working-directory: code/engine
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: List the queue
+        if: steps.wanted.outputs.look == 'true'
+        env:
+          REPO: ourostack/ouroboros
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/queue-compiles/queue-compiles.mjs --list > "$RUNNER_TEMP/queued.json"
+      - name: Compile the queue
+        id: look
+        if: steps.wanted.outputs.look == 'true'
+        working-directory: code
+        env:
+          QUEUED: ${{ runner.temp }}/queued.json
+          WORKSPACE: engine
+          BUDGET_MIN: "28"
+          CARGO_INCREMENTAL: "1"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: node ../tools/queue-compiles/queue-compiles.mjs
+
+  take-out:
+    needs: compile
+    if: github.event_name != 'push' && needs.compile.outputs.found
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Say what it would take out
+        if: github.event_name == 'pull_request' || inputs.dry-run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ourostack/ouroboros
+          FOUND: ${{ needs.compile.outputs.found }}
+        run: node tools/queue-compiles/take-out.mjs --dry-run
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        if: github.event_name != 'pull_request' && !inputs.dry-run
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      - name: Take them out and say why
+        if: github.event_name != 'pull_request' && !inputs.dry-run
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          REPO: ourostack/ouroboros
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FOUND: ${{ needs.compile.outputs.found }}
+        run: node tools/queue-compiles/take-out.mjs

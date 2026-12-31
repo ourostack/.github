@@ -587,6 +587,57 @@ class Cache(unittest.TestCase):
         self.assertEqual(self.launchctl(1), ["print"]); self.assertEqual(self.launchctl(), ["print"]); self.assertFalse(os.path.exists(state + "/stopped"))
         self.gh("pr", "list"); self.assertEqual(self.launchctl(), ["print"]) # found loaded, so not asked again by every command
 
+    def test_a_loaded_but_stuck_updater_is_told_to_a_terminal_after_a_second_look(self):
+        state = self.updater('[ "$1" != print ] || echo "	path = $HOME/Library/LaunchAgents/bot.ouro.gh-cache.update.plist"')
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list")); self.appears(state + "/stale")
+        self.assertFalse(os.path.exists(state + "/stopped"))
+        os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print"] * 2); self.launchctl()
+        self.assertFalse(os.path.exists(state + "/stopped"), "two looks without ten minutes between aren't enough")
+        os.utime(state + "/stale", (time.time() - 900,) * 2); os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.appears(state + "/stopped"); self.assertEqual((self.code, self.err), (0, ""))
+        said = self.on_a_terminal("pr", "list")
+        self.assertIn("its updater is loaded but still hasn't recorded a recent attempt", said)
+        self.assertIn("launchctl print gui/%d/bot.ouro.gh-cache.update" % os.getuid(), said)
+        self.assertEqual(self.launchctl(), ["print"] * 3, "a loaded job is never unloaded or started again")
+        os.utime(state + "/attempt", (time.time() + 5,) * 2)
+        self.assertNotIn("updater", self.on_a_terminal("pr", "list"))
+
+    def test_a_new_attempt_starts_a_loaded_updaters_grace_period_again(self):
+        state = self.updater(); self.gh("pr", "list"); self.appears(state + "/stale")
+        os.utime(state + "/stale", (time.time() - 18000,) * 2) # it ran since then, but that attempt is old too
+        os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print"] * 2); self.launchctl()
+        self.assertFalse(os.path.exists(state + "/stopped"))
+        self.assertGreater(os.stat(state + "/stale").st_mtime, os.stat(state + "/attempt").st_mtime)
+        os.utime(state + "/checked", (time.time() - 900,) * 2)
+        open(state + "/stopped", "w").write("gh-cache: old warning\n")
+        open(self.home + "/stubs/launchctl", "a").write('touch "$HOME/.local/share/gh-cache/state/attempt"\n')
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(3), ["print"] * 3); self.launchctl()
+        self.assertFalse(os.path.exists(state + "/stale")); self.assertFalse(os.path.exists(state + "/stopped"))
+
+    def test_a_loaded_updater_with_no_attempt_is_not_silently_healthy(self):
+        state = self.updater(); os.remove(state + "/attempt")
+        self.gh("pr", "list"); self.appears(state + "/stale"); self.assertFalse(os.path.exists(state + "/stopped"))
+        os.utime(state + "/stale", (time.time() - 900,) * 2); os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.appears(state + "/stopped"); self.assertEqual(self.launchctl(), ["print"] * 2)
+
+    def test_sleep_between_looks_starts_the_loaded_updaters_grace_period_again(self):
+        state = self.updater()
+        open(self.home + "/stubs/sysctl", "w").write('#!/bin/sh\necho "${WAKE:-before}"\n'); os.chmod(self.home + "/stubs/sysctl", 0o755)
+        self.gh("pr", "list"); self.appears(state + "/stale")
+        os.utime(state + "/stale", (time.time() - 900,) * 2); os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.env["WAKE"] = "after"; self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print"] * 2); self.launchctl()
+        self.assertFalse(os.path.exists(state + "/stopped")); self.assertEqual(open(state + "/stale").read(), "after\n")
+        os.utime(state + "/stale", (time.time() - 900,) * 2); os.utime(state + "/checked", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.appears(state + "/stopped"); self.assertEqual(self.launchctl(), ["print"] * 3)
+
+    def test_loading_an_updater_again_clears_the_previous_suspicion(self):
+        state = self.updater('[ "$1" = bootstrap ] || exit 113')
+        open(state + "/stale", "w").write("\n"); os.utime(state + "/stale", (time.time() - 900,) * 2)
+        self.gh("pr", "list"); self.assertEqual(self.launchctl(2), ["print", "bootstrap"]); self.launchctl()
+        self.assertFalse(os.path.exists(state + "/stale")); self.assertFalse(os.path.exists(state + "/stopped"))
+
     def test_loading_the_updater_never_holds_gh_up(self):
         self.updater("sleep 5"); start = time.time(); self.gh("pr", "list")
         self.assertLess(time.time() - start, 4); self.assertEqual(self.launchctl(1), ["print"])
