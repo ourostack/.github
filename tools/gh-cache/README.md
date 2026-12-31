@@ -122,7 +122,7 @@ For a shareable summary of the observed REST calls on one UTC date:
 gh-cache totals 2026-01-01
 ```
 
-Each output line is JSON with only an `hour` and an `observed_rest` count. Hours without a charged line are omitted, not asserted to be zero. GraphQL, free, kept, refused and invoked lines are excluded. A missing, unreadable or incomplete log fails rather than reporting zero. The log still misses calls that bypass the cache, including direct clients and some `gh` commands; these counts do not measure all calls on a machine or establish which machine used the most. No totals are shared automatically.
+Each output line is JSON with only an `hour` and an `observed_rest` count of lines marked `charged`. Hours without a charged line are omitted, not asserted to be zero. GraphQL, free, kept, refused and invoked lines are excluded. A missing, unreadable or incomplete log fails rather than reporting zero. The log can include different sign-ins and counters and still misses calls that bypass the cache, including direct clients and some `gh` commands; these counts do not measure all calls on a machine or establish which machine used the most. No totals are shared automatically.
 
 ## When a Python crashes
 
