@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -2008,16 +2008,31 @@ test("an issue about a lived-in scenario excuses that one, however it's written 
   assert.equal(says("Scenario JK failed, and J is fine"), false);
 });
 
-test("no pull request merges with a failing keeper test, and a failing test never stops the keeper", () => {
-  const workflow = (name) => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
-  const tests = "node --test tools/rearm-merges/rearm-merges.test.mjs";
+test("no pull request merges with a failing test of a scheduled job, and a failing test never stops one (#1251, #1263)", () => {
+  const dir = new URL("../../.github/workflows/", import.meta.url);
+  const workflow = (name) => readFileSync(new URL(name, dir), "utf8").replace(/^\s*#.*\n/gm, "");
+  const TESTS = /--test |\/test\/|\.test\./;
   // red-main-tests is a required check, so it has to start on every pull request.
   const audit = workflow("brand-audit.yml");
-  const job = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
-  assert.ok(job.includes(`run: ${tests}\n`));
-  assert.doesNotMatch(job, /^ {4}if:/m);
+  const required = audit.split(/\n(?= {2}[\w-]+:\n)/).find((text) => text.startsWith("  red-main-tests:\n"));
+  assert.doesNotMatch(required, /^ {4}if:/m);
   assert.match(audit, /^ {2}pull_request:\n(?! {4})/m);
-  assert.ok(!workflow("rearm-merges.yml").includes(tests));
+
+  const names = readdirSync(dir).filter((name) => name.endsWith(".yml"));
+  const scheduled = names.filter((name) => /^ {2}schedule:/m.test(workflow(name)) && name !== "brand-audit.yml");
+  assert.ok(scheduled.length >= 15, scheduled.join(", "));
+  assert.deepEqual(scheduled.filter((name) => TESTS.test(workflow(name))), [], "these run tests before their work");
+
+  const suitesOf = (tool) => ["", "test/"].flatMap((sub) => {
+    const at = new URL(`../${tool}/${sub}`, import.meta.url);
+    return existsSync(at) ? readdirSync(at).filter((name) => name.endsWith(".test.mjs")).map((name) => `tools/${tool}/${sub}${name}`) : [];
+  });
+  // These have a test workflow of their own.
+  const elsewhere = ["lockfiles", "sign-up"];
+  const tools = [...new Set(scheduled.flatMap((name) => [...workflow(name).matchAll(/\bnode tools\/([\w-]+)\//g)].map(([, tool]) => tool)))].filter((tool) => !elsewhere.includes(tool));
+  assert.ok(tools.length >= 10, tools.join(", "));
+  const runs = (suite) => required.includes(suite) || required.includes(suite.replace(/[^/]+$/, "*.test.mjs"));
+  assert.deepEqual(tools.flatMap(suitesOf).filter((suite) => !runs(suite)), [], "no required check runs these");
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {
