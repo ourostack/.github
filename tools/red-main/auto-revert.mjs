@@ -425,7 +425,10 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       };
       if (failed) notBehind(raw, failed, query);
       // An incomplete list of every push run has its failed runs read by readBeyond, which checks them.
-      else if (workflows?.length || complete) await newestOne("failure");
+      else if (workflows?.length || complete) {
+        await newestOne("failure");
+        await newestOne("timed_out");
+      }
       // An older list that reads red may be missing the passes since. A release tag's runs aren't in commit order.
       if ([...groupBy(own, wfKey).values()].some(tags ? (rs) => rs.some(maybeFailed) : mayBeRed)) passes = await newestOne("success");
     }
@@ -542,7 +545,8 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
           continue;
         }
       }
-      const { own, complete: whole, passes } = await readList({ base, tags: false, failed: listed.filter((r) => r.workflow_id === id) });
+      const known = [failure, ...(seen.get(id) ?? []), ...listed.filter((r) => r.workflow_id === id)].filter(Boolean);
+      const { own, complete: whole, passes } = await readList({ base, tags: false, failed: known });
       // With no pass as far as those pages reach, its last one is read by itself, so it isn't taken for one that never had one.
       if (!whole && own.length && !own.some(isGreen)) {
         const path = `${base}?branch=main&event=push&status=success&per_page=1`;
