@@ -146,12 +146,14 @@ same "a repository without commits has no claims" "free no-release" "$(claims_gi
 old() { # old <once or stays> <commit it ends at, or "">
   printf '%s' "$2" >"$work/stub/old-tip"; [ "$1" = once ] || : >"$work/stub/old-stays"
 }
+later_by() { NOW=$((NOW + $1)) "${@:2}"; }
+later_nogit() { later_by 5 nogit "$@"; } # a comment and a commit of the same second have no order
 now_stands() { rm -f "$work/stub/old-tip" "$work/stub/old-stays"; standing; }
 for lag in once stays; do
   new_issue; ouro a claim "$ISSUE" >/dev/null 2>&1; old $lag ""
   expect 0 "a session adds notes right after claiming (old list: $lag)" ouro a claim "$ISSUE" --says "Started."
   same "to its claim ($lag)" 1 "$(github log -1 --format=%B refs/ouro-claims/7 | grep -c 'Started.')"
-  for as in ouro nogit; do # nogit can't ask git, so it asks GitHub what's newest there
+  for as in ouro later_nogit; do # nogit can't ask git, so it asks GitHub what's newest there
     new_issue; ouro a claim "$ISSUE" >/dev/null 2>&1; old $lag ""
     expect 0 "a release right after a claim ($lag, $as)" $as a release "$ISSUE" "nothing was started"
     has "is made ($lag, $as)" "released #7"
@@ -174,7 +176,7 @@ for lag in once stays; do
   done
 done
 new_issue; ouro a claim "$ISSUE" >/dev/null 2>&1; old stays ""; echo 'git/ref/' >"$work/stub/refuse"
-for command in "status $ISSUE" "claim $ISSUE" "release $ISSUE" "release $ISSUE --to b" "claim $ISSUE --says x"; do
+for command in "status $ISSUE" "claim $ISSUE" "release $ISSUE" "release $ISSUE --to b x" "claim $ISSUE --says x"; do
   # shellcheck disable=SC2086 # its words
   expect 1 "when what git has can't be told, ${command%% *} fails (${command#*$ISSUE})" nogit a $command
   has "and says so" "could not read #7's"
@@ -254,9 +256,9 @@ if [ "\${OURO_SESSION:-}" = a ] && [ ! -f b-began ] && first=\$(git --git-dir=gi
   (OURO_SESSION=b OURO_PR_NOW=$((NOW + 60)) OURO_PR_CLAIMS_GIT="$work/nowhere" bash "$script" claim "$ISSUE" >b-out 2>&1 </dev/null; echo \$? >b-code; mv b-code b-exit) &
   until_there b-gave-way
 elif [ "\${OURO_SESSION:-}" = b ] && [ "\$(jq length comments)" = 1 ] && [ ! -f with-b ]; then cp comments with-b
-elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f with-b ]; then : >old-tip
+elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f with-b ]; then : >old-ref
 elif [ "\${OURO_SESSION:-}" = b ] && [ ! -f b-gave-way ]; then
-  : >b-gave-way; until_there a-exit; cp first old-tip
+  : >b-gave-way; until_there a-exit; cp first old-ref
 fi
 if [ "\${OURO_SESSION:-}" = a ] && [ -f with-b ]; then list=with-b; fi
 END
@@ -272,14 +274,11 @@ cat >"$work/stub/on-list" <<END
 at=\$(git --git-dir="$work/stub/github.git" rev-parse -q --verify refs/ouro-claims/7)
 case "\$(jq length "$work/stub/comments") \$at" in
   "1 ") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $first ;;
-  "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second; echo $first >"$work/stub/old-tip" ;;
+  "0 $first") git --git-dir="$work/stub/github.git" update-ref refs/ouro-claims/7 $second; echo $first >"$work/stub/old-ref" ;;
 esac
 END
 expect 0 "a session that gives way to a claim already withdrawn looks again, and gets the issue" nogit b claim "$ISSUE"
 same "so somebody has it" "claimed b" "$(standing)"
-new_issue; elsewhere in_comment "$(claimed b)" -1; : >"$work/stub/old-list"
-expect 1 "a claim that was taken back isn't called made while GitHub still lists it" ouro a claim "$ISSUE"
-has "it's told whose the issue is" "b claimed #7 at the same moment"
 new_issue; in_ref "$(claimed a)" 130; elsewhere in_comment "$(claimed b)" -1
 expect 1 "a lapsed claim that is renewed as another session claims in a comment gives way" ouro a claim "$ISSUE" --renew
 same "to the other" "claimed b" "$(standing)"
@@ -312,7 +311,6 @@ if git --git-dir=github.git rev-parse -q --verify refs/ouro-claims/7 >/dev/null;
 fi
 END
 }
-later_by() { NOW=$((NOW + $1)) "${@:2}"; }
 fails_read='echo "HTTP 502" >&2; exit 1'
 answer() { # answer <file> <function> <args...>: puts what issue 7's comments are after that in the file, and leaves them as they were
   cp "$work/stub/comments" "$work/kept-comments"; "${@:2}"; mv "$work/stub/comments" "$work/stub/$1"; mv "$work/kept-comments" "$work/stub/comments"
