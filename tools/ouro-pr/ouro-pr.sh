@@ -281,7 +281,7 @@ find_queue_clashes() {
       | "\(.number)\t\(.headRefOid)\t\(.title | gsub("[[:cntrl:]]"; " "))"' "$1/queue" >"$1/rows" && [ -s "$1/rows" ] || return 0
   jq -rs '.[0].data.repository.mergeQueue.configuration.mergeMethod // ""' "$1/queue" >"$1/method"
   while IFS=$'\t' read -r number _; do refs+=("refs/pull/$number/head"); done <"$1/rows"
-  (git_silently fetch -q --no-tags --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
+  (git_silently fetch -q --no-tags --refmap= --no-write-fetch-head --no-auto-maintenance "$base_remote" "${refs[@]}") || return 0
   # One that was pushed to since then wasn't fetched. Comparing it would make a partial clone fetch the whole history.
   cut -f2 "$1/rows" | GIT_NO_LAZY_FETCH=1 git cat-file --batch-check='%(objecttype)' | paste - "$1/rows" | sed -n $'s/^commit\t//p' >"$1/ahead"
   # A few at a time, so that the front ones, the likeliest to merge first, are known when time runs out.
@@ -387,10 +387,10 @@ git_silently() {
   [ -n "$ssh$(printenv GIT_SSH || true)" ] || ssh=ssh # Git prefers a command to GIT_SSH's program
   GIT_TERMINAL_PROMPT=0 exec env ${ssh:+"GIT_SSH_COMMAND=$ssh -o BatchMode=yes"} git "$@" >/dev/null 2>&1 </dev/null
 }
-# Fetches $2 from $1 into FETCH_HEAD, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
+# Fetches $2 from $1 into FETCH_HEAD and no other ref, asking for nothing and for 30 seconds at most (OURO_PR_FETCH_WAIT changes that).
 fetch_briefly() {
   local pid watcher status=0
-  git_silently fetch -q --no-tags "$1" "$2" &
+  git_silently fetch -q --no-tags --refmap= "$1" "$2" &
   pid=$!
   (sleep "${OURO_PR_FETCH_WAIT:-30}" && kill "$pid") >/dev/null 2>&1 &
   watcher=$!
@@ -2993,7 +2993,8 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then say "uncommitte
 
 base_remote=origin
 if [ "$name" != "$origin_name" ]; then base_remote="https://github.com/$name.git"; fi
-git fetch --quiet "$base_remote" "refs/heads/$base"
+# Without --refmap= Git also moves the origin/<base> that every worktree shares, and stops if another session moved it first.
+git fetch --quiet --no-tags --refmap= "$base_remote" "refs/heads/$base"
 base_oid=$(git rev-parse FETCH_HEAD)
 
 # Commits a push rule refuses for their credit line stop here, before anything is pushed. Only commits GitHub doesn't have
