@@ -770,7 +770,7 @@ issue_status() {
       [ "$kind" != live ] || kind=claimed
       printf '%s %s since %s comment %s last-activity %s\n' "$kind" "$who" "$since" "$url" "$last" ;;
     free)
-      if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"
+      if [ -n "$who" ]; then printf 'free released-by %s at %s comment %s\n' "$who" "$since" "$url"; say_release "$name" "$url"
       else printf 'free no-release\n'; fi ;;
     *) say "could not read #$n's claim activity, so whether $who's claim from $since has lapsed is unknown."; return 1 ;;
   esac
@@ -1044,14 +1044,14 @@ settle() {
 
 # Finds the finished work somebody saved for issue $2, from its events ($3): the newest "Ready for review:" commit in this
 # repository. Sets saved_note, a line for the claim's comment, because the worker who reads the issue may not be the one who
-# claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved.
-saved_note="" saved_say=""
+# claimed it, and saved_say, what to tell this session. Both are empty when no commit is saved. left_at is the newest release that says what's left.
+saved_note="" saved_say="" left_at=""
 find_saved_work() {
-  local name=$1 n=$2 events=$3 hold sha at dated release_at release_link link found pr pr_state into use other how first="" unread=""
+  local name=$1 n=$2 events=$3 hold sha at dated release_at link found pr pr_state into use other how first="" unread=""
   saved_note="" saved_say=""
+  IFS='|' read -r _ _ _ release_at _ left_at <<<"$(awk -F'|' '$1 == "release-info"' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   IFS='|' read -r _ _ hold dated sha at <<<"$(awk -F'|' -v name="$name" '$1 == "ready" && tolower($2) == tolower(name)' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   [ -n "$sha" ] || return 0
-  IFS='|' read -r _ _ _ release_at _ release_link <<<"$(awk -F'|' '$1 == "release-info"' <<<"$events" | sort -t'|' -k4,4n | tail -n 1)"
   link="https://github.com/$name/commit/$sha"
   use="git fetch origin $sha && git switch -c <branch> FETCH_HEAD"
   # Branches built on the commit contain it too, so their pull requests are listed beside the one that is this work (#914).
@@ -1063,8 +1063,8 @@ find_saved_work() {
   # An open pull request for the issue that doesn't contain the commit: one that says it fixes the issue, or else one that mentions it.
   IFS='|' read -r _ how _ _ _ other <<<"$(awk -F'|' '$1 ~ /^(push|unread|quiet)$/ && $6 != "" { if ($2 == "fixes") { best = $0; exit } if (best == "") best = $0 } END { print best }' <<<"$events")"
   if [ "$how" = fixes ]; then how="says it fixes"; else how=mentions; fi
-  if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$release_link" != "$at" ]; then
-    saved_note="Read $release_link first: it's newer than the saved commit. Saved work: $at ($link)."
+  if [ -n "$release_at" ] && [ "$release_at" -gt "$dated" ] && [ "$left_at" != "$at" ]; then
+    saved_note="Read $left_at first: it's newer than the saved commit. Saved work: $at ($link)."
     if [ -n "$hold" ]; then saved_note="$saved_note The saved work is held; settle that before using it."; fi
     if [ "$pr_state" = open ]; then saved_note="$saved_note The saved commit has an open pull request: $pr."
     elif [ -n "$pr" ]; then saved_note="$saved_note An earlier fix merged in $pr$into."
@@ -1110,6 +1110,22 @@ find_saved_work() {
     saved_note="$saved_note Look at $first first: it's open and $how this issue."
     saved_say="$saved_say Look at $first first: it's open and $how #$n."
   fi
+}
+
+# Says the whole text of the release at link $2, since one kept in git shows nowhere on the page. Says nothing when it's only "Released by <session>."
+say_release() {
+  local text
+  if [[ $2 == */commit/* ]]; then text=$(gh api "repos/$1/commits/${2##*/}" --jq .commit.message 2>/dev/null)
+  elif [[ $2 == *"#issuecomment-"* ]]; then text=$(gh api "repos/$1/issues/comments/${2##*-}" --jq .body 2>/dev/null)
+  else return 0; fi || { say "couldn't read what the last release says: open $2."; return 0; }
+  text=$(tr -d '\r' <<<"$text" | sed '/^[[:space:]]*<!-- ouro-claim-release: /d')
+  [[ $text =~ ^Released\ by\ [A-Za-z0-9._-]+\.$ ]] || say "the last release, $2, says:"$'\n'"$text"
+}
+
+# Tells a session that has an issue of $1 what the one before it left, and what work is saved.
+say_saved() {
+  [ -z "$left_at" ] || [ "$renew_claim" = 1 ] || say_release "$1" "$left_at"
+  [ -z "$saved_say" ] || say "$saved_say"
 }
 
 # GitHub's own time, because a claim's date decides who was first and this machine's clock can be wrong. Asking costs no allowance.
@@ -1217,13 +1233,10 @@ comment_landed() {
   [ -n "$found" ] && printf '%s' "$found"
 }
 
-# Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it. A $5 says it is a
-# release, which then goes with the claims kept in git: GitHub refuses comments for most of an hour once our
-# account has posted too many (#963), and nobody could take up work until then.
+# Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it.
 issue_comment() {
   local began=$SECONDS
   if posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3") || posted=$(comment_landed "$1" "$2" "$3" "$began"); then return 0; fi
-  if [ -n "${5:-}" ] && write_claim "$1" "$2" "$3"; then say "GitHub refused the comment on #$2, so it's kept in git with #$2's claims: $posted"; return 0; fi
   if [ -n "$unsure" ]; then
     if claim_landed "$1" "$2" "$unsure"; then posted=$unsure; unsure=""; return 0; fi
     say "GitHub refused the comment on #$2 and didn't say whether it took the same words in git, so it isn't known whether this was done. See what stands: gh ouro-pr status https://github.com/$1/issues/$2. If that doesn't show it, run the same command again."
@@ -1232,7 +1245,7 @@ issue_comment() {
   say "GitHub refused the comment on #$2, so $4."; exit 1
 }
 
-# Keeps claim $3 on issue $2 in git, where it needs no comment, or posts it as a comment when git can't. $4 says what isn't done if GitHub refuses
+# Keeps claim or release $3 on issue $2 in git, where it needs no comment, or posts it as a comment when git can't. $4 says what isn't done if GitHub refuses
 # both. Returns what may_claim does when this session may not claim it.
 keep_claim() {
   local got=0
@@ -1809,7 +1822,7 @@ do_claim() {
         else
           say "#$n is already claimed by $session, until $(utc_when "$ends" "$now") UTC. A push to its pull request makes that later."
         fi
-        [ -z "$saved_say" ] || say "$saved_say"
+        say_saved "$name"
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
         [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || where_else
         # An earlier run may have been cut off before it assigned.
@@ -1833,7 +1846,7 @@ do_claim() {
       say "the claim on #$n by $who lapsed (no activity since $last)."
     elif [ "$take_over_set" = 1 ]; then
       take_over_issue "$name" "$n" "$session" "$who" "$take_over" "$assigned" "$url"
-      [ -z "$saved_say" ] || say "$saved_say"
+      say_saved "$name"
       [ "$dry" = 1 ] || { say_assigned "$n"; where_else; }
       return 0
     else
@@ -1857,7 +1870,7 @@ do_claim() {
   # It assigns even if the issue looked assigned before: another session's release may have unassigned it since.
   base=$url
   post_claim "$name" "$n" "$session" "$(printf '%s%s\n\n<!-- ouro-claim: %s -->' "$opening" "${saved_note:+ $saved_note}" "$session")" "nothing was claimed" "$assigned"
-  [ -z "$saved_say" ] || say "$saved_say"
+  say_saved "$name"
   if [ "$dry" = 1 ]; then say "dry run: nothing was posted on #$n."; return 0; fi
   say_assigned "$n"
   say "claimed #$n as $session."
@@ -1865,7 +1878,7 @@ do_claim() {
   where_else
 }
 
-# Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release's comment, and
+# Reads what this folder, a clone of $1, shows of the work a session leaves behind. Sets left_note, for the release, and
 # left_unsaved when some of it is only here. Both stay empty when the folder can't tell: the default branch with nothing on
 # it is often a shared clone, so it doesn't show that nothing was started.
 left_note="" left_unsaved=""
@@ -1890,7 +1903,7 @@ find_left_work() {
   elif [ -n "$branch" ] && [ "$branch" != "${base#origin/}" ]; then left_note="$place has no commits or changes of its own."; fi
 }
 
-# A release's words on standard input, as its comment gives them: paragraphs and lines stay separate, except lines that could read
+# A release's words on standard input, as the release gives them: paragraphs and lines stay separate, except lines that could read
 # as a claim marker or a "Ready for review:" line are quoted. A time to look again comes after it, with its "Look again by:" at the
 # start of a line, because programs read the time only there, and what the wait is for only from the words after it (#903). Those
 # words are the rest of the time's paragraph, behind a label; each of several times gets them all. A time with no words takes the
@@ -1973,8 +1986,9 @@ do_release() {
   fi
   if [ -n "$left" ]; then says=$(printf '%s\n' "$left" | release_words); else says=".${left_note:+$'\n\n'$left_note}"; fi
   unassign_issue "$name" "$n" "$session"
-  issue_comment "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again" release
-  say "released #$n."
+  # A push that got no answer may land after the comment. That frees nobody else's claim, because only the holder's release counts and it keeps its date.
+  keep_claim "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again"
+  say "released #$n${posted:+ ($posted)}."
   if [ -n "$left_unsaved" ]; then say "some of the work in this folder isn't on GitHub, so nobody else can get it. If it's for #$n, push it and comment on #$n with its branch."
   elif [ -z "$left$left_note" ]; then say "the release doesn't say whether you left any work, so the next session may wait to ask. Comment on #$n that nothing was started, or where the work is. Next time: gh ouro-pr release $n \"nothing was started\"."; fi
 }
@@ -2231,15 +2245,16 @@ say_pull_claim() {
   # The pushes, which take more calls to read, matter only to a claim that looks lapsed.
   for read in claim_events issue_events; do
     events=$("$read" "$name" "$n") || { say "could not read #$n's claims, so whether somebody has it is unknown."; return 0; }
-    IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds")"
+    IFS='|' read -r claim_state who since url _ <<<"$(printf '%s\n' "$events" | claim_status "$(now_epoch)" "$claim_lapse_seconds" "" yes)"
     [ "$claim_state" = lapsed ] || break
   done
   # Nobody works on a closed one, whatever its last claim says.
-  [ -z "$claim_state" ] || [ "$(gh api "repos/$name/issues/$n" --jq .state 2>/dev/null)" != closed ] || return 0
+  [ -z "$who" ] || [ "$(gh api "repos/$name/issues/$n" --jq .state 2>/dev/null)" != closed ] || return 0
   case $claim_state in
     unknown) say "$who claimed #$n at $since and may still be on it ($url)." ;;
     live) say "#$n is claimed by $who since $since ($url)." ;;
     lapsed) say "the claim on #$n by $who since $since lapsed ($url)." ;;
+    free) [ -z "$who" ] || { say "nobody has #$n: $who released it at $since."; say_release "$name" "$url"; } ;;
   esac
 }
 if [ "${1:-}" = same-files ]; then
