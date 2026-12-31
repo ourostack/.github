@@ -1904,6 +1904,26 @@ test("a test an open issue shows failing by chance blames nobody, and the next f
   assert.match(judge(recorded(`**So it's by chance, not repaired:** 3 of 6 failed, such as ${run}`)), stays, "a person says so on the recorder's issue");
   assert.match(judge(recorded(`This is not by chance, #2 broke it: ${run}`)), goes);
   assert.match(judge(recorded("It fails by chance.")), goes, "with no failed run to show it");
+  for (const said of ["This is not a flaky test: #2 broke it.", "This isn't a flaky test. #2 broke it.", "This isn’t flaky, #2 broke it", "It never fails by chance. #2 broke it.", "Is this flaky?", "Is it flaky, or did #2 break it?"]) assert.match(judge(recorded(`${said} ${run}`)), goes, said);
+  assert.match(judge(recorded(`> say "fails by chance" and link ${run}\n\n#2 broke this test every time.`)), goes, "only quoted");
+  // The recorder also writes on issues people opened, which may give a short name or no run (#4710).
+  const theirs = (body, comments) => [issue(body, { comments })];
+  const notKnown = by("Bot", record("not known")), chance = (which = "") => by("User", `Fails by chance ${which}: ${run}`);
+  for (const body of [`\`${flaky}\` fails on Windows`, "an_update_cut_short fails on Windows"]) {
+    assert.match(judge(theirs(body, [notKnown])), goes, body);
+    assert.match(judge(theirs(body, [notKnown, chance()])), stays, body);
+    assert.match(judge(theirs(body, [notKnown, chance()]), [own]), goes, "another test");
+  }
+  const both = [notKnown, by("Bot", record("not known", own))];
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)])), stays);
+  assert.match(judge(theirs("Two tests", [...both, chance(`(\`${flaky}\`)`)]), [own]), goes, "the comment is about the other one");
+  const odd = (name, other) => {
+    const asked = { number: 1, title: "", ...by("Bot", record("not known", name)), comments: { nodes: [chance()] } };
+    assert.deepEqual([saysChance(asked, name), saysChance(asked, other)], [true, false], name);
+  };
+  odd("a.test.ts > shows `x` when off", "a.test.ts > shows 'x' when off");
+  odd("a.test.ts > off — then on", "a.test.ts > off   then on");
+  odd(`a.test.ts > ${"long ".repeat(60)}one`, `a.test.ts > ${"long ".repeat(60)}two`);
   assert.match(judge(recorded(`Fails by chance: ${run}`), [own]), goes, "another test");
   assert.match(judge([issue(`\`error::tests::codes\` failed: ${run}`)], ["error::tests::codes"]), stays, "a module called error");
   assert.match(judge([issue("", { comments: [by("User", record("chance"))] })]), goes, "only the recorder's own words count");

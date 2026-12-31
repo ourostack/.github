@@ -133,22 +133,30 @@ function openIssues(gql, owner, name) {
   }
 }
 
-const SAYS_CHANCE = /(?<!\bnot |n't )\b(by chance|flaky)\b/i;
+// Whether somebody's own words say that a test fails by chance, with a failed run: not what they quote, ask or deny.
+function saysSo(body) {
+  const own = body.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n");
+  return /\/actions\/runs\/\d/.test(own) && own.split(/(?<=[.!?])(?=\s)|\n/).some((sentence) => !/\?\W*$/.test(sentence) && sentence.split(/[,;:]/)
+    .some((clause) => /\b(by chance|flaky)\b/i.test(clause) && !/(\b(not|never|no longer|cannot)\b|n['’]t\b).*\b(by chance|flaky)\b/i.test(clause)));
+}
 
-// Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, or somebody gives the test's
-// whole name and links a failed run. On an issue the recorder opened, that's a comment saying it fails by chance, with a failed run. Many issues only plan a test, and other tests share the short names, so neither counts. Nor
-// does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
+// Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, a person's issue gives the
+// test's whole name and links a failed run, or somebody answers the recorder's record of the test. When an issue has records of
+// more than one test, the answer has to name the one it's about. Many issues only plan a test, and other tests share the short
+// names, so neither counts. Nor does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
 export function saysChance(issue, test) {
-  const texts = [issue, ...issue.comments.nodes];
   const byBot = (t) => t.author?.__typename === "Bot";
-  const run = (t) => /\/actions\/runs\/\d/.test(t.body ?? "");
-  const named = mentions(`${issue.title}\n${issue.body}`, test);
-  return texts.some((t) => byBot(t) && (t.body ?? "").includes(`Verdict: ${CHANCE}`) && [...t.body.matchAll(RECORD)].some((m) => m[2] === testId(test)))
-    || (named && (byBot(issue) ? issue.comments.nodes.some((t) => !byBot(t) && run(t) && SAYS_CHANCE.test(t.body)) : run(issue)));
+  const records = [issue, ...issue.comments.nodes].filter(byBot).flatMap((t) => [...(t.body ?? "").matchAll(RECORD)].map((m) => ({ id: m[2], chance: t.body.includes(`Verdict: ${CHANCE}`) })));
+  const recorded = records.filter((r) => r.id === testId(test));
+  if (recorded.some((r) => r.chance)) return true;
+  if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
+  const alone = records.every((r) => r.id === testId(test));
+  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || mentions(asRecorded(t.body), asRecorded(test).slice(0, 200))));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
-export const plain = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'").slice(0, 200);
+const asRecorded = (text) => text.replace(/[^\x20-\x7e]/g, " ").replaceAll("`", "'");
+export const plain = (text) => asRecorded(text).slice(0, 200);
 
 // The merge keeper's app may not read job logs, but the workflow's own token can read a public repository's.
 export function jobLog(url) {
