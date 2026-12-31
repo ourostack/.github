@@ -16,7 +16,7 @@
 
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { CHANCE, RECORD, isTest, jobLog, mentions, plain, testId, whatFailed } from "../rearm-merges/own-tests.mjs";
+import { CHANCE, OWN_TESTS_QUEUES, RECORD, isTest, jobLog, mentions, plain, testId, whatFailed } from "../rearm-merges/own-tests.mjs";
 import { TRANSIENT_TEXT } from "../infra/infra.mjs";
 
 const OWNER = "ourostack";
@@ -234,7 +234,8 @@ export function recordText(repo, run, job, test, of, found) {
   const why = found.kind === "chance"
     ? `${CHANCE}: the same code [passed this job](${found.url}).`
     : `**not known**: it passed in [a later build](${found.url}) (#${found.pullRequest}), which has other changes too, and one of them could have repaired it: ${
-      found.changed.slice(0, FILES_SHOWN).map((f) => `\`${plain(f)}\``).join(", ")}${found.changed.length > FILES_SHOWN ? `, and ${found.changed.length - FILES_SHOWN} more` : ""}.`;
+      found.changed.slice(0, FILES_SHOWN).map((f) => `\`${plain(f)}\``).join(", ")}${found.changed.length > FILES_SHOWN ? `, and ${found.changed.length - FILES_SHOWN} more` : ""}.${
+      OWN_TESTS_QUEUES[repo] ? " Until somebody shows it fails by chance, a pull request can still lose its place in the queue over this test. If you know it does, say \"fails by chance\" in a comment here and link a failed run." : ""}`;
   return `**A required check failed in the merge queue and passed later**
 
 - Test: \`${plain(test)}\`

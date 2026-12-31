@@ -7,7 +7,7 @@ import { mock, test } from "node:test";
 import { recordText } from "../queue-flakes/queue-flakes.mjs";
 import { baseConflictChecker, checkBaseConflict } from "./base-conflicts.mjs";
 import { queueClashes } from "./queue-clashes.mjs";
-import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, whatFailed, whyItLeft } from "./own-tests.mjs";
+import { blamedByAMac, failsItsOwnTests as judgeQueue, removals, removeOwnFailures, saysChance, whatFailed, whyItLeft } from "./own-tests.mjs";
 import {
   RULESET,
   CLOUD_LINE,
@@ -1899,12 +1899,35 @@ test("a test an open issue shows failing by chance blames nobody, and the next f
 
   assert.match(judge([]), goes);
   assert.match(judge([issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}` })]), goes, "the culprit's own break leaves this record too");
+  // #5579: the recorder's issue was already open, so nobody would file another.
+  const recorded = (...said) => [issue(record("not known"), { bot: true, title: `Failed in the merge queue and passed later: ${flaky}`, comments: said.map((body) => by("User", body)) })];
+  assert.match(judge(recorded(`**So it's by chance, not repaired:** 3 of 6 failed, such as ${run}`)), stays, "a person says so on the recorder's issue");
+  assert.match(judge(recorded(`This is not by chance, #2 broke it: ${run}`)), goes);
+  assert.match(judge(recorded("It fails by chance.")), goes, "with no failed run to show it");
+  assert.match(judge(recorded(`Fails by chance: ${run}`), [own]), goes, "another test");
+  assert.match(judge([issue(`\`error::tests::codes\` failed: ${run}`)], ["error::tests::codes"]), stays, "a module called error");
   assert.match(judge([issue("", { comments: [by("User", record("chance"))] })]), goes, "only the recorder's own words count");
   assert.match(judge([issue("", { comments: [by("Bot", record("chance", own))] })]), goes, "another test's record");
   assert.match(judge([issue(`Failing tests first: \`${flaky}\``)]), goes, "an issue that only plans the test");
   assert.match(judge([issue(`\`${flaky}_twice\` and \`other::${flaky}\` failed: ${run}`)]), goes, "other tests with longer names");
   const compile = "error[E0061]: this function takes 9 arguments\n   --> crates/a/src/b.rs:1:2";
   assert.match(judge([issue(`error[E0061] in crates/a/src/b.rs ${run}`)], [compile]), goes, "a compile error is never chance");
+});
+
+test("an issue about a lived-in scenario excuses that one, however it's written (#954)", () => {
+  const says = (body) => saysChance({ number: 1, title: "", body: `${body}: https://github.com/o/r/actions/runs/1`, author: { __typename: "User" }, comments: { nodes: [] } }, "scenario J");
+  assert.equal(says("Scenario J fails now and then"), true);
+  assert.equal(says("scenario J failed"), true);
+  assert.equal(says("Scenario JK failed, and J is fine"), false);
+});
+
+test("a change to anything the keeper's code or tests import runs the keeper's tests (#954)", () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const triggers = read("../../.github/workflows/rearm-merges.yml").split("\n").filter((line) => /^    paths: /.test(line));
+  assert.equal(triggers.length, 2);
+  for (const file of ["rearm-merges.mjs", "own-tests.mjs", "rearm-merges.test.mjs"]) {
+    for (const [, tool] of read(file).matchAll(/ from "\.\.\/([\w-]+)\//g)) for (const line of triggers) assert.ok(line.includes(`"tools/${tool}/**"`), `${file} imports tools/${tool}`);
+  }
 });
 
 test("it takes out one PR a queue and says why; a dry run only says so (#954)", () => {

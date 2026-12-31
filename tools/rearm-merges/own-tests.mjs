@@ -110,14 +110,15 @@ export function whatFailed(log) {
 }
 
 // whatFailed also names compile and lint errors, which aren't tests and don't fail by chance.
-const NOT_A_TEST = /^error(\[\w+\])?[:\s]|^error TS\d+ in | in \/\S+\.[cm]?[jt]sx?$/;
+const NOT_A_TEST = /^error(\[\w+\])?(:(?!:)|\s)|^error TS\d+ in | in \/\S+\.[cm]?[jt]sx?$/;
 export const isTest = (failed) => !NOT_A_TEST.test(failed);
 
 // tools/queue-flakes leaves one of these on a test's issue for each failure in a queue that passed later.
 export const RECORD = /<!-- ourostack:queue-flakes job=(\d+) test=([0-9a-f]+) of=(\d+) -->/g;
 export const CHANCE = "**chance**";
 export const testId = (test) => createHash("sha256").update(test).digest("hex").slice(0, 12);
-export const mentions = (text, name) => new RegExp(`(?<![\\w:])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w:])`).test(text ?? "");
+// A lived-in scenario's log gives only its letter, so people write "Scenario J" as well.
+export const mentions = (text, name) => new RegExp(`(?<![\\w:])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/^scenario /, "[Ss]cenario ")}(?![\\w:])`).test(text ?? "");
 
 const OPEN_ISSUES = `query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){
   issues(first:50,after:$after,states:OPEN){pageInfo{hasNextPage endCursor} nodes{number title body author{__typename}
@@ -132,14 +133,18 @@ function openIssues(gql, owner, name) {
   }
 }
 
+const SAYS_CHANCE = /(?<!\bnot |n't )\b(by chance|flaky)\b/i;
+
 // Whether an issue shows that a test fails by chance: the recorder saw the same code fail and pass, or somebody gives the test's
-// whole name and links a failed run. Many issues only plan a test, and other tests share the short names, so neither counts. Nor
+// whole name and links a failed run. On an issue the recorder opened, that's a comment saying it fails by chance, with a failed run. Many issues only plan a test, and other tests share the short names, so neither counts. Nor
 // does the recorder's "not known": the builds on top of a change that broke a test get one too, once that change is out.
 export function saysChance(issue, test) {
   const texts = [issue, ...issue.comments.nodes];
   const byBot = (t) => t.author?.__typename === "Bot";
+  const run = (t) => /\/actions\/runs\/\d/.test(t.body ?? "");
+  const named = mentions(`${issue.title}\n${issue.body}`, test);
   return texts.some((t) => byBot(t) && (t.body ?? "").includes(`Verdict: ${CHANCE}`) && [...t.body.matchAll(RECORD)].some((m) => m[2] === testId(test)))
-    || (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? ""));
+    || (named && (byBot(issue) ? issue.comments.nodes.some((t) => !byBot(t) && run(t) && SAYS_CHANCE.test(t.body)) : run(issue)));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.
@@ -153,7 +158,8 @@ export function jobLog(url) {
 }
 
 // In ouroboros a Mac tests only some of the queue's builds, so two on top seldom fail beside the one that broke. It looks for that
-// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604).
+// one itself, and says so in the required check on that build (engine/tools/queue_macos.py there, ourostack/ouroboros#5604). A test
+// known to fail by chance counts here all the same: that check stays failed, so nothing could merge while the pull request stayed.
 export const A_MAC_BLAMES = "The Mac tests fail with this change";
 export function blamedByAMac(repository) {
   for (const entry of repository?.mergeQueue?.entries?.nodes ?? []) {
