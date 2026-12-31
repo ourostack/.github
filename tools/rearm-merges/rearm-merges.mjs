@@ -311,7 +311,7 @@ const QUERY = `query($q:String!,$first:Int!,$after:String){search(query:$q,type:
     lastMove:timelineItems(last:1,itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT,ADDED_TO_MERGE_QUEUE_EVENT,AUTO_MERGE_ENABLED_EVENT,AUTO_MERGE_DISABLED_EVENT]){nodes{__typename ... on RemovedFromMergeQueueEvent{createdAt actor{login}} ... on AddedToMergeQueueEvent{createdAt} ... on AutoMergeEnabledEvent{createdAt} ... on AutoMergeDisabledEvent{createdAt reasonCode}}}
     lastArmed:timelineItems(last:20,itemTypes:[AUTO_MERGE_ENABLED_EVENT]){nodes{... on AutoMergeEnabledEvent{createdAt actor{login}}}}
     forcePushed:timelineItems(last:1,itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT]){nodes{... on HeadRefForcePushedEvent{createdAt}}}
-    unlabelled:timelineItems(last:5,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
+    unlabelled:timelineItems(last:20,itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt actor{login} label{name}}}}
     labelled:timelineItems(last:20,itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt actor{login} label{name}}}}
     commits(last:1){nodes{commit{oid committedDate author{name} parents(first:1){totalCount nodes{oid}} checkSuites(first:1){nodes{createdAt}} statusCheckRollup{state contexts(first:1){totalCount}}}}}}}}} `;
 
@@ -1342,7 +1342,7 @@ const settlesItself = (pr) => isDependabot(pr) || pr.author?.login === "ouro-cur
 // auto-merge back on and left, and then main moved again (ourostack/ouroboros#5776).
 const isShutOut = (pr) => !settlesItself(pr) && !pr.isDraft && !pr.isInMergeQueue && Boolean(pr.autoMergeRequest && pr.mergeQueue) && !standingWaits(pr).length;
 
-// When its writer last did something to it: a push, or turning auto-merge on, unless the keeper did that. A commit can be older than its
+// When its writer last did something to it: a push, or turning auto-merge on, if it wasn't the keeper that turned it on. A commit can be older than its
 // push, so its first checks and a force push count as well.
 function touchedAt(pr) {
   const armed = (pr.lastArmed?.nodes ?? []).findLast((e) => e?.actor?.login !== KEEPER);
