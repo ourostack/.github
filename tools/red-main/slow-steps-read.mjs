@@ -1,6 +1,6 @@
 // Read all events, not just pushes to the default branch. Completed jobs are immutable within an attempt.
 const DAY = 86400000;
-const SHORT = 180000; // detect() names a stall only when a step took at least this much longer than usual
+const SHORT = 60000; // GitHub job time limits are at least one minute
 const iso = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export async function runsInRange(repo, from, to, get) {
@@ -51,8 +51,8 @@ export async function runsInRange(repo, from, to, get) {
   });
 }
 
-// Keep every rerun, and every failure or cancellation long enough to hold a stall: one that was never rerun can only be a
-// stall, never a recovered failure. A skipped run has no steps to read, and a scratch branch's run
+// Keep every rerun, and every failure or cancellation long enough to hold a timed-out job. A skipped run has no steps to
+// read, and a scratch branch's run
 // (agents/scratch-runs-end-green.md) may hang on code that never reaches main (#1018). Sample successful first attempts across each
 // workflow/day, in an order that doesn't shift as the day grows, so the next scan picks mostly the runs it already has.
 const spread = (id) => Math.imul(id | 0, 0x9e3779b1) >>> 0;
@@ -80,17 +80,25 @@ export function sampleRuns(runs, limit = 50) {
 
 // GitHub ends a job at its time limit as cancelled, and only its annotation says why.
 async function ranOutOfTime(repo, job, get) {
-  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return false;
+  if (job.conclusion !== "cancelled" || !job.steps?.some((s) => s.conclusion === "cancelled" || s.status !== "completed")) return null;
   const notes = await get(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`);
   if (!Array.isArray(notes)) throw new Error("Annotation list is malformed");
-  return notes.some((n) => /exceeded the maximum execution time/.test(n.message));
+  const note = notes.find((n) => /exceeded the maximum execution time/.test(n.message));
+  if (!note) return null;
+  const match = /execution time of\s+(?:(\d+)\s*h(?:ours?)?\s*)?(?:(\d+)\s*m(?:inutes?)?\s*)?(?:(\d+)\s*s(?:econds?)?)?\b/i.exec(note.message);
+  const limit = match ? Number(match[1] ?? 0) * 3600 + Number(match[2] ?? 0) * 60 + Number(match[3] ?? 0) : 0;
+  return { limit: limit || null };
 }
 
 // Only what detect() reads: whole run objects, repeated for every job, would outgrow the cache file.
-function record({ id, path, created_at, html_url }, job, attempt, conclusion) {
+function record({ id, path, created_at, html_url }, job, attempt, timeout) {
   const steps = job.steps?.filter((s) => s.conclusion !== "skipped").map(({ name, status, conclusion, started_at, completed_at }) => ({ name, status, conclusion, started_at, completed_at }));
-  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion, completed_at: job.completed_at, steps }, attempt };
+  return { run: { id, path, created_at, html_url }, job: { name: job.name, conclusion: timeout ? "timed_out" : job.conclusion, completed_at: job.completed_at, steps, ...(timeout ? { timeoutLimit: timeout.limit } : {}) }, attempt };
 }
+
+// A Copilot agent's run lasts as long as the task it was given, so its usual time says nothing about CI (#1134). GitHub runs these
+// from `dynamic/copilot-swe-agent/` and its code reviewer from `dynamic/agents/`; other `dynamic/` paths, such as Pages, are ordinary CI.
+const agentRun = (run) => /^dynamic\/(agents\/|copilot-)/.test(run.path ?? "");
 
 // The runs to read. A day that ended over a day ago is listed once and kept: a busy repository has thousands of runs a day,
 // and only a rerun started later than that is missed.
@@ -108,10 +116,11 @@ async function chosenRuns(repo, now, get, cache, onCache) {
     }
   }
   for (const key of Object.keys(kept)) if (!days[key]) delete kept[key];
-  return Object.values(days).flat().filter((run) => Date.parse(run.created_at) >= from);
+  return Object.values(days).flat().filter((run) => Date.parse(run.created_at) >= from && !agentRun(run)); // here, so the kept days are filtered too
 }
 
 export async function readRecords(repo, now, get, cache = {}, onCache = () => {}, lanes = 6) {
+  if (cache.lists?.version !== 2) cache.lists = { version: 2 };
   const runs = await chosenRuns(repo, now, get, cache, onCache);
   const present = new Set(runs.map((run) => String(run.id)));
   for (const key of Object.keys(cache)) {
@@ -123,6 +132,7 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
   async function readRun(run) {
     const cacheKey = `${repo}/${run.id}/${run.run_attempt}`;
     let read = cache[cacheKey];
+    if (read?.some((r) => r.job.conclusion === "timed_out" && !Object.hasOwn(r.job, "timeoutLimit"))) read = null;
     if (!read) {
       let unfinished = false;
       const attempts = [];
@@ -151,7 +161,7 @@ export async function readRecords(repo, now, get, cache = {}, onCache = () => {}
             unfinished = true;
             continue;
           }
-          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get) ? "timed_out" : job.conclusion));
+          attempts.push(record(run, job, attempt, await ranOutOfTime(repo, job, get)));
         }
       }
       read = attempts;

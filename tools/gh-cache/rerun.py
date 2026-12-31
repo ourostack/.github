@@ -26,9 +26,15 @@ def tell(text):
 
 def start(real, args):
     """gh as a child that gets our signals, and what they did before. signin.py starts it this way too."""
-    child = subprocess.Popen([real] + args, close_fds=False)  # --input <(...) is an open file this process was given
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-    return child, {s: signal.signal(s, lambda number, _: child.send_signal(number)) for s in signals}
+    # A signal waits until it can be passed on. Handlers set before gh starts would undo what it inherits, such as nohup's ignored SIGHUP.
+    held = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    try:
+        child = subprocess.Popen([real] + args, close_fds=False,  # --input <(...) is an open file this process was given
+                                 preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, held))
+        return child, {s: signal.signal(s, lambda number, _: child.send_signal(number)) for s in signals}
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, held)
 
 
 def end(child, before):

@@ -19,6 +19,18 @@ test("a new repository that runs checks on main and is watched by nothing is nam
   assert.deepEqual(await unwatched(get, NOW), [{ repo: "ourostack/new-app", checks: ["CI"] }]);
 });
 
+test("forks with recent default-branch push runs are named, but quiet forks aren't", async () => {
+  const paths = [];
+  const getRuns = reads([
+    repo("ourostack/active-fork", { fork: true, default_branch: "our/branch" }),
+    repo("ourostack/quiet-fork", { fork: true }),
+  ], { "ourostack/active-fork": [ci()], "ourostack/quiet-fork": [] });
+  const get = async (path) => { paths.push(path); return getRuns(path); };
+  assert.deepEqual(await unwatched(get, NOW), [{ repo: "ourostack/active-fork", checks: ["CI"] }]);
+  assert.ok(paths.includes("/repos/ourostack/active-fork/actions/runs?event=push&branch=our%2Fbranch&per_page=30"));
+  assert.ok(paths.includes("/repos/ourostack/quiet-fork/actions/runs?event=push&branch=main&per_page=30"));
+});
+
 test("one issue is opened, rewritten when the list changes, and closed when it's empty", async () => {
   const sent = [];
   const send = async (...a) => { sent.push(a); return { html_url: "https://x/1" }; };

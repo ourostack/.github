@@ -1,0 +1,95 @@
+name: cargo advisories on main
+
+# A new RustSec advisory for a crate already on ouroboros's main failed every engine pull request and queue build at
+# once (ourostack/ouroboros#4937). Every hour this audits main and opens the pull request that fixes what it finds, or
+# lists in an issue there what it couldn't fix. A run fails when RustSec's database can't be fetched.
+#
+# It signs in as the Ouro Merge Keeper app: a pull request opened by a workflow's own token starts no checks.
+on:
+  schedule:
+    - cron: "38 * * * *"
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Say what it would do for another commit of ouroboros, and change nothing
+        default: ""
+  pull_request:
+    paths: ["tools/cargo-advisories/**", "tools/npm-advisories/**", ".github/workflows/cargo-advisories.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cargo-advisories-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          sparse-checkout: tools
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.checkout.outcome != 'success'
+        run: mkdir "$RUNNER_TEMP/stalled" && find . -mindepth 1 -maxdepth 1 -exec mv {} "$RUNNER_TEMP/stalled/" \;
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.checkout.outcome != 'success'
+        timeout-minutes: 1
+        with:
+          sparse-checkout: tools
+      - name: Sign in as the Ouro Merge Keeper app
+        id: app
+        if: github.event_name != 'pull_request'
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: Iv23lieT9cDMxqkJuA11
+          private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
+          owner: ourostack
+          repositories: ouroboros
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+      # A pull request tries a commit whose tiny_http had an advisory with a patch, and changes nothing.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: ouroboros
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          repository: ourostack/ouroboros
+          ref: ${{ github.event_name == 'pull_request' && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
+          path: ouroboros
+          token: ${{ steps.app.outputs.token || github.token }}
+      - name: The checkout failed or hung, so move it aside and try once more
+        if: steps.ouroboros.outcome != 'success'
+        run: if [ -e ouroboros ]; then mv ouroboros ouroboros-stalled; fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.ouroboros.outcome != 'success'
+        timeout-minutes: 2
+        with:
+          repository: ourostack/ouroboros
+          ref: ${{ github.event_name == 'pull_request' && 'beaf40c417d10ab352a28d3b1fb6fb4282c17118' || inputs.ref || 'main' }}
+          path: ouroboros
+          token: ${{ steps.app.outputs.token || github.token }}
+      # The same release as ouroboros's own check (rustsec advisories in its rust-v2.yml).
+      - name: Get cargo-audit
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-musl-v0.23.0"
+          curl -fsSL --retry 5 --retry-all-errors --max-time 60 -o "$RUNNER_TEMP/cargo-audit.tgz" \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v0.23.0/$name.tgz"
+          echo "4f01c74ed84b2dffd0b1d37012a62cdf2a92c96e25bdf8eec7fcc0d4d3eb7811  $RUNNER_TEMP/cargo-audit.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-audit.tgz" -C "$RUNNER_TEMP" "$name/cargo-audit"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Fix main's advisories
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
+          APPLY: ${{ (github.event_name == 'pull_request' || inputs.ref) && ' ' || '--apply' }}
+        shell: bash
+        run: |
+          git -C ouroboros config user.name "ouro-merge-keeper[bot]"
+          git -C ouroboros config user.email "372926578+ouro-merge-keeper[bot]@users.noreply.github.com"
+          node tools/cargo-advisories/cargo-advisories.mjs --repo ourostack/ouroboros --dir ouroboros $APPLY 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"

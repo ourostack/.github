@@ -69,9 +69,24 @@ async function skippedTheWork(names, before, at, jobsOf) {
   return false;
 }
 
-/** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs. */
-export async function unanswered(runs, at, jobsOf) {
+/**
+ * Whether a workflow lets a run be replaced only by another for the same trigger: its concurrency group names the run that
+ * started it. GitHub can start such a workflow many times in a second for one trigger, and all but one are then cancelled.
+ */
+export const replacesItsTwins = (file) => /\$\{\{\s*github\.event\.workflow_run\.id\s*\}\}/.test(file.match(/^concurrency:.*(?:\n(?:[ \t].*|#.*)?)*/m)?.[0].replace(/(^|\s)#.*/gm, "") ?? "");
+
+/**
+ * Whether another run was made beside this one and went on. The runs of one trigger come within 2 seconds, on one commit, and
+ * the one that goes on replaces the others within seconds (11 at most in 70 seen). One stopped later was stopped by something else.
+ */
+const hasTwin = (run, kept, at) => run.event === "workflow_run" && outcome(run, at) === "no answer" &&
+  Date.parse(run.updated_at) - Date.parse(run.created_at) <= 60_000 &&
+  kept.some((twin) => twin.event === run.event && twin.head_sha === run.head_sha && Math.abs(Date.parse(twin.created_at) - Date.parse(run.created_at)) <= 2000);
+
+/** One workflow's runs with no answer since its last one, oldest first. `runs` is newest first; `jobsOf` reads a run's jobs, and `fileOf` the workflow's file as a run had it. */
+export async function unanswered(runs, at, jobsOf, fileOf = async () => "") {
   const waiting = []; // newest first, as they come
+  const kept = []; // runs that weren't cancelled
   const doubtful = []; // passes that ran one job, and how many waiting runs are newer than each
   let unread = []; // passes whose jobs only matter once an older run turns out to wait
   let ended = false, idle = false;
@@ -83,6 +98,7 @@ export async function unanswered(runs, at, jobsOf) {
   for await (const run of runs) {
     if (run.created_at > at || run.event === "workflow_dispatch" || run.event.startsWith("pull_request")) continue;
     const came = outcome(run, at);
+    if (came !== "no answer") kept.push(run);
     if (came === "nothing to do") { idle = true; continue; }
     if (came === "answer") {
       if (doubtful.length) { unread.push(run); continue; }
@@ -98,14 +114,24 @@ export async function unanswered(runs, at, jobsOf) {
   for (const { names, newer } of doubtful) {
     if (newer < waiting.length && !(await skippedTheWork(names, waiting.slice(newer), at, jobsOf))) { waiting.length = newer; ended = true; }
   }
-  // A run replaced while it waited its turn needs another that had the turn. If none ever had a job, and the workflow skips
+  // The twin that went on answers for one replaced before it had a job, or waits itself.
+  const twins = new Set(waiting.filter((run) => hasTwin(run, kept, at)));
+  const groups = new Map(); // by commit, because the group can change
+  const replaced = async (run) => {
+    if (!twins.has(run)) return false;
+    if (!groups.has(run.head_sha)) groups.set(run.head_sha, replacesItsTwins(await fileOf(run)));
+    return groups.get(run.head_sha) && !(await jobsOf(run)).length;
+  };
+  const alone = [];
+  for (const run of waiting) if (!(await replaced(run))) alone.push(run);
+  // A run replaced while it waited its turn needs another that had the turn. If none ever had a job it didn't skip, and the workflow skips
   // itself when there's nothing to do, nothing shows that any of these had something to do.
-  if (waiting.length && !ended && idle) {
+  if (alone.length && !ended && idle) {
     let worked = false;
-    for (const run of longestFirst(waiting, at)) if ((await jobsOf(run)).length) { worked = true; break; }
+    for (const run of longestFirst(alone, at)) if ((await jobsOf(run)).some(({ conclusion }) => conclusion !== "skipped")) { worked = true; break; }
     if (!worked) return [];
   }
-  return waiting.reverse();
+  return alone.reverse();
 }
 
 /** A watcher's runs that no watcher was there for: the ones made since the last one with a machine ended, and its next in line. */
@@ -135,6 +161,8 @@ export async function heed(waiting, at, jobsOf, notesOf) {
   const left = [];
   for (const run of [...waiting].reverse()) {
     let said;
+    // Cancelled or not, a run that skipped every job had nothing to do.
+    if (outcome(run, at) === "no answer") { const jobs = await jobsOf(run); if (jobs.length && jobs.every(({ conclusion }) => conclusion === "skipped")) continue; }
     // Only a job that ran and stopped its own run can have left the note.
     if (outcome(run, at) === "no answer") for (const job of (await jobsOf(run)).filter((job) => job.conclusion === "cancelled" && job.steps?.length)) {
       for (const { title, message } of await notesOf(job)) said ??= ["Already answered", "Nothing to do"].find((kind) => kind === title) ?? UNTITLED.find(([words]) => !title && words.test(message))?.[1];
@@ -228,7 +256,8 @@ export async function lookAt({ full_name: repo, default_branch: branch }, at, re
   for (const [id, { path }] of suspects) {
     if (!path.startsWith(".github/")) continue; // GitHub's own, such as Pages
     const late = (runs) => runs.length && minutesBetween(runs[0].created_at, at) >= LATE_MIN;
-    let waiting = await (WATCHERS.has(`${repo}/${path}`) ? unwatched : unanswered)(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf);
+    const fileOf = async ({ head_sha }) => Buffer.from((await read(`/repos/${repo}/contents/${path}?ref=${head_sha}`)).content ?? "", "base64").toString();
+    let waiting = await (WATCHERS.has(`${repo}/${path}`) ? unwatched : unanswered)(pages(`/repos/${repo}/actions/workflows/${id}/runs?branch=${encodeURIComponent(branch)}&created=${from}..${at}`, "workflow_runs", read), at, jobsOf, fileOf);
     if (late(waiting)) waiting = await heed(waiting, at, jobsOf, ({ id }) => read(`/repos/${repo}/check-runs/${id}/annotations?per_page=100`));
     if (!late(waiting)) continue;
     // One that was deleted or switched off will never answer.

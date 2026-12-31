@@ -19,6 +19,10 @@
 //                        is going, after LIST_FRESH_MS, and for LIST_FRESH_MS after it dispatches another there, and when a read
 //                        of the verify branches found none, so a green main within LIST_FRESH_MS doesn't read them again
 //
+// A run list GitHub answers out of date is not judged from: when a filtered read of the same runs (the newest failed one, or
+// for a list that may read red the newest pass) is newer than every run in it, the tick judges nothing for that repository,
+// warns and stays green (notBehind, #1197).
+//
 // Red is a verdict, not a tip. Each workflow that counts (the repo's "workflows" in auto-revert.json, or every push workflow
 // but its "ignoreWorkflows") is judged by its newest COMPLETED push run on main (for a workflow in the repo's "tagRuns", its
 // newest completed run dispatched on a release tag of a commit on main; for one in "bisectRuns", its runs dispatched on an
@@ -232,6 +236,18 @@ const stem = (run) => String(run.path ?? "").split("@")[0].split("/").pop().repl
 
 export const PAGE = 50;
 export const MAX_PAGES = 6;
+// How many workflows' own lists a tick reads for what the newest push runs don't hold (readHistory's readBeyond), however
+// many workflows the repository has.
+export const HIDDEN_READS = 10;
+// The oldest failure out of those runs' reach that still makes its workflow red: one that no longer runs on push keeps its
+// last failure for ever.
+export const HIDDEN_FRESH_MS = 30 * 86400_000;
+// How often a repository's failed runs are read back that far again: a run that ends red long after it was made is listed
+// behind the newer failures, past the page every other tick reads.
+export const HIDDEN_SCAN_MS = 86400_000;
+// How long a list read in turn (HIDDEN_READS) stands in for its workflow until its next turn, while no newer run of it is
+// known: longer than two ticks of a caller that runs every 30 minutes.
+export const HIDDEN_KEPT_MS = 2 * 3600_000;
 // How long a list's older pages are served from --cache before they are read again in full: a completed run doesn't change
 // but for a re-run, which this bounds.
 export const LIST_FRESH_MS = 30 * 60_000;
@@ -261,6 +277,15 @@ export const isServiceTime = (t) => typeof t === "string" && ISO_TIME.test(t) &&
 // A write a list gates, skipped this tick because the list can't be told: check logs it and prunes nothing.
 export class Unlisted extends Error {}
 const unlisted = (what, path) => new Unlisted(`${what} can't be told from what GitHub listed (GET ${path})`);
+// A run list GitHub answered can end long before the runs do: the newest push runs listed were a day older than failed ones,
+// and main was judged from them (#1197). A filtered read's runs are all in the whole list too, so one newer than every run
+// `listed` holds says the list is out of date: check judges nothing.
+export class OutOfDate extends Error {}
+function notBehind(listed, filtered, path) {
+  const newest = Math.max(-Infinity, ...listed.map((r) => ms(r.created_at)));
+  const ahead = filtered.find((r) => ms(r.created_at) > newest);
+  if (ahead) throw new OutOfDate(`GET ${path}: the run list is out of date: run ${ahead.id}, created ${ahead.created_at}, is newer than every run in it`);
+}
 // Every page of the array list at `path` (its per_page, read until a page is short), or null when a page isn't an array of
 // records `valid` accepts, or MAX_PAGES are full.
 export async function wholeList(get, path, valid, { pages = MAX_PAGES } = {}) {
@@ -346,11 +371,24 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   const gone = (r) => live && /^\.github\/workflows\//.test(r.path ?? "") && !live.has(String(r.path).split("@")[0]);
   const greenAll = (runs) => [...groupBy(runs, wfKey).values()].every((rs) => rs.some(isGreen));
   const rawByWf = new Map();
-  for (const { base, tags } of lists) {
+  const readLive = async () => {
+    const keptFiles = cache?.workflowFiles;
+    if (keptFiles && now - keptFiles.at < LIST_FRESH_MS) live = new Set(keptFiles.files);
+    else {
+      live = await workflowFiles(repo, get);
+      if (cache && live) cache.workflowFiles = { at: now, files: [...live] };
+    }
+    all = all.filter((r) => !gone(r));
+  };
+  // One list's runs, back to its workflows' green ones; whether that was every run it lists (`complete`). It throws when a
+  // filtered read is ahead of it (notBehind): of its failed runs, or `failed` where the caller has read them, and, when the
+  // list may read red, of its newest pass (`passes`).
+  const readList = async ({ base, tags, failed = null }) => {
     // This list's own runs: a workflow's list ends at its own newest green, whatever another workflow's list found. Judged
     // over every list read so far, one red workflow sent each list after it to maxPages, 5 pages of 50 runs each for nothing.
     let own = [];
-    const query = `${base}?${tags ? "event=workflow_dispatch" : "branch=main&event=push"}&per_page=${perPage}`;
+    const filter = tags ? "event=workflow_dispatch" : "branch=main&event=push";
+    const query = `${base}?${filter}&per_page=${perPage}`;
     const kept = !asOf && cache?.lists?.[query];
     let raw = [], tail = null, at = now, complete = false;
     for (let page = 1; page <= maxPages; page++) {
@@ -366,21 +404,33 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
         if (from >= 0 && older.every((r) => r.status === "completed")) [tail, at] = [older, kept.at];
       }
       const got = pageRuns.filter((r) => !tags || RELEASE_TAG.test(String(r.head_branch ?? ""))).map((r) => replay(r, asOf)).filter((r) => r && !ignored(r, ignore) && !gone(r));
-      all.push(...got);
       own.push(...got);
-      if (live === undefined && !asOf && all.length && !greenAll(all)) {
-        const keptFiles = cache?.workflowFiles;
-        if (keptFiles && now - keptFiles.at < LIST_FRESH_MS) live = new Set(keptFiles.files);
-        else {
-          live = await workflowFiles(repo, get);
-          if (cache && live) cache.workflowFiles = { at: now, files: [...live] };
-        }
-        all = all.filter((r) => !gone(r));
+      const seen = all.concat(own);
+      if (live === undefined && !asOf && seen.length && !greenAll(seen)) {
+        await readLive();
         own = own.filter((r) => !gone(r));
       }
       const done = own.length > 0 && greenAll(own);
       if (!fromCache && pageRuns.length < perPage) complete = true;
       if (done || pageRuns.length < perPage) break;
+    }
+    let passes = null;
+    // Not for a replay, which never acts.
+    if (!asOf) {
+      const newestOne = async (status) => {
+        const path = `${base}?${filter}&status=${status}&per_page=1`;
+        const got = runList(await get(path), path, { page: 1, perPage: 1 });
+        notBehind(raw, got, path);
+        return got;
+      };
+      if (failed) notBehind(raw, failed, query);
+      // An incomplete list of every push run has its failed runs read by readBeyond, which checks them.
+      else if (workflows?.length || complete) {
+        await newestOne("failure");
+        await newestOne("timed_out");
+      }
+      // An older list that reads red may be missing the passes since. A release tag's runs aren't in commit order.
+      if ([...groupBy(own, wfKey).values()].some(tags ? (rs) => rs.some(maybeFailed) : mayBeRed)) passes = await newestOne("success");
     }
     if (!asOf && workflows?.length && !tags && raw.length && raw[0].workflow_id != null) {
       rawByWf.set(`${raw[0].workflow_id}|push`, { runs: raw, complete });
@@ -391,7 +441,133 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
       for (const [id, runs] of groupBy(raw.filter((r) => r.workflow_id != null), (r) => r.workflow_id)) rawByWf.set(`${id}|push`, { runs, complete, reach: raw.at(-1).created_at });
     }
     if (cache && !asOf) (cache.lists ??= {})[query] = { at, runs: raw.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !RUN_NOISE.includes(k)))) };
+    return { own, complete, raw, passes };
+  };
+  let complete = true, pushed = [];
+  for (const list of lists) {
+    const read = await readList(list);
+    all.push(...read.own);
+    ({ complete, raw: pushed } = read);
   }
+  // The newest push runs cover a short while in a repository with many workflows on each merge (#1129): a workflow that runs
+  // for a few files only may have its last pass, or its last failure, further back. When they aren't every push run, one
+  // read each of the newest failed and timed out ones finds those failures, and each workflow that may be red with no pass
+  // in sight is read from its own list, HIDDEN_READS of them at most, those read longest ago first. The others are judged by
+  // the list a tick read within HIDDEN_KEPT_MS. Resolves to how many have neither, or a state GitHub didn't tell, and one
+  // more while the failures aren't read back to HIDDEN_FRESH_MS.
+  const settling = [];
+  const readBeyond = async () => {
+    const failing = (r) => r.conclusion === "failure" || r.conclusion === "timed_out";
+    // The first read of a repository, and one every HIDDEN_SCAN_MS, goes back HIDDEN_FRESH_MS (the newest 100 of
+    // ourostack/desk's failed runs held 8 days'), maxPages a tick: `scan.next` is where the next tick goes on. In between
+    // `open` keeps each failure once it has been listed.
+    const before = cache && !asOf ? cache.hiddenScan?.[repo] : null;
+    // A copy: a tick that finds the push runs' list out of date keeps none of its progress, so these pages are read again.
+    const scan = before && now - before.at < HIDDEN_SCAN_MS ? { at: before.at, next: { ...before.next } } : { at: now, next: { failure: 1, timed_out: 1 } };
+    const listed = [];
+    for (const status of ["failure", "timed_out"]) {
+      const path = `/repos/${repo}/actions/runs?branch=main&event=push&status=${status}&per_page=100`;
+      const read = async (page) => {
+        const p = page === 1 ? path : `${path}&page=${page}`;
+        const got = runList(await get(`${p}${created}`), p, { page, perPage: 100 });
+        listed.push(...got);
+        return got.length < 100 || now - ms(got.at(-1).created_at) > HIDDEN_FRESH_MS;
+      };
+      let page = scan.next[status], whole = !page;
+      if (page !== 1) await read(1);
+      for (let n = 0; !whole && n < maxPages; n++) whole = await read(page++);
+      if (whole) delete scan.next[status];
+      else scan.next[status] = page;
+    }
+    if (!asOf) notBehind(pushed, listed, `/repos/${repo}/actions/runs?branch=main&event=push&per_page=${perPage}`);
+    const failed = listed
+      .map((r) => replay(r, asOf))
+      .filter((r) => r && failing(r) && r.workflow_id != null && !ignored(r, ignore))
+      .sort((x, y) => ms(y.created_at) - ms(x.created_at));
+    const seen = groupBy(all.filter((r) => r.workflow_id != null), (r) => r.workflow_id);
+    // Ranked: a red in sight (0), a failure out of sight (1), a run that may hold a failed job (2).
+    const want = new Map();
+    for (const [id, rs] of seen) {
+      if (rs.some(isGreen)) continue;
+      if (rs.some(failing)) want.set(id, { rank: 0 });
+      else if (rs.some((r) => r.status !== "completed" || r.conclusion === "cancelled")) want.set(id, { rank: 2 });
+    }
+    // Those listed before, until a pass is read, kept by --cache: a re-run takes one off GitHub's failed list while it runs,
+    // a re-run that passes never puts it back, and newer failures push it past the first page.
+    const open = cache && !asOf ? ((cache.hidden ??= {})[repo] ??= {}) : {};
+    for (const [id, [failure]] of groupBy([...failed, ...Object.values(open)], (r) => r.workflow_id)) {
+      // It passed after this failure, as an earlier tick read.
+      const passed = !asOf && cache?.settled?.[`${repo}|${id}`] === `${failure.id}:${failure.run_attempt}`;
+      if (passed || (seen.get(id) ?? []).some((r) => isGreen(r) || failing(r)) || now - ms(failure.updated_at) > HIDDEN_FRESH_MS) delete open[id];
+      else {
+        want.set(id, { rank: 1, failure });
+        open[id] = Object.fromEntries(["id", "workflow_id", "run_attempt", "conclusion", "name", "path", "created_at", "updated_at"].map((k) => [k, failure[k]]));
+      }
+    }
+    const wanted = [...want.values()].some((w) => w.failure);
+    if (!asOf && wanted && live === undefined) await readLive();
+    const lastRead = cache && !asOf ? ((cache.hiddenRead ??= {})[repo] ??= {}) : {};
+    for (const id of Object.keys(lastRead)) if (!want.has(Number(id))) delete lastRead[id];
+    const ranked = [...want].sort(([i, x], [j, y]) => (lastRead[i] ?? 0) - (lastRead[j] ?? 0) || x.rank - y.rank);
+    const have = new Set(all.map((r) => r.id));
+    // A run found out of sight this late is not re-run (mayRerun), as an old release isn't (rerunReleases).
+    const add = (runs) => all.push(...runs.filter((r) => !have.has(r.id)).map((r) => (now - ms(r.updated_at) > RELEASE_FRESH_MS ? { ...r, stale: true } : r)));
+    let turns = 0, untold = Object.keys(scan.next).length ? 1 : 0;
+    for (const [id, { failure }] of ranked) {
+      if (failure && !asOf && gone(failure)) {
+        delete open[id];
+        continue;
+      }
+      const base = `/repos/${repo}/actions/workflows/${id}/runs`;
+      const kept = () => (asOf ? null : cache?.lists?.[`${base}?branch=main&event=push&per_page=${perPage}`]);
+      if (turns >= HIDDEN_READS) {
+        // Not when it lacks a run this tick knows of, or has one from before it finished: a verdict from it would be an old one.
+        const list = kept(), known = [failure, ...(seen.get(id) ?? [])].filter(Boolean);
+        if (list?.judged && now - list.at < HIDDEN_KEPT_MS && known.every((r) => list.runs.some((k) => k.id === r.id && k.run_attempt === r.run_attempt && (k.conclusion ?? null) === (r.conclusion ?? null)))) add(list.runs.concat(list.pass ?? []).filter((r) => !ignored(r, ignore)));
+        else untold++;
+        continue;
+      }
+      turns++;
+      lastRead[id] = now;
+      // Not judged from again until this turn's reads have all come back, a refusal for the quota included.
+      if (kept()) kept().judged = false;
+      // A workflow that is disabled or gone can't run again, so a failure out of sight says nothing of main. One whose state
+      // GitHub didn't tell may be either: it is judged on a tick that can tell.
+      if (failure && !asOf) {
+        const state = (await get(`/repos/${repo}/actions/workflows/${id}`).catch(unlessLimited(null)))?.state;
+        if (/^(disabled|deleted)/.test(state)) {
+          delete open[id];
+          continue;
+        }
+        if (state !== "active") {
+          untold++;
+          continue;
+        }
+      }
+      const known = [failure, ...(seen.get(id) ?? []), ...listed.filter((r) => r.workflow_id === id)].filter(Boolean);
+      const { own, complete: whole, passes } = await readList({ base, tags: false, failed: known });
+      // With no pass as far as those pages reach, its last one is read by itself, so it isn't taken for one that never had one.
+      if (!whole && own.length && !own.some(isGreen)) {
+        const path = `${base}?branch=main&event=push&status=success&per_page=1`;
+        const pass = (passes ?? runList(await get(`${path}${created}`), path, { page: 1, perPage: 1 })).map((r) => replay(r, asOf)).filter((r) => r && isGreen(r) && !ignored(r, ignore));
+        own.push(...pass);
+        if (kept()) kept().pass = pass;
+      }
+      if (kept()) kept().judged = true;
+      add(own);
+      // Settled only by a pass nothing newer may overturn: a run cancelled or still going since may hold a failed job.
+      if (cache && !asOf && failure && isGreen([...own].sort(newestFirst(null)).find((r) => r.conclusion !== "skipped") ?? failure)) {
+        settling.push(() => {
+          (cache.settled ??= {})[`${repo}|${id}`] = `${failure.id}:${failure.run_attempt}`;
+          delete open[id];
+        });
+      }
+    }
+    if (cache && !asOf) (cache.hiddenScan ??= {})[repo] = scan;
+    return untold;
+  };
+  // With "workflows", each already has its own list.
+  const unread = !workflows?.length && !complete ? await readBeyond() : 0;
   // Each bisect workflow's probe runs (this tool's verify, cause-check and bisect dispatches) queued or running, read from the
   // same list, and each `probed` one's (verifyInput's, whose bisect runs may be off): the repo's maxProbes caps them.
   const probing = new Map();
@@ -410,6 +586,10 @@ export async function readHistory(repo, get, { workflows = null, ignore = [], ta
   }
   all.probing = probing;
   all.rawByWf = rawByWf;
+  all.unread = unread;
+  // Called once the pass's reports are closed: a workflow settled before that is read no more, and its
+  // report stays open. A tick without --apply closes none, so it settles none.
+  all.settle = () => settling.forEach((f) => f());
   return all;
 }
 // The paths of the workflow files on the default branch at HEAD, or null when they can't be read (a refusal for the quota
@@ -426,7 +606,7 @@ export async function workflowFiles(repo, get) {
 const wfKey = (r) => r.workflow_id ?? r.name;
 // Whether this tool re-runs `run`'s failed jobs: not with "rerun": false, nor for a workflow in "ownRerun", whose repository
 // has its own rule for what runs again (ouro-ui re-runs a quarantined test and leaves a missed bound red: #997).
-export const mayRerun = (cfg, run) => cfg.rerun !== false && !(cfg.ownRerun ?? []).includes(stem(run));
+export const mayRerun = (cfg, run) => cfg.rerun !== false && !run.stale && !(cfg.ownRerun ?? []).includes(stem(run));
 // Newest first: by the commits' first-parent order on main when `order` (sha -> position, larger is newer) knows both, else
 // by run number (push order), then creation.
 const newestFirst = (order) => (a, b) => {
@@ -435,6 +615,13 @@ const newestFirst = (order) => (a, b) => {
   return (b.run_number ?? 0) - (a.run_number ?? 0) || ms(b.created_at) - ms(a.created_at);
 };
 const isGreen = (r) => r.status === "completed" && (r.conclusion === "success" || r.recovered === true);
+// A run that may make main red (verdicts): a failed one, or a cancelled one, which may hold a failed job.
+const maybeFailed = (r) => !isGreen(r) && ["failure", "timed_out", "cancelled"].includes(r.conclusion);
+// Whether one workflow's runs may make it red: the newest of its passes and those runs isn't a pass.
+const mayBeRed = (runs) => {
+  const last = [...runs].sort(newestFirst(null)).find((r) => isGreen(r) || maybeFailed(r));
+  return last !== undefined && !isGreen(last);
+};
 // As of `asOf`: a run created later doesn't exist yet; one that finished later is still running.
 function replay(r, asOf) {
   if (!asOf) return r;
@@ -1097,6 +1284,139 @@ export function isGate(yml, name, step) {
   return Boolean(own) && gateStep(stepBlock(stepsOf(yml, own), step));
 }
 
+// The expression of job `b`'s own `if:`, on one line or several, or null when it has none or one that can't be read.
+function jobIf(b) {
+  const at = b.lines.findIndex((l) => l.startsWith(`${" ".repeat(b.keyIndent)}if:`));
+  if (at < 0) return null;
+  const rest = b.lines.slice(at + 1);
+  const end = rest.findIndex((l) => l.trim() && /^ */.exec(l)[0].length <= b.keyIndent);
+  const more = (end < 0 ? rest : rest.slice(0, end)).map((l) => l.trim());
+  const first = b.lines[at].slice(b.keyIndent + 3).trim();
+  const folded = /^[|>][-+\d]*(?:\s+#.*)?$/.test(first);
+  let text = folded ? more.join(" ") : [first, ...more].map((l) => l.replace(/(?:^|\s)#.*$/, "")).join(" ");
+  text = text.trim();
+  const quoted = folded ? null : /^(["'])(.*)\1$/.exec(text);
+  if (quoted && (quoted[1] === '"' || !/(?:^|[^'])'(?:[^']|$)/.test(quoted[2]))) text = quoted[1] === '"' ? quoted[2] : quoted[2].replaceAll("''", "'");
+  const wrapped = /^\$\{\{(.*)\}\}$/.exec(text);
+  text = wrapped ? wrapped[1] : text;
+  return text.includes("${{") || text.includes("}}") ? null : text.trim();
+}
+
+const EXPR = /\s*(?:('(?:[^']|'')*')|(&&|\|\||[=!<>]=|[!<>(),])|(-?\d+(?:\.\d+)?)(?![\w.])|([A-Za-z_][\w-]*(?:\.(?:\*|[\w-]+)|\[[^\]]*\])*))/y;
+// GitHub compares two strings without case, and any other two kinds as numbers.
+const alike = (x, y) => (typeof x === "string" && typeof y === "string" ? x.toLowerCase() === y.toLowerCase() : Number(x) === Number(y));
+// An `if:` expression as `run`, a function of what its needs came to and `value(name)`, which answers anything else it names, and
+// `can(name)`, every value to try for such a name. Null when it isn't one this reads.
+function readIf(text) {
+  const tokens = [];
+  EXPR.lastIndex = 0;
+  for (let end = 0; text.slice(end).trim(); end = EXPR.lastIndex) {
+    const m = EXPR.exec(text);
+    if (!m) return null;
+    tokens.push(m[1] ? { text: m[1].slice(1, -1).replaceAll("''", "'") } : m[2] ? { op: m[2] } : m[3] ? { number: Number(m[3]) } : { name: m[4] });
+  }
+  let i = 0;
+  const is = (op) => tokens[i]?.op === op && Boolean(++i);
+  const fail = () => { throw new SyntaxError("an expression this doesn't read"); };
+  const either = () => {
+    let x = both();
+    while (is("||")) { const l = x, r = both(); x = { run: (w) => l.run(w) || r.run(w) }; }
+    return x;
+  };
+  const both = () => {
+    let x = compared();
+    while (is("&&")) { const l = x, r = compared(); x = { run: (w) => l.run(w) && r.run(w) }; }
+    return x;
+  };
+  const compared = () => {
+    const l = not();
+    const op = ["==", "!=", "<", ">", "<=", ">="].find(is);
+    if (!op) return l;
+    const r = not();
+    // A list of results is known here only by what one of them is.
+    if (l.all || r.all) fail();
+    if (!["==", "!="].includes(op)) return { run: (w) => w.value(`${l.said} ${op} ${r.said}`) };
+    return { run: (w) => alike(l.run(w), r.run(w)) === (op === "==") };
+  };
+  const not = () => {
+    if (is("!")) { const x = not(); return { run: (w) => !x.run(w), said: `!${x.said}` }; }
+    if (is("(")) { const x = either(); if (!is(")")) fail(); return { run: x.run, said: x.said, all: x.all }; }
+    const t = tokens[i++];
+    if (!t || t.op) fail();
+    if (t.text !== undefined) return { run: () => t.text, text: t.text, said: `'${t.text}'` };
+    if (t.number !== undefined) return { run: () => t.number, said: `${t.number}` };
+    if (["true", "false", "null"].includes(t.name)) return { run: () => JSON.parse(t.name), said: t.name };
+    if (!is("(")) {
+      const all = /^needs\.\*\.result$/i.test(t.name);
+      if (all || /^needs(?:\.[\w-]+|\['[^']*'\])\.result$/i.test(t.name)) return { run: (w) => (all ? [w.result] : w.result), said: t.name, all };
+      return { run: (w) => w.value(t.name), said: t.name };
+    }
+    const from = i;
+    const args = [];
+    if (!is(")")) {
+      do args.push(either()); while (is(","));
+      if (!is(")")) fail();
+    }
+    const said = `${t.name}(${tokens.slice(from, i).map((x) => x.op ?? x.name ?? x.number ?? `'${x.text}'`).join(" ")}`;
+    const name = t.name.toLowerCase();
+    if (["always", "success", "failure", "cancelled"].includes(name)) return { run: (w) => name === "always" || name === ({ success: "success", failure: "failure", cancelled: "cancelled" })[w.result], said };
+    if (["join", "tojson"].includes(name) && args[0]?.all) return { run: (w) => w.result, said, all: true, joined: true };
+    if (name === "contains" && args[0]?.joined && !/^[a-z]*$/i.test(args[1]?.text ?? "")) fail();
+    if (name === "contains" && args[0]?.all && args[1]?.text !== undefined) return { run: (w) => (args[0].joined ? w.result.includes(args[1].text.toLowerCase()) : alike(w.result, args[1].text)), said };
+    return { run: (w) => w.value(said), said };
+  };
+  try {
+    const x = either();
+    if (i < tokens.length) return null;
+    // GitHub puts success() before a condition that asks for no status itself.
+    const asks = tokens.some((t, n) => /^(?:always|success|failure|cancelled)$/i.test(t.name ?? "") && tokens[n + 1]?.op === "(");
+    // Each text and number in the condition, wherever it stands, what a needed job comes to when it passes, or something else.
+    const any = [...new Set([true, false, "true", "false", "", "success", "something else", ...tokens.flatMap((t) => t.text ?? t.number ?? [])])];
+    // An output of a needed job that is only ever compared with 'true' or 'false' is one of those two.
+    const flagAt = (n) => [1, -1].some((d) => ["==", "!="].includes(tokens[n + d]?.op) && ["true", "false"].includes(tokens[n + 2 * d]?.text));
+    const isFlag = (name) => /^needs\.[\w-]+\.outputs\.[\w-]+$/i.test(name) && tokens.every((t, n) => t.name !== name || flagAt(n));
+    return { run: (w) => Boolean((asks || w.result === "success") && x.run(w)), can: (name) => (isFlag(name) ? ["true", "false"] : any) };
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+// Whether a top-level run job is a closing job: its own `if:` skips it once everything it needs passed, and lets it run when
+// something didn't, so a green run that skipped it has passed it. Every value its other conditions can take is tried, so a job
+// a changed path or an event can start in a run where all passed isn't one: its skip proves nothing.
+const IF_WORLDS = 4096;
+export function skipsOncePassed(yml, name) {
+  const own = name.includes(" / ") ? null : jobOf(jobBlocks(yml), name);
+  const text = own && jobIf(own);
+  const cond = text ? readIf(text) : null;
+  if (!cond) return false;
+  // Whether the job runs in some world with this result, or null when there are too many to try.
+  const canRun = (result) => {
+    const can = new Map();
+    for (let n = 0, total = 1; n < total; n += 1) {
+      const world = new Map();
+      let rest = n;
+      for (const [name, xs] of can) {
+        world.set(name, xs[rest % xs.length]);
+        rest = Math.floor(rest / xs.length);
+      }
+      const before = can.size;
+      const ran = cond.run({ result, value: (name) => { if (!can.has(name)) can.set(name, cond.can(name)); return world.get(name) ?? false; } });
+      if (can.size === before) {
+        if (ran) return true;
+        continue;
+      }
+      // A name first met in this world starts the count again with its values.
+      total = [...can.values()].reduce((x, xs) => x * xs.length, 1);
+      if (total > IF_WORLDS) return null;
+      n = -1;
+    }
+    return false;
+  };
+  return canRun("success") === false && ["failure", "cancelled"].some((x) => canRun(x));
+}
+
 // The jobs (jobBlocks) a top-level run job `needs:` in the workflow (a name, a [list] or a block list), or [].
 export function jobNeeds(yml, name) {
   if (name.includes(" / ")) return [];
@@ -1284,7 +1604,8 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
       infra.push(`job "${original.name}" not run: this main run had already failed`);
       continue;
     }
-    stopped.push({ job: jobKey(original.name), step: (original.steps ?? []).find((s) => s.conclusion === "failure")?.name });
+    const broke = (original.steps ?? []).find((s) => s.conclusion === "failure")?.name;
+    stopped.push({ job: jobKey(original.name), step: broke, ...(yml && skipsOncePassed(yml, original.name) ? { gate: true } : {}) });
     // GitHub calls a job that exceeded its time limit cancelled too. Only its annotation distinguishes it from a
     // person's or concurrency's cancellation; keep its cancelled step as the failure, without changing the API job.
     const timedOut = Boolean(original.timedOut) || hitLimit(original, notes);
@@ -1384,7 +1705,7 @@ export async function runFailures(repo, run, { a, files, cache = null, read = nu
     const lost = said.some(([p]) => /\/.*\.swift$/.test(p) && !mentions(p, files).length);
     const meant = (p) => (/^[\w+-]+\.(?:swift|py)$/.test(p) && !files.has(p) ? (lost ? [] : [...files]).filter((x) => x.endsWith(`/${p}`)) : mentions(p, files));
     const spots = [...new Set([...said, ...(parsed.spots ?? []).map((x) => /^(.*):(\d+)$/.exec(x).slice(1))].flatMap(([p, n]) => meant(p).map((x) => `${x}:${n}`)))];
-    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(parsed.unreadableLog ? { unread: true } : {}) });
+    out.push({ key: `job ${jobName} :: ${step}`, test: null, file: null, roots: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...runs])], ...(spots.length ? { spots } : {}), ...(said.some(([p]) => mentions(p, files).length) ? { names: [...new Set([...mentions(parsed.errors.join("\n"), files), ...annotated, ...spots.map((x) => x.replace(/:\d+$/, ""))])] } : {}), setup, job: jobName, step, ...(yml && skipsOncePassed(yml, j.name) ? { gate: true } : {}), ...(parsed.unreadableLog ? { unread: true } : {}) });
     return true;
   }
 }
@@ -2719,7 +3040,8 @@ export async function laterPass(repo, runs, red, f, { a, order = null, contains 
 
 // Whether run `r` ran failure `f` and passed it: every job of its name (`same` maps a job's name to the job it counts as)
 // ended passed or skipped, one at least passed, and, for a test, a passing job's log shows the test passing (passedIn); for a
-// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass.
+// job's own failure, its failing step ran and passed. A cancelled job, or a run that didn't run the test, is no pass. A
+// closing job (skipsOncePassed) is passed by a green run that skipped it.
 export const ranAndPassed = async (repo, r, f, opts) => (await passIn(repo, r, f, opts)) === "passed";
 // "passed", "skipped" (every job of its name skipped: one that runs only on push, in a dispatched run) or "missing".
 // `also`: the other failures being judged against the same run, answered from the same log read and kept in cache.passes,
@@ -2729,7 +3051,7 @@ async function passIn(repo, r, f, { a, asOf = null, cache = null, same = (n) => 
   let jobs = await allJobs(a, cache, repo, r);
   if (asOf) jobs = jobs.map((j) => (j.completed_at && ms(j.completed_at) > ms(asOf) ? { ...j, status: "in_progress", conclusion: null } : j));
   const js = jobs.filter((j) => same(jobKey(j.name)) === same(f.job));
-  if (js.length && js.every((j) => j.status === "completed" && j.conclusion === "skipped")) return "skipped";
+  if (js.length && js.every((j) => j.status === "completed" && j.conclusion === "skipped")) return f.gate && r.conclusion === "success" && jobs.every((j) => j.status === "completed") ? "passed" : "skipped";
   if (!js.length || !js.every((j) => j.status === "completed" && ["success", "skipped"].includes(j.conclusion)) || !js.some((j) => j.conclusion === "success")) return "missing";
   const passed = js.filter((x) => x.conclusion === "success");
   if (!f.test && f.step) await jobSteps(a, passed);
@@ -4113,7 +4435,7 @@ export const unknownTitle = (workflow) => `Main red: main's ${workflow} keeps fa
 const RECORD = "red-main failures: ";
 const linksRun = (text, id) => new RegExp(`/actions/runs/${id}(?![0-9])`).test(text);
 const recordOf = (run, xs) => {
-  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra }));
+  const failures = xs.slice(0, REPORT_MAX).map(({ failure: f }) => ({ key: f.key, job: f.job, jobs: f.jobs, file: f.file, test: f.test, step: f.step, infra: f.infra, gate: f.gate }));
   const { id, head_sha, run_number, created_at, workflow_id, name, path } = run;
   // Escaped, so a test's name can't end the comment.
   return `<!-- ${RECORD}${JSON.stringify({ run: { id, head_sha, run_number, created_at, workflow_id, name, path }, more: Math.max(0, xs.length - REPORT_MAX), failures }).replace(/[<>]/g, (c) => (c === "<" ? "\\u003c" : "\\u003e"))} -->`;
@@ -4397,6 +4719,7 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const minRedMinutes = cfg.minRedMinutes ?? CONFIG.minRedMinutes;
   a = withoutStarts(withoutJobs(a, cfg.ignoreJobs), cfg.startsRuns);
   const runs = await readHistory(repo, (p) => a.get(p), { workflows: cfg.workflows ?? null, ignore: cfg.ignoreWorkflows ?? [], tagRuns: cfg.tagRuns ?? [], bisectRuns: cfg.bisectRuns ?? [], probed: Object.keys(cfg.verifyInput ?? {}), asOf, cache, now });
+  if (runs.unread) log(`::warning::${repo}: ${runs.unread} more workflows may be red past the newest push runs: a tick reads ${HIDDEN_READS}${cache ? ", and a later one reads them" : ""}`);
   // A bisect run is at an older commit than the push run it narrows, but newer by run number: by push order it says nothing.
   let vs = verdicts(await markPartial(repo, runs.filter((r) => !r.bisect), a, null, cache, asOf));
   let red = vs.filter((v) => v.state === "red");
@@ -4473,8 +4796,9 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   const declined = [];
   // Set when judge() logged a workflow or culprit it couldn't judge (their branches aren't in `keep`).
   let judgeFailed = false;
-  // Set when a write was held because a list it reads couldn't be told (Unlisted): the tick prunes nothing either.
-  let unsure = false;
+  // Set when a write was held because a list it reads couldn't be told (Unlisted): the tick prunes nothing either. Nor while
+  // a workflow that may be red is still to be read (readHistory's readBeyond): it may own a verify branch.
+  let unsure = runs.unread > 0;
   const held = (e, what) => {
     if (!(e instanceof Unlisted)) return false;
     log(`  ${e.message}: ${what} waits for a tick that can tell`);
@@ -4540,14 +4864,18 @@ export async function check(repo, cfg, { a, now, apply, asOf = null, gitDir = nu
   // A red tick may make a branch: only a read that ends it (below) says again that there is none.
   if (red.length) delete cache?.noVerifyRefs?.[repo];
   try {
+    let closed = true;
     if (!asOf) await closeGreen(repo, vs.filter((v) => v.state === "green"), { apply, a, log, lists: issueLists, cache }).catch((e) => {
       if (isRateLimit(e)) throw e;
+      closed = false;
       return held(e, "closing its green workflows' issues") || log(`  could not close its green workflows' issues: ${e.message}`);
     });
     if (!asOf) await closeUnknown(repo, vs.filter((v) => v.state === "green"), { runs, order, apply, a, log, lists: issueLists, cache, now }).catch((e) => {
       if (isRateLimit(e)) throw e;
+      closed = false;
       return held(e, "closing an issue of unknown cause") || log(`  could not close an issue of unknown cause: ${e.message}`);
     });
+    if (closed && apply) runs.settle();
     if (red.length) await judge();
     else log(`${repo}: main is not red`);
     await filePassed().catch((e) => {
@@ -5303,6 +5631,11 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
       // Only from a repository's own caller: the central job's app may not re-run anything.
       if (self && !asOf) await rerunReleases(repo, cfg, { a, now, apply: apply && cfg.enabled, cache });
     } catch (err) {
+      // GitHub's answer, not a fault here: a later tick reads again, and the run stays green.
+      if (err instanceof OutOfDate) {
+        console.log(`::warning::${repo}: judged nothing: ${err.message}`);
+        continue;
+      }
       console.log(`${repo}: could not check: ${err.message}`);
       // A throw that isn't GitHub's answer is this script's own: its stack names the line (2026-12-03, six hours of
       // "Cannot read properties of undefined (reading 'failure')" with no line to fix).
@@ -5329,6 +5662,7 @@ export async function main(argv = process.argv.slice(2), now = Date.now(), base 
     newest(cache.running, 20);
     newest(cache.notes, NOTES_KEPT);
     newest(cache.passes, NOTES_KEPT);
+    for (const [k, v] of Object.entries(cache.lists ?? {})) if (now - v.at >= (v.judged ? HIDDEN_KEPT_MS : LIST_FRESH_MS)) delete cache.lists[k];
     for (const [k, v] of Object.entries(cache.probes ?? {})) if (now - v.at >= LIST_FRESH_MS) delete cache.probes[k];
     for (const [k, at] of Object.entries(cache.probeHold ?? {})) if (now - at >= LIST_FRESH_MS) delete cache.probeHold[k];
     for (const [k, at] of Object.entries(cache.unlisted ?? {})) if (now - at >= KEPT_COMMENTED_MS) delete cache.unlisted[k];
