@@ -277,18 +277,28 @@ export function run({ repo, ships = "", from = "", pullsFrom = PULLS_FROM, dryRu
     // Half of all fixes are closed by hand, so any pull request here that's linked to a closed issue counts, not only one that closed it.
     const all = linked.filter((c) => (!isOpen && c.repo === repo) ||
       ((c.named || (c.closer && (c.repo === repo || each))) && c.date > Date.parse(pullsFrom) && c.date > since - (c.repo === repo ? 0 : 7 * DAY)));
+    const away = new Set();
     const changes = all.filter((c) => {
       if (askedWhole(issue, c.seen) || askedAsPart(c, issue) || askedAlone(c)) return false;
       // By itself, a link doesn't show that a change fixes the issue. It's enough only for the rest of a fix that was never listed as this issue's.
       if (each && !rest && !((c.named || c.closer) && (before || c.date > Date.parse(pullsFrom)))) return false;
       if (c.repo === repo || shipped.some((t) => pinAt(c.repo, t.releases[0].oid))) return true;
       elsewhere.push(`${c.ref} for #${issue.number}`);
+      away.add(c);
     });
-    for (const c of changes) taken.add(c.oid);
     if (!isOpen && !all.length) unlinked.push(`#${issue.number}`);
-    const outs = changes.map(outIn);
-    if (each) changes.forEach((c, i) => outs[i]?.length && add(issue, outs[i], c.ref));
-    else if (outs.length && outs.every(Boolean)) outs.flat().length ? add(issue, outs.flat()) : unshipped.push(`#${issue.number}`);
+    const outs = new Map(changes.map((c) => [c, outIn(c)]));
+    // What names or closes the issue is its fix, and says whether and where it's out. A change that's only linked says so only when there's no such fix.
+    const fix = all.filter((c) => (c.named || (c.closer && c.repo === repo)) && !away.has(c));
+    const idle = fix.length > 0 && fix.every((c) => outs.get(c)?.length === 0);
+    // One that's only linked to an issue nobody is asked to try can still be listed alone.
+    for (const c of changes) if (!idle || fix.includes(c)) taken.add(c.oid);
+    if (idle) isOpen || unshipped.push(`#${issue.number}`);
+    else if (each) for (const [c, tags] of outs) tags?.length && add(issue, tags, c.ref);
+    else if (outs.size && [...outs.values()].every(Boolean)) {
+      const tags = (fix.length ? fix : changes).flatMap((c) => outs.get(c));
+      tags.length ? add(issue, tags) : unshipped.push(`#${issue.number}`);
+    }
   }
   // A list made before a pull request merged can't be asking anybody to try it.
   const candidates = merged.filter((p) => UNTRIED.test(p.body) && !taken.has(p.mergeCommit.oid) &&
