@@ -806,7 +806,7 @@ running() { # what is left of what the script started, a moment later
 new_issue; : >"$work/stub/sleeps"
 OURO_PR_CLAIMS_WAIT=60 expect 0 "a claim that git takes at once" ouro a claim "$ISSUE"
 same "leaves nothing running" "" "$(running)"
-# A server that takes each connection and never answers. It ends itself after ten minutes.
+# A server that takes each connection and never answers. It ends itself after half an hour.
 perl -MIO::Socket::INET -e 'alarm 600; $s = IO::Socket::INET->new(Listen => 50, LocalAddr => "127.0.0.1") or die; open F, ">", "$ARGV[0].new"; print F $s->sockport; close F; rename "$ARGV[0].new", $ARGV[0];
   while ($c = $s->accept) { push @c, $c; open L, ">>", "$ARGV[0].calls"; print L "x\n"; close L }' "$work/port" &
 server=$!; trap 'kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
@@ -819,11 +819,32 @@ OURO_PR_CLAIMS_WAIT=2 expect 0 "a claim when git never answers" silent a claim "
 same "leaves nothing running" "" "$(running)"
 same "nor any file" "" "$(ls -A "$work/tmp")"
 same "and asks git once to read and once to write, at most" "claimed a 1" "$(standing) $(($(calls) <= 2))"
-: >"$work/port.calls"; : >"$work/stub/sleeps"
-set -m; OURO_PR_CLAIMS_WAIT=60 silent a release "$ISSUE" "nothing was started" >"$work/out" 2>&1 & job=$!; set +m
-for ((i = 0; i < 600; i++)); do [ "$(calls)" = 0 ] || break; sleep 0.1; done
-kill -INT -- "-$job"; wait "$job" 2>/dev/null
-same "a command that's stopped with Ctrl-C leaves nothing running either" "" "$(running)"
+# A signal to all of a command's processes, as Ctrl-C sends it, while git doesn't answer: it writes nothing more, and what it started ends too.
+signalled() { # signalled <signal> <exit> <which call of git> <name> <session> <args...>, on the issue as it is
+  local signal=$1 want=$2 nth=$3 name=$4 wait=60 before job got i left; shift 4
+  [ "$nth" = 1 ] || wait=8
+  : >"$work/port.calls"; : >"$work/stub/sleeps"; before="$(standing) $(comments) $(commits)"
+  set -m; OURO_PR_CLAIMS_WAIT=$wait silent "$@" >"$work/out" 2>&1 & job=$!; set +m
+  for ((i = 0; i < 1200; i++)); do [ "$(calls)" -lt "$nth" ] || break; sleep 0.1; done
+  kill "-$signal" -- "-$job"; got=0; wait "$job" 2>/dev/null || got=$?
+  same "$name, SIG$signal at git's call $nth: ends there" "$want" "$got"
+  for ((i = 0; i < 20; i++)); do left=$(running; ls -A "$work/tmp"); [ -n "$left" ] || break; done
+  same "and leaves nothing" "" "$left"
+  same "with the claim as it was" "$before" "$(standing) $(comments) $(commits)"
+}
+for nth in 1 2; do
+  new_issue; signalled INT 130 $nth "a first claim" a claim "$ISSUE"
+  new_issue; in_ref "$(claimed a)" 90
+  signalled INT 130 $nth "a renewal" a claim "$ISSUE" --renew
+  signalled INT 130 $nth "a note" a claim "$ISSUE" --says "Started."
+  signalled INT 130 $nth "a takeover" b claim "$ISSUE" --take-over "it stopped" --from a
+  signalled INT 130 $nth "a hand-on" a release "$ISSUE" --to b "it's theirs"
+  signalled INT 130 $nth "a release" a release "$ISSUE" "nothing was started"
+  new_issue; in_ref "$(hand_out a)" 5; signalled INT 130 $nth "a worker's first claim" a claim "$ISSUE"
+done
+new_issue; in_ref "$(claimed a)" 10
+signalled TERM 143 1 "a status" "" status "$ISSUE"
+signalled HUP 129 2 "a takeover" b claim "$ISSUE" --take-over "it stopped" --from a
 kill "$server"; wait "$server" 2>/dev/null
 
 # A read that takes git 6 seconds, as on a busy machine, is waited for.
