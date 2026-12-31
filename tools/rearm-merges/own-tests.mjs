@@ -178,7 +178,9 @@ export function blamedByAMac(repository) {
     const checks = entry?.headCommit?.statusCheckRollup?.contexts?.nodes ?? [];
     const verdict = checks.find((c) => c?.name === "rust-v2" && c.conclusion === "FAILURE" && c.title === A_MAC_BLAMES);
     if (!verdict || !entry.pullRequest) continue;
-    const mac = checks.find((c) => c?.name === "rust-v2 on macOS") ?? verdict;
+    // Several Macs can share one build, with a check each, so the one that failed is the one to name (ourostack/ouroboros#5604).
+    const macs = checks.filter((c) => c?.name?.startsWith("rust-v2 on macOS"));
+    const mac = macs.findLast((c) => c.conclusion === "NEUTRAL") ?? macs[0] ?? verdict;
     return { pullRequest: entry.pullRequest, head: entry.headCommit.oid, job: mac.name, url: mac.detailsUrl, what: /^- `(.+)`$/m.exec(mac.summary ?? "")?.[1] ?? "the Mac tests", again: [] };
   }
   return null;
