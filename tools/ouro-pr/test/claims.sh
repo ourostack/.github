@@ -807,7 +807,7 @@ new_issue; : >"$work/stub/sleeps"
 OURO_PR_CLAIMS_WAIT=60 expect 0 "a claim that git takes at once" ouro a claim "$ISSUE"
 same "leaves nothing running" "" "$(running)"
 # A server that takes each connection and never answers. It ends itself after half an hour.
-perl -MIO::Socket::INET -e 'alarm 600; $s = IO::Socket::INET->new(Listen => 50, LocalAddr => "127.0.0.1") or die; open F, ">", "$ARGV[0].new"; print F $s->sockport; close F; rename "$ARGV[0].new", $ARGV[0];
+perl -MIO::Socket::INET -e 'alarm 1800; $s = IO::Socket::INET->new(Listen => 50, LocalAddr => "127.0.0.1") or die; open F, ">", "$ARGV[0].new"; print F $s->sockport; close F; rename "$ARGV[0].new", $ARGV[0];
   while ($c = $s->accept) { push @c, $c; open L, ">>", "$ARGV[0].calls"; print L "x\n"; close L }' "$work/port" &
 server=$!; trap 'kill "$server" 2>/dev/null; rm -rf "$work"' EXIT
 for ((i = 0; i < 300; i++)); do [ ! -f "$work/port" ] || break; sleep 0.1; done
