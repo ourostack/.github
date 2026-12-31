@@ -348,7 +348,7 @@ say_queue_clash() {
   [ -z "$late" ] || say "ran out of time comparing it with the rest, so there may be more."
   [[ $found != *$'\n'* ]] || { it="one of them"; them="Any of them"; }
   # A REBASE queue leaves merge commits out, and the resolved conflict with them.
-  if [ "$method" = REBASE ]; then again="rebase this branch onto $base, resolve the conflict, push with --force-with-lease"
+  if [ "$method" = REBASE ]; then again="rebase this branch onto $base, resolve the conflict, push with --force-with-lease=<branch>:<the commit you last pushed>"
   else again="merge $base into this branch, resolve the conflict, push"; fi
   say "If $it merges first, GitHub can't merge this one and drops it from the queue. $them may also leave the queue without merging, so leave this one as it is. To hear what becomes of $([ "$it" = it ] && echo it || echo them): gh ouro-pr watch$links. If $it merged, $again, and run gh ouro-pr again."
 }
@@ -466,8 +466,10 @@ warn_queue_replay() {
     return 0
   fi
   if [ -n "$conflict" ]; then say "This commit conflicts there: $conflict"; fi
-  say "On a fresh branch from the latest $target, use git merge --squash with the PR head. Check the diff, make one commit and retest."
-  say "Submit the new branch with gh ouro-pr --base $quoted"
+  say "If you pushed this branch's last commit yourself, keep the pull request. Make it one commit on the latest $target, resolve what conflicts, check the diff and retest. GitHub takes the push once it's out of the queue:"
+  say "  git fetch origin && git reset --soft \"\$(git merge-base HEAD origin/$quoted)\" && git commit && git rebase origin/$quoted"
+  say "  git push --force-with-lease=<branch>:<the commit you last pushed> origin <branch>"
+  say "If you only fetched that commit, it may be another agent's: use git merge --squash with the PR head on a fresh branch from $target, and gh ouro-pr --base $quoted with \"Replaces #<the old one>\" in the description."
 }
 
 # The issues a pull request is for: those its body closes, fixes or resolves, and those it refs or relates to. Reads the
