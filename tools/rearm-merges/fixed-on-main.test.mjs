@@ -270,6 +270,20 @@ test("an update GitHub keeps refusing is reported once, truthfully, and counted 
     assert.deepEqual(retryNote(it.open[0]).tries, { Tests: 1 + comments.length });
   }
 
+  // The same refusal is new once an update went through and its author has pushed over it.
+  {
+    let says = "Repository rule violations found";
+    const it = world({ main: STEADY, fail: (name) => { if (says && name === "updatePullRequestBranch") throw new Error(says); } });
+    const refusal = says;
+    says = "";
+    assert.equal(it.again(NOW + 10 * 60_000).updated, 1);
+    const pr = it.open[0];
+    pr.commits_ = [authors(sha("e"))];
+    pr.headRefOid = sha("e");
+    says = refusal;
+    assert.deepEqual([20, 30].map((minutes) => { const { names, failed } = it.again(NOW + minutes * 60_000); return [names.includes("addComment"), failed]; }), [[true, 1], [false, 0]]);
+  }
+
   // A timeout says nothing about whether it was merged.
   for (const merged of [true, false]) {
     let late = () => {};

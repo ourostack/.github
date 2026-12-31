@@ -306,7 +306,7 @@ export function update(pr, { dryRun = false, now = Date.now(), log = console.log
   const old = retryNote(pr);
   // Our last comment says main is being merged in, and it never was: GitHub answered with an error that could have meant either.
   const never = old?.outcome === "updated" && !branch(pr).some((commit) => isRetryCommit(commit, old));
-  const lastWhy = old?.outcome === "failed" || never ? old.why : undefined;
+  const lastWhy = old?.commit === authorsCommit(pr) && (old.outcome === "failed" || never) ? old.why : undefined;
   const note = { outcome: "updated", commit: authorsCommit(pr), from: pr.headRefOid, at: now, checks, tries, before, told: pr.told, why: lastWhy };
   if (dryRun) {
     log(`would ${pr.obstacle ? "tell the owner of" : "merge main into"} ${label(pr)}: ${names} has since passed on main`);
