@@ -84,10 +84,10 @@ gh ouro-pr claim <issue> --take-over "<reason>" --from <holder>
 
 The reason is required, and so is a session name. For `claim`, `--from` names the holder you intend to replace: if the claim has changed or is gone, nothing is claimed and the command exits nonzero, saying who holds it and since when if there is a holder. Without `--from`, a takeover replaces the current holder. The takeover is kept [with the claims](#where-a-claim-is-kept) as `Taken over by <session> from <claimant>: <reason>`, so the issue is now claimed by the session that took it over, and a comment on the issue tells the claimant. A dry run only prints it. When you publish, your work goes out even if the takeover fails, and `gh ouro-pr` says who has the issue.
 
-If an issue was taken over from you and you're still on it, take it back:
+If an issue was taken over from you, don't take it straight back: two sessions that each do that keep swapping it. If you have finished work, push it and say on the issue where it is, so the new holder can use it. Once you know that session has stopped, take the issue back:
 
 ```sh
-gh ouro-pr claim <issue> --take-over "I'm still on it" --from <the session that took it>
+gh ouro-pr claim <issue> --take-over "<reason>" --from <the session that took it>
 ```
 
 That keeps the issue yours. If the takeover wasn't confirmed yet, it stops and tells its session that you still have it.

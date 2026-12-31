@@ -654,7 +654,8 @@ commit_claims() {
 # Those commits, newest first, one JSON line each. It asks git, because GitHub's list of a ref's commits can be behind what git has just taken. Where
 # git can't be reached it asks GitHub which commit is newest, and for the list from that one, which can't be behind. No such ref is a 404, or a 409 in an
 # empty repository. With claims_from it reads them there, in a repository they were fetched into. A read took up to 5 seconds on a busy Mac, so Git gets
-# 15 (OURO_PR_CLAIMS_WAIT). A command reads many times, so once Git let that pass, the folder git_silent sends its other reads straight to GitHub.
+# 15 (OURO_PR_CLAIMS_WAIT). A command reads many times, so once Git let that pass, or this account may not use Git there, the folder git_silent sends its
+# other reads straight to GitHub.
 # claims_tmp holds that and the repositories, so that nothing is left when a signal ends the shell that made one.
 claims_from="" claims_tmp="" git_silent=""
 claims_dir() { mktemp -d "${claims_tmp:-${TMPDIR:-/tmp}}/ouro-pr-claims.XXXXXX"; }
@@ -667,8 +668,8 @@ claim_commits() {
       rm -rf "$dir"
       return "$got"
     fi
+    if [ -n "$git_silent" ] && { [ $((SECONDS - began)) -ge "$git_seconds" ] || grep -E 'Authentication failed|Repository not found|could not read Username' "$dir/said" >/dev/null 2>&1; }; then mkdir "$git_silent" 2>/dev/null || true; fi
     rm -rf "$dir"
-    [ $((SECONDS - began)) -lt "$git_seconds" ] || [ -z "$git_silent" ] || mkdir "$git_silent" 2>/dev/null || true
   fi
   newest=$(gh api "repos/$1/git/ref/ouro-claims/$2" --jq .object.sha 2>&1) || case $newest in
     *"(HTTP 404)"*|*"(HTTP 409)"*) return 0 ;;
@@ -1074,7 +1075,7 @@ settle() {
     base=$held_at
     if [ -n "${5:-}" ] || [ $(($(now_epoch) - first)) -gt "$settled_within" ]; then mine="" base=""; return 0; fi
   fi
-  [ -n "$user_login" ] || read_user
+  [ -n "$user_login" ] || read_user "$name"
   # A renewal of its own isn't what this looks for.
   local renew_claim=0
   confirm_claim "$name" "$n" "$session" "" || got=$?
@@ -1198,7 +1199,7 @@ write_claim() {
   shift 2
   unsure=""
   if [ "$dry" = 1 ]; then for text in "$@"; do posted=$(run git push "$url" "<a commit that says: $text>:refs/ouro-claims/$n"); done; return 0; fi
-  [ -n "$user_login" ] || read_user
+  [ -n "$user_login" ] || read_user "$name"
   [ -n "$user_login" ] || return 1
   dir=$(claims_dir) || return 1
   if git init -q --bare "$dir/git" 2>/dev/null && tree=$(git --git-dir="$dir/git" mktree </dev/null); then
@@ -1393,7 +1394,16 @@ open_pr() {
 # Assigns this session's gh user, user_login, to issue $2. GitHub answers with success when it ignores an assignee, so the
 # answer is kept for say_assigned. A token that belongs to no user, such as GitHub Actions', has nobody to assign.
 user_login="" assign_got=""
-read_user() { user_login=$(gh api user --jq .login 2>/dev/null) || user_login=""; }
+# Where gh itself is a wrapper that picks the account by the folder's repository, a claim made from any other folder would name, sign and assign
+# another account than the one that makes it. So it's asked in a folder that belongs to $1.
+read_user() {
+  local dir
+  [ -z "$user_login" ] || return 0
+  dir=$(claims_dir) || return 0
+  { git init -q "$dir" && git -C "$dir" config remote.origin.url "https://github.com/$1.git"; } 2>/dev/null || true
+  user_login=$(cd "$dir" && gh api user --jq .login 2>/dev/null) || user_login=""
+  rm -rf "$dir"
+}
 assign_user() {
   assign_got=""
   [ -n "$user_login" ] || return 0
@@ -1422,7 +1432,7 @@ post_claim() {
     run gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=@me"
     return 0
   fi
-  read_user
+  read_user "$name"
   for round in 1 2 3; do
     got=0; guard=$session
     keep_claim "$name" "$n" "$4" "$5" || got=$?
@@ -1504,7 +1514,7 @@ not_told() {
 
 # Tells session $4 on issue $2 that session $3 took it over, with the reason in $5: a claim in git shows nowhere on the page, and they may still be at work.
 tell_holder() {
-  local note="For $4: $3 took this issue over from you$5"$'\n\n'"If you're still on it, take it back: gh ouro-pr claim https://github.com/$1/issues/$2 --as $4 --take-over \"I'm still on it\" --from $3"
+  local note="For $4: $3 took this issue over from you$5"$'\n\n'"If you have finished work, push it and say here where it is, so they can use it. Once you know they have stopped, you can take the issue back: gh ouro-pr claim https://github.com/$1/issues/$2 --as $4 --take-over \"<reason>\" --from $3"
   gh api --method POST "repos/$1/issues/$2/comments" --silent -f body="${note//<!-- ouro-/<!-- ouro }" 2>/dev/null || say "GitHub refused the comment that tells $4, who hears of it only from gh ouro-pr status. Claim #$2 again later to tell them."
 }
 
@@ -1521,7 +1531,7 @@ finish_telling() {
 say_begun() {
   local name=$1 n=$2 session=$3 base=$6 status=0 events who="" renew_claim=1 renewal="the claim that says it's being built"
   if [ "$dry" = 1 ]; then post_claim "$name" "$n" "$session" "$4" "" "$5"; return 0; fi
-  read_user
+  read_user "$name"
   (stop_on_interrupt; let_go=3; post_claim "$name" "$n" "$session" "$4" "the claim still says nobody has started" "$5") || status=$?
   # Never read again after that one: the list can still show the comment that was just deleted.
   [ "$status" != 3 ] || exit 1
@@ -2220,7 +2230,7 @@ do_claim() {
         # A hand-out often claims in the worker's own name, so this may be the first the worker sees.
         [ "$dry" = 1 ] || [ "$renew_claim" = 1 ] || [ "$handing_out" = 1 ] || where_else
         # An earlier run may have been cut off before it assigned.
-        read_user
+        read_user "$name"
         case ",$assigned," in *",${user_login:-,},"*) return 0 ;; esac
         if [ "$dry" = 1 ]; then run gh api --method POST "repos/$name/issues/$n/assignees" -f "assignees[]=@me"; return 0; fi
         assign_user "$name" "$n"
@@ -2260,14 +2270,14 @@ do_claim() {
     else
       # An earlier run may have been cut off before it took its user off. The holder's has to be there too, or the issue would look free.
       if awk -F'|' -v session="$session" '$2 == session { if ($1 == "release") open = 0; else if ($1 == "claim" || $1 == "by") open = 1 } END { exit !open }' <<<"$events"; then
-        read_user
+        read_user "$name"
         holder=$(claimant_user "$who" "$events")
         if [ -n "$user_login" ] && [ "$holder" != "$user_login" ] && [[ ",$assigned," = *",$user_login,"* && ",$assigned," = *",${holder:-,},"* ]]; then unassign_user "$name" "$n" "$session"; fi
       fi
       # Its comment goes last, because it's how a rerun knows there is a user to take off.
       drop_second_claims "$name" "$n" "$session" "$events"
       if took_over "$who" "$session" "$url" "$events"; then
-        say "$who took #$n over from you at $since ($url). If you're still on it, take it back: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"I'm still on it\" --from $who"
+        say "$who took #$n over from you at $since ($url). If you have finished work, push it and tell them on #$n where it is. Once you know they have stopped, you can take it back: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $who"
         exit 1
       fi
       say "#$n is claimed by $who since $since ($url).$(still_waits "$last" "$events") Coordinate with that session, have it run gh ouro-pr release $n, or, once you know it has stopped, take the issue over: gh ouro-pr claim https://github.com/$name/issues/$n --as $session${handing_out:+ --handing-out} --take-over \"<reason>\" --from $who. That takes nothing if somebody else has it by then."
@@ -2382,7 +2392,7 @@ do_release() {
     IFS='|' read -r _ here _ <<<"$(claim_status "$now" "$claim_lapse_seconds" "" yes <<<"$events")"
     if [ -z "$who" ] && [ "$here" = "$session" ] && [ "$dry" != 1 ]; then
       assigned=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null) || assigned=""
-      read_user
+      read_user "$name"
       [ -z "$user_login" ] || [[ ",${assigned#*|}," != *",$user_login,"* ]] || unassign_user "$name" "$n" "$session"
     fi
     return 0
@@ -2420,7 +2430,7 @@ do_release() {
 # Takes this session's gh user off issue $2, since an issue left assigned looks taken to everyone who searches for work
 # nobody is on. Whatever happens here, the release goes on.
 unassign_issue() {
-  read_user
+  read_user "$1"
   if [ -z "$user_login" ] && [ "$dry" != 1 ]; then
     say "#$2's assignees are unchanged, because GitHub gave no user for this token. If it's still assigned to you, run: gh issue edit https://github.com/$1/issues/$2 --remove-assignee <your user>"
     return 0

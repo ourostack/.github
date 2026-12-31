@@ -432,9 +432,25 @@ answers "a takeover whose holder takes it back as the guide says"
 same "and the holder is told yes" 0 "$(cat "$work/stub/b-exit")"
 new_issue; in_ref "$(claimed b)" 60; ouro a claim "$ISSUE" --take-over "it stopped" --from b >/dev/null 2>&1
 expect 1 "a holder who only claims after a takeover" ouro b claim "$ISSUE"
-has "is told how to take it back" "--take-over \"I'm still on it\" --from a"
+has "is told to hand over finished work first" "If you have finished work, push it and tell them on #7 where it is. Once you know they have stopped, you can take it back: gh ouro-pr claim $ISSUE --as b --take-over \"<reason>\" --from a"
 expect 0 "which works" ouro b claim "$ISSUE" --take-over "I'm still on it" --from a
 same "so it has the issue" "claimed b" "$(standing)"
+
+# gh may be a wrapper that picks the account by the folder's repository, and a claim can be made from any folder.
+new_issue; : >"$work/stub/by-folder"
+expect 0 "a claim from a folder where gh has another account" ouro a claim "$ISSUE"
+same "is in the name of the account that makes it" "alice alice@users.noreply.github.com" "$(github log -1 --format='%an %ae' refs/ouro-claims/7)"
+has "and assigns that one" "assigned #7 to alice"
+expect 0 "a release from there" ouro a release "$ISSUE" "nothing was started"
+has "takes it off again" "unassigned alice from #7"
+
+# An account that may not use git there is told so once, and its other reads don't ask again.
+printf '#!/bin/sh\ncase "$*" in *" fetch "*) echo >>"$STUB_DIR/fetches"; echo "remote: Repository not found." >&2; exit 128 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" >"$work/bin/git"; chmod +x "$work/bin/git"
+new_issue
+expect 0 "a claim by an account that may not use git there" ouro a claim "$ISSUE"
+fetched=$(sed -n '$=' "$work/stub/fetches")
+same "is a comment, after one read and one write by git" "claimed a 1 2" "$(standing) $(comments) $fetched"
+rm "$work/bin/git"
 
 # Lists of comments that are behind.
 new_issue; elsewhere in_comment "$(claimed b)" -1; echo "[]" >"$work/stub/before"; at_list "if [ \$n = 1 ]; then list=before; fi"
