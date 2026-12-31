@@ -166,6 +166,7 @@ say_published() {
 }
 # The last lines, just above the address that ends the output: writers often keep only the last few (#754).
 say_unread() {
+  tell_claimants "$name" "$session" "$url"
   say_published
   if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
     say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
@@ -1415,6 +1416,7 @@ tell_claimants() {
     done
     say "couldn't tell $who on #$n, or see whether the comment arrived. If it isn't there: gh issue comment https://github.com/$name/issues/$n --body \"$note\""
   done <<<"$claimed_by_others"
+  claimed_by_others=""
 }
 
 # Said to whoever has an issue when they claim it, before they build: a fix for one place often leaves the same
@@ -2084,7 +2086,10 @@ add_cloud_line() {
 }
 merge_message() {
   local pr=$1
-  if msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
+  if [ "${2:-}" = just-opened ]; then
+    msg_subject="$title (#${pr##*/})"
+    msg_body=$(cat "$body_file")
+  elif msg_subject=$(gh pr view "$pr" --json number,title --jq '"\(.title) (#\(.number))"' 2>/dev/null); then
     msg_body=$(gh pr view "$pr" --json body --jq .body) || { say "could not read the description of $pr."; return 1; }
   elif [ -n "$title" ]; then
     msg_subject="$title"
@@ -2095,11 +2100,12 @@ merge_message() {
   fi
   msg_body=$(without_ai_credit "$msg_body")
 }
-# gh pr merge <flags> <pr> with that message.
+# gh pr merge <flags> <pr> with that message. Auto-merge on a pull request this run just opened asks GitHub nothing first: on a
+# full Mac each call can take a minute, and five of them held a site change back for minutes after its checks had passed.
 merge_with_message() {
-  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0
-  case " ${flags[*]} " in *" --auto "*) auto=1 ;; esac
-  if ! merge_message "$pr" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
+  local pr=${*: -1} flags=("${@:1:$#-1}") auto=0 opened=""
+  case " ${flags[*]} " in *" --auto "*) auto=1 opened=${just_opened:-} ;; esac
+  if ! merge_message "$pr" "$opened" || { [[ " ${flags[*]} " == *" --squash "* ]] && ! add_cloud_line "$pr"; }; then
     # Auto-merge left on would merge with an older message.
     run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
     say "Not merged, and auto-merge is off. Try again: gh ouro-pr merge $pr"
@@ -2108,7 +2114,7 @@ merge_with_message() {
   local ask=(gh pr merge "${flags[@]}" --subject "$msg_subject" --body "$msg_body" "$pr")
   if [ "$auto" = 0 ]; then run "${ask[@]}"; return; fi
   # GitHub keeps the message auto-merge was first given, so turn it off before asking again.
-  run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
+  [ -n "$opened" ] || run gh pr merge --disable-auto "$pr" >/dev/null 2>&1 || true
   run "${ask[@]}" || { ! is_stacked "$pr" && run "${ask[@]}"; } || { say "auto-merge is off now. Run: gh ouro-pr merge $pr"; return 1; }
 }
 # gh pr merge with a message already prepared by merge_with_message's caller.
@@ -2763,7 +2769,7 @@ fi
 
 probe_labels=()
 if [ "$probe" = 1 ]; then probe_labels=(--label probe); fi
-held="" new_pr=0
+held="" new_pr=0 info="" just_opened=""
 if [ -z "$url" ]; then
   new_pr=1
   if [ "$probe" = 1 ]; then ensure_probe_label; fi
@@ -2774,7 +2780,14 @@ if [ -z "$url" ]; then
   else
     same_work=$(printf '%s\n' "${closing:-}" | awk -F'\t' '$1 ~ /^[0-9]+$/ { print "#" $1 "([^0-9]|$)" }' | sort -u | paste -sd '|' -)
     same_work="$same_work${ids:+${same_work:+|}$ids}"
+    # Read before it opens, so that turning on auto-merge is the next thing that happens. A refused read is asked again below,
+    # and so is one that got old while GitHub refused to open it.
+    [ "$probe" = 1 ] || info=$(how_it_merges "$name" "$base" 2>/dev/null) || info=""
+    read_at=$SECONDS
     url=$(open_pr --base "$base" --head "$pr_head" --title "$title" --body-file "$body_file" "${extra[@]+"${extra[@]}"}" "${probe_labels[@]+"${probe_labels[@]}"}")
+    [ $((SECONDS - read_at)) -lt "${OURO_PR_RULES_SECONDS:-300}" ] || info=""
+    # A flag passed on as it was, such as --title=X, can give it another title or description than the ones here.
+    case " ${extra[*]+"${extra[*]}"}" in *" --title"* | *" --body"* | *" --fill"* | *" -"[tbFf]*) ;; *) just_opened=just-opened ;; esac
   fi
 else
   say "PR already open: $url"
@@ -2782,8 +2795,6 @@ else
   held=$(holds "$url") || { say "pushed, with auto-merge as it was."; exit 1; }
   if [ "$probe" = 1 ]; then run gh pr edit "$url" --add-label probe || say "could not add the probe label."; fi
 fi
-
-tell_claimants "$name" "$session" "$url"
 
 if [ -z "$(standing "$held")" ]; then
   description=""
@@ -2803,6 +2814,7 @@ fi
 # A probe reads one CI result and is never merged, so it gets no auto-merge. Its author closes it once it is read.
 if [ "$probe" = 1 ]; then
   say "probe: auto-merge stays off, because a probe is never merged. Read its CI result, then close it."
+  tell_claimants "$name" "$session" "$url"
   say_published
   echo "$url"
   exit 0
@@ -2818,7 +2830,7 @@ if [ -n "$waits" ]; then
 fi
 
 # How this repository merges: a merge queue decides its own method; otherwise prefer squash.
-info=$(how_it_merges "$name" "$base") || { nothing_merges_it "$url"; say_unread; echo "$url"; exit 1; }
+[ -n "$info" ] || info=$(how_it_merges "$name" "$base") || { nothing_merges_it "$url"; say_unread; echo "$url"; exit 1; }
 read -r auto queue method required <<<"$info"
 
 if [ "$auto" != true ]; then
@@ -2831,7 +2843,7 @@ if [ "$queue" = true ]; then
   if run gh pr merge --auto "$url"; then
     say "auto-merge on: it joins the merge queue when its checks pass."
     say_watch "$url"
-  elif ! is_stacked "$url" || ! merge_stacked "$url" true "$method"; then say_unread; echo "$url"; exit 1; fi
+  elif ! is_stacked "$url" || ! { tell_claimants "$name" "$session" "$url"; merge_stacked "$url" true "$method"; }; then say_unread; echo "$url"; exit 1; fi
 else
   # Without required checks, auto-merge would merge at once (or GitHub refuses it with "clean" or
   # "unstable status"). Then wait for whatever checks the PR does run, and merge only if they pass.
@@ -2841,6 +2853,7 @@ else
     say "auto-merge on: it merges itself when its checks pass."
     say_watch "$url"
   elif [ "$required" -gt 0 ] && is_stacked "$url"; then
+    tell_claimants "$name" "$session" "$url" # before it waits for the checks
     merge_stacked "$url" false "$method" || { say_unread; echo "$url"; exit 1; }
   elif [ "$required" -gt 0 ] && ! printf '%s' "$err" | grep -qiE "(clean|unstable) status"; then
     say "could not turn on auto-merge: $err"
