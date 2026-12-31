@@ -20,6 +20,8 @@ jobs:
           - { script: run, os: ubuntu-latest }
           - { script: claims, os: ubuntu-latest }
           - { script: claims, os: macos-15 }
+          - { script: queue, os: ubuntu-latest }
+          - { script: queue, os: macos-15 }
           - { script: watch, os: ubuntu-latest }
           - { script: watch, os: macos-15 } # agents run it on Macs, with their bash 3.2 and BSD tools
     runs-on: ${{ matrix.os }}

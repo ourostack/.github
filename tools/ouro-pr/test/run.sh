@@ -2154,96 +2154,7 @@ check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
 check "and says so" outputs "It is out of the merge queue."
 order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
 check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
-# A queued pull request can wait for one queued behind it without leaving, because that one's build includes it (#1176).
-# in_queue [<its own required check> [<#12's position> <state> <queue> [<merging strategy>]]]: it is 2nd, and the 3rd and 4th have builds.
-# An optional check of its own always fails there, which stops nothing.
-in_queue() {
-  stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry OPEN false >"$work/stub/after-dequeue"
-  jq -n --arg own "${1:-FAILURE}" --argjson position "${2:-3}" --arg entry "${3:-AWAITING_CHECKS}" --arg queue "${4:-MQ_1}" --arg strategy "${5:-HEADGREEN}" '
-    {mergeQueueEntry: {position: $position, state: $entry, mergeQueue: {id: $queue}}} as $it | {data: {
-      resource: {mergeQueueEntry: {position: 2, headCommit: {statusCheckRollup: {contexts: {nodes: [{conclusion: "FAILURE", isRequired: false}, {state: "SUCCESS", isRequired: true}, {conclusion: (if $own == "PENDING" then null else $own end), isRequired: true}]}}},
-        mergeQueue: {id: "MQ_1", configuration: {mergingStrategy: $strategy},
-        entries: {nodes: [{position: 1, headCommit: {oid: "a"}}, {position: 2, headCommit: {oid: "b"}}, {position: 3, headCommit: {oid: "c"}}, {position: 4, headCommit: {oid: "d"}}, {position: 5, headCommit: null}]}}}},
-      repository: {nameWithOwner: "ourostack/example", p12: $it, p13: $it}}}' >"$work/stub/queue-place"
-}
-wait5() { ouro "$clone" s wait 5 "$@"; }
-flaky="#12 to merge, because #12 fixes the test that failed here"
-the_real_wait="the existing imsg-only correction #12 to merge, because protected queue run 52750433396 failed in unchanged an_update_cut_short with operation would block. Its owner is already shipping the independently proven fix under #20."
-# Whether the change is right can't be read from its words, so it asks, and changes nothing meanwhile.
-for words in "$the_real_wait" "$flaky" "a fix to this after #12, because it deletes the wrong folder" "ourostack/example#12, because it failed" \
-  "https://github.com/ourostack/example/pull/12 to land, because it failed" "the fix that is behind it, because #12 has it"; do
-  in_queue
-  expect 2 "a wait that names one queued behind it asks ($words)" wait5 "$words"
-  check "restarts nothing" lacks "dequeuePullRequest"
-  check "writes no wait" lacks "pr comment"
-  check "says it can still merge" outputs "NOT WAITING YET: https://github.com/ourostack/example/pull/5 is STILL IN THE MERGE QUEUE"
-  check "gives the way to leave it in" outputs "add --stay-for 12"
-  check "and the way out, with its cost" outputs "add --take-out. That restarts the 2 builds behind it."
-done
-in_queue
-expect 0 "one that is right as it is stays" wait5 "$flaky" --stay-for 12
-check "so the fix's build carries on" lacks "dequeuePullRequest"
-check "and says what merges it" outputs "any green build behind it merges it. Taking it out restarts the 2 builds behind it."
-check "and the wait is written" logged "Waiting on #12 to merge"
-check "with how to take it out" logged '"<the fix>, because <why>" --take-out'
-check "and how to rewrite it so that it still stays" logged "--hold <the link of this comment> --stay-for 12"
-for them in "12,13" "#12" "https://github.com/ourostack/example/pull/12"; do
-  in_queue; expect 0 "one that stays for $them" wait5 "$flaky" --stay-for "$them"; check "stays" lacks "dequeuePullRequest"
-done
-in_queue
-expect 0 "one that is wrong comes out, whatever its reason names" wait5 "$flaky" --take-out
-check "it leaves the queue" logged "dequeuePullRequest"
-check "and says first how many builds that restarts" outputs "Taking it out of the merge queue restarts the 2 builds behind it."
-for words in "a fix, because it deletes the wrong folder" "a reader, because other/repo#12 has one" "a reader, because of #14"; do
-  in_queue; expect 0 "a wait that names nothing behind it ($words)" wait5 "$words"; check "comes out" logged "dequeuePullRequest"
-done
-# comes_out <reason> <what>: asked to stay where it can't, and without being asked, it comes out. Run in_queue first.
-comes_out() {
-  cp "$work/stub/merge-status" "$work/stub/was"; cp "$work/stub/after-dequeue" "$work/stub/was-after"
-  expect 0 "$2 comes out" wait5 "$flaky" --stay-for 12
-  check "it leaves the queue" logged "dequeuePullRequest"
-  check "and says why" outputs "It can't be left in the merge queue: $1"
-  mv "$work/stub/was" "$work/stub/merge-status"; mv "$work/stub/was-after" "$work/stub/after-dequeue"; : >"$work/stub/log"
-  expect 0 "$2 needs no answer first" wait5 "$flaky"
-  check "it leaves the queue too" logged "dequeuePullRequest"
-}
-for own in PENDING CANCELLED SUCCESS; do
-  in_queue "$own"; comes_out "no required check is known to have failed on its own build" "one whose own required check is $own"
-done
-in_queue FAILURE 1; comes_out "#12 isn't behind it in the queue" "one that waits for a pull request ahead of it"
-in_queue FAILURE 3 UNMERGEABLE; comes_out "#12 isn't behind it in the queue, or can't merge there" "one that waits for a pull request the queue can't merge"
-in_queue FAILURE 3 AWAITING_CHECKS MQ_2; comes_out "#12 isn't behind it in the queue" "one that waits for a pull request in another queue"
-in_queue FAILURE 3 AWAITING_CHECKS MQ_1 ALLGREEN; comes_out "its queue needs every build to pass" "one in a queue where each build has to pass"
-in_queue; jq '.data.repository.p12.mergeQueueEntry = null' "$work/stub/queue-place" >"$work/stub/place"; mv "$work/stub/place" "$work/stub/queue-place"
-comes_out "#12 isn't behind it in the queue" "one that waits for a pull request in no queue"
-in_queue; waiting_pr "OWNER|Waiting on a reader, because nobody read it"; comes_out "something else holds it too" "one that something else holds as well"
-in_queue; rm "$work/stub/queue-place"; comes_out "its queue couldn't be read" "one whose queue can't be read"
-check "and says it doesn't know how many builds that restarts" outputs "GitHub didn't say how many"
-in_queue; jq 'del(.data.repository.p13)' "$work/stub/queue-place" >"$work/stub/place"; mv "$work/stub/place" "$work/stub/queue-place"
-expect 0 "one that waits for two, with one of them elsewhere," wait5 "$flaky" --stay-for 12,13
-check "comes out" outputs "It can't be left in the merge queue: #13 isn't behind it"
-in_queue; waiting_pr "OWNER|Waiting on #13 to merge, because it failed there <!-- ouro-stays -->"
-expect 0 "a second wait that stays" wait5 "$flaky" --stay-for 12
-check "takes nothing out" lacks "dequeuePullRequest"
-# Its own first line, time and closing lines come back when it is written again from its comment.
-in_queue; waiting_pr "OWNER|Waiting on $flaky"
-again=$'Waiting on '"$flaky"$'\n\nLook again by: 2027-01-16T08:00Z\nWhat ends the wait: #12 to merge\nWho looks: anyone who finds it due\n\nIt was left in the merge queue, where any green build behind it merges it. <!-- ouro-stays -->\n\nOnce that has happened, or if nobody is on it any more, anyone can end the wait: `gh ouro-pr merge 5`'
-expect 0 "a wait that keeps it queued is written again" wait5 "$again" --hold 101 --stay-for 12
-check "and it still stays" lacks "dequeuePullRequest"
-same "and says so once" 1 "$(grep -o 'It was left in the merge queue' "$work/stub/log" | wc -l | tr -d ' ')"
-in_queue; waiting_pr "OWNER|Waiting on $flaky <!-- ouro-stays -->"
-expect 0 "and once it's wrong, the same wait takes it out" wait5 "$again" --hold 101 --take-out
-check "it leaves the queue" logged "dequeuePullRequest"
-check "and no longer says it stays" lacks "It was left in the merge queue"
-in_queue
-expect 2 "staying and coming out can't both be asked for" wait5 "$flaky" --stay-for 12 --take-out
-expect 2 "--stay-for needs a pull request" wait5 "$flaky" --stay-for soon
-expect 2 "in the same repository" wait5 "$flaky" --stay-for https://github.com/other/repo/pull/12
-check "and nothing was changed by either" lacks "dequeuePullRequest"
-stub ""; waiting_pr; entry OPEN false >"$work/stub/merge-status"
-expect 0 "--stay-for outside a queue" wait5 "$flaky" --stay-for 12
-check "is only a wait" outputs "It isn't in a merge queue, so --stay-for changes nothing."
-rm -f "$work/stub/queue-place" "$work/stub/after-dequeue"
+rm -f "$work/stub/after-dequeue"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
 expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
 check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
@@ -2264,7 +2175,8 @@ expect 1 "a wait that can't see the queue is an error" wait_wrong
 check "and says it may still merge" outputs "COULD NOT SEE"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
 expect 0 "a dry run of a wait" wait_wrong --dry-run
-check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "says what it would do" outputs "This would take it out of the merge queue, which restarts every build behind it"
+check "doesn't say it left the queue" lacks_out "It is out of the merge queue"
 check "or that it waits" lacks_out "now waits on"
 check "and takes nothing out" lacks "dequeuePullRequest"
 rm -f "$work/stub/merge-status"
