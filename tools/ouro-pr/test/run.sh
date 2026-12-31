@@ -2044,6 +2044,54 @@ check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
 check "and says so" outputs "It is out of the merge queue."
 order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
 check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
+# A queued pull request that waits only for one queued behind it stays, because that one's build includes it (#1176).
+# in_queue <its build's state> [<what it waits for: position> <state> <queue> [<merging strategy>]]: it is 2nd, and the 3rd and 4th have builds.
+in_queue() {
+  stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; entry OPEN false >"$work/stub/after-dequeue"
+  jq -n --arg state "$1" --argjson position "${2:-3}" --arg entry "${3:-AWAITING_CHECKS}" --arg queue "${4:-MQ_1}" --arg strategy "${5:-HEADGREEN}" '
+    {mergeQueueEntry: {position: $position, state: $entry, mergeQueue: {id: $queue}}} as $it | {data: {
+      resource: {mergeQueueEntry: {position: 2, headCommit: {statusCheckRollup: {state: $state}}, mergeQueue: {id: "MQ_1", configuration: {mergingStrategy: $strategy},
+        entries: {nodes: [{position: 1, headCommit: {oid: "a"}}, {position: 2, headCommit: {oid: "b"}}, {position: 3, headCommit: {oid: "c"}}, {position: 4, headCommit: {oid: "d"}}, {position: 5, headCommit: null}]}}}},
+      repository: {nameWithOwner: "ourostack/example", p12: $it, p13: $it}}}' >"$work/stub/queue-place"
+}
+the_real_wait="the existing imsg-only correction #12 to merge, because protected queue run 52750433396 failed in unchanged an_update_cut_short with operation would block. Its owner is already shipping the independently proven fix under #20."
+in_queue FAILURE
+expect 0 "a wait for a fix queued behind it" ouro "$clone" s wait 5 "$the_real_wait"
+check "leaves it in the queue, so the fix's build carries on" lacks "dequeuePullRequest"
+check "and says so" outputs "It stays in the merge queue"
+check "and what taking it out would have cost" outputs "Taking it out restarts the 2 builds behind it."
+check "and that it can still merge" outputs "It can still merge"
+check "and the wait is written" logged "Waiting on the existing imsg-only correction #12 to merge"
+check "with how to take it out if it's wrong itself" logged "If this change turns out to be wrong itself, take it out"
+for words in "#12 to merge" "ourostack/example#12" "https://github.com/ourostack/example/pull/12 to land" "[#12](https://github.com/ourostack/example/pull/12)" "#12 and #13 to merge" "the fix in #12 to merge first"; do
+  in_queue ERROR
+  expect 0 "a wait for $words" ouro "$clone" s wait 5 "$words, because a test it doesn't touch failed"
+  check "stays too" lacks "dequeuePullRequest"
+done
+# Everything else comes out: left in, it could merge with a green build behind it.
+for words in "a fix, because #12 showed it deletes the wrong folder" "a reader, because #12 changes the same thing" "#12 to merge and a reader, because nobody read it" \
+  "a fix to this after #12, because it is wrong" "a rebase onto #12, because they conflict" "a Mac run of #12, because it failed" "other/repo#12 to merge, because it needs it" \
+  "#12 to merge, because it failed there. Also a rerun of the Mac check" $'#12 to merge, because it failed there\nWhat ends the wait: a reader has read it' $'#12 to merge, because it failed there\nThen ten runs in a row'; do
+  in_queue FAILURE
+  expect 0 "a wait for something else ($words)" ouro "$clone" s wait 5 "$words"
+  check "takes it out" logged "dequeuePullRequest"
+  check "and says first how many builds that restarts" outputs "Taking it out of the merge queue restarts the 2 builds behind it."
+done
+comes_out() { expect 0 "$1" ouro "$clone" s wait 5 "#12 to merge, because a test it doesn't touch failed"; check "comes out" logged "dequeuePullRequest"; }
+in_queue PENDING; comes_out "one whose own build may still pass, and so land alone,"
+in_queue FAILURE 1; comes_out "one that waits for a pull request ahead of it"
+in_queue FAILURE 3 UNMERGEABLE; comes_out "one that waits for a pull request the queue can't merge"
+in_queue FAILURE 3 AWAITING_CHECKS MQ_2; comes_out "one that waits for a pull request in another queue"
+in_queue FAILURE 3 AWAITING_CHECKS MQ_1 ALLGREEN; comes_out "one in a queue where each build has to pass"
+in_queue FAILURE; jq '.data.repository.p12.mergeQueueEntry = null' "$work/stub/queue-place" >"$work/stub/place"; mv "$work/stub/place" "$work/stub/queue-place"
+comes_out "one that waits for a pull request in no queue"
+in_queue FAILURE; waiting_pr "OWNER|Waiting on a reader, because nobody read it"; comes_out "one that something else holds as well"
+in_queue FAILURE; rm "$work/stub/queue-place"; comes_out "one whose queue can't be read"
+check "and says it doesn't know how many builds that restarts" outputs "GitHub didn't say how many"
+in_queue FAILURE; waiting_pr "OWNER|Waiting on #12 to merge, because it failed there"
+expect 0 "a wait that keeps it queued is written again from its own comment" ouro "$clone" s wait 5 $'Waiting on #12 to merge, because it failed there\n\nLook again by: 2027-01-16T08:00Z\nWhat ends the wait: #12 to merge, because it failed there\nWho looks: anyone who finds it due\n\n\nIt stays in the merge queue meanwhile, because its own build failed.\n\nOnce that has happened, or if nobody is on it any more, anyone can end the wait: `gh ouro-pr merge 5`' --hold 101
+check "and it still stays" lacks "dequeuePullRequest"
+rm -f "$work/stub/queue-place" "$work/stub/after-dequeue"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
 expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
 check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
