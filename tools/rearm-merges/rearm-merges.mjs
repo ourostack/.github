@@ -4,7 +4,8 @@
 // "No AI co-author credit" rejects, so the PR shows BLOCKED with every check green and never merges. The one line the
 // ruleset accepts, Copilot's cloud's own, is put in the squash message when a commit has it (#749).
 // The rule: agents/prs-merge-within-30-minutes.md ("Merge with an explicit message").
-// It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets.
+// It also merges green Dependabot PRs labelled merge-when-green, a label their repository's dependabot.yml sets, and green Ouro
+// Current updates whose auto-merge couldn't be turned on.
 // A PR it took out of a merge queue gets its auto-merge back, since leaving the queue turns that off, or is told to queue
 // itself again (ourostack/ouro-ui#7606).
 // One it took out over a conflict that nobody takes up is offered to a Dev Box, with the `dev-box` label (#1155).
@@ -155,6 +156,14 @@ const queueGaveUp = (pr) => {
 export const MERGE_LABEL = "merge-when-green";
 export function wantsMergeWhenGreen(pr) {
   return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
+}
+
+// An Ouro Current update merges by auto-merge. GitHub won't turn that on where the repository doesn't allow it, nor once every
+// check has passed, and such an update then waits for somebody for ever (ourostack/theonlywaytocook#71). Ouro Current writes
+// this sentence only on one it wants merged. Auto-merge that was on and got turned off stays off.
+export function isPassedUpdate(pr) {
+  return pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("this pull request merges itself when they pass"))
+    && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent";
 }
 
 // Taking a PR out of the queue leaves its auto-merge off, so the keeper turns it back on for each PR it took out, unless
@@ -606,7 +615,7 @@ export function processPrs(open, args, opts = {}) {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
           log(`turned auto-merge back on for ${label(pr)}, which this took out of the queue`);
         }
-      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr)) && readyWithoutAutoMerge(pr)) {
+      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr)) && readyWithoutAutoMerge(pr)) {
         acted++;
         mergeNow(pr, opts);
       }
