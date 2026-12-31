@@ -108,11 +108,13 @@ set -euo pipefail
 run_main_copy() {
   [ -z "${OURO_PR_MAIN:-}" ] || return 0
   local self=${BASH_SOURCE[0]} latest err pid watcher status
+  # The alias has just fetched this very file, under the name mktemp gives.
+  case "${self##*/}" in tmp.*) [ -z "$(find "$self" -mmin -5 2>/dev/null)" ] || return 0 ;; esac
   latest=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-main.XXXXXX")
   err=$(mktemp "${TMPDIR:-/tmp}/ouro-pr-err.XXXXXX")
   gh api -H "Accept: application/vnd.github.raw" repos/ourostack/.github/contents/tools/ouro-pr/ouro-pr.sh >"$latest" 2>"$err" &
   pid=$!
-  (sleep 15 && kill "$pid" 2>/dev/null) &
+  (sleep 15 && kill "$pid") >/dev/null 2>&1 & # its sleep outlives it, and would hold a pipe we write to open
   watcher=$!
   status=0
   wait "$pid" || status=$?

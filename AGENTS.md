@@ -100,7 +100,7 @@ A site page carries the brand when:
 
 ## Families
 
-Every repository belongs to one product family, recorded as the org custom property `family` and as its `about:<repo>` entry in `surfaces.json`: `home` (this profile and the sites), `ouroboros` (the agent harness and what it needs), `desk`, `ouro-ui`, `apps`, `tools`, and `labs` (forks and experiments: tried in the open, not supported). A new repository gets its family in the same change that registers it, and a line in the matching section of `profile/README.md`. Labs repositories also carry the `labs` topic, so [one search](https://github.com/search?q=org%3Aourostack+topic%3Alabs+fork%3Atrue&type=repositories) lists them all.
+Every repository belongs to one product family, recorded as the org custom property `family` and as its `about:<repo>` entry in `surfaces.json`: `home` (this profile and the sites), `ouroboros` (the agent harness and what it needs), `desk`, `ouro-ui`, `apps`, `tools`, and `labs` (forks and experiments: tried in the open, not supported). A new repository gets its family in the same change that registers it, and a line in the matching section of `profile/README.md`, or its reason under `notOnProfile` in `surfaces.json` when it isn't meant for people; the daily check lists one that has neither. Labs repositories also carry the `labs` topic, so [one search](https://github.com/search?q=org%3Aourostack+topic%3Alabs+fork%3Atrue&type=repositories) lists them all.
 
 ## What is not a brand surface
 
