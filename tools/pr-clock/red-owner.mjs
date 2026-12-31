@@ -165,31 +165,37 @@ export function waitOn(comments) {
   return { until: until[1], why: short(why), moves: times.size - 1 };
 }
 
-// One sentence for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or to a branch
+// One line for the board. `pushedAt(issue)` gives the newest push to an open pull request for the issue, or to a branch
 // linked on it, or null. `unread(issue)` says whether some of those couldn't be read: then a claim that looks lapsed may be live.
+// A main can be red for several faults, each with its own issue, and whoever has one of them doesn't have the others (on
+// 31 December that hid one for over an hour). So an issue nobody has is named first, unless its last holder is on another.
 export function whoHas(issues, now, pushedAt = () => null, unread = () => false) {
-  let left = "", unknown = false;
-  const waits = [];
+  const free = [], has = [], maybe = [], waits = [];
   for (const issue of issues) {
     const link = `[#${issue.number}](${issue.url})`;
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
     const claim = claimOn(comments);
+    const held = (how) => has.push({ session: claim.session, line: `\`${claim.session}\` has it${how}` });
     if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
       const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
-      return `\`${claim.session}\` has it, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`;
+      held(`, ${claim.wait.until > Date.parse(now) ? "waiting until" : "and was to look again by"} ${when} UTC: ${link}. ${short(plain(claim.wait.why))}`);
+      continue;
     }
-    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) return `\`${claim.session}\` has it: ${link}`;
-    if (claim && unread(issue)) unknown = true;
-    if (claim) left ||= `. \`${claim.session}\` stopped: ${link}`;
+    if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
+    if (claim && unread(issue)) { maybe.push(claim.session); continue; }
     const wait = waitOn(comments);
-    if (!wait) { left ||= `: ${link}`; continue; }
-    if (Date.parse(wait.until) <= Date.parse(now)) left ||= `. Its wait ran out: ${link}`;
-    else if (wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body))) left ||= `. Its wait was moved ${wait.moves} times: ${link}`;
-    else waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
+    if (why === "") waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
+    else free.push({ session: claim?.session, line: `${NOBODY}${claim ? `. \`${claim.session}\` stopped` : why ?? ""}: ${link}` });
   }
-  if (unknown) return UNREAD;
-  return waits[0] ?? `${NOBODY}${left}`;
+  const isOn = (session) => has.some((h) => h.session === session);
+  const nobody = free.find((f) => !f.session || !isOn(f.session));
+  const unknown = maybe.some((session) => !isOn(session)) ? [UNREAD] : [];
+  const others = [...has.map((h) => h.line), ...unknown, ...waits];
+  if (nobody && others.length) return `${nobody.line}. Another fault: ${others[0]}`;
+  if (has.length && unknown.length) return `${others[0]}. Another fault: ${UNREAD}`;
+  return nobody?.line ?? others[0] ?? NOBODY;
 }
 
 const TEXT = "body createdAt updatedAt authorAssociation author{login} userContentEdits(first:50){nodes{diff}}";

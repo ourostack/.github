@@ -56,6 +56,18 @@ test("no issue is nobody's, and an issue without a claim or a wait is linked", (
   assert.equal(whoHas([issue()], NOW), `**Nobody has it**: ${LINK}`);
 });
 
+test("whoever has one fault doesn't have the others: the issue nobody has comes first, whatever the order", () => {
+  const TWO = "[#27](https://github.com/ourostack/x/issues/27)";
+  const other = (...comments) => issue(comments, { number: 27, url: "https://github.com/ourostack/x/issues/27" });
+  const [live, old] = ["2026-12-27T03:00:00Z", "2026-12-27T01:00:00Z"];
+  const taken = other(claim("a", live));
+  for (const both of [[taken, issue()], [issue(), taken]]) assert.equal(whoHas(both, NOW), `**Nobody has it**: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.equal(whoHas([taken, issue([claim("b", old)])], NOW), `**Nobody has it**. \`b\` stopped: ${LINK}. Another fault: \`a\` has it: ${TWO}`);
+  assert.match(whoHas([other(said(wait("2026-12-30T19:00Z"))), issue()], NOW), /^\*\*Nobody has it\*\*: \[#26\].*Another fault: Waiting until 2026-12-30/u);
+  assert.equal(whoHas([issue([claim("a", old)]), taken], NOW), `\`a\` has it: ${TWO}`, "its last holder is still on this main");
+  assert.equal(whoHas([taken, issue([claim("b", live)])], NOW), `\`a\` has it: ${TWO}`);
+});
+
 test("only somebody who can write to the repository can claim or hold it", () => {
   assert.equal(whoHas([issue([{ ...claim("stranger", "2026-12-27T03:00:00Z"), authorAssociation: "NONE" }])], NOW), `**Nobody has it**: ${LINK}`);
 });
@@ -242,4 +254,16 @@ test("a wait counts on any claim its holder made since it took the issue, and br
   assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
   assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
   assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
+});
+
+test("A fault whose claim can't be checked hides no other fault, and isn't hidden by one", () => {
+  const at = (minutes) => new Date(Date.parse("2026-12-31T12:00:00Z") + minutes * 60_000).toISOString();
+  const issue = (number, session, minutes) => ({ number, url: `https://github.com/o/r/issues/${number}`, body: "", createdAt: at(0), authorAssociation: "OWNER",
+    comments: { nodes: session ? [{ body: `<!-- ouro-claim: ${session} -->`, createdAt: at(minutes), authorAssociation: "OWNER" }] : [] } });
+  const board = (...issues) => whoHas(issues, at(300), () => null, (i) => i.number === 1);
+  const unsure = issue(1, "a", 1);
+  assert.equal(board(unsure), "could not read its issues");
+  assert.match(board(unsure, issue(2)), /^\*\*Nobody has it\*\*: \[#2\].*Another fault: could not read its issues$/);
+  assert.match(board(unsure, issue(3, "b", 290)), /^`b` has it: \[#3\].*Another fault: could not read its issues$/);
+  assert.match(board(unsure, issue(3, "a", 290)), /^`a` has it: \[#3\]\([^)]*\)$/);
 });

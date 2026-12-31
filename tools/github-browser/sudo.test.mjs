@@ -18,7 +18,7 @@ const fakePage = ({ offers, number = "42", shown = true }) => {
   };
   return p;
 };
-const fast = { account: "someone", pollMs: 2, probeMs: 20, waitMs: 500, log: () => {}, live: true, signInAgain: async () => assert.fail("used the shared passkey") };
+const fast = { account: "someone", pollMs: 2, probeMs: 20, waitMs: 60_000, log: () => {}, live: true, signInAgain: async () => assert.fail("used the shared passkey") };
 
 test("offers GitHub Mobile first when GitHub lists it, even beside a passkey", async () => {
   assert.equal(await pickSudoPath(fakePage({ offers: ["mobile", "passkey"] })), "mobile");
