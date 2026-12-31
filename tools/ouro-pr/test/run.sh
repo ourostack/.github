@@ -386,7 +386,7 @@ expect 0 "release by the holder comments the release marker" ouro "$work/c1/clon
 check "the release marker is posted" logged "<!-- ouro-claim-release: session-b -->"
 check "the release unassigns its own user" logged "--method DELETE repos/ourostack/example/issues/7/assignees -f assignees[]=alice"
 check "it says so" outputs "unassigned alice from #7."
-check "it unassigns while the claim still stands" bash -c "grep -E 'DELETE .*/assignees|POST .*/comments' '$work/stub/log' | head -n 1 | grep -q DELETE"
+check "it unassigns once the release is there" bash -c "grep -E 'DELETE .*/assignees|POST .*/comments' '$work/stub/log' | head -n 1 | grep -q POST"
 stub "$(claim7 session-b)"; refuse 'DELETE .*/assignees'
 expect 0 "a refused unassignment still releases" ouro "$work/c1/clone" session-b release 7
 check "the claim is released" logged "<!-- ouro-claim-release: session-b -->"

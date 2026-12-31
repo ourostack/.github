@@ -2289,7 +2289,15 @@ do_release() {
   [ -z "$status" ] || IFS='|' read -r _ who _ url _ <<<"$status"
   if [ "$who" != "$session" ]; then
     if [ -n "$to" ]; then drop_second_claims "$name" "$n" "$session" "$events"; say "#$n is not claimed by $session: nothing to hand over.${who:+ $who has it.}"; return 1; fi
-    say "#$n is not claimed by $session: nothing to release.${who:+ $who has it.}"; return 0
+    say "#$n is not claimed by $session: nothing to release.${who:+ $who has it.}"
+    # An earlier run may have released it, and not heard that it had, or been cut off before it took its user off.
+    IFS='|' read -r _ here _ <<<"$(claim_status "$now" "$claim_lapse_seconds" "" yes <<<"$events")"
+    if [ -z "$who" ] && [ "$here" = "$session" ] && [ "$dry" != 1 ]; then
+      assigned=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))' 2>/dev/null) || assigned=""
+      read_user
+      [ -z "$user_login" ] || [[ ",${assigned#*|}," != *",$user_login,"* ]] || unassign_user "$name" "$n" "$session"
+    fi
+    return 0
   fi
   if [ -n "$to" ]; then
     issue_state=$(gh api "repos/$name/issues/$n" --jq '.state + "|" + ([.assignees[].login] | join(","))') || { say "could not read #$n, so nothing was handed over."; exit 1; }
@@ -2312,10 +2320,11 @@ do_release() {
     if [ "$(tr '[:upper:]' '[:lower:]' <<<"$here")" = "$(tr '[:upper:]' '[:lower:]' <<<"$name")" ]; then find_left_work "$here"; fi
   fi
   if [ -n "$left" ]; then says=$(printf '%s\n' "$left" | release_words); else says=".${left_note:+$'\n\n'$left_note}"; fi
-  unassign_issue "$name" "$n" "$session"
   # A push that got no answer may land after the comment. That frees nobody else's claim, because only the holder's release counts and it keeps its date.
   keep_claim "$name" "$n" "$(printf 'Released by %s%s\n\n<!-- ouro-claim-release: %s -->' "$session" "$says" "$session")" "it was not released. Run the same command again"
   say "released #$n${posted:+ ($posted)}."
+  # Only now: an issue with nobody assigned that still reads as claimed looks free to whoever searches, and turns every claim away.
+  unassign_issue "$name" "$n" "$session"
   if [ -n "$left_unsaved" ]; then say "some of the work in this folder isn't on GitHub, so nobody else can get it. If it's for #$n, push it and comment on #$n with its branch."
   elif [ -z "$left$left_note" ]; then say "the release doesn't say whether you left any work, so the next session may wait to ask. Comment on #$n that nothing was started, or where the work is. Next time: gh ouro-pr release $n \"nothing was started\"."; fi
 }

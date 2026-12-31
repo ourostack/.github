@@ -509,6 +509,30 @@ same "and isn't posted again" "claimed a 1" "$(standing) $(comments)"
 new_issue; rm "$work/stub/ourostack/example.git"; echo "$no_comments" >"$work/stub/refuse"
 expect 1 "a claim that neither takes isn't made" ouro a claim "$ISSUE"
 same "nor is the issue assigned" 0 "$(grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log")"
+# Neither git nor GitHub takes a change of holder: the claim and its assignee stay, and running it again finishes it.
+assigned_to() { grep -c 'method POST repos/ourostack/example/issues/7/assignees' "$work/stub/log"; }
+neither() { # neither <name> <who has it after the retry> <unassigned then> <assigned then> <session> <args...>
+  local name=$1 after=$2 off=$3 on=$4; shift 4
+  new_issue; in_ref "$(claimed a)" 60; echo alice >"$work/stub/assignees"; rm "$work/stub/ourostack/example.git"; echo "$no_comments" >"$work/stub/refuse"
+  expect 1 "$name that neither takes" ouro "$@"
+  has "says that it isn't done" "GitHub refused the comment on #7, so it was not"
+  same "and leaves the claim and its assignee" "claimed a 0 0" "$(standing) $(unassigned) $(assigned_to)"
+  rm "$work/stub/refuse"; ln -s ../github.git "$work/stub/ourostack/example.git"
+  expect 0 "$name again, once git takes it" ouro "$@"
+  same "is done" "$after $off $on" "$(standing) $(unassigned) $(assigned_to)"
+}
+neither "a release" "free released-by" 1 0 a release "$ISSUE" "nothing was started"
+neither "a hand-on" "claimed b" 0 1 a release "$ISSUE" --to b "it's theirs"
+neither "a takeover" "claimed b" 0 1 b claim "$ISSUE" --take-over "it stopped" --from a
+new_issue; in_ref "$(claimed a)" 60; echo '/assignees' >"$work/stub/refuse"
+expect 0 "a release GitHub takes, but not the assignee off" ouro a release "$ISSUE" "nothing was started"
+has "says so" "GitHub didn't unassign alice, so #7 still looks taken"
+same "and stands" "free released-by" "$(standing)"
+rm "$work/stub/refuse"; echo alice >"$work/stub/assignees"; : >"$work/stub/log"
+expect 0 "running it again" ouro a release "$ISSUE" "nothing was started"
+same "takes it off" 1 "$(unassigned)"
+echo bob >"$work/stub/assignees"; : >"$work/stub/log"; ouro a release "$ISSUE" >/dev/null 2>&1
+same "and nobody else" 0 "$(unassigned)"
 new_issue; echo "$no_comments" >"$work/stub/refuse"
 expect 0 "while GitHub refuses comments, a claim is made" ouro a claim "$ISSUE"
 expect 0 "and taken over" ouro b claim "$ISSUE" --take-over "it stopped" --from a
