@@ -2952,6 +2952,8 @@ printf 'on:\n  push:\n    branches: [main]\n  pull_request:\n    paths: ["src/**
 expect 0 "a push limited to another branch does not hold a checkless merge" ouro "$clone" s merge 5
 printf 'on:\n  push:\n    branches: main\n  pull_request:\n    paths: ["src/**"]\n' >"$work/stub/workflow"
 expect 0 "one branch written without a list is still a branch limit" ouro "$clone" s merge 5
+printf 'on:\n  pull_request:\n    paths: &paths ["src/**"]\n  push:\n    branches: [main]\n    paths: *paths\n' >"$work/stub/workflow"
+expect 0 "a filter written once and named again is read like one written twice" ouro "$clone" s merge 5
 echo '[{"type":"file","path":".github/workflows/ci.yml","sha":"cccccccccccccccccccccccccccccccccccccccc"}]' >"$work/stub/workflows-head"
 printf 'on: push\n' >"$work/stub/workflow-head"; : >"$work/stub/log"
 expect 1 "an older copy on the head branch without the branch limit still holds the merge" ouro "$clone" s merge 5
