@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { InfraError } from "../infra/infra.mjs";
-import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
+import { gh, autoMergeOff, fetchRetry, fetchState, readGroup, blocker, everyWait, fmtAge, late, listRepos, owner, readRestOfChecks, redMains, render, stalledQueues, standingWaits, tooOld } from "./pr-clock.mjs";
 
 const NOW = "2026-11-07T20:00:00Z";
 const run = (name, status, conclusion = null, startedAt = "2026-11-07T19:40:00Z") => ({ __typename: "CheckRun", name, status, conclusion, startedAt });
@@ -73,6 +73,16 @@ test("every hold on a PR shows until it ends (housesitter#1625)", () => {
   assert.deepEqual(standingWaits(said(a, "> No longer waiting: done", `> ${a}`)), [a], "a quote is neither");
   assert.deepEqual(standingWaits(said(a, ended(9))), [a]);
   assert.deepEqual(standingWaits(said(a, b, ended(2), "No longer waiting on #749: they said yes")), [a], "a second note about b leaves a");
+});
+
+test("a wait that ended in its own comment has ended, and ends no other (#963)", () => {
+  const said = (...bodies) => pr({ comments: { nodes: bodies.map((body, i) => ({ authorAssociation: "MEMBER", body, createdAt: NOW, url: `https://github.com/o/r/pull/1#issuecomment-${i + 1}` })) } });
+  const [a, b] = ["Waiting on #9, because it is new", "Waiting on #749, because nobody knows"];
+  const edited = (id, was) => `No longer waiting: done\n\n<!-- ouro-hold-ended: ${id} -->\n\nThis wait ended at 2026-12-31T09:41Z. It was:\n\n> ${was}\n> \n> > its log`;
+  assert.deepEqual(everyWait(said(edited(1, a))), [{ id: "1", said: a, body: `${a}\n\n> its log`, createdAt: NOW, ended: true }]);
+  assert.deepEqual(standingWaits(said(a, edited(2, b))), [a]);
+  assert.deepEqual(standingWaits(said(edited(1, a), b)), [b]);
+  assert.deepEqual(standingWaits(said(edited(1, a), b, "No longer waiting on #9: it merged")), [b], "a second note about the first leaves the other");
 });
 
 test("UNSTABLE with a check still running waits for it instead of saying merge now", () => {
