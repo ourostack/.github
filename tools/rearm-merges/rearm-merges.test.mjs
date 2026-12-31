@@ -1246,6 +1246,45 @@ test("no turn is kept for an owner who can't be told about it, and it starts in 
   }
 });
 
+test("an update that keeps failing holds nobody until its owner has been told (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.behindBy = 3;
+  lane.tick(lane.pr(1));
+  lane.behindBy = 1;
+  lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1";
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates.splice(0), ["P2"]);
+  lane.down = null;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  lane.now += 29 * 60_000;
+  lane.down = (q, id) => q.includes("updatePullRequestBranch") && id === "P1";
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates, [], "a turn already announced survives it");
+  lane.now += 2 * 60_000;
+  lane.tick(lane.pr(1), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2"], "until its time is up");
+  assert.equal(lane.comments.length, 2);
+});
+
+test("a promised turn lasts its time even when an older notice's commit can't be placed (#1130)", (t) => {
+  const lane = ownerLane(t);
+  lane.behindBy = null;
+  lane.tick(lane.pr(1, PENDING("one")));
+  lane.heads.one = 3;
+  lane.behindBy = 1;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.match(lane.comments.at(-1).body, /keeps its turn for 30 minutes/);
+  lane.gone = "one";
+  lane.now += 29 * 60_000;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.deepEqual(lane.updates, []);
+  lane.now += 2 * 60_000;
+  lane.tick(lane.pr(1, PENDING("two")), lane.pr(2));
+  assert.deepEqual(lane.updates, ["P2"]);
+  assert.equal(lane.comments.length, 2);
+});
+
 test("an owner who updated keeps the turn even if GitHub hasn't settled the branch at each look after a merge (#1130)", (t) => {
   const unsettled = { mergeStateStatus: "UNKNOWN", mergeable: "UNKNOWN", ...squash("Why") };
   const lane = ownerLane(t);

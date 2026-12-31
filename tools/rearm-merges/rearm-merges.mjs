@@ -639,7 +639,9 @@ function ownerTurn(pr, comments, now) {
   const placed = notes.map((note) => ({ note, at: noticePosition(pr, note, position) }));
   const told = placed.find(({ at }) => at === position)?.note;
   const updates = new Set(placed.map(({ at }) => at).filter((at) => at && at !== position)).size;
-  const keptMs = !isStopped(pr, now) ? ownerTurnMs(updates) : told && !endsPromise(pr, now) ? promisedMs(told) : 0;
+  // At least what the notice for here promised, even when an older notice's commit can't be placed at this look.
+  const promised = told && !endsPromise(pr, now) ? promisedMs(told) : 0;
+  const keptMs = isStopped(pr, now) ? promised : Math.max(ownerTurnMs(updates), promised);
   return { marker: ownerMarker("workflow-update", `${position}:${headOid(pr)}`), behind, told, keptMs, open: keptMs > 0 && (!told || now - Date.parse(told.createdAt) < keptMs) };
 }
 
@@ -914,7 +916,8 @@ export function processPrs(open, args, opts = {}) {
         } else if (!opts.dryRun) comment(pr, `This PR is behind its base and changes a workflow file, which this bot's token may not update. ${action} (your token has the \`workflow\` scope); auto-merge then continues once green.`, log);
       } else if (TRANSIENT.test(msg) || QUOTA_OUT.test(msg) || HEAD_MOVED.test(msg)) {
         console.log(`::warning title=infra::${label(pr)}: ${msg}; the next tick tries again`);
-        if (ownerTurns.has(pr) && !pr.isInMergeQueue) keepFor(pr);
+        // Only a turn already announced, because one nobody was told about has no end.
+        if (ownerTurns.has(pr) && !pr.isInMergeQueue && wasPromised(pr, keeperSaid(pr, OWNER_UPDATE), now)) keepFor(pr);
       } else if (!opts.dryRun && settledAfterFailure(pr)) {
         console.log(`${label(pr)} changed under us (${msg}); on re-read it is merged, closed, queued, already armed or disarmed by someone else, so nothing to do`);
       } else {
