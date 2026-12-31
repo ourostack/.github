@@ -197,6 +197,7 @@ case "$*" in
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
+  "api graphql --paginate "*'object(oid:'*) jq -r "${@: -1}" "$STUB_DIR/queue-checks" ;;
   "api graphql "*isInMergeQueue*)
     if [ ! -f "$STUB_DIR/merge-status" ]; then
       [[ "$*" == *"resource(url:"* ]] || exit 1
