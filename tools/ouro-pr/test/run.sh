@@ -150,7 +150,7 @@ OLD=$((NOW-9000)); OLD_ISO=2027-01-15T05:30:00Z         # two and a half hours a
 # stub <events> [state] [fail]: what the stub gh answers for issue 7, and resets its log and its PR pushes.
 stub() {
   : >"$work/stub/log"; printf '%s\n' "$1" >"$work/stub/events"; printf '%s\n' "${2:-open}" >"$work/stub/state"; : >"$work/stub/pushes"; : >"$work/stub/pushed-at"
-  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
+  rm -f "$work/stub/fail" "$work/stub/after-comment" "$work/stub/after-unassign" "$work/stub/refuse" "$work/stub/assignees" "$work/stub/ignore-assignee" "$work/stub/edited" "$work/stub/posted" "$work/stub/branch-looks" "$work/stub/workflow-reads" "$work/stub/slow" "$work/stub/lost-answer" "$work/stub/edits-left" "$work/stub/while-stopping" "$work/stub/before-look" "$work/stub/before-edit" "$work/stub/after-edit" "$work/stub/after-edit-refuse"; if [ "${3:-}" = fail ]; then : >"$work/stub/fail"; fi
 }
 # pushes <url<TAB>head repository<TAB>branch>: what the stub gh lists as the open PRs that reference issue 7;
 # pushed_at <epoch|created_at>: when it says that branch was last pushed. refuse <pattern>: the calls GitHub refuses.
@@ -2162,7 +2162,7 @@ check "its writer is told how to record the wait" outputs 'This description seem
 # A wait on an open pull request (#731). The stub answers gh pr view from $STUB_DIR/pr, whatever the number.
 new_repo "$work/wait"
 clone="$work/wait/clone"
-said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {authorAssociation: $c[0], body: $c[1], url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
+said() { jq -cn '$ARGS.positional | to_entries | map((.value | split("|")) as $c | {id: "IC_\(.key + 101)", authorAssociation: $c[0], body: $c[1], author: (if $c[2] then {login: $c[2]} else null end), url: "https://github.com/ourostack/example/pull/5#issuecomment-\(.key + 101)"})' --args "$@"; }
 waiting_pr() { jq -n --argjson comments "$(said "$@")" '{number: 5, state: "OPEN", url: "https://github.com/ourostack/example/pull/5", baseRefName: "main", baseRefOid: "base1", headRefName: "feature", headRefOid: "head1", title: "A change", body: "What it does", comments: $comments}' >"$work/stub/pr"; }
 stub ""; waiting_pr; : >"$work/stub/target-repo"
 for flag in -R --repo; do
@@ -2566,7 +2566,7 @@ check "each with its own way to end it" outputs "pull/5 --hold 101 --done-waitin
 expect 1 "two holds: ending one says which" ouro "$clone" s merge 5 --done-waiting "ten of ten passed"
 check "so neither is ended" lacks "No longer waiting"
 expect 1 "one of two holds is ended" ouro "$clone" s merge 5 --hold 101 --done-waiting "ten of ten passed"
-check "the comment records which" logged "<!-- ouro-hold-ended: 101 -->"
+check "its comment records which" logged "<!-- ouro-hold-ended: 101 -->"
 check "the other still shows" outputs "Waiting on GitHub Support's answer"
 check "and nothing merges" lacks "pr merge"
 stub ""; waiting_pr "$runs" "$answer" "$(ended 101)"
@@ -2589,6 +2589,109 @@ stub ""; waiting_pr "$runs" "$answer" "$(ended 102)"
 expect 1 "repeating the command that ended one hold doesn't end the other" ouro "$clone" s merge 5 --done-waiting "Support says yes"
 check "so nothing is said on the pull request" lacks "pr comment"
 check "and nothing merges" lacks "pr merge"
+# GitHub often refuses our account new comments for half an hour or more, and still takes an edit (#963).
+comment_of() { jq -r --arg id "$1" '.comments[] | select(.url | endswith("-" + $id)) | .body' "$work/stub/pr"; }
+tool_wait() { printf 'Waiting on %s\n\nLook again by: 2027-01-16T08:00Z\nWhat ends the wait:\n- #9 merging\n\nOnce that has happened, or if nobody is on it any more (it was s), anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --hold <the link of this comment>`' "$1" "$pull" "$pull"; }
+pull=https://github.com/ourostack/example/pull/5
+wait_text=$(tool_wait "#9 to merge, because its test fails")
+clock_reads() { PR="$work/stub/pr" CLOCK="$here/../../pr-clock/pr-clock.mjs" node --input-type=module -e 'import { readFileSync } from "node:fs"; const { everyWait } = await import(process.env.CLOCK); for (const w of everyWait({ comments: { nodes: JSON.parse(readFileSync(process.env.PR, "utf8")).comments } })) console.log(`${w.ended} ${w.said}\n${w.body}`);'; }
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment'
+expect 0 "a wait ends while GitHub takes no new comment" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "and it merges" logged "pr merge --squash"
+same "its own comment says that it ended, what came of it, when and what it waited for" $'No longer waiting: #9 merged\n\n<!-- ouro-hold-ended: 101 -->\n\nThis wait ended at 2027-01-15T08:00Z. It was:\n\n> Waiting on #9 to merge, because its test fails\n> \n> What ends the wait:\n> - #9 merging' "$(comment_of 101)"
+expect 0 "so it holds nothing afterwards" ouro "$clone" s merge 5
+same "and the PR clock reads it as one that ended, with its own words" $'true Waiting on #9 to merge, because its test fails\nWaiting on #9 to merge, because its test fails\n\nWhat ends the wait:\n- #9 merging' \
+  "$(clock_reads)"
+first_read=$(clock_reads)
+stub ""; waiting_pr "OWNER|$wait_text|alice" "$answer"; refuse '^pr comment'
+expect 1 "one of two waits ends in its own comment" ouro "$clone" s merge 5 --hold 101 --done-waiting "#9 merged"
+same "the other's stays as it was" "${answer#*|}" "$(comment_of 102)"
+expect 1 "running that again without --hold doesn't end the other" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+same "which still stands" "${answer#*|}" "$(comment_of 102)"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment|^pr view .*--json comments'
+expect 0 "a wait read over REST ends in its own comment too" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "which says so" grep -q "^No longer waiting: #9 merged" <(comment_of 101)
+check "and it merges" logged "pr merge --squash"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse 'method PATCH'
+expect 0 "a wait whose edit is refused ends in a new comment" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "which says which" logged "pr comment $pull --body No longer waiting: #9 merged"
+check "and it merges" logged "pr merge --squash"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse 'method PATCH|^pr comment'
+expect 1 "when GitHub takes neither, nothing merges" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "it says that the wait still stands" outputs "not merged: GitHub took no comment that ends the wait, so it still stands"
+check "with GitHub's own words" outputs "API rate limit already exceeded"
+check "and leaves it alone" lacks "pr merge"
+stub ""; waiting_pr "OWNER|$wait_text|alice"
+expect 0 "a dry run of an end" ouro "$clone" s merge 5 --done-waiting "#9 merged" --dry-run
+same "changes no comment" "$wait_text" "$(comment_of 101)"
+
+# GitHub lets us edit anybody's comment, so only a wait this tool wrote is rewritten. The stub takes every edit here.
+typed="Waiting on my look at the colours, because I want to see them"
+for by in "|bob" "" "|alice"; do
+  stub ""; waiting_pr "OWNER|$typed$by"
+  expect 0 "a wait typed by hand ends (author: ${by#|})" ouro "$clone" s merge 5 --done-waiting "they are fine"
+  same "with its words as they were" "$typed" "$(comment_of 101)"
+  same "in a new comment, as before" $'No longer waiting: they are fine\n\nThat ends [this hold]('"$pull"$'#issuecomment-101).\n\n<!-- ouro-hold-ended: 101 -->' "$(comment_of 102)"
+  check "and it merges" logged "pr merge --squash"
+done
+hand_edits() { jq --arg by "$1" '.comments[0] |= (.edits = [{diff: .body, editor: {login: $by}}, {diff: "older", editor: {login: "alice"}}])' "$work/stub/pr" >"$work/stub/pr-new"; mv "$work/stub/pr-new" "$work/stub/pr"; }
+for case in "bob wrote it in the same form||bob" "bob changed it since|bob|alice" "it was changed on the web since|alice|alice" "a line was added below it||alice"; do
+  IFS='|' read -r why editor author <<<"$case"
+  text=$wait_text
+  case $why in *web*) text=${wait_text//$'\n'/$'\r\n'} ;; *below*) text+=$'\n\nAnd on my look at the colours.' ;; esac
+  stub ""; waiting_pr "OWNER|$text|$author"; [ -z "$editor" ] || hand_edits "$editor"
+  expect 0 "a wait of this tool's form ends when $why" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+  same "with its words as they were" "$text" "$(comment_of 101)"
+  check "and it merges" logged "pr merge --squash"
+done
+
+# Somebody changes the wait while a run ends it.
+more=$(tool_wait "#9 and on the privacy answer, because its test fails")
+for at in before-look before-edit after-edit; do
+  stub ""; waiting_pr "OWNER|$wait_text|alice"; printf '%s' "$more" >"$work/stub/$at"
+  expect 1 "a wait changed while a run ends it isn't ended ($at)" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+  same "and keeps the new text" "$more" "$(comment_of 101)"
+  check "and nothing merges" lacks "pr merge --squash"
+  check "which it says" outputs "omebody changed"
+done
+for at in before-look after-edit; do
+  stub ""; waiting_pr "OWNER|$typed|bob"; printf '%s and the words' "$typed" >"$work/stub/$at"
+  expect 1 "nor is one a person typed ($at)" ouro "$clone" s merge 5 --done-waiting "they are fine"
+  same "it still stands with its new words" "false $typed and the words" "$(clock_reads | head -n 1)"
+  check "and nothing merges" lacks "pr merge --squash"
+done
+
+# Two runs end one wait: the other's end arrives just before this one looks, or just before or after it edits.
+end_text() { printf 'No longer waiting: %s\n\n<!-- ouro-hold-ended: 101 -->\n\nThis wait ended at 2027-01-15T07:59Z. It was:\n\n%s' "$1" "$(printf '> Waiting on #9 to merge, because its test fails\n> \n> What ends the wait:\n> - #9 merging')"; }
+for at in before-look before-edit after-edit; do
+  stub ""; waiting_pr "OWNER|$wait_text|alice"; end_text "#10 merged" >"$work/stub/$at"
+  expect 0 "two runs can end one wait ($at)" ouro "$clone" s merge 5 --done-waiting "#11 merged"
+  same "and readers get its own words" "$first_read" "$(clock_reads)"
+  check "and it merges" logged "pr merge --squash"
+done
+
+# A wait set again while another run ends it.
+for at in while-stopping before-edit; do
+  stub ""; waiting_pr "OWNER|$wait_text|alice"; end_text "#9 merged" >"$work/stub/$at"
+  expect 1 "a wait that ended meanwhile isn't set again ($at)" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --hold 101
+  same "it stays ended" "$(end_text "#9 merged")" "$(comment_of 101)"
+  check "and it says what to do" outputs "without --hold if that wait has ended"
+done
+stub ""; waiting_pr "OWNER|$wait_text|alice"
+expect 0 "a wait nobody else touches is set again" ouro "$clone" s wait 5 "#9 to merge, because its test still fails. Look again by: 2027-01-16T09:00Z" --hold 101
+expect 0 "and ends in its own comment later" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "without a new one" lacks "pr comment"
+
+# GitHub makes the edit and loses its answer.
+stub ""; waiting_pr "OWNER|$wait_text|alice"; refuse '^pr comment'; : >"$work/stub/lost-answer"
+expect 0 "an edit that landed without an answer ends the wait" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "and it merges" logged "pr merge --squash"
+stub ""; waiting_pr "OWNER|$wait_text|alice"; : >"$work/stub/lost-answer"; echo 'userContentEdits|json comments|^pr comment' >"$work/stub/after-edit-refuse"
+expect 1 "one that can't be read back either doesn't merge" ouro "$clone" s merge 5 --done-waiting "#9 merged"
+check "it says that it can't tell" outputs "this can't tell whether the wait has ended"
+check "and doesn't say that it still stands" silent "still stands"
+rm -f "$work/stub/refuse"
+expect 0 "running it again merges" ouro "$clone" s merge 5 --done-waiting "#9 merged"
 stub ""; waiting_pr "$runs" "$answer"
 expect 1 "a hold that isn't there can't be ended" ouro "$clone" s merge 5 --hold 999 --done-waiting "done"
 check "and nothing is said on the pull request" lacks "pr comment"

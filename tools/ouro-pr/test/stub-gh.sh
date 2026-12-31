@@ -9,6 +9,7 @@
 # watch.sh is answered too: the PR's one check has passed, has failed with a $STUB_DIR/checks-fail file, and isn't there with a
 # $STUB_DIR/no-checks file. Anything else succeeds silently.
 echo "$*" >>"$STUB_DIR/log"
+jq() { command jq -S "$@"; } # gh sorts the keys of an object that --jq prints
 # A $STUB_DIR/refuse file holds a pattern: calls that match it are refused, as GitHub does when an allowance runs out.
 if [ -f "$STUB_DIR/refuse" ] && [[ "$*" =~ $(cat "$STUB_DIR/refuse") ]]; then echo "API rate limit already exceeded" >&2; exit 1; fi
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
@@ -57,6 +58,31 @@ if [ -d "$STUB_DIR/github.git" ]; then
       jq -r "${@: -1}" <<<"$pages"; exit ;;
   esac
 fi
+# A comment of the pull request in $STUB_DIR/pr is edited, read with its history and deleted there, whoever wrote it, as GitHub lets
+# anybody with write access. We are alice. "while-stopping", "before-look", "before-edit" and "after-edit" files hold the text bob gives comment 101 at
+# that moment, once. With a "lost-answer" file an edit's answer fails, and an "after-edit-refuse" file is what's refused from then on.
+if [ -f "$STUB_DIR/pr" ]; then
+  save_pr() { jq "$@" "$STUB_DIR/pr" >"$STUB_DIR/pr-new" && mv "$STUB_DIR/pr-new" "$STUB_DIR/pr"; }
+  edited() { save_pr --arg id "$1" --arg by "$2" --arg body "$3" '.comments |= map(if .id == "IC_" + $id then .edits = [{diff: $body, editor: {login: $by}}] + (.edits // [{diff: .body, editor: .author}]) | .body = $body else . end)'; }
+  bob_at() { [ ! -f "$STUB_DIR/$1" ] || { edited 101 bob "$(cat "$STUB_DIR/$1")"; rm "$STUB_DIR/$1"; }; }
+  case "$*" in
+    "api graphql -f id=IC_"*userContentEdits*)
+      bob_at before-look; id=${4#id=}
+      jq --arg id "$id" '{data: {viewer: {login: "alice"}, node: (.comments[] | select(.id == $id) | {databaseId: (.id[3:] | tonumber), body, viewerDidAuthor: (.author.login == "alice"), userContentEdits: {nodes: (.edits // [])}})}}' "$STUB_DIR/pr" | jq -c "${@: -1}"; exit ;;
+    "api graphql "*isInMergeQueue*) bob_at while-stopping ;;
+    "api --method PATCH repos/ourostack/example/issues/comments/1"[0-9][0-9]" "*)
+      id=${4##*/}; body=${*: -1}; bob_at before-edit; edited "$id" alice "${body#body=}"; bob_at after-edit
+      [ ! -f "$STUB_DIR/after-edit-refuse" ] || mv "$STUB_DIR/after-edit-refuse" "$STUB_DIR/refuse"
+      if [ -f "$STUB_DIR/lost-answer" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+      [ "$5" != --jq ] || echo "https://github.com/ourostack/example/pull/5#issuecomment-$id"
+      exit ;;
+    "api --method DELETE repos/ourostack/example/issues/comments/1"[0-9][0-9]" "*) save_pr --arg id "IC_${4##*/}" '.comments |= map(select(.id != $id))'; exit ;;
+    "pr comment https://github.com/ourostack/example/pull/5 --body "*)
+      id=$(jq '.comments | length + 101' "$STUB_DIR/pr")
+      save_pr --arg id "$id" --arg body "$5" '.comments += [{id: ("IC_" + $id), authorAssociation: "OWNER", author: {login: "alice"}, body: $body, url: "https://github.com/ourostack/example/pull/5#issuecomment-\($id)"}]'
+      bob_at after-edit; echo "https://github.com/ourostack/example/pull/5#issuecomment-$id"; exit ;;
+  esac
+fi
 case "$*" in
   "repo view "*"nameWithOwner,defaultBranchRef"*)
     if [ -f "$STUB_DIR/fork" ]; then
@@ -97,7 +123,8 @@ case "$*" in
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
     if [ -f "$STUB_DIR/open-pulls" ]; then jq -r "${@: -1}" "$STUB_DIR/open-pulls"; else cat "$STUB_DIR/pushes"; fi ;;
-  "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null || echo "[]" ;;
+  "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
+    jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
   "api repos/ourostack/"*"/issues/2"[12]" --jq .pull_request "*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
