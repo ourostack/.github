@@ -50,6 +50,8 @@ released() { printf 'Released by %s: %s\n\n<!-- ouro-claim-release: %s -->' "$1"
 taken() { printf 'Taken over by %s from %s: stopped\n\n<!-- ouro-claim: %s -->' "$1" "$2" "$1"; }
 tip() { github rev-parse refs/ouro-claims/7; }
 standing() { ouro "" status "$ISSUE" 2>/dev/null | cut -d' ' -f1-2; }
+# status tells how a pull request merges, so its claims are read as an issue's.
+on_pull() { rm -f "$work/stub/is-pull"; standing; }
 comments() { jq length "$work/stub/comments"; }
 commits() { github rev-list --count refs/ouro-claims/7 2>/dev/null || echo 0; }
 has() { if grep -F -- "$2" "$work/out" >/dev/null; then ok "$1"; else bad "$1" "$work/out"; fi; }
@@ -242,10 +244,16 @@ expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"
 same "in git" "claimed b 2 0" "$(standing) $(commits) $(comments)"
 new_issue; : >"$work/stub/is-pull"; in_comment "$(claimed a)" 100
 expect 0 "a claim on a pull request is handed on" ouro a release "$ISSUE" --to b "it's theirs"
-same "in a comment" "claimed b 0 2" "$(standing) $(commits) $(comments)"
+same "in a comment" "0 2" "$(commits) $(comments)"
 echo "$no_comments" >"$work/stub/refuse"
-expect 1 "one whose release GitHub refuses isn't released" ouro b release "$ISSUE" "nothing was started"
-same "because nobody would see it in git" "claimed b 0 2" "$(standing) $(commits) $(comments)"
+expect 0 "it is released while GitHub refuses comments" ouro b release "$ISSUE" "nothing was started"
+same "in git" "free released-by 1 2" "$(on_pull) $(commits) $(comments)"
+new_issue; : >"$work/stub/is-pull"; echo "$no_comments" >"$work/stub/refuse"
+expect 0 "a pull request is claimed while GitHub refuses comments" ouro a claim "$ISSUE"
+expect 1 "which refuses it to others" ouro b claim "$ISSUE"
+expect 0 "it is handed on" ouro a release "$ISSUE" --to b "it's theirs"
+expect 0 "and taken over" ouro c claim "$ISSUE" --take-over "it stopped" --from b
+same "all in git" "claimed c 3 0" "$(on_pull) $(commits) $(comments)"
 
 # Notes on a claim.
 new_issue; in_ref "$(claimed a)" 130

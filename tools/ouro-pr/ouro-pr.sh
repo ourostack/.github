@@ -1050,14 +1050,13 @@ comment_landed() {
   [ -n "$found" ] && printf '%s' "$found"
 }
 
-# Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it. A $5 says it is a takeover or a
-# release, which then goes with the claims kept in git: GitHub refuses comments for most of an hour once our account has posted too many
-# (#963). A pull request's doesn't, because nobody would see it there.
+# Posts comment $3 on issue $2 and sets posted, its link. $4 says what isn't done if GitHub refuses it. A $5 says it is a takeover, a
+# release or a claim on a pull request, which then goes with the claims kept in git: GitHub refuses comments for most of an hour once our
+# account has posted too many (#963), and nobody could take up work until then.
 issue_comment() {
-  local kind="" began=$SECONDS
+  local began=$SECONDS
   if posted=$(run gh api --method POST "repos/$1/issues/$2/comments" --jq .html_url -f body="$3") || posted=$(comment_landed "$1" "$2" "$3" "$began"); then return 0; fi
-  if [ -n "${5:-}" ] && [ "$claims_in_git" = 1 ] && kind=$(gh api "repos/$1/issues/$2" --jq 'if .pull_request then "pull" else "issue" end') && [ "$kind" != pull ] \
-    && write_claim "$1" "$2" "$3"; then say "GitHub refused the comment on #$2, so it's kept in git with the issue's claims: $posted"; return 0; fi
+  if [ -n "${5:-}" ] && write_claim "$1" "$2" "$3"; then say "GitHub refused the comment on #$2, so it's kept in git with #$2's claims: $posted"; return 0; fi
   if [ -n "$unsure" ]; then
     if claim_landed "$1" "$2" "$unsure"; then posted=$unsure; unsure=""; return 0; fi
     say "GitHub refused the comment on #$2 and didn't say whether it took the same words in git, so it isn't known whether this was done. See what stands: gh ouro-pr status https://github.com/$1/issues/$2. If that doesn't show it, run the same command again."
@@ -1066,15 +1065,15 @@ issue_comment() {
   say "GitHub refused the comment on #$2, so $4."; exit 1
 }
 
-# Keeps claim $3 on issue $2 in git, where it needs no comment, or posts it as a comment when git can't. A pull request's claims
-# are always comments. $4 says what isn't done if GitHub refuses both.
+# Keeps claim $3 on issue $2 in git, where it needs no comment, or posts it as a comment when git can't. On a pull request
+# it's a comment first, where whoever works on it reads it, and goes to git when GitHub refuses that. $4 says what isn't done if GitHub refuses both.
 claims_in_git=1
 keep_claim() {
   if [ "$claims_in_git" = 1 ]; then
     if write_claim "$1" "$2" "$3"; then return 0; fi
     say "git couldn't keep this with #$2's claims, so it's a comment."
-  fi
-  issue_comment "$1" "$2" "$3" "$4"
+    issue_comment "$1" "$2" "$3" "$4"
+  else issue_comment "$1" "$2" "$3" "$4" kept; fi
 }
 
 # Takes back this run's claim $3 on issue $2, by its link.
