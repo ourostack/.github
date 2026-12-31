@@ -3,6 +3,7 @@
 // see each working. Why, and how to call it: README.md beside this file.
 // Usage: GH_TOKEN=... GITHUB_REPOSITORY=owner/name [SHIPS=$'v2- engine/\nv0. src/'] node see-it-working.mjs [--dry-run] [--help]
 import { execFileSync } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -353,4 +354,8 @@ export function main(argv = process.argv.slice(2), { run: execute = run, env = p
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) process.exitCode = main();
+let isMain = process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (process.argv[1] && !isMain) {
+  try { isMain = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href; } catch {}
+}
+if (isMain) process.exitCode = main();

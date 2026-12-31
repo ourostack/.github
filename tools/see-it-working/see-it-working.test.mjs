@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ALONE, BODY, FIXES, PULLS, main, names, pin, run } from "./see-it-working.mjs";
@@ -651,6 +651,7 @@ test("the command runs from a path containing URL special characters", () => {
     const cli = (...args) => spawnSync(process.execPath, [script, ...args], {
       encoding: "utf8", env: { ...process.env, GITHUB_REPOSITORY: "o/r", FROM: "not-a-time" },
     });
+
     const help = cli("--help");
     assert.equal(help.status, 0);
     assert.match(help.stdout, /Usage:/);
@@ -662,6 +663,28 @@ test("the command runs from a path containing URL special characters", () => {
       assert.notEqual(run.status, 0);
       assert.match(run.stderr, /not-a-time/);
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the command runs through a symbolic link", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "see-it-working-"));
+  try {
+    const script = join(dir, "see-it-working.mjs"), link = join(dir, "link.mjs");
+    copyFileSync(new URL("./see-it-working.mjs", import.meta.url), script);
+    try {
+      symlinkSync(script, link, "file");
+    } catch (error) {
+      if (["EPERM", "EACCES", "ENOTSUP"].includes(error.code)) return t.skip("symbolic links are unavailable");
+      throw error;
+    }
+    const help = spawnSync(process.execPath, [link, "--help"], { encoding: "utf8" });
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /Usage:/);
+    const unknown = spawnSync(process.execPath, [link, "--dry-rnu"], { encoding: "utf8" });
+    assert.equal(unknown.status, 2);
+    assert.match(unknown.stderr, /--dry-rnu/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
