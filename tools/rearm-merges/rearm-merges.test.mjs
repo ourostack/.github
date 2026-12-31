@@ -365,6 +365,26 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
   }
 });
 
+test("merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off", () => {
+  const merged = [];
+  setTransport((query, vars) => { if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]); return {}; });
+  const says = "Your checks decide: this pull request merges itself when they pass.";
+  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move } = {}) => ({
+    id, number: 1, title: "Update to Ouro UI", body, mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, author: { login },
+    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+  });
+  try {
+    processPrs([
+      pr("passed"), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
+      pr("held", { body: "Somebody turned auto-merge off, so this pull request waits until somebody turns it back on or merges it." }),
+      pr("turned off", { move: "AutoMergeDisabledEvent" }),
+    ].map((one) => one.id === "no checks" ? { ...one, commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: null } }] } } : one), new Set());
+    assert.deepEqual(merged, [["passed", "sha-passed"]]);
+  } finally {
+    setTransport(null);
+  }
+});
+
 test("queues a green Dependabot PR where the branch has a merge queue that doesn't squash, and gives up after two rejections", () => {
   const calls = [];
   setTransport((query, vars) => (calls.push([/\{(\w+)\(input/.exec(query)?.[1], vars]), {}));
