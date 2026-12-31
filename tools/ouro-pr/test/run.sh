@@ -916,8 +916,17 @@ refused 'I don'"'"'t know "--lable". Did you mean --label?' --lable bug
 refused 'I don'"'"'t know "-z".' -z
 refused '--label needs a value' --label --dry-run
 refused '--label needs a value' --label
+refused '--label needs a value' --label --fill=true
+for flag in --title --base --body-file; do refused "$flag needs a value" "$flag" --dry-run; done
+refused 'I don'"'"'t know "-f.".' -f. stauts
+refused 'nothing goes after --, and "stauts" does' -- stauts
+refused 'help goes first' --title Add help
+for flag in --draft=true -d=true -fd; do refused 'no drafts' "$flag"; done
+refused '--dry-run is true or false' --dry-run=yes
+refused '--done-waiting goes with a command' --done-waiting "all fixed"
+refused '--hold goes with a command' --hold 5 --done-waiting "all fixed"
 refused 'merge goes first: gh ouro-pr merge' merge 12
-for words in help "--dry-run help" "help claim"; do
+for words in help "--dry-run help" "help claim" "help help" --help=true; do
   stub ""
   # shellcheck disable=SC2086 # one argument a word
   expect 0 "$words prints help" ouro "$work/w1/clone" "" $words
@@ -928,10 +937,18 @@ done
 stub ""
 expect 2 "help for a mistyped command is refused" ouro "$work/w1/clone" "" help cliam
 check "it names the likely one" outputs "Did you mean claim?"
+mkdir -p "$work/alone/bin"; cp "$script" "$work/alone/ouro-pr.sh"
+printf '#!/bin/sh\nexit 1\n' >"$work/alone/bin/gh"; cp "$work/alone/bin/gh" "$work/alone/bin/curl"; chmod +x "$work/alone/bin/"*
+expect 2 "help that can't be fetched fails" env OURO_PR_MAIN=1 PATH="$work/alone/bin:$PATH" bash "$work/alone/ouro-pr.sh" help watch
+check "and doesn't call the command unknown" silent "I don't know"
+stub ""
+expect 0 "--dry-run=true is a dry run" ouro "$work/w1/clone" "" --body-file "$body" --dry-run=true
+check "it prints the push" outputs "[dry-run] git push"
+check "and doesn't make it" not_pushed "$work/w1" feature
 stub ""
 expect 0 "flags for gh pr create are passed on with their values" ouro "$work/w1/clone" "" --body-file "$body" \
-  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit
-check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit"
+  --label bug -l ui --label=docs -lsmall --milestone "Next one" --fill -fa alice --no-maintainer-edit --label -wip --body "- one" --draft=false --
+check "each value gets through" logged "--label bug -l ui --label=docs -lsmall --milestone Next one --fill -fa alice --no-maintainer-edit --label -wip --body - one"
 check "and the branch is pushed" pushed "$work/w1" feature
 # An older gh lists --fill without [=true|false].
 sed -i.new 's/\[=true|false\]/   /' "$work/stub/create-help"

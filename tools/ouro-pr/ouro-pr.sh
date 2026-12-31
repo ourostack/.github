@@ -1713,6 +1713,7 @@ gh ouro-pr status <issue-or-pr>: for an issue, prints claimed, lapsed, free, or 
   For a pull request, says whether it is queued, set to merge, waiting, or unset, and gives queue details.
 HELP
       ;;
+    help) whole_help ;;
     *) return 1 ;;
   esac
 }
@@ -1730,6 +1731,7 @@ whole_help() {
 }
 COMMANDS="merge wait claim release unclaim watch status help"
 OWN_FLAGS="--title --body-file --base --dry-run --as --take-over --probe --help"
+OTHER_FLAGS="-h --hold --done-waiting --to --from --renew" # and those of its other commands
 # The one of $2... that $1 is at most two slips from: a letter missing, added, changed or swapped with the next.
 nearest() {
   local typed=$1; shift
@@ -1747,6 +1749,11 @@ nearest() {
       if (d[n, m] < best && d[n, m] < n) { best = d[n, m]; name = $0 } }
     END { if (name != "") print name }'
 }
+no_drafts() {
+  echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2
+  echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2
+  exit 2
+}
 # Refuses $1, naming the one of $2... it is nearest to.
 unknown() {
   local typed=$1 near; shift
@@ -1755,28 +1762,50 @@ unknown() {
   usage >&2
   exit 2
 }
+# Reads the flags of gh pr create, once, for $1.
+read_create_help() {
+  [ -n "$create_help" ] || create_help=$(gh pr create --help 2>/dev/null) ||
+    { say "could not read which flags gh pr create takes, so $1 is not checked and nothing was pushed."; exit 2; }
+}
 # How gh pr create takes the flag $1, by the help of the gh that will run it: "value" when the next word is its value, "alone"
-# when it isn't, and nothing when it has no such flag. The help reads "-l, --label name" for a value, and "--fill[=true|false]"
+# when it isn't, "draft" when it asks for one, and nothing when it has no such flag. The help reads "-l, --label name" for a value, and "--fill[=true|false]"
 # or, in an older gh, "--fill   Use ..." for none.
 create_help=""
 create_flag() {
-  local letters name=${1%%=*} line
+  local letters name=${1%%=*} line answer=alone
   if [[ $1 == --* ]]; then
+    [[ $name =~ ^--[a-z][a-z-]*$ ]] || return 0
     line=$(grep -E -- "^ +(-[A-Za-z], )?$name( |\[|\$)" <<<"$create_help") || return 0
     if [[ $1 != *=* ]] && [[ $line =~ $name\ [^\ ] ]]; then echo value; else echo alone; fi
     return
   fi
   letters=${1#-}
   while [ -n "$letters" ]; do
+    [[ ${letters:0:1} == [A-Za-z] ]] || return 0
     line=$(grep -E -- "^ +-${letters:0:1}, --" <<<"$create_help") || return 0
+    if [ "${letters:0:1}" = d ]; then answer=draft; fi
     letters=${letters:1}
     if [[ $line =~ --[a-z-]+\ [^\ ] ]]; then
-      if [ -n "$letters" ]; then echo alone; else echo value; fi
+      if [ -z "$letters" ] && [ $answer = alone ]; then answer="value"; fi
+      echo $answer
       return
     fi
     case $letters in =*) break ;; esac
   done
-  echo alone
+  echo $answer
+}
+# Refuses the flag $1 when what follows it, $2, is missing or is itself a flag, so its own value was left out. A value that only
+# looks like one, such as -wip, is a value.
+needs_value() {
+  if [ $# -ge 2 ]; then
+    [[ $2 == -?* && $2 != *[[:space:]]* ]] || return 0
+    if [[ " $OWN_FLAGS $OTHER_FLAGS " != *" ${2%%=*} "* ]]; then
+      read_create_help "$2"
+      [ -n "$(create_flag "$2")" ] || return 0
+    fi
+  fi
+  say "$1 needs a value. Nothing was pushed."
+  exit 2
 }
 # gh ouro-pr watch ...: runs watch.sh, this clone's in a clone and main's otherwise. The alias runs this script from the shared
 # temp folder, where a watch.sh beside it would be somebody else's. The raw address costs no API call. When $in_place says exec, the
@@ -1836,13 +1865,27 @@ if [ -z "$command" ] && { [ "${1:-}" = claim ] || [ "${1:-}" = release ] || [ "$
   fi
   case $claim_issue in ''|*[!0-9]*) echo "ouro-pr: $claim_cmd needs an issue: its number, such as 12, or its link" >&2; exit 2 ;; esac
 fi
+only_help=$# # how many words are left while nothing but --dry-run came before
 while [ $# -gt 0 ]; do
+  # gh takes these with a value too, and --dry-run=true has to be a dry run.
+  case "$1" in --dry-run=*|--help=*|--probe=*|--draft=*|-h=*|-d=*)
+    case ${1#*=} in
+      1|t|T|true|True|TRUE) set -- "${1%%=*}" "${@:2}" ;;
+      0|f|F|false|False|FALSE)
+        case $1 in --dry-run=*) dry=0 ;; --probe=*) probe=0 ;; esac
+        shift; continue ;;
+      *) say "${1%%=*} is true or false, not \"${1#*=}\". Nothing was pushed."; exit 2 ;;
+    esac ;;
+  esac
   if [ -n "$command" ] && [[ $1 == -* ]]; then
     case "$command:$1" in
       *:-R|*:--repo|*:--repo=*|*:--dry-run|*:--help|*:-h|merge:--done-waiting|merge:--hold|wait:--hold|wait:--as|claim:--as|claim:--renew|claim:--take-over|claim:--from|release:--as|release:--to) ;;
       *) say "$command does not take $1"; exit 2 ;;
     esac
   fi
+  case "$command:$1" in :--hold|:--done-waiting|:--to)
+    say "$1 goes with a command, such as gh ouro-pr merge, wait or release. Nothing was pushed."; exit 2 ;;
+  esac
   case "$1" in
     -R|--repo|--repo=*)
       [ -n "$command" ] || { say "-R/--repo is not supported when publishing; set GH_REPO instead"; exit 2; }
@@ -1851,10 +1894,10 @@ while [ $# -gt 0 ]; do
       else [ $# -ge 2 ] || { say "$1 needs owner/repo"; exit 2; }; selected_repo=$2; shift 2; fi
       [[ $selected_repo =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || { say "-R/--repo needs owner/repo"; exit 2; } ;;
     --title|-t|--body-file|-F|--base|-B)
-      [ $# -ge 2 ] || { echo "ouro-pr: $1 needs a value" >&2; exit 2; }
+      needs_value "${@:1:2}"
       case "$1" in --title|-t) title="$2" ;; --body-file|-F) body_file="$2" ;; *) base="$2" ;; esac
       shift 2 ;;
-    --dry-run) dry=1; shift ;;
+    --dry-run) dry=1; only_help=$((only_help - 1)); shift ;;
     --as) [ $# -ge 2 ] && [[ $2 != -* ]] || { echo "ouro-pr: --as needs a session name" >&2; exit 2; }; as=$2; shift 2 ;;
     --renew) [ "$command" = claim ] || { say "--renew is only for claim"; exit 2; }; renew_claim=1; shift ;;
     --to)
@@ -1872,21 +1915,20 @@ while [ $# -gt 0 ]; do
       case $hold in ''|*[!0-9]*) echo "ouro-pr: --hold needs the number or link of the comment that holds it" >&2; exit 2 ;; esac
       shift 2 ;;
     --probe) probe=1; shift ;;
-    --draft|-d) echo "ouro-pr: no drafts. Publish when the work is done and has passed every review and local check." >&2
-      echo "To run the checks before that, push the branch and start them on it: gh workflow run <file>.yml --ref <branch> (each workflow with workflow_dispatch)." >&2; exit 2 ;;
+    --draft|-d) no_drafts ;;
     -h|--help) whole_help; exit 0 ;;
+    --) # ends the flags
+      [ $# -eq 1 ] || { say "nothing goes after --, and \"$2\" does. Nothing was pushed."; exit 2; }
+      shift ;;
     -*)
-      [ -n "$create_help" ] || create_help=$(gh pr create --help 2>/dev/null) ||
-        { say "could not read which flags gh pr create takes, so $1 is not checked and nothing was pushed."; exit 2; }
-      takes=""
-      if [[ $1 =~ ^(--[a-z][a-z-]*(=.*)?|-[A-Za-z].*)$ ]]; then takes=$(create_flag "$1"); fi
+      read_create_help "$1"
+      takes=$(create_flag "$1")
       case $takes in
-        value)
-          [ $# -ge 2 ] && ! [[ $2 =~ ^--?[A-Za-z][A-Za-z-]*$ ]] || { say "$1 needs a value. Nothing was pushed."; exit 2; }
-          extra+=("$1" "$2"); shift 2 ;;
+        value) needs_value "${@:1:2}"; extra+=("$1" "$2"); shift 2 ;;
+        draft) no_drafts ;;
         alone) extra+=("$1"); shift ;;
         *)
-          # shellcheck disable=SC2046 # one flag a word
+          # shellcheck disable=SC2046,SC2086 # one flag a word
           unknown "$1" $OWN_FLAGS $(grep -oE -- '^ +(-[A-Za-z], )?--[a-z-]+' <<<"$create_help" | grep -oE -- '--[a-z-]+') ;;
       esac ;;
     *)
@@ -1897,13 +1939,13 @@ while [ $# -gt 0 ]; do
         wait_for=$1
       elif [ -n "$command" ]; then
         say "$command does not take the extra argument: $1"; exit 2
-      elif [ "$1" = help ]; then
+      elif [ "$1" = help ] && [ $# -eq "$only_help" ]; then
         if [ $# -lt 2 ] || [[ $2 == -* ]]; then whole_help; exit 0; fi
-        if command_help "$2"; then exit 0; fi
+        if [[ " $COMMANDS " == *" $2 "* ]]; then command_help "$2" || exit $?; exit 0; fi
         # shellcheck disable=SC2086 # one command a word
         unknown "$2" $COMMANDS
       elif [[ " $COMMANDS " == *" $1 "* ]]; then
-        say "$1 goes first: gh ouro-pr $1 ... Nothing was pushed."; exit 2
+        say "$1 goes first: gh ouro-pr $1 ... Nothing was pushed. A value with spaces goes in quotes."; exit 2
       else
         # shellcheck disable=SC2086 # one command a word
         unknown "$1" $COMMANDS
