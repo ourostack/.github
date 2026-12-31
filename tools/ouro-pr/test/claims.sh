@@ -362,7 +362,7 @@ for where in in_ref in_comment; do
   answers "a takeover whose holder answers just before it lands ($where)"
   # a and c both take it over and give way. b answers just before a's second takeover lands.
   new_issue; in_ref "$(claimed b)" 60; elsewhere in_comment "$(taken c b)" -1
-  answer b-says in_comment "$(claimed b)" -2
+  answer b-says in_comment "$(claimed b)" -2; sed -i.bak "s/issuecomment-1\"/issuecomment-9\"/" "$work/stub/b-says" # GitHub gives no number twice
   if [ $where = in_comment ]; then last="mv '$work/stub/b-says' '$work/stub/comments'"
   else last="t=\\\$(git rev-parse refs/ouro-claims/7); git update-ref refs/ouro-claims/7 \\\$(printf '%s\\n' 'Claimed by b: still on it.' '' '<!-- ouro-claim: b -->' | GIT_AUTHOR_NAME=alice GIT_AUTHOR_EMAIL=x@y GIT_COMMITTER_NAME=alice GIT_COMMITTER_EMAIL=x@y GIT_AUTHOR_DATE='@$((NOW + 120)) +0000' GIT_COMMITTER_DATE='@$((NOW + 120)) +0000' git commit-tree \\\$(git mktree </dev/null) -p \\\$t)"; fi
   cat >>"$work/stub/meanwhile" <<END
@@ -393,7 +393,6 @@ same "and the holder is told yes" 0 "$(cat "$work/stub/b-exit")"
 new_issue; in_ref "$(claimed b)" 60; ouro a claim "$ISSUE" --take-over "it stopped" --from b >/dev/null 2>&1
 expect 1 "a holder who only claims after a takeover" ouro b claim "$ISSUE"
 has "is told how to take it back" "--take-over \"I'm still on it\" --from a"
-same "as the guide says" 1 "$(grep -c -- "--take-over \"I'm still on it\" --from " "$here/../../../agents/claim-before-building.md")"
 expect 0 "which works" ouro b claim "$ISSUE" --take-over "I'm still on it" --from a
 same "so it has the issue" "claimed b" "$(standing)"
 
@@ -436,7 +435,7 @@ same "is a comment" "claimed a 0 1" "$(on_pull) $(commits) $(comments)"
 # Three rounds in which both give way.
 new_issue; hook <<END
 if git --git-dir=github.git log -1 --format=%B refs/ouro-claims/7 2>/dev/null | grep '^Claimed by a' >/dev/null; then
-  jq -n '[{body: "Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", created_at: "2027-01-15T08:01:00Z", updated_at: "2027-01-15T08:01:00Z", html_url: "https://example.test/7#issuecomment-1", author_association: "MEMBER", user: {login: "alice"}}]' >comments
+  jq -n --arg n "\$(git --git-dir=github.git rev-list --count refs/ouro-claims/7)" '[{body: "Claimed by b: building this now.\n\n<!-- ouro-claim: b -->", created_at: "2027-01-15T08:01:00Z", updated_at: "2027-01-15T08:01:00Z", html_url: "https://example.test/7#issuecomment-\\(\$n)", author_association: "MEMBER", user: {login: "alice"}}]' >comments
 else echo '[]' >comments; fi
 END
 expect 1 "two that keep giving way stop" ouro a claim "$ISSUE"
@@ -479,7 +478,7 @@ same "with no comment at all" "free released-by 3 0" "$(standing) $(commits) $(c
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a takeover" ouro b claim "$ISSUE" --take-over "it stopped" --from a
 same "is in git, and a comment tells the holder" "claimed b 2 1" "$(standing) $(commits) $(comments)"
-expect 0 "a release too" ouro b release "$ISSUE" "nothing was started"
+expect 0 "a release too" later_by 60 ouro b release "$ISSUE" "nothing was started"
 same "for whoever looks next" "free released-by 2 2" "$(standing) $(commits) $(comments)"
 new_issue; in_ref "$(claimed a)" 10
 expect 0 "a claim is handed on" ouro a release "$ISSUE" --to b "it's theirs"

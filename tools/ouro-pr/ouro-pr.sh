@@ -953,12 +953,12 @@ claim_kind() { if [[ $1 == */commit/* ]]; then echo git; else echo comment; fi; 
 # Looks at issue $2 again after session $3 claimed it or took it over. Returns 0 when two looks show that $3 has it, because one list of
 # comments can be behind, and 3 when it gave way and its claims are taken back. Else it stops this run (exit 1). $4 is who was assigned before the claim.
 confirm_claim() {
-  local name=$1 n=$2 session=$3 before=$4 try tries=5 clean=0 waited=0 url listed other other_since other_at when stuck=""
+  local name=$1 n=$2 session=$3 before=$4 try tries=5 clean=0 waited=0 listed other other_since other_at when stuck=""
   for ((try = 1; try <= tries; try++)); do
     [ "$try" = 1 ] || sleep "${OURO_PR_REREAD_SECONDS:-2}"
     look "$name" "$n" || continue
-    listed=""
-    for url in $mine; do [[ $'\n'$looked$'\n' != *"|$url"$'\n'* ]] || listed=1; done
+    # A comment by an account that can't write here is listed, but not as a claim.
+    listed=$(awk -F'|' -v mine=" $mine " '($1 == "claim" || $1 == "takeover" || $1 == "handed") && index(mine, " " $6 " ") { print 1; exit }' <<<"$looked")
     [ -n "$listed" ] || continue
     if other_has "$name" "$n" "$session"; then other=$held; else other=""; fi
     other_since=$held_since other_at=$held_at
@@ -966,8 +966,8 @@ confirm_claim() {
       undo_renewal "$name" "$n" "$session"
     fi
     who_has ""
-    # Taking this one back would undo that session's takeover of it.
-    if [ -n "$held" ] && took_over "$held" "$session" "$held_at" "$looked"; then lose "$name" "$n" "$session" "$before" over; fi
+    # Taking this one back would undo that session's takeover of it. One that came before this claim took an older one.
+    if [ -n "$held" ] && took_over "$held" "$session" "$held_at" "$(awk -F'|' -v mine=" $mine " 'seen { print } index(mine, " " $6 " ") { seen = 1 }' <<<"$looked")"; then lose "$name" "$n" "$session" "$before" over; fi
     if [ -n "$other" ] && [ "$other" != "$replaces" ]; then
       case "$(claim_kind "$posted") $(claim_kind "$other_at")" in
         "comment git") ;;

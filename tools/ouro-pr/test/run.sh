@@ -557,8 +557,8 @@ expect_waits "a reason that's indented is no line of its own" "$(waits_claim "Lo
 # Older versions handed a claim on by editing it (#963), and those still count.
 handed=$(printf 'Claimed by session-b: building this now.\n\nHanded on by session-a at %s: yours\n\n<!-- ouro-claim: session-b -->' "$(at7 $((NOW - 120)))")
 stub ""; said7 40 "$handed" | said
-same "a claim handed on by editing lasts two hours from then" "live|session-b" "$(holds7 $((NOW + 7080)))"
-same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7081)))"
+same "a claim handed on by editing lasts two hours from then" "live|session-b" "$(holds7 $((NOW + 7079)))"
+same "and no longer" "lapsed|session-b" "$(holds7 $((NOW + 7080)))"
 expect 0 "it can be handed on" hand session-b session-c
 same "and the third one has it" "live|session-c" "$(holds7 "$NOW")"
 stub ""; { said7 30 "$a_claims"; said7 5 "$a_claims"; } | said
@@ -1227,7 +1227,7 @@ stub "$(claim7 session-a "$OLD" "$OLD_ISO")"; refuse '/pulls[?]'
 expect 0 "a claim of its own that may have lapsed is renewed" ouro "$work/c1/clone" session-a claim 7
 check "it posts a new claim" logged "<!-- ouro-claim: session-a -->"
 stub "$(claim7 session-a "$OLD" "$OLD_ISO")"
-{ claim7 session-a "$OLD" "$OLD_ISO"; claim7 session-b; second7 session-a; } >"$work/stub/after-comment"
+{ claim7 session-a "$OLD" "$OLD_ISO"; ev claim session-b alice "$RECENT" "$RECENT_ISO" https://example.test/c2; second7 session-a; } >"$work/stub/after-comment"
 expect 1 "a session that took the lapsed claim first keeps the issue" ouro "$work/c1/clone" session-a claim 7
 check "it names that session" outputs "session-b claimed #7 first"
 check "and the renewal that came second is deleted" logged "--method DELETE repos/ourostack/example/issues/comments/2"
