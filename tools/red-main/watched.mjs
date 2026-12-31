@@ -59,7 +59,7 @@ export async function unwatched(get, now = Date.now(), known = (r) => watched.ha
   for (const org of ORGS) {
     for (let page = 1; ; page++) {
       const repos = await get(`/orgs/${org}/repos?type=public&per_page=100&page=${page}`);
-      for (const r of repos.filter((x) => !x.archived && !x.fork && !known(x.full_name) && now - Date.parse(x.pushed_at) < DAYS * 86400000)) {
+      for (const r of repos.filter((x) => !x.archived && !known(x.full_name) && now - Date.parse(x.pushed_at) < DAYS * 86400000)) {
         const { workflow_runs: runs } = await get(`/repos/${r.full_name}/actions/runs?event=push&branch=${encodeURIComponent(r.default_branch)}&per_page=30`);
         const recent = runs.filter((x) => now - Date.parse(x.created_at) < DAYS * 86400000);
         if (recent.length) found.push({ repo: r.full_name, checks: [...new Set(recent.map((x) => x.name))].sort() });
