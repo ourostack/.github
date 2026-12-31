@@ -136,7 +136,7 @@ function openIssues(gql, owner, name) {
 // Whether somebody's own words say that a test fails by chance, with a failed run: not what they quote, ask or deny.
 function saysSo(body) {
   const own = body.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n");
-  return /\/actions\/runs\/\d/.test(own) && own.split(/(?<=[.!?])(?=\s)|\n/).some((sentence) => !/\?\W*$/.test(sentence) && sentence.split(/[,;:]/)
+  return /\/actions\/runs\/\d/.test(own) && own.split(/(?<=[.!?])(?=\s)|\n/).some((sentence) => !/\?\W*$/.test(sentence) && sentence.split(/[,;:]|\b(?:but|and|so)\b/)
     .some((clause) => /\b(by chance|flaky)\b/i.test(clause) && !/(\b(not|never|no longer|cannot)\b|n['’]t\b).*\b(by chance|flaky)\b/i.test(clause)));
 }
 
@@ -151,7 +151,7 @@ export function saysChance(issue, test) {
   if (recorded.some((r) => r.chance)) return true;
   if (!byBot(issue) && mentions(`${issue.title}\n${issue.body}`, test) && /\/actions\/runs\/\d/.test(issue.body ?? "")) return true;
   const alone = records.every((r) => r.id === testId(test));
-  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || mentions(asRecorded(t.body), asRecorded(test).slice(0, 200))));
+  return recorded.length > 0 && issue.comments.nodes.some((t) => !byBot(t) && saysSo(t.body ?? "") && (alone || [test, plain(test)].some((name) => mentions(asRecorded(t.body), asRecorded(name)))));
 }
 
 // A pull request's author writes this text, and it goes into a comment and the run's summary: no Markdown, no mentions, one line.

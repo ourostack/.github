@@ -1905,6 +1905,7 @@ test("a test an open issue shows failing by chance blames nobody, and the next f
   assert.match(judge(recorded(`This is not by chance, #2 broke it: ${run}`)), goes);
   assert.match(judge(recorded("It fails by chance.")), goes, "with no failed run to show it");
   for (const said of ["This is not a flaky test: #2 broke it.", "This isn't a flaky test. #2 broke it.", "This isn’t flaky, #2 broke it", "It never fails by chance. #2 broke it.", "Is this flaky?", "Is it flaky, or did #2 break it?"]) assert.match(judge(recorded(`${said} ${run}`)), goes, said);
+  for (const said of ["The cause is not known but it fails by chance", "This isn't #2's fault and the test fails by chance", "It does not fail every time so it is flaky"]) assert.match(judge(recorded(`${said}: ${run}`)), stays, said);
   assert.match(judge(recorded(`> say "fails by chance" and link ${run}\n\n#2 broke this test every time.`)), goes, "only quoted");
   // The recorder also writes on issues people opened, which may give a short name or no run (#4710).
   const theirs = (body, comments) => [issue(body, { comments })];
