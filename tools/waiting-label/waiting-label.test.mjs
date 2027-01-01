@@ -179,6 +179,7 @@ test("only news from somebody who can write, more than two minutes after the wai
   quiet("a release", wait, result("Released by mac-7: done here.\n\n<!-- ouro-claim-release: mac-7 -->"));
   quiet("gh ouro-pr's own", wait, result("For mac-7: mac-8 opened https://github.com/ourostack/app/pull/9, which names this issue too. Your claim stands."));
   quiet("gh ouro-pr's own", wait, result("For mac-7: mac-8 took this issue over from you: it had lapsed."));
+  quiet("a claim taken back", wait, result("Claimed by mac-7: building this.\n\nThis claim was taken back: another session has the issue."));
   quiet("it sets a time itself", wait, result(`It ran out again.${AHEAD}`));
   quiet("its own time has come already, which brings somebody", wait, result("It ran out again.\nLook again by: 2026-12-31T13:00Z"));
   quiet("the wait's time has come, which brings somebody", said("It needs a day.\nLook again by: 2026-12-31T23:00Z"), result());
@@ -196,8 +197,10 @@ test("one look for each wait: a new wait, or a time written into this pass's own
   const own = edited(comment({}, NOW).replace(/Look again by: .*/, AHEAD.trim()), ask.created_at, "2026-12-31T15:00:00Z");
   assert.equal(judged("A bug.", [result(), own]).act, LEAVE);
   assert.equal(judged("A bug.", [result(), own, more]).act, LOOK, "the only time is in its own comment");
-  const askAgain = edited(ask.body.replace(/Look again by: .*/, AHEAD.trim()), ask.created_at, "2026-12-31T15:00:00Z");
-  assert.equal(judged("A bug.", [wait, result(), askAgain, more]).act, LOOK, "its own words about a person are nobody's stop");
+  for (const got of [{ news: result() }, { names: ["ourostack/app#12"] }, { asked: 0, waits: ["It waits for it."] }, { asked: 1 }, { asked: 2 }]) {
+    const text = comment(got, NOW).replace(/Look again by: .*/, AHEAD.trim());
+    assert.equal(judged("A bug.", [wait, result(), edited(text, ask.created_at, "2026-12-31T15:00:00Z"), more]).act, LOOK, `its own words are nobody's stop: ${text}`);
+  }
   assert.equal(judged("A bug.", [edited(`${own.body}\nSam said not before the 5th.`, own.created_at, own.updated_at), more]).act, LEAVE, "with a person's date beside it");
 });
 
@@ -214,7 +217,8 @@ test("a date or a stop a person gave stands, whatever news comes in", () => {
   const lines = ["A person set this date.", "Sam said the 5th.", "The owner asked for that day.", "Sam's date.", "Per Sam.", "Sam has asked for that day.", "Sam: not before the 5th.", "writer asked for that date.", "Sam chose this date.", "This date is at Sam's request.", "Sam: wait until the 5th."];
   for (const line of lines) assert.equal(judged("A bug.", [said(`${WAIT}\n${line}`), result()]).act, LEAVE, line);
   assert.equal(judged("A bug.", [said(`It needs a day.${AHEAD}, the date Sam gave`), result()]).act, LEAVE, "beside the time itself");
-  const stops = ["Sam said to leave it until the 5th, whatever merges.", "The owner asked us not to start yet.", "Sam said no.", "Sam wants this on hold.", "Sam said to start on 5 January.", "Sam said Friday.", "This needs the owner's answer.", "Sam said:\n> not before the 5th"];
+  const stops = ["Sam said to leave it until the 5th, whatever merges.", "The owner asked us not to start yet.", "Sam said no.", "Sam wants this on hold.", "Sam said to start on 5 January.", "Sam said Friday.", "This needs the owner's answer.", "Sam said:\n> not before the 5th",
+    "Sam said January 5.", "Sam said 5 Jan.", "Sam picked Jan 5, since the demo is then.", "Sam says to leave this until Friday.", "Sam says no.", "Sam said not now.", "Sam put this on hold.", "The owner paused this.", "Sam is holding this.", "Sam asked to park this.", "Sam: please wait.", "Time set by a person.", "This date was chosen by the owner.", "Sam wants this on Monday."];
   for (const stop of stops) {
     assert.equal(judged("A bug.", [said(stop, "2026-12-31T07:00:00Z"), wait, result()]).act, LEAVE, `in another comment: ${stop}`);
     assert.equal(judged("A bug.", [wait, result(`${RESULT}\n\n${stop}`)]).act, LEAVE, `in the news: ${stop}`);
@@ -222,7 +226,7 @@ test("a date or a stop a person gave stands, whatever news comes in", () => {
 });
 
 test("everyday sentences about people are no stop", () => {
-  for (const line of ["The box stayed up until morning. An owner saw it in the app and asked why.", "Something needed about many things is asked about one thing at a time.", "An owner asked about it at the time.", "Cause: not proven.", "Result: no, it ran out.", "The owner asked for a balance here on 27 December.", "I looked for what Sam has said about this before choosing the wording.", "Sam said it can start now.", "The README says a locked one may need a login."])
+  for (const line of ["The box stayed up until morning. An owner saw it in the app and asked why.", "Something needed about many things is asked about one thing at a time.", "An owner asked about it at the time.", "Cause: not proven.", "Checked: no errors until 08:34.", "No person gave this date.", "Codex said it needs a login.", "The owner asked for it on December 27.", "The owner asked for it on the 27th.", "Result: no, it ran out before the day was over.", "The owner asked for a balance here on 27 December.", "I looked for what Sam has said about this before choosing the wording.", "Sam said it can start now.", "Please put a time back where it has to wait.", "The paused app kept running.", "The README says a locked one may need a login."])
     for (const comments of [[said(`${line}\n${WAIT}`), result()], [wait, result(`${line} ${RESULT}`)]]) assert.equal(judged("A bug.", comments).act, LOOK, line);
 });
 

@@ -110,25 +110,30 @@ export function named({ issue, comments, now }) {
 
 // In long threads PERSON matches everyday sentences too ("an owner saw it in the app and asked why"), so for news the same sentence has to be
 // about waiting, a date, leaving it or not starting.
-const DATE = String.raw`(\d{4}-\d\d-\d\d|(the )?\d{1,2}(st|nd|rd|th)\b|\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December)\b|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b)`;
+const MONTH = String.raw`(Jan(uary)?|Feb(ruary)?|Mar(ch)?|Apr(il)?|May|June?|July?|Aug(ust)?|Sept?(ember)?|Oct(ober)?|Nov(ember)?|Dec(ember)?)\b`;
+const DATE = String.raw`(\d{4}-\d\d-\d\d|(the )?\d{1,2}(st|nd|rd|th)\b|\d{1,2} ${MONTH}|\b${MONTH}\.? \d{1,2}\b|\b(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b)`;
 const STANDS = new RegExp([
-  String.raw`\b(waits?|waiting|until|till|not before|hold|held|paused?|stop|leave|date|tomorrow|(next|this) week|said no|says no)\b`,
+  String.raw`\b(waits?|waiting|until|till|not before|hold|held|holding|paused?|park(ed)?|stop|leave|date|tomorrow|(next|this) week|(said|says) (no|not now|don't))\b`,
   String.raw`(?<!-)\bday\b`,
-  String.raw`(?<!\b(at|by|all) )\b(the|this|that) time\b`,
+  String.raw`(?<!\b(at|by|all) )(\b(the|this|that)|^) ?time\b`,
   String.raw`(\b(not|never|nothing|nobody|no one|cannot)\b|n't\b).*\b(before|yet|start|started|begin|build|built|merge|ship|publish|close|take|pick|touch)\b`,
   String.raw`\b(start|begin|build|merge|ship|publish|release|look)( it| this)?( again)? (on|once|when|after|only)\b`,
-  String.raw`(?<!\bon )(?<!\d)${DATE}`, // "asked on 27 December" tells when somebody spoke
+  String.raw`(?<!\bon (the )?)(?<!\d)${DATE}|\bwants?\b.*\bon ${DATE}`, // "asked on 27 December" tells when somebody spoke
 ].join("|"), "i");
+// More ways to tell of a person, which the finished case doesn't know.
+const SPOKE = /\b(person|owner|maintainer|human|operator|(?!(?:Nobody|Somebody|Whoever|Anyone|It|This|That|What|GitHub|Desk|The|Please|Then|When)\b)[A-Z][a-z]+) (says|picked|put|paused|parked|is holding)\b|\b(set|given|chosen|picked) by (a|the|[A-Z][a-z]+)\b|^[A-Z][a-z]+: (please|don't|do not|stop)\b/;
+// "Result: no, it ran out", "Codex said" and "no person gave this date" tell of nobody.
+const nobody = (text) => text.replace(/^(Result|Outcome|Answer|Cause|Checked|Update|Status|Note|Correction|Day|Night): */i, "").replace(/\b(Codex|Copilot|Claude|Mac)\b/g, "it").replace(/\b(no|not a) (person|human|owner)\b/gi, "nobody");
 /** Whether a person's words may have set a date or a stop. Beside the time itself, anybody's say-so or a bare "Per Sam." is enough,
  * and "Sam said:" has the rest on the next line. */
-const personStands = (body, besideTime) => prose(body).flatMap((line) => line.split(/(?<=[.!?|])\s+/)).map((sentence) => bare(sentence))
-  .some((text) => (PERSON.test(text) && (STANDS.test(text) || /\bneeds?\b|:$/i.test(text) || (besideTime && /^[^:]{1,20}$/.test(text)))) || (besideTime && SAY_SO.test(text) && STANDS.test(text)));
+const personStands = (body, besideTime) => prose(body).flatMap((line) => line.split(/(?<=[.!?|])\s+/)).map((sentence) => nobody(bare(sentence)))
+  .some((text) => ((PERSON.test(text) || SPOKE.test(text)) && (STANDS.test(text) || /\bneeds?\b|:$/i.test(text) || (besideTime && /^[^:]{1,20}$/.test(text)))) || (besideTime && SAY_SO.test(text) && STANDS.test(text)));
 
 const LOOKED = "<!-- waiting-label: "; // in each comment of this pass, and in no other of the same bot
 const OWN_LINE = "A date or a stop that a person gave still stands.";
 const NEWS_AFTER_MS = 120_000; // agents edit a wait, then say so in a second comment
-// What `gh ouro-pr` writes by itself to whoever has a claim.
-const AUTOMATIC = /^For [\w.-]+: .*(names this issue too|took this issue over from you)/;
+// What `gh ouro-pr` writes by itself about a claim.
+const AUTOMATIC = /^This claim was taken back: |^For [\w.-]+: .*(names this issue too|took this issue over from you)/m;
 const isBot = ({ user }) => user?.type === "Bot" || /\[bot\]$/.test(user?.login ?? "");
 /** The comments that came in after the wait was written, while its time is ahead and nobody has been asked to look since. */
 function newsIn({ issue, comments, labelled, guessed, now }) {
@@ -174,7 +179,7 @@ export function judge(facts) {
   if (!news.length) return got;
   // This pass's own comment speaks for somebody else only once a later time has been written into it.
   const edited = comments.filter((c) => ours(c) && hasAhead(c.body, now)).map(({ body }) => body.replace(OWN_LINE, ""));
-  if ([...spoken(facts), ...edited, claim.says].some((body) => personStands(body, hasAhead(body, now)))) return leave("a comment came in after its wait, but a person may have set the date or a stop");
+  if ([...spoken(facts), claim.says].some((body) => personStands(body, hasAhead(body, now))) || edited.some((body) => personStands(body, false))) return leave("a comment came in after its wait, but a person may have set the date or a stop");
   const why = kept(claim);
   return why ? leave(why) : { act: LOOK, why: "a comment came in after its wait", news: news.at(-1) };
 }
