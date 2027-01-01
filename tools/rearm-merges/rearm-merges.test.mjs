@@ -366,21 +366,28 @@ test("merges a green Dependabot PR only when its repository labels it, and nobod
   }
 });
 
+const actions = (oid, ...statuses) => ({ node: { commits: { nodes: [{ commit: { oid, checkSuites: { nodes: statuses.map((status) => ({ status })) } } }] } } });
+
 test("merges a passed Ouro Current update that never got auto-merge, and none that is red, running, held or turned off", () => {
   const merged = [];
-  setTransport((query, vars) => { if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]); return {}; });
-  const says = "Your checks decide: this pull request merges itself when they pass.";
-  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move } = {}) => ({
+  setTransport((query, vars) => {
+    if (query.includes("appId:15368")) return actions(vars.id === "another push" ? "newer" : `sha-${vars.id}`, "COMPLETED", vars.id === "next job" ? "IN_PROGRESS" : "COMPLETED");
+    if (query.includes("mergePullRequest")) merged.push([vars.id, vars.o]);
+    return {};
+  });
+  const says = "Your checks decide: Ouro Current merges this pull request when they pass, including the ones this repository doesn't require.";
+  const before = "Your checks decide: this pull request merges itself when they pass.";
+  const pr = (id, { state = "SUCCESS", body = says, login = "ouro-current", move, committedDate } = {}) => ({
     id, number: 1, title: "Update to Ouro UI", body, mergeStateStatus: "CLEAN", repository: { nameWithOwner: "o/r" }, author: { login },
-    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, statusCheckRollup: { state } } }] },
+    lastMove: { nodes: move ? [{ __typename: move }] : [] }, commits: { nodes: [{ commit: { oid: `sha-${id}`, committedDate, statusCheckRollup: { state } } }] },
   });
   try {
     processPrs([
-      pr("passed"), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
+      pr("passed"), pr("older", { body: before }), pr("next job"), pr("another push"), pr("just pushed", { committedDate: new Date().toISOString() }), pr("red", { state: "FAILURE" }), pr("running", { state: "PENDING" }), pr("no checks", { state: undefined }), pr("person", { login: "someone" }),
       pr("held", { body: "Somebody turned auto-merge off, so this pull request waits until somebody turns it back on or merges it." }),
       pr("turned off", { move: "AutoMergeDisabledEvent" }),
     ].map((one) => one.id === "no checks" ? { ...one, commits: { nodes: [{ commit: { oid: "x", statusCheckRollup: null } }] } } : one), new Set());
-    assert.deepEqual(merged, [["passed", "sha-passed"]]);
+    assert.deepEqual(merged, [["passed", "sha-passed"], ["older", "sha-older"]]);
   } finally {
     setTransport(null);
   }
@@ -1500,6 +1507,19 @@ test("a PR the keeper took out gets its auto-merge back once its conflict is set
   const { acted, failed } = processPrs([takenOut()], new Set(), { log: () => {} });
   assert.deepEqual(writes, [["enablePullRequestAutoMerge", { id: "out", m: "SQUASH", h: "T (#8)", b: "Why." }]]);
   assert.deepEqual([acted, failed], [1, 0]);
+});
+
+test("an Ouro Current update gets its auto-merge back only once every check has passed (ouro-ui#7772)", (t) => {
+  const update = (state) => takenOut({ author: { login: "ouro-current" }, body: "Somebody turned auto-merge off, so this pull request waits.", commits: { nodes: [{ commit: { oid: "new", committedDate: "2026-12-29T03:00:00Z", statusCheckRollup: { state } } }] } });
+  let status = "COMPLETED";
+  recordMutations(t, () => actions("new", status));
+  assert.deepEqual(["PENDING", "FAILURE", "SUCCESS"].map((state) => owedAutoMerge(update(state))), [false, false, true]);
+  status = "QUEUED";
+  assert.equal(owedAutoMerge(update("SUCCESS")), false);
+
+  const writes = recordMutations(t, () => ({ node: green }));
+  processQueue([entry({ state: "UNMERGEABLE", queueMethod: "MERGE" }, { mergeable: "MERGEABLE", author: { login: "ouro-current" } })], { now: 0, log: () => {}, checkAttempts: 1 });
+  assert.deepEqual(writes.map(([op]) => op), ["dequeuePullRequest", "updatePullRequestBranch"]);
 });
 
 test("auto-merge stays off when the conflict stands, somebody else decided, or the keeper may not arm it (ouro-ui#7606)", (t) => {

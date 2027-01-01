@@ -184,12 +184,23 @@ export function wantsMergeWhenGreen(pr) {
   return isDependabot(pr) && Boolean(pr.labels?.nodes?.some((l) => l.name === MERGE_LABEL));
 }
 
-// An Ouro Current update merges by auto-merge. GitHub won't turn that on where the repository doesn't allow it, nor once every
-// check has passed, and such an update then waits for somebody for ever (ourostack/theonlywaytocook#71). Ouro Current writes
-// this sentence only on one it wants merged. Auto-merge that was on and got turned off stays off.
-export function isPassedUpdate(pr) {
-  return pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("this pull request merges itself when they pass"))
-    && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent";
+// An Ouro Current update is merged by Ouro Current itself once every check on it has passed, those nothing requires included
+// (ourostack/ouro-ui#7772). Its description starts a sentence with these words, whose end has been reworded before, only while
+// it's to merge by itself.
+export const isUpdate = (pr) => pr.author?.login === "ouro-current" && Boolean(pr.body?.includes("Your checks decide:"));
+
+// Ouro Current can't merge one where the repository doesn't allow auto-merge and the branch requires nothing, and it would
+// wait for somebody for ever (ourostack/theonlywaytocook#71, ourostack/drift#42). Auto-merge that was on and got turned off stays off.
+const isPassedUpdate = (pr, now) => isUpdate(pr) && pr.lastMove?.nodes?.[0]?.__typename !== "AutoMergeDisabledEvent" && passedEverything(pr, now);
+
+// Whether every check has passed, required or not. A workflow lists a job only once the jobs it needs have ended, so its checks
+// can all look green halfway: GitHub Actions (app 15368) has to have finished as well, and had a minute to start.
+const ACTIONS = `query($id:ID!){node(id:$id){... on PullRequest{commits(last:1){nodes{commit{oid checkSuites(first:100,filterBy:{appId:15368}){nodes{status}}}}}}}}`;
+function passedEverything(pr, now) {
+  const head = headCommit(pr);
+  if (head?.statusCheckRollup?.state !== "SUCCESS" || now - pushedAt(pr) < 60 * 1000) return false;
+  const commit = gql(ACTIONS, { id: pr.id }).node?.commits?.nodes?.[0]?.commit;
+  return commit?.oid === head.oid && commit.checkSuites.nodes.every(({ status }) => status === "COMPLETED");
 }
 
 // GitHub's own queue drops a PR whose merge with those ahead fails. That one may be clean on its base, as ourostack/ouroboros#5887 was, so
@@ -225,7 +236,10 @@ const pushedAt = (pr) => Math.max(...[headCommit(pr)?.committedDate, headCommit(
 
 export function owedAutoMerge(pr, now = Date.now()) {
   const method = pr.mergeQueue?.configuration?.mergeMethod;
-  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method);
+  return pr.mergeable === "MERGEABLE" && Boolean(method) && leftToKeeper(pr, now) && !queueGaveUp(pr) && !whyNotKeeper(pr, method)
+    // Auto-merge waits only for required checks, so an update gets it back once the others have passed too. Not by isUpdate:
+    // Ouro Current takes the keeper's removal for somebody's choice, and rewrites the description to say so (ourostack/ouroboros#5506).
+    && (pr.author?.login !== "ouro-current" || passedEverything(pr, now));
 }
 
 // Why the keeper can't put a PR back itself, or null. Throws when GitHub is briefly unable to say.
@@ -926,7 +940,7 @@ export function processPrs(open, args, opts = {}) {
           gql(ENABLE, { id: pr.id, m: "SQUASH", h: headline, b: body });
           log(`turned auto-merge back on for ${label(pr)}, which the queue dropped`);
         }
-      } else if ((args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr)) && readyWithoutAutoMerge(pr)) {
+      } else if (readyWithoutAutoMerge(pr) && (args.has("--merge-ready") || wantsMergeWhenGreen(pr) || isPassedUpdate(pr, now))) {
         acted++;
         mergeNow(pr, opts);
       }
@@ -969,13 +983,13 @@ const MARKER = "<!-- ourostack:rearm-merges:dequeued -->";
 const QUEUES_QUERY = `query($org:String!,$after:String){organization(login:$org){repositories(first:50,after:$after,isArchived:false){
   pageInfo{hasNextPage endCursor}
   nodes{nameWithOwner defaultBranchRef{name target{oid}} mergeQueue{configuration{mergeMethod} entries(first:50){pageInfo{hasNextPage endCursor} nodes{id state jump enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url author{login} mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}}}`;
 
 const MORE_ENTRIES = `query($owner:String!,$name:String!,$after:String!){repository(owner:$owner,name:$name){
   mergeQueue{entries(first:50,after:$after){pageInfo{hasNextPage endCursor} nodes{id state jump enqueuedAt headCommit{oid}
-    pullRequest{id number title url mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
+    pullRequest{id number title url author{login} mergeable mergeStateStatus labels(first:20){nodes{name}} headRefName headRefOid isCrossRepository comments{totalCount} files(first:100){totalCount nodes{path changeType}}
       autoMergeRequest{mergeMethod commitHeadline commitBody}
       commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}}}`;
 
@@ -1201,6 +1215,11 @@ export function processQueue(entries, { dryRun = false, now = Date.now(), log = 
           // A stale base is not a conflict: bring it up to date, make sure PR checks started on the new head
           // (a push right after dequeue can otherwise start 0 workflows, ourostack/ouro-ui#5599), and arm it again.
           if (updateBranch(pr, log, name)) ensureQueueChecks(pr, log, name, { checkAttempts, checkWaitMs, sleep });
+          // Its checks started again, and auto-merge waits only for required ones. owedAutoMerge turns it on once all have passed.
+          if (pr.author?.login === "ouro-current") {
+            log(`updated ${name} from ${entry.base}; it goes back once every check has passed`);
+            continue;
+          }
           const { headline, body } = messageFor({ ...pr, body: "" });
           gql(ENABLE, { id: pr.id, m: pr.autoMergeRequest?.mergeMethod ?? "SQUASH", h: headline, b: body });
           log(`updated ${name} from ${entry.base} and re-armed auto-merge`);
