@@ -19,6 +19,7 @@ KEEP_DAYS, KEEP_LOG_DAYS, KEEP_BYTES = 7, 14, 300 << 20
 TIP_SECONDS = 600
 # One question to GitHub about a hundred runs costs about what two of these reads do, so whoever reads many is told once an hour.
 JOBS = re.compile(r"/actions/runs/\d+(?:/attempts/\d+)?/jobs(?:\?|$)")
+RUN = re.compile(r"/actions/runs/\d+(?:/attempts/\d+)?(?:/jobs)?(?:\?|$)")  # `gh run view` asks for the run first, then its jobs
 JOBS_MANY, JOBS_SECONDS = 10, 600
 # A private file's download_url, a private repository's clone token, a private picture's link and a storage link.
 SHORT_LIVED = re.compile(rb'token=|jwt=|X-Amz-Signature=|sig=|"temp_clone_token":\s*"[^"]')
@@ -148,7 +149,7 @@ def note(charged, method, path, *counter, at=None):
 def many_jobs(path):
     """What to say when gh has read the jobs of many runs one at a time from this folder in the last ten minutes, or nothing."""
     try:
-        if not JOBS.search(path):
+        if not RUN.search(path) or os.environ.get("GH_CACHE_JOBS"):  # which jobs.py sets: it has asked the better way already
             return b""
         folder = os.getcwd(); runs = set(); now = time.time()
         with open(os.path.join(STORE, time.strftime("calls-%Y-%m-%d.tsv", time.gmtime(now))), "rb") as f:
@@ -315,7 +316,7 @@ class Between(BaseHTTPRequestHandler):
             refused = answer.status in (403, 429) and answer.getheader("x-ratelimit-remaining") == "0"
             note("free" if answer.status == 304 else "refused" if refused else "charged", self.command, self.path + (" PullRequestForRun" if tip else ""),
                  *([answer.getheader("x-ratelimit-resource") or "", answer.getheader("x-ratelimit-reset") or ""] if refused else []))
-            self.server.first_answer(unzipped(said, answer.getheader("Content-Encoding")) or b"", many_jobs(self.path) if self.command == "GET" and answer.status == 200 else b"")
+            self.server.first_answer(unzipped(said, answer.getheader("Content-Encoding")) or b"", self.path if self.command == "GET" and answer.status in (200, 304) else "")
         if old and answer.status == 304:
             answer.read()
             fresh = {k.lower() for k, _ in got}
@@ -351,16 +352,17 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     idle = []  # connections to GitHub that a read may use again
     errors = []  # gh's error stream, until GitHub's first answer. Whoever reads that would wait for this process, so it isn't kept longer.
 
-    def first_answer(self, refusal=b"", tip=b""):
-        """Passes a tip on, and says so if GitHub refused the sign-in, before gh gets to know, so it's never too late to be read. An address that wants another
-        kind of sign-in answers 401 too, in other words."""
+    def first_answer(self, refusal=b"", path=""):
+        """Says so if GitHub refused the sign-in, before gh gets to know, so it's never too late to be read. An address that wants another
+        kind of sign-in answers 401 too, in other words. Also says so when the jobs of many runs are read one at a time."""
         try:
             errors = self.errors.pop()
         except IndexError:
             return
         try:
-            if tip:
-                os.write(errors, tip)
+            told = many_jobs(path)
+            if told:
+                os.write(errors, told)
             if b"Bad credentials" in refusal:
                 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
                 import signin

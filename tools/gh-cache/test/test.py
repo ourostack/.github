@@ -130,10 +130,12 @@ def ended(said, error="", code=0): print(json.dumps(said)); sys.stderr.write(err
 def job(run): return {"id": "J%d" % run, "databaseId": run * 10, "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": "s", "completedAt": "c", "detailsUrl": "link"}
 if sys.argv[2] != "graphql":
     run = int(sys.argv[2].split("/")[5]); open(os.environ["HOME"] + "/asked", "a").write("rest %d\\n" % run)
+    if os.environ.get("REST_USED_UP"): ended({}, "gh: API rate limit exceeded (HTTP 403)\\n", 1)
     if run == 8: ended({"message": "Not Found"}, "gh: Not Found (HTTP 404)\\n", 1)
     ended({"total_count": 1, "jobs": [{"id": run * 10, "html_url": "link", "name": "build", "status": "completed", "conclusion": "success", "started_at": "s", "completed_at": "c", "runner_name": "x", "steps": []}]})
 sent = json.load(sys.stdin); ids = sent.get("variables", {}).get("ids", []); errors = []; nodes = []
 open(os.environ["HOME"] + "/asked", "a").write("%s %d\\n" % (sent["query"].split()[1].split("(")[0], len(ids)))
+if "RunRepositories" in sent["query"] and os.environ.get("LOST"): ended({}, "gh: HTTP 502\\n", 1)
 if "RunRepositories" in sent["query"]: ended({"data": {"r0": {"databaseId": 5}}})
 if str(len(ids)) == os.environ.get("USED_UP_AT"): ended({"errors": [{"type": "RATE_LIMITED", "message": "API rate limit exceeded"}]}, "", 1)
 for at, i in enumerate(ids):
@@ -167,11 +169,25 @@ ended({"data": {"nodes": nodes}, **({"errors": errors} if errors else {})}, code
         got, questions = self.jobs(range(10, 120), USED_UP_AT="10")
         self.assertEqual((self.code, len(got), self.err.count("not read:")), (1, 100, 10)); self.assertEqual(questions, ["RunRepositories 0", "RunJobs 100", "RunJobs 10"])
 
+    def test_without_rest_the_runs_graphql_has_are_still_read(self):
+        got, questions = self.jobs(range(1, 21), REST_USED_UP="1")
+        self.assertEqual(([r["run"] for r in got], self.code), ([n for n in range(1, 21) if n not in (7, 8, 9)], 1))
+        self.assertEqual([q for q in questions if q.startswith("rest")], ["rest 7"]); self.assertEqual(self.err.count("not read:"), 3)
+
+    def test_a_list_is_never_read_through_rest_because_one_question_failed(self):
+        got, questions = self.jobs(range(10, 15), LOST="1")
+        self.assertEqual((got, questions, self.code, self.err.count("not read:")), ([], ["RunRepositories 0"] * 3, 1, 5))
+
     def test_who_reads_the_jobs_of_many_runs_one_at_a_time_is_told_once(self):
         answers.update({"/repos/o/r/actions/runs/%d/jobs" % n: {"jobs": []} for n in range(12)})
         def read(n): said = self.gh("api", "/repos/o/r/actions/runs/%d/jobs?per_page=100" % n); self.assertIn("answer 200", said); return "gh-cache jobs" in self.err
         self.assertEqual([read(0) for _ in range(10)], [False] * 10)  # the same run again
         self.assertEqual([read(n) for n in range(1, 12)], [False] * 8 + [True] + [False] * 2)
+
+    def test_a_loop_around_gh_run_view_is_told_too(self): # it asks for the run, then its jobs, and only the first answer can still be told
+        answers.update({"/repos/o/r/actions/runs/%d%s" % (n, end): {} for n in range(12) for end in ("", "/jobs")}); told = []
+        for n in range(12): self.gh("run", "view", "/repos/o/r/actions/runs/%d/jobs" % n, FAKE_FIRST="/repos/o/r/actions/runs/%d" % n); told.append("gh-cache jobs" in self.err)
+        self.assertEqual(told, [False] * 10 + [True, False])
 
     def test_second_look_is_free_and_the_same(self):
         a = self.gh("api", "/thing"); b = self.gh("api", "/thing")

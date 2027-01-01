@@ -3,7 +3,7 @@
 GitHub's REST answers one run at a time and counts each, which was the biggest use of the allowance our agents share. One GraphQL question
 about 100 runs costs about 2 points of 10,000 an hour. A run GraphQL can't give in full is read through REST instead.
 """
-import base64, json, re, struct, subprocess, sys
+import base64, json, os, re, struct, subprocess, sys, time
 
 USAGE = "usage: gh-cache jobs [--steps] [<file with a run's link or API address on each line>]"
 RUN = re.compile(r"^(?:https://(?:www\.)?github\.com/|(?:https://api\.github\.com)?/?repos/)?([\w.-]+/[\w.-]+)/actions/runs/([1-9]\d{0,18})(/attempts/\d+)?(?![\w])")
@@ -17,11 +17,15 @@ STEPS = """query JobSteps($ids: [ID!]!) { nodes(ids: $ids) { ... on CheckRun { s
 
 
 class UsedUp(Exception):
-    """GitHub's allowance has run out, so going on can't help."""
+    """The allowance for this kind of call has run out. REST's and GraphQL's are apart, so the other may go on."""
+
+
+class NoAnswer(Exception):
+    """GitHub didn't say which repositories these are. Going on would read every run through REST."""
 
 
 def gh(*args, sent=None):
-    r = subprocess.run(["gh", "api", *args], input=sent, capture_output=True, text=True, errors="replace")
+    r = subprocess.run(["gh", "api", *args], input=sent, capture_output=True, text=True, errors="replace", env={**os.environ, "GH_CACHE_JOBS": "1"})
     if re.search(r"rate limit", r.stderr, re.I):
         raise UsedUp(r.stderr.strip().split("\n")[0])
     try:
@@ -65,8 +69,16 @@ def repositories(names):
     for start in range(0, len(names), MANY):
         some = names[start:start + MANY]
         asked = " ".join("r%d: repository(owner: %s, name: %s) { databaseId }" % (n, *map(json.dumps, name.split("/"))) for n, name in enumerate(some))
-        said, _, _ = gh("graphql", "--input", "-", sent=json.dumps({"query": "query RunRepositories { %s }" % asked}))
-        data = (said or {}).get("data") or {}
+        for wait in (1, 3, None):
+            said, error, _ = gh("graphql", "--input", "-", sent=json.dumps({"query": "query RunRepositories { %s }" % asked}))
+            data = (said or {}).get("data") or {}; errors = (said or {}).get("errors") or []
+            if any(e.get("type") == "RATE_LIMITED" for e in errors):
+                raise UsedUp("API rate limit exceeded")
+            if (data or errors) and all(e.get("type") == "NOT_FOUND" for e in errors):
+                break
+            if wait is None:
+                raise NoAnswer(error.strip().split("\n")[0] or "GitHub gave no answer")
+            time.sleep(wait)
         found.update((name, data["r%d" % n]["databaseId"]) for n, name in enumerate(some) if data.get("r%d" % n))
     return found
 
@@ -111,7 +123,7 @@ def main(args):
         if not m:
             print("gh-cache jobs: not a run's link or address: %s\n%s" % (line, USAGE), file=sys.stderr); return 2
         wanted.setdefault((m[1], int(m[2]), m[3] or ""), line)
-    unread, rest = [], 0
+    unread, rest, refused = [], 0, None
     waiting = list(wanted)
     try:
         numbers = repositories(sorted({r for r, _, attempt in wanted if not attempt}))
@@ -133,15 +145,18 @@ def main(args):
                     jobs = None
                 if jobs is None:
                     try:
-                        rest += 1; jobs = through_rest("repos/%s/actions/runs/%d%s" % k, steps)
-                    except ValueError as e:
+                        if refused:
+                            raise refused
+                        jobs = through_rest("repos/%s/actions/runs/%d%s" % k, steps); rest += 1
+                    except (ValueError, UsedUp) as e:
+                        refused = e if isinstance(e, UsedUp) else refused
                         unread.append((wanted[k], str(e))); waiting.remove(k); continue
                 else:
                     jobs = [{"id": j["databaseId"], "html_url": j["detailsUrl"], **timed(j),
                              **({"steps": [{"number": s["number"], **timed(s)} for s in walked[j["id"]]["steps"]["nodes"]]} if steps else {})} for j in jobs]
                 print(json.dumps({"address": wanted[k], "repository": k[0], "run": k[1], "jobs": jobs}, ensure_ascii=False), flush=True)
                 waiting.remove(k)
-    except UsedUp as e:
+    except (UsedUp, NoAnswer) as e:
         unread += [(wanted[k], str(e)) for k in waiting]
     if rest:
         print("gh-cache jobs: %d of %d runs were read one at a time (reruns, jobs that share a name, over 100 jobs, or no answer in one go)" % (rest, len(wanted)), file=sys.stderr)
