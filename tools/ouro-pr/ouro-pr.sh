@@ -25,7 +25,7 @@
 #
 # A doubt after the pull request is open, such as one more test somebody asked for: say so, and nothing merges it meanwhile.
 #   gh ouro-pr wait <number-or-url> "<what>, because <why>"          # turns auto-merge off, takes it out of the merge
-#                                                                    # queue and comments "Waiting on ..."
+#                                                                    # queue and comments "Waiting for ..."
 #   gh ouro-pr merge <number-or-url> --done-waiting "<what came of it>"  # ends the wait and merges
 # It stands through later pushes until somebody ends it. With several, --which <comment> says which one ended, and it merges
 # once they all have. One that is right as it is, and whose queue build failed on something a pull request behind it fixes, can
@@ -223,7 +223,7 @@ say_unread() {
   tell_claimants "$name" "$session" "$url"
   say_published
   if [ -n "${unread:-}" ] && [ "$dry" != 1 ]; then
-    say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body with gh ouro-pr edit, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
+    say "nobody but its writer has read this, by its \"Read by:\" line. If somebody has, name them there. If not, get a reader now, however small the change is and whatever tests pass: run gh ouro-pr wait $url \"a person: a reader, because nobody else has read it\", have a fresh agent read the issue and the diff, fix what it finds, put \"Read by: <who, and what they found>\" in the body with gh ouro-pr edit, then run gh ouro-pr merge $url --done-waiting \"<what they found>\". If it has merged by then, what the reader finds goes in a new pull request."
     unread=""
   fi
   say_same_files || true
@@ -2126,7 +2126,7 @@ say_description_wait() {
     say "Its wait has ended, and its description still seems to say that it waits. If nothing holds it now, take that out."
     return 0
   fi
-  say "This description seems to say the pull request waits, and no Waiting on comment stands. If it does wait, record it so someone can end it: gh ouro-pr wait $url \"<what>, because <why>\""
+  say "This description seems to say the pull request waits, and no comment that it's waiting stands. If it does wait, record it so someone can end it: gh ouro-pr wait $url \"<what>, because <why>\""
   say "If it needs a release after the merge, merge and keep the issue open instead."
   say "If the merge queue runs the awaited test and a required check enforces it, queue the pull request instead of waiting for a separate run."
 }
@@ -2232,10 +2232,8 @@ merge_status() {
 do_wait() {
   local url held n behind="" text
   # Without this tool's own lines, which hold a "because" of their own.
-  text=$(own_words <<<"$2")
-  if ! printf '%s\n' "$text" | grep -iE '[^[:space:]].*because[[:space:]]+[^[:space:]]' >/dev/null; then
-    say "say what it waits on and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2
-  fi
+  text=$(own_words <<<"$2" | tr -d '\r') # Windows' line ends would make the comment somebody else's words
+  [[ $text == *[![:space:]]* ]] || { say "say what it waits for and why: gh ouro-pr wait $1 \"<what>, because <why>\""; exit 2; }
   url=$(gh pr view "$1" ${repo_args[@]+"${repo_args[@]}"} --json url --jq .url)
   GH_REPO=${url#https://github.com/}; GH_REPO=${GH_REPO%/pull/*}; export GH_REPO
   for n in $stay_for; do
@@ -2399,8 +2397,16 @@ unstay() {
       say "Comment $id still says it was left in the merge queue, and it is out now: GitHub didn't take the edit."
   done <<<"$(staying "$held")"
 }
+# What the text on stdin says was looked at, one a line, without a list's or bold's marks. A line in a code block isn't one.
+looks() {
+  awk 'match($0, /^ ? ? ?(```+|~~~+)/) { mark = substr($0, RSTART, RLENGTH); rest = substr($0, RLENGTH + 1); sub(/^ +/, "", mark)
+      if (open == "") { if (substr(mark, 1, 1) != "`" || rest !~ /`/) { open = mark; next } }
+      else if (index(mark, open) == 1 && rest !~ /[^ \t]/) { open = ""; next } }
+    open == ""' |
+    sed -nE 's/^ {0,3}(([-+*]|[0-9]+[.)])[[:space:]]+)?[*_]*checked[*_]*:[*_]*[[:space:]]*([^[:space:]].*)$/Checked: \3/Ip' | sed -E 's/[[:space:]]+$//'
+}
 post_wait() {
-  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" one ends merges="Nothing merges it now."
+  local url=$1 text=$2 body given="" deadline="" first rest="" lines="" posted id=$hold stopped=0 is held node was now stays="" keep="" one ends kind="" old merges="Nothing merges it now."
   local again='[*_`]*look again by[*_`]*:?[*_`[:space:]]*' marker='^[[:space:]]*([-+*][[:space:]]+)?'
   local time='[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)? ?(Z|UTC|[+]00:00)[*_`]*'
   # A wait written again from its own comment brings that comment's first words and last lines with it.
@@ -2422,11 +2428,20 @@ post_wait() {
   fi
   # The time leaves the text where it starts a line or is a sentence of its own at the end of one. Inside a sentence it stays, with the words around it.
   text=$(printf '%s\n' "$text" | sed -E -e "s/$marker$again$time[.,;]*[[:space:]]*//I" -e "s/([.;])[[:space:]]+$again$time[.]?[[:space:]]*$/\1/I" |
-    sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting (on|for)[*_]*[[:space:]]+//I' -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I')
+    sed '/[^[:space:]]/,$!d' | sed -E -e "1s/$marker//" -e '1s/^[*_]*waiting (on|for)[*_]*:?[*_]*[[:space:]]+//I' \
+      -e '1s/^[*_]*what ends the wait[*_]*:[*_]*[[:space:]]*//I' -e '1s/^((a|the) )?run (https:\/\/github\.com\/[^[:space:]]+\/actions\/runs\/[0-9])/\3/I')
+  # A claim's marker copied in would make it a claim's wait, which holds no merge.
+  text=${text//<!-- ouro-/<!-- ouro }
+  for kind in "a release" "a person" "a date" "something outside GitHub"; do
+    text=$(sed -E -e "1s/^[*_]*${kind}[*_]*:[*_]*[[:space:]]+/$kind: /I" -e "1s/^${kind}:([^[:space:]])/$kind: \\1/I" <<<"$text")
+  done
+  kind=""
   first=${text%%$'\n'*}
+  [[ $first == *[![:space:]]* ]] || { say "say what it waits for and why: gh ouro-pr wait $url \"<what>, because <why>\". Nothing was changed."; return 2; }
   if [[ "$text" == *$'\n'* ]]; then rest=$(sed '/[^[:space:]]/,$!d' <<<"${text#*$'\n'}"); fi
   # A wait for one pull request or issue ends when that closes, merged or not. An issue once waited on three that had closed unmerged.
   one=$(sed -nE 's/^(the )?((pull request|pr|issue) )?(([[:alnum:]_.-]+\/[[:alnum:]_.-]+)?#[0-9]+|https:\/\/github\.com\/[^[:space:]]+\/(pull|issues)\/[0-9]+)( to (merge|land|close|be merged)| (merging|landing|closing))?( first)?([.,;]?[[:space:]]+because[[:space:]].*)?[.]?$/\4/Ip' <<<"$first")
+  [ -z "$one" ] || first=$(sed -E 's/^(the )?((pull request|pr|issue) )?//I' <<<"$first")
   ends=${one:+$one closing, merged or not. If it is a pull request that closed without merging, look first for what took its place.}; ends=${ends:-$first}
   # The writer's own lines for these stay where they are, however many there are.
   grep -qiE 'what ends the wait[*_`]*:' <<<"$text" || lines="What ends the wait: $ends"$'\n'
@@ -2448,7 +2463,7 @@ post_wait() {
     stays=$(printf 'It was left in the merge queue, %s. If it turns out to be wrong, take it out: `gh ouro-pr wait %s "<the fix>, because <why>" --take-out` <!-- ouro-stays -->' "$stays" "$url")
   fi
   # shellcheck disable=SC2016 # the backticks are Markdown
-  body=$(printf 'Waiting on %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --which <the link of this comment>%s`' \
+  body=$(printf 'Waiting for %s\n\nLook again by: %s\n%s%s\n\nOnce that has happened, or if nobody is on it any more%s, anyone can end the wait: `gh ouro-pr merge %s --done-waiting "<what came of it>"`\nTo set a new time or change what it says: `gh ouro-pr wait %s "<all of it again>" --which <the link of this comment>%s`' \
     "$first" "$deadline" "$lines" "$rest${stays:+$'\n\n'$stays}" "${session:+ (it was $session)}" "$url" "$url" "$keep")
   if [ -n "$hold" ]; then
     # Taking it out of the queue takes a while, and somebody may have ended the wait meanwhile.
@@ -2479,23 +2494,36 @@ post_wait() {
   if [ "$dry" = 1 ]; then
     say "This was a dry run, so $url doesn't wait on anything yet."
   elif [ -n "$stays" ]; then
-    say "$url now waits on ${first%.}. It is still queued and can merge at any time. If it turns out to be wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
+    say "$url now waits for ${first%.}. It is still queued and can merge at any time. If it turns out to be wrong, take it out: gh ouro-pr wait $url \"<the fix>, because <why>\" --take-out"
   elif [ "$stopped" = 0 ]; then
-    say "$url now waits on ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
+    say "$url now waits for ${first%.}. Auto-merge is off, and gh ouro-pr merge refuses until it ends."
   else
-    say "The wait on ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
+    say "The wait for ${first%.} is written on $url, but GITHUB CAN STILL MERGE IT, as said above."
   fi
-  if ! grep -qiE 'who (starts|runs)|(starts|runs) (it|the|this|that) |(starts|runs) (it|this|that)([.,;]|$)|will (start|run) |(started|run) by [^[:space:]]|runner:' <<<"$text"; then
+  # Programs end a wait by what it starts with. The reason after "because" may name a person without waiting for them.
+  if [[ $first =~ ^(a release|a person|a date|something outside GitHub):[[:space:]]+([^[:space:]]*[^[:space:][:punct:]][^[:space:]]*) ]] && [[ ! ${BASH_REMATCH[2]} =~ ^[Bb]ecause[,.:\;]?$ ]]; then kind=${first%%:*}
+  elif grep -qiE "^(\\[#[0-9]+\\]\\()?(($GH_REPO)?#|https://github\\.com/$GH_REPO/(pull|issues)/)${url##*/}(\$|[[:space:]).,;:])" <<<"$first"; then
+    say "This wait may not count. It names this pull request itself, which can't end while it waits."
+  elif grep -qiE '^(\[#[0-9]+\]\()?(https://github\.com/[[:alnum:]_.-]+/[[:alnum:]_.-]+/(issues|pull|actions/runs)/|([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#)[0-9]+($|[[:space:]).,;:])' <<<"$first"; then kind="a link"
+  else
+    say "This wait may not count, because programs can't tell what ends it. Start it with #12, a link to an issue, a pull request or a run, or one of these: \"a release: <which one, and what must be in it>\", \"a person: <their role>\", \"a date: <why that date>\", \"something outside GitHub: <what>\"."
+  fi
+  [ "$(sed -E 's/because.*//I' <<<"$first" | grep -oE '(^|[[:space:]])(([[:alnum:]_.-]+/[[:alnum:]_.-]+)?#[0-9]+|https://github\.com/[^[:space:]]+/[0-9]+)' | sort -u | wc -l)" -le 1 ] || say "Give several things a wait each, since each ends by itself."
+  if [[ $kind != "a date" && $kind != something* ]] && ! grep -qiE 'who (starts|runs)|(starts|runs) (it|the|this|that) |(starts|runs) (it|this|that)([.,;]|$)|will (start|run) |(started|run) by [^[:space:]]|runner:' <<<"$text"; then
     say "Say who starts it, so a later reader knows who will."
   fi
-  # A wait for a person has no command, and the reason after "because" may name one without waiting for them.
-  if ! sed -E 's/because.*//I' <<<"$first" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)'; then
-    if [ -z "$one" ] && ! grep -qiE '^((the|a) )?(run )?https://github\.com/[^[:space:]]+/actions/runs/[0-9]+[^[:space:]]*( to (pass|finish|end))?([.,;]?[[:space:]]+because[[:space:]].*)?[.]?$' <<<"$first"; then
-      say "A wait names one thing that can close or finish: a pull request, an issue, a run or a named person's answer. Give several things a wait each, and say what is true now, such as \"#12 isn't merged yet, and this needs it\"."
-    fi
-    # shellcheck disable=SC2016 # the backticks are Markdown
+  [ "$kind" = "a date" ] || grep -qiE 'because[[:space:]]+[^[:space:]]' <<<"$text" || say "Say why it waits, so a later reader can tell whether it still has to: \"<what>, because <why>\"."
+  # shellcheck disable=SC2016 # the backticks are Markdown
+  [[ $kind == "a "[rpd]* || $kind == something* ]] || sed -E 's/because.*//I' <<<"$first" | grep -qiE '(^|[^[:alnum:]_])(reader|reviewer|review|answer|reply|decision|somebody|someone|person)([^[:alnum:]_]|$)' ||
     { grep -qiE 'command:[[:space:]]*[^[:space:]]' <<<"$text" || grep -oE '`[^`]+`' <<<"$text" | grep -E '[[:space:]]|^`[.]?/' >/dev/null; } ||
-      say "Add the command to run, if there is one."
+    say "Add the command to run, if there is one."
+  # A wait whose time only ever moves can stand long after what it waited for.
+  if [ -n "$hold" ]; then
+    old=$(sed -n "s/^is $hold [^ ]* //p" <<<"$3" | jq -r . | tr -d '\r')
+    given=$(grep -oiE "$again$time" <<<"$old" | tail -n 1 | sed -E 's/.*([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}).*/\1T\2Z/' || true)
+    if [ -n "$given" ] && [[ "$deadline" > "$given" ]] && [ -z "$(looks <<<"$text" | grep -vxF -e "$(looks <<<"$old")" | sed '/^$/d')" ]; then
+      say "You moved its time, so say what you found: run it again with a new line \"Checked: <what you looked at, and why it still isn't there>\"."
+    fi
   fi
   say "To change the time or add to it, run this, which rewrites the wait instead of adding one: gh ouro-pr wait $url \"<all of it again>\" --which ${id:-<the link of the comment>}$keep"
   if printf '%s\n' "$text" | grep -qiE '(^|[^[:alnum:]_])(tests?|checks?|runs?|ci)([^[:alnum:]_]|$)'; then
@@ -3208,8 +3236,10 @@ gh ouro-pr wait <pr-or-url> "<what>, because <why>" [-R owner/repo] [--which <co
   A number uses -R, GH_REPO, or this folder's repository; use a link without -R.
   Only for what can happen before it merges, such as a test of a build of the branch. What needs a release made after the merge
   goes on the issue, which stays open.
+  <what> is one thing: #12, a link to an issue, a pull request or a run, "a release: <which one, and what must be in it>",
+  "a person: <their role>", "a date: <why that date>" or "something outside GitHub: <what>".
   Put "Look again by: 2026-12-26T22:00Z" in the text to say when somebody should look; without one it's an hour from now.
-  --which rewrites that wait, with a new time or more to say, instead of adding another.
+  --which rewrites that wait instead of adding another. With a new time, add a line "Checked: <what you looked at, and why it still isn't there>".
 HELP
       ;;
     claim) cat <<'HELP'
