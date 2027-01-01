@@ -884,7 +884,9 @@ for where in pull branch; do
     if [ "$push" = none ]; then
       expect 0 "a lapsed claim with no push since, on its $where, is replaced" ouro "$work/c1/clone" session-b claim 7
       # A link may name lane/a or lane, so both are looked up.
-      same "after looking at its pushes again" "$([ "$where" = pull ] && echo 2 || echo 4)" "$(grep -c '/activity' "$work/stub/log")"
+      # It looks just before the claim and once after, and no more (#1458).
+      same "after looking at its pushes twice more" "$([ "$where" = pull ] && echo 3 || echo 6)" "$(grep -c '/activity' "$work/stub/log")"
+      same "and keeps its claim" "$([ "$where" = pull ] && echo 2 || echo 3)" "$(jq length "$work/stub/comments")"
       # A gh that keeps answers for a minute would give the second look the first one's.
       same "each time asking GitHub" "asked within 1s" "$(sort -u "$work/stub/fresh-activity")"
     else
@@ -905,7 +907,34 @@ open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 8
 expect 1 "a lapsed claim whose pushes can't be read again isn't replaced" ouro "$work/c1/clone" session-b claim 7
 same "with nothing posted" 1 "$(jq length "$work/stub/comments")"
 check "it says so" outputs "could not read #7 just before claiming it, so nothing was claimed."
-rm -f "$work/stub/open-pulls" "$work/stub/activity" "$work/stub/later-activity" "$work/stub/on-list" "$work/stub/lists" "$work/stub/refuse"
+# GitHub can show such a push only after that last look and before it takes the claim. The run looks once more after, and takes its claim back
+# then, or nobody could tell later that the push came first (#1458).
+pushes_while_posting() { # pushes_while_posting <kind of push>: one to every branch, just before GitHub takes the claim
+  jq -n --arg kind "$1" --arg at "$(at7 "$NOW")" '[{activity_type: $kind, timestamp: $at}]' >"$work/stub/later-activity"
+  echo 'mv "$STUB_DIR/later-activity" "$STUB_DIR/activity"' >"$work/stub/on-post"
+}
+for where in pull branch; do
+  for push in push force_push; do
+    stub ""; rm -f "$work/stub/activity" "$work/stub/open-pulls" "$work/stub/on-list" "$work/stub/lists" "$work/stub/on-post"
+    if [ "$where" = pull ]; then said7 150 "$a_claims" | said; open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"
+    else { said7 150 "$a_claims"; said7 149 "Its branch: $tree/lane/a"; } | said; fi
+    pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"; pushes_while_posting "$push"
+    expect 1 "a lapsed claim whose $where gets a $push that shows as GitHub takes another run's claim isn't replaced" ouro "$work/c1/clone" session-b claim 7
+    same "the claim is taken back" "$([ "$where" = pull ] && echo 1 || echo 2)" "$(jq length "$work/stub/comments")"
+    check "it says why, and who has it" outputs "session-a's claim on #7 is live again: it has been active since this run found it lapsed, so your claim was taken back, and session-a still has it."
+  done
+done
+stub ""; rm -f "$work/stub/activity" "$work/stub/lists" "$work/stub/on-list"; said7 50 "$run_claims" | said
+open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 3600))|$(at7 $((NOW - 3600)))"; pushes_while_posting force_push
+expect 1 "one whose worker's push shows as GitHub takes the takeover stays with it" ouro "$work/c1/clone" session-b claim 7
+same "the takeover is taken back" 1 "$(jq length "$work/stub/comments")"
+check "it says why" outputs "session-a's worker may have started on #7 since this run looked, so your claim was taken back, and session-a still has it."
+stub ""; rm -f "$work/stub/activity" "$work/stub/lists" "$work/stub/on-list"; said7 150 "$a_claims" | said
+open_pull 4 "Fixes #7" | jq -s . >"$work/stub/open-pulls"; pushed_at "$((NOW - 8000))|$(at7 $((NOW - 8000)))"; echo 'echo example/activity >"$STUB_DIR/refuse"' >"$work/stub/on-post"
+expect 1 "a lapsed claim whose pushes can't be read once it's taken isn't replaced" ouro "$work/c1/clone" session-b claim 7
+same "the claim is taken back" 1 "$(jq length "$work/stub/comments")"
+check "it says so" outputs "could not read session-a's pushes to #7 again after claiming it, so your claim was taken back, and session-a still has it."
+rm -f "$work/stub/open-pulls" "$work/stub/activity" "$work/stub/later-activity" "$work/stub/on-list" "$work/stub/lists" "$work/stub/refuse" "$work/stub/on-post" "$work/stub/on-post-now"
 for late in "$(said7 0 "$a_claims")" "$(said7 1 $'Stopped.\n\n<!-- ouro-claim-release: session-a -->'; said7 0 "$run_claims")"; do
   stub ""; said7 40 "$run_claims" | said; { said7 40 "$run_claims"; printf '%s\n' "$late"; } | overlaps after-read
   expect 1 "one that's started or handed out anew in the same moment stays" ouro "$work/c1/clone" session-b claim 7

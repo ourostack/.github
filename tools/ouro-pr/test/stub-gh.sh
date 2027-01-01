@@ -23,7 +23,8 @@ if [ -f "$STUB_DIR/stall" ] && [[ "$*" == *"$(cat "$STUB_DIR/stall")"* ]]; then 
 # With a $STUB_DIR/comments file, issue 7's comments are kept there as GitHub returns them, and the script's own jq reads them. A
 # "lost-comment" file makes the answer to a new comment fail.
 # An "on-list" file is run before each list of them, and can set list to an older one.
-# An "after-read" or "before-post" file has all the comments as another run left them once they've been read or just before a post.
+# An "after-read" or "before-post" file has all the comments as another run left them once they've been read or just before a post. An
+# "on-post" file is run once, just before a post is taken.
 if [ -f "$STUB_DIR/comments" ]; then
   at=$(jq -nr '(env.OURO_PR_NOW | tonumber) | todateiso8601')
   save() { jq "$@" "$STUB_DIR/comments" >"$STUB_DIR/comments-new" && mv "$STUB_DIR/comments-new" "$STUB_DIR/comments"; }
@@ -48,6 +49,8 @@ if [ -f "$STUB_DIR/comments" ]; then
       jq --arg id "${4##*/}" '.[] | select(.html_url | endswith("-" + $id))' "$STUB_DIR/comments" | gh_jq "$6"; exit ;;
     "api --method POST repos/ourostack/example/issues/7/comments "*)
       if [ -f "$STUB_DIR/before-post" ]; then mv "$STUB_DIR/before-post" "$STUB_DIR/comments"; fi
+      # shellcheck disable=SC1091 # a test writes it
+      if [ -f "$STUB_DIR/on-post" ]; then mv "$STUB_DIR/on-post" "$STUB_DIR/on-post-now"; . "$STUB_DIR/on-post-now"; fi
       # Like GitHub, it never gives a deleted comment's number again.
       deleted=$(cat "$STUB_DIR/deleted" 2>/dev/null || echo 0)
       save --argjson deleted "$deleted" --arg at "$at" --arg body "${*: -1}" '. + [{body: ($body | ltrimstr("body=")), created_at: $at, updated_at: $at, html_url: "https://example.test/7#issuecomment-\(length + $deleted + 1)", author_association: "MEMBER", user: {login: "alice"}}]'
