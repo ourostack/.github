@@ -67,15 +67,23 @@ Its session can still release a lapsed claim. `gh ouro-pr claim` replaces it, an
 **A claim you must keep while nobody can work on it** says so on two lines of their own, outside any code block, in its notes (`--says`), or above the marker in one of the claim comments its holder has posted since taking the issue:
 
 ```text
-Waiting for its coordinator to hand it on. It isn't free to take.
+Waiting for a person: the owner, https://github.com/ourostack/example/issues/12#issuecomment-345
 Look again by: 2026-12-26T22:00Z
 ```
 
-The first line starts with `Blocked` or `Waiting for`, with no space before it, and the second gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Without both lines it lapses after two hours, like any other. If the reason is private, say only what a public reader needs, as here. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
+The first line, with no space before it, names the one thing the work waits for, in one of these forms:
+
+- `Waiting for #12`, or the link of an issue, pull request or workflow run. It counts while that is open, and no later than your time. A link to a comment doesn't count as its issue, and neither does the issue you hold.
+- `Waiting for a release: <which one, and what must be in it>`. Use this when a merge isn't enough.
+- `Waiting for a person: <who, and the link of the question>`
+- `Waiting for a date: <why that date>`
+- `Waiting for something outside GitHub: <what>`
+
+The second line gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 12:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
 
 When the time comes, look again within those two hours:
 
-- **It still waits:** move the time.
+- **It still waits:** move the time, and add a line `Checked: <what you looked at, and why it still isn't there>` that the claim hasn't had before. Without a new one, the earlier time stands.
 - **The work goes on, or part of it does:** as its worker starts, run `gh ouro-pr claim <issue> --renew`, which leaves the wait out of the count. Then take both lines out, or give a new time for what still waits. Taking them out first makes the claim lapse at once. If `--renew` refuses, somebody else has the issue or it was released, so read it again.
 - **You won't go on with it:** push the work, then release it or hand it on.
 

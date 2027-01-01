@@ -31,13 +31,36 @@ function unfenced(body) {
   });
 }
 
-// Until when a claim says it waits, and why, when it says both on lines of their own, as comment_events in tools/ouro-pr/ouro-pr.sh reads them.
-function claimWait(lines) {
-  const why = lines.find((line) => REASON.test(line));
+// From when a wait keeps a claim only by the rules below, as waits_strict_from in tools/ouro-pr/ouro-pr.sh. One written before keeps the time it had.
+const STRICT_FROM = Date.parse("2027-01-02T12:00:00Z");
+const THING = /^waiting for (?:\[#\d+\]\()?(?:https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(issues|pull|actions\/runs)\/|([\w.-]+\/[\w.-]+)?#)(\d+)(?=$|[\s).,;:])/i;
+const TIMED = /^waiting for (?:a (?:release|person|date)|something outside github): *\S/i;
+
+// What one text of a claim says it waits for, until when and what was checked, as comment_jq in tools/ouro-pr/ouro-pr.sh reads it.
+function claimWait(body, at) {
+  const lines = unfenced(body);
+  const why = lines.find((line) => REASON.test(line)) ?? "";
   const times = lines.map((line) => /^ {0,3}Look again by:[ \t]*(\d{4}-\d\d-\d\dT\d\d:\d\d)Z\s*$/.exec(line)?.[1]).filter(Boolean)
     .map((time) => ({ time, at: Date.parse(`${time}:00Z`) })).filter(({ time, at }) => at && new Date(at).toISOString().startsWith(time)).map(({ at }) => at);
-  return why && times.length ? { why, until: Math.max(...times) } : null;
+  const [, linked, kind, named, number] = THING.exec(why) ?? [];
+  const thing = number && { kind: kind?.toLowerCase() === "actions/runs" ? "run" : "issue", repo: (linked ?? named ?? "").toLowerCase(), number: Number(number) };
+  return { at, why, until: why && times.length ? Math.max(...times) : 0, thing, counts: Boolean(thing) || TIMED.test(why), checks: lines.filter((line) => /^ {0,3}Checked: *\S/.test(line)) };
 }
+
+// The waits in the newest texts of a holder's claims, by the rules of claim_waits in tools/ouro-pr/ouro-pr.sh: the first line names one thing, and
+// a later time counts only with a "Checked:" line that wasn't there before.
+function keptWaits(claims) {
+  let most = 0;
+  const checked = new Set(), kept = [];
+  for (const text of claims.flatMap((claim) => claim.texts).sort((a, b) => a.at - b.at)) {
+    const old = text.at < STRICT_FROM, fresh = text.checks.some((line) => !checked.has(line));
+    if (old || (text.counts && (!most || fresh))) most = Math.max(most, text.until);
+    for (const line of text.checks) checked.add(line);
+    if (text.newest && text.until && (old || text.counts)) kept.push({ ...text, thing: old ? undefined : text.thing });
+  }
+  return most ? kept.map(({ why, until, thing }) => ({ why, until: Math.min(until, most), thing })) : [];
+}
+const thingKey = ({ kind, repo, number }) => `${kind} ${repo}#${number}`;
 
 const HANDED = /^Handed on by ([\w.-]+) at ([\dT:-]+Z): /;
 const handOn = (line) => { const found = HANDED.exec(line); return found && Date.parse(found[2]) ? found : null; };
@@ -62,12 +85,13 @@ function claimsIn(comment) {
   const at = Date.parse(createdAt);
   const from = /^Taken over by \S+ from ([\w.-]+): /.exec(body)?.[1];
   const lines = unfenced(body);
-  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at, wait: all.length === 1 && !release ? claimWait(lines) : null,
+  const marks = claimMarks(lines).map(([, release, session], _, all) => ({ release, session, from, at,
+    texts: all.length === 1 && !release ? [...(comment.was ?? []), { body, at: comment.updatedAt ?? createdAt }].map((text, i, { length }) => ({ ...claimWait(text.body, Date.parse(text.at)), newest: i === length - 1 })) : [],
     unstarted: all.length === 1 && !release && lines.some((line) => UNSTARTED.test(line)) }));
   const handed = datedLines(comment).filter((line) => line.by);
   if (!handed.length) return marks;
-  return [{ ...marks[0], session: handed[0].by, wait: null, unstarted: false }, ...handed.map(({ by, at: when }, i) => ({ ...marks[0], session: handed[i + 1]?.by ?? marks[0].session, by,
-    at: when, wait: i === handed.length - 1 ? marks[0].wait : null, unstarted: i === handed.length - 1 && marks[0].unstarted }))];
+  return [{ ...marks[0], session: handed[0].by, texts: [], unstarted: false }, ...handed.map(({ by, at: when }, i) => ({ ...marks[0], session: handed[i + 1]?.by ?? marks[0].session, by,
+    at: when, texts: i === handed.length - 1 ? marks[0].texts : [], unstarted: i === handed.length - 1 && marks[0].unstarted }))];
 }
 
 // The claims `gh ouro-pr` keeps as commits in refs/ouro-claims/<issue> (commit_claims in tools/ouro-pr/ouro-pr.sh), over REST: GraphQL gives no more
@@ -98,8 +122,8 @@ export function keptClaims(commits) {
     const { message, committer: { date } } = commit;
     const [, does, on, text = ""] = /^ouro-claim (says|withdraws) ([0-9a-f]{40})(?:\n([\s\S]*))?$/.exec(message) ?? [];
     if (does === "withdraws") kept = kept.filter((c) => c.sha !== on);
-    else if (does) kept = kept.map((c) => (c.sha === on ? { ...c, body: text, updatedAt: date, userContentEdits: { nodes: [...c.userContentEdits.nodes, { diff: c.body }] } } : c));
-    else kept.push({ sha, body: message, createdAt: date, updatedAt: date, authorAssociation: "MEMBER", author: { login: author?.login ?? commit.author?.name }, userContentEdits: { nodes: [] } });
+    else if (does) kept = kept.map((c) => (c.sha === on ? { ...c, body: text, updatedAt: date, was: [...c.was, { body: c.body, at: c.updatedAt }], userContentEdits: { nodes: [...c.userContentEdits.nodes, { diff: c.body }] } } : c));
+    else kept.push({ sha, body: message, createdAt: date, updatedAt: date, authorAssociation: "MEMBER", author: { login: author?.login ?? commit.author?.name }, was: [], userContentEdits: { nodes: [] } });
   }
   return kept;
 }
@@ -107,9 +131,9 @@ export function keptClaims(commits) {
 export const inOrder = (comments) => comments.toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 
 // The claim that stands, by the rules of claim_status in tools/ouro-pr/ouro-pr.sh: the first one stands until its own
-// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `wait` is what it says it waits for,
-// and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
-export function claimOn(comments) {
+// session releases it or hands it on, a takeover names it, or another claim comes after the lapse. `waits` is what it says it waits for
+// and may keep it, `wait` the one of those that lasts longest once `ended` says when each thing they name ended, and `unstarted` since when it has been for a worker who has yet to start, or null once one has.
+export function claimOn(comments, ended = new Map()) {
   let held = null;
   const all = comments.flatMap(claimsIn).sort((a, b) => a.at - b.at || Boolean(a.by) - Boolean(b.by));
   for (const event of all) {
@@ -122,8 +146,9 @@ export function claimOn(comments) {
     }
   }
   if (!held) return null;
-  const wait = held.claims.map((claim) => claim.wait).filter(Boolean).sort((a, b) => b.until - a.until)[0] ?? null;
-  return { session: held.session, at: held.at, since: held.since, wait, unstarted: held.unstarted };
+  const waits = keptWaits(held.claims);
+  const wait = waits.map((one) => ({ ...one, until: Math.min(one.until, (one.thing && ended.get(thingKey(one.thing))) ?? Infinity) })).sort((a, b) => b.until - a.until)[0] ?? null;
+  return { session: held.session, at: held.at, since: held.since, wait, waits, unstarted: held.unstarted };
 }
 
 const ENDS = "\\s\\p{Z}\\p{Cc}\\p{Cf}<>\\[\\]\"?#`*~^:|\\\\";
@@ -181,7 +206,7 @@ export function whoHas(issues, now, pushedAt = () => null, unread = () => false)
     const link = `[#${issue.number}](${issue.url})`;
     const comments = [{ body: issue.body, createdAt: issue.createdAt, authorAssociation: issue.authorAssociation, author: issue.author, userContentEdits: issue.userContentEdits }, ...(issue.comments?.nodes ?? [])]
       .filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
-    const claim = claimOn(comments);
+    const claim = claimOn(comments, issue.ended);
     const held = (how) => has.push({ session: claim.session, line: `\`${claim.session}\` has it${how}` });
     if (claim?.wait && Date.parse(now) - claim.wait.until <= LAPSE) {
       const when = new Date(claim.wait.until).toISOString().slice(0, 16).replace("T", " ");
@@ -190,7 +215,8 @@ export function whoHas(issues, now, pushedAt = () => null, unread = () => false)
     }
     if (claim && Date.parse(now) - Math.max(claim.at, Date.parse(pushedAt(issue) ?? 0)) <= LAPSE) { held(`: ${link}`); continue; }
     if (claim && unread(issue)) { maybe.push(claim.session); continue; }
-    const wait = waitOn(comments);
+    // A claim's own time keeps only the claim, and that is judged above.
+    const wait = waitOn(comments.filter((c) => !claimMarks(unfenced(c.body)).some(([, release]) => !release)));
     const why = !wait ? null : Date.parse(wait.until) <= Date.parse(now) ? ". Its wait ran out" : wait.moves > 1 && !comments.some((c) => NO_USE.test(c.body)) ? `. Its wait was moved ${wait.moves} times` : "";
     if (why === "") waits.push(`Waiting until ${wait.until.slice(0, 16).replace("T", " ")} UTC: ${link}${wait.why ? `. ${wait.why}` : ""}`);
     else free.push({ session: claim?.session, line: `${NOBODY}${claim ? `. \`${claim.session}\` stopped` : why ?? ""}: ${link}` });
@@ -239,7 +265,25 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
         const issue = (await run(`query{repository(owner:${owner},name:${name}){issue(number:${number}){number url ${TEXT} comments(last:100){nodes{${TEXT}}}}}}`))?.repository?.issue;
         if (!issue) throw new Error(`#${number} has no answer`);
         const comments = inOrder([...(issue.comments?.nodes ?? []), ...keptClaims(await claimCommits(full, number, rest))]);
-        issues.push({ ...issue, comments: { nodes: comments } });
+        const said = [issue, ...comments].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" }));
+        // When each thing the claim waits for ended. One that can't be read leaves the claim unknown, and the issue itself is nothing to wait for.
+        const ended = new Map();
+        for (const { thing, until } of claimOn(said)?.waits ?? []) {
+          if (!thing || Date.parse(now) - until > LAPSE) continue;
+          const repo = thing.repo || full.toLowerCase();
+          if (thing.kind === "issue" && repo === full.toLowerCase() && thing.number === number) { ended.set(thingKey(thing), 0); continue; }
+          try {
+            const found = await rest(`/repos/${repo}/${thing.kind === "run" ? "actions/runs" : "issues"}/${thing.number}`);
+            const end = thing.kind === "run" ? found.status === "completed" && found.updated_at : found.state === "closed" && found.closed_at;
+            if (!["open", "closed"].includes(found.state) && !found.status) throw new Error("no state");
+            if (end) ended.set(thingKey(thing), Date.parse(end));
+          } catch (err) {
+            log(`could not read what the claim on ${full}#${number} waits for: ${err.message}`);
+            unread.add(number);
+            ended.set(thingKey(thing), 0);
+          }
+        }
+        issues.push({ ...issue, ended, comments: { nodes: comments } });
         const repo = full.replaceAll(".", "\\.");
         // The words and forms gh ouro-pr counts (open_pr_pushes in tools/ouro-pr/ouro-pr.sh).
         const names = new RegExp(`\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)(:[ \\t]*|[ \\t]+)((${repo})?#|https://github\\.com/${repo}/issues/)${number}(?!\\d)`, "i");
@@ -247,7 +291,7 @@ export async function findOwners(mains, prs, now, run, rest, log = console.error
           await active(number, pr.headRepository.nameWithOwner, pr.headRefName);
         }
         // Linked branches are read only for a claim that would otherwise have lapsed.
-        const claim = claimOn([issue, ...comments].filter(mayDecide).map((c) => ({ ...c, body: c.body ?? "" })));
+        const claim = claimOn(said, ended);
         if (!claim || Date.parse(now) - Math.max(claim.at, claim.wait?.until ?? 0, Date.parse(pushes.get(number) ?? 0)) <= LAPSE) continue;
         const seen = new Map(), permissions = new Map(), links = [];
         for (const comment of comments) {

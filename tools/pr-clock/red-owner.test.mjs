@@ -124,6 +124,45 @@ test("it reads the issue and the pushes to its pull requests", async () => {
   assert.deepEqual(asked, ["/repos/ourostack/x/activity?ref=refs%2Fheads%2Ffix%2Fa&per_page=100"]);
 });
 
+test("a wait keeps a claim only while it names one thing that can happen, and moves only with something new", async () => {
+  const at = (hour) => new Date(Date.parse("2027-01-03T00:00:00Z") + hour * 3600e3).toISOString().replace(".000", "");
+  const sha = "a".repeat(40);
+  const waits = (first, until, more = "") => `\n\n${first}\nLook again by: ${at(until).slice(0, 16)}Z${more}`;
+  const who = async (texts, things = {}, now = at(20)) => {
+    const first = claim("drain-1").body;
+    const list = [[sha, first, at(0)], ...texts.map(([hour, text], i) => [String(i + 1).repeat(40), `ouro-claim says ${sha}\n${first}${text}`, at(hour)])];
+    const rest = async (path) => {
+      if (path.includes("refs/ouro-claims")) return path.endsWith("page=1") ? list.toReversed().map(([id, message, date]) => ({ sha: id, commit: { message, committer: { date } }, author: { login: "arimendelow" } })) : [];
+      const key = path.replace("/repos/ourostack/x/", "");
+      if (!(key in things)) throw new Error("not read");
+      return things[key];
+    };
+    const m = main(), read = async (query) => (query.includes("issue(number:26)") ? { repository: { issue: issue([]) } } : answers(query));
+    await findOwners([m], [], now, read, rest, () => {});
+    return m.who;
+  };
+  for (const real of ["a release: the first one with #12 in it", "a person: the owner, see the question", "a date: the week ends then", "something outside GitHub: access to the host"]) {
+    const line = `Waiting for ${real}`;
+    assert.match(await who([[1, waits(line, 24)]]), /has it, waiting until/, real);
+    assert.match(await who([[1, waits(line, 24)]], {}, at(27)), /stopped/, `${real}, over`);
+    assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24)]]), /stopped/, `${real}, moved with nothing new`);
+    assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24, "\nChecked: it still isn't there.")]]), /has it, waiting until/, `${real}, moved with what was checked`);
+    assert.match(await who([[1, waits(line, 5, "\nChecked: no.")], [4, waits(line, 24, "\nChecked: no.")]]), /stopped/, `${real}, the same words again`);
+  }
+  for (const [line, key, open, over] of [
+    ["Waiting for #12", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],
+    ["Waiting for https://github.com/ourostack/x/pull/12 to merge", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],
+    ["Waiting for https://github.com/ourostack/x/actions/runs/77", "actions/runs/77", { status: "in_progress" }, { status: "completed", updated_at: at(10) }],
+  ]) {
+    assert.match(await who([[1, waits(line, 24)]], { [key]: open }), /has it, waiting until/, line);
+    assert.match(await who([[1, waits(line, 24)]], { [key]: over }), /stopped/, `${line}, ended`);
+    assert.equal(await who([[1, waits(line, 24)]]), "could not read its issues", `${line}, unread`);
+  }
+  for (const line of ["Waiting for the author.", "Blocked: the queue.", "Waiting for a release", "Waiting for #26", "Waiting for https://github.com/ourostack/x/issues/12#issuecomment-5"]) {
+    assert.match(await who([[1, waits(line, 24)]], { "issues/12": { state: "open" } }), /stopped/, line);
+  }
+});
+
 test("a push by the merge keeper is no sign of life", async () => {
   const keeper = { timestamp: "2026-12-27T03:45:00Z", activity_type: "push", actor: { login: "ouro-merge-keeper[bot]" } };
   const worker = (timestamp) => ({ timestamp, activity_type: "push", actor: { login: "arimendelow" } });
@@ -297,7 +336,7 @@ test("a wait counts on any claim its holder made since it took the issue, and br
   const at = (...comments) => whoHas([issue([waits, ...comments])], "2026-12-29T03:00:00Z");
   const post = (body, when) => said(`${body}\n\n<!-- ouro-${body.startsWith("Released") ? "claim-release" : "claim"}: ${/by (\w)/.exec(body)[1]} -->`, when);
   assert.match(at(post("Claim renewed by a: still working on this.", "2026-12-25T04:30:00Z")), /^`a` has it, waiting until/u);
-  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /has it/u);
+  assert.doesNotMatch(at(post("Claimed by b: building this now.", "2026-12-25T09:00:00Z")), /`[ab]` has it/u);
   assert.match(at(post("Claimed by b: building this now.", "2026-12-29T02:00:00Z")), /^`b` has it/u, "a claim written by hand takes it");
   assert.doesNotMatch(at(post("Released by a.", "2026-12-25T04:00:00Z"), post("Claimed by a: building this now.", "2026-12-25T05:00:00Z")), /`a` has it/u);
 });

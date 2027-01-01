@@ -698,8 +698,9 @@ comment_jq='
         | ([$why | capture("^waiting for (\\[#[0-9]+\\]\\()?(https://github\\.com/(?<r>[a-z0-9_.-]+/[a-z0-9_.-]+)/(?<k>issues|pull|actions/runs)/|(?<o>[a-z0-9_.-]+/[a-z0-9_.-]+)?#)(?<n>[0-9]+)(?=$|[\\s).,;:])"; "i")
           | "\(if .k == "actions/runs" then "run" else "issue" end) \(.r // .o // "") \(.n)"] | first) as $thing
         | (if $thing then $thing elif $why | test("^waiting for (a (release|person|date)|something outside github): *\\S"; "i") then "time" else "" end) as $kind
-        | ["said", $ms[0].s, $kind, ($v.at | fromdateiso8601), (if $why == "" then 0 else $until end), $c.html_url, (if $i == $n - 1 then "now" else "" end),
-            ([$l[] | select(test("^ {0,3}Checked: *\\S"))] | tojson | @base64)] | join("|")
+        | [$l[] | select(test("^ {0,3}Checked: *\\S"))] as $checks | (if $why == "" then 0 else $until end) as $until
+        | select($until > 0 or $checks != []) # a text that neither waits nor says what was checked changes nothing
+        | ["said", $ms[0].s, $kind, ($v.at | fromdateiso8601), $until, $c.html_url, (if $i == $n - 1 then "now" else "" end), ($checks | tojson | @base64)] | join("|")
       else empty end)'
 
 # The claims on issue $2 of $1 that are kept as commits in refs/ouro-claims/<issue>, as a JSON list in the form GitHub gives comments,
