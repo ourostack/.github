@@ -1307,7 +1307,7 @@ export function sayClashes(prs, clashes, { dryRun = false, log = console.log, du
 export const QUIET_MS = 60 * 60 * 1000;
 // A sign of somebody counts for as long as a claim does (agents/claim-before-building.md).
 const SIGN_MS = 2 * 60 * 60 * 1000;
-// How many are offered in one run: urgent ones first, then the longest wait. Only GitHub's limit on an app that posts too much at once sets
+// How many are offered in one run: urgent ones first, then the longest wait, and one somebody has doesn't count. Only GitHub's limit on an app that posts too much at once sets
 // it, and each offer is a label and a comment. How many offers wait for a box isn't limited: boxes take turns between pull requests and
 // issues, so a backlog can't take every box, and the offer that has waited longest goes first (ms-desk's pickup does both). With five places
 // and the newest first, ones in the middle waited for ever: ourostack/ouroboros#5776 had 16 older and 10 newer on 1 January 2027.
@@ -1517,6 +1517,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   const offered = [];
   let failed = 0;
   let spent = false;
+  let stumbled = false;
   const ids = new Map();
   const labelId = (repo) => {
     if (!ids.has(repo)) {
@@ -1525,7 +1526,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     }
     return ids.get(repo);
   };
-  const tryOn = (pr, act) => {
+  const tryOn = (pr, act, { reads = false } = {}) => {
     if (spent) return;
     try {
       return act();
@@ -1535,9 +1536,11 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
         log(`::warning::GitHub's API rate limit is exhausted; no more is offered this tick, the next one tries again.`);
         spent = true;
       } else if (TRANSIENT.test(msg)) {
-        // Each try has already waited out its retries, and the job has 8 minutes.
+        // Each try has already waited out its retries, and the job has 8 minutes. One that can't be read mustn't keep those behind it out
+        // every time, so only a second failed read ends the pass. A failed write does at once, because GitHub may be refusing our posts.
         log(`::warning title=infra::offering ${label(pr)}: ${msg}; the next tick tries again`);
-        spent = true;
+        if (!reads || stumbled) spent = true;
+        stumbled = true;
       } else {
         log(`failed on offering ${label(pr)}: ${msg}`);
         failed++;
@@ -1550,18 +1553,17 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     return last?.actor?.login === KEEPER ? Date.parse(last.createdAt) : NaN;
   };
   const offers = prs.filter((pr) => labelled(pr, [BOX_LABEL]) && offeredAt(pr));
-  const claimed = new Map();
   // Whether somebody claimed it since it was offered, or undefined when its claims can't be read: then the offer stays.
   const isClaimed = (pr) => {
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body));
-    if (!claimed.has(pr)) claimed.set(pr, since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number))));
-    return claimed.get(pr);
+    return since(comments(pr)) || tryOn(pr, () => since(commitClaims(pr.repository.nameWithOwner, pr.number)));
   };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label.
   // While a queued PR waits behind one it conflicts with, the offer stands until GitHub builds it after all, or it conflicts with nothing ahead any more.
   const isOver = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && isClaimed(pr) === false);
-  for (const pr of offers.filter(isOver)) {
+  const over = offers.filter(isOver);
+  for (const pr of over) {
     tryOn(pr, () => {
       if (!dryRun) gql(UNLABEL, { id: pr.id, l: labelId(pr.repository.nameWithOwner) });
       log(`${dryRun ? "would end" : "ended"} the offer of ${label(pr)}: its conflict is settled`);
@@ -1575,12 +1577,13 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
   for (const pr of lying) {
     if (spent) break;
     if (offered.length >= OFFER_AT_ONCE) {
-      log(`${OFFER_AT_ONCE} PRs were offered; the next run offers the others`);
+      log(`${OFFER_AT_ONCE} PRs were offered; the next run goes on from there`);
       break;
     }
+    const why = tryOn(pr, () => takenHere(pr, now) ?? takenElsewhere(pr, now) ?? "", { reads: true });
+    if (why) log(`didn't offer ${label(pr)}: ${why}`);
+    if (why !== "") continue;
     tryOn(pr, () => {
-      const why = takenHere(pr, now) ?? takenElsewhere(pr, now);
-      if (why) return log(`didn't offer ${label(pr)}: ${why}`);
       const id = labelId(pr.repository.nameWithOwner);
       if (!id) return log(`can't offer ${label(pr)}: its repository has no ${BOX_LABEL} label`);
       // The label first: a comment without it would say the PR is offered when it isn't, and stop the next try.
@@ -1597,7 +1600,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
       log(`${dryRun ? "would offer" : "offered"} ${label(pr)} to a Dev Box: ${pr.isInMergeQueue ? "queued behind one it conflicts with" : pr.autoMergeRequest ? "auto-merge is on, but it conflicts" : `out of the queue since ${new Date(since(pr)).toISOString()}`}, and nobody is on it`);
     });
   }
-  if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length} offered before.`);
+  if (lying.length) log(`${lying.length} PR(s) conflict and had no offer; ${offered.length} got one now, beside ${offers.length - over.length} offered before.`);
   return { offered: offered.length, failed };
 }
 

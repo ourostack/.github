@@ -1844,6 +1844,16 @@ test("every one that nobody has is offered, urgent ones first, then the longest 
   assert.deepEqual(given([...many, urgent]), ["urgent", "h2", "h3", "h4", "h5", "h6", "h7", "h8", "h9", "h10"]);
   const out = many.map((pr) => ({ ...pr, id: `out-${pr.id}`, ...offeredBy("2026-12-29T19:50:00Z") }));
   assert.deepEqual(given([...out, at(13)]), ["h13"], "however many offers wait for a box already");
+  const claim = writer("Claimed by a: building this now.\n\n<!-- ouro-claim: a -->", "2026-12-28T12:00:00Z");
+  assert.deepEqual(given([...many.map((pr) => ({ ...pr, ...and(claim) })), at(13)]), ["h13"], "taken ones use up none of the ten");
+});
+
+test("one that GitHub can't answer for doesn't keep those behind it from an offer, but two end the pass (#1346)", (t) => {
+  const bad = Object.assign(new Error("x"), { stderr: "gh: HTTP 502" });
+  const at = (n) => droppedOn(`2026-12-29T02:0${n}:00Z`, { id: `h${n}`, number: 80 + n, body: "" });
+  const given = (refs) => offers(t, [1, 2, 3, 4].map(at), { now: "2026-12-29T09:00:00Z", refs }).filter(([op]) => op === "addLabelsToLabelable").map(([, v]) => v.id);
+  assert.deepEqual(given({ 81: bad }), ["h2", "h3", "h4"]);
+  assert.deepEqual(given({ 81: bad, 83: bad }), ["h2"]);
 });
 
 test("turning auto-merge on doesn't send a dropped PR to the back (#1346)", (t) => {
