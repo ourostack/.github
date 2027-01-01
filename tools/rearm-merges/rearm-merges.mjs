@@ -1491,12 +1491,14 @@ function failedItself(pr) {
     && keeperSaid(pr, OWN_TESTS_MARKER).some((c) => Date.parse(c.createdAt) >= out - 5 * 60 * 1000);
 }
 const failedAndConflicts = (pr) => pr.mergeable === "CONFLICTING" && failedItself(pr);
-const isLeft = (pr, now) => now - Math.max(touchedAt(pr), Date.parse(pr.lastMove?.nodes?.[0]?.createdAt)) >= SIGN_MS;
+const isLeft = (pr, now) => now - Math.max(touchedAt(pr), Date.parse(pr.lastMove?.nodes?.[0]?.createdAt)) >= SIGN_MS
+  && !isTalkedOf(comments(pr), now - SIGN_MS, now);
 
 // Why one that is out with a conflict isn't even looked at for an offer, for the log: else nobody can tell it from one that was missed (#1411).
 function whyPassedOver(pr, now) {
   if (failedAndConflicts(pr) && !isLeft(pr, now)) return "it failed its own tests, and its writer may still be there";
   if (now - touchedAt(pr) < QUIET_MS) return "it was touched in the last hour";
+  if (settlesItself(pr) && now - Date.parse(pr.lastMove?.nodes?.[0]?.createdAt) < QUIET_MS) return "it left the queue in the last hour, and whoever opened it settles its own conflicts";
   if (pr.isCrossRepository) return "it comes from a fork";
   if (pr.comments?.totalCount > 100) return "it has more than 100 comments";
   if ((pr.labels?.nodes ?? []).some((l) => HOLD_LABEL.test(l?.name))) return "it's labelled as on hold";
@@ -1698,7 +1700,7 @@ function keepIt(pr, base, hasSettled) {
 function mergeIt(pr, base, method) {
   const why = whyNotKeeper(pr, method);
   const settled = clashNotes(pr).length ? "If a comment here names a branch as already settled, its last commit shows how. " : "";
-  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : failedAndConflicts(pr) ? "Then fix what failed and queue it as described above." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once you've pushed and the conflict is gone, unless the pull request is on hold."}`;
+  return `**How to settle it:** merge ${base} into this branch and push normally, never with force. ${settled}${pr.autoMergeRequest ? "Auto-merge is on already, so it's queued once its checks pass." : failedAndConflicts(pr) ? "Then see to what failed, and queue it as described above." : why ? `After that, ${queueIt(pr, why)}.` : "The merge keeper turns auto-merge back on once you've pushed and the conflict is gone, unless the pull request is on hold."}`;
 }
 
 function offerText(pr, numbers, failed = false) {
@@ -1713,7 +1715,7 @@ function offerText(pr, numbers, failed = false) {
   }
   return [
     pr.autoMergeRequest ? `**This conflicts with ${base}, so it can't get into the merge queue, even with auto-merge on. Nobody seems to be on it, so it's offered to a Dev Box.**`
-      : failedAndConflicts(pr) ? `**This is out of the merge queue because its own tests failed there, as an earlier comment says, and now it conflicts with ${base} too. Nobody seems to be on it, so it's offered to a Dev Box. Whoever takes it also fixes what failed, and then runs \`gh ouro-pr merge https://github.com/${pr.repository.nameWithOwner}/pull/${pr.number}\`, because the keeper doesn't queue it again by itself.**`
+      : failedAndConflicts(pr) ? `**This is out of the merge queue because its own tests failed there, as an earlier comment says, and now it conflicts with ${base} too. Nobody seems to be on it, so it's offered to a Dev Box. Whoever takes it also makes sure that what failed there passes now, and then runs \`gh ouro-pr merge https://github.com/${pr.repository.nameWithOwner}/pull/${pr.number}\`, because the keeper doesn't queue it again by itself.**`
       : cantReplay(pr, Date.now()) ? `**This is out of the merge queue, which can't replay one of its commits on ${base}, and nobody seems to be on it, so it's offered to a Dev Box. An earlier comment names the commit and says how to settle it.**`
       : `**This is out of the merge queue and conflicts with ${base}, and nobody seems to be on it, so it's offered to a Dev Box.**`,
     offerSteps(pr, clashNotes(pr).length > 0),
@@ -1813,7 +1815,11 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     const since = (said) => said.some((c) => Date.parse(c.createdAt) > offeredAt(pr) && /<!-- ouro-claim: /.test(c.body) && !(SCRIPT_NOTE.test(c.body) && keeperSaid(pr, SETTLED_MARK).length));
     return since(comments(pr)) || tryOn(pr, () => since(claims(pr.repository.nameWithOwner, pr.number)));
   };
-  // One that failed its own tests keeps its offer while nobody has pushed: main moving away from it fixes no test.
+  // One offered since it failed its own tests keeps that offer while nobody has pushed: main moving away from it fixes no test.
+  const stillFails = (pr) => {
+    const out = failedItself(pr) && Date.parse(pr.lastMove.nodes[0].createdAt);
+    return Boolean(out) && offeredAt(pr) > out && pushedAt(pr) < out;
+  };
   // The offer has done its work once the PR is queued again, or somebody settled the conflict before any box claimed it. A worker who
   // claimed it may stop before the checks pass, and then the next one needs the label. The script's own claim is no
   // worker's: afterScript says how that one is doing.
@@ -1832,7 +1838,7 @@ export function offerDropped(prs, { now = Date.now(), dryRun = false, log = cons
     const stale = offeredAt(pr) && labelled(pr, [BOX_LABEL]) && !keeperSaid(pr, SETTLED_FAILED_MARKER).some((c) => Date.parse(c.createdAt) > Date.parse(keeperSaid(pr, SETTLED_MARK).at(-1)?.createdAt));
     return (stale ? !showsSomebody(pr, signsFrom(pr, now), now) : isFree(pr, signsFrom(pr, now), news, now)) && isBroken(pr);
   };
-  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && !cantReplay(pr, now) && !(failedItself(pr) && pushedAt(pr) < Date.parse(pr.lastMove.nodes[0].createdAt)) && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
+  const settled = (pr) => pr.isInMergeQueue ? building.has(pr.id) || clear.has(pr.id) || !clashNotes(pr).length : (pr.mergeable === "MERGEABLE" && !cantReplay(pr, now) && !stillFails(pr) && isClaimed(pr) === false && [null, "fine"].includes(afterScript(pr)));
   const isOver = (pr) => settled(pr) || (pr.number % 6 === Math.floor(now / 600000) % 6 && Boolean(blockedBy(pr)));
   const over = offers.filter(isOver);
   for (const pr of over) {

@@ -1999,11 +1999,14 @@ test("one that failed its own tests and then conflicts is offered with both said
   const now = "2026-12-29T04:05:00Z";
   for (const mergeMethod of ["MERGE", "REBASE"]) {
     const [, [, { b }]] = offers(t, dropped({ ...failed, mergeQueue: { configuration: { mergeMethod } } }), { now });
-    assert.match(b, /^\*\*This is out of the merge queue because its own tests failed there.*also fixes what failed, and then runs `gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/8`/);
+    assert.match(b, /^\*\*This is out of the merge queue because its own tests failed there.*also makes sure that what failed there passes now, and then runs `gh ouro-pr merge https:\/\/github\.com\/o\/r\/pull\/8`/);
     assert.doesNotMatch(b, /turns auto-merge back on/, mergeMethod);
   }
   const given = (over) => offers(t, dropped({ ...failed, ...offeredBy("2026-12-29T04:05:00Z"), mergeable: "MERGEABLE", ...over }), { now: "2026-12-29T09:00:00Z" });
   assert.deepEqual(given(), [], "its conflict is gone, its failure isn't");
+  assert.equal(given(offeredBy("2026-12-29T01:30:00Z")).length, 1, "offered in the queue, for a conflict that is gone");
+  const answered = { comments: { totalCount: 3, nodes: [...failed.comments.nodes, writer("Fixing that test now.", "2026-12-29T02:50:00Z")] } };
+  assert.deepEqual(offers(t, dropped(answered), { now }), [], "its writer answered less than two hours ago");
   assert.equal(given({ commits: { nodes: [{ commit: { oid: "n", committedDate: "2026-12-29T05:00:00Z" } }] } }).length, 1, "somebody pushed, so the offer ends");
   const why = (over, at = now) => { const logs = []; offers(t, dropped(over), { now: at, log: (line) => logs.push(line) }); return logs.join("\n"); };
   assert.match(why({ labels: { nodes: [{ name: "hold" }] } }), /didn't look at o\/r#8: it's labelled as on hold/);
