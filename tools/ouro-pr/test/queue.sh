@@ -222,7 +222,7 @@ check "doesn't say it left" lacks "It left the merge queue"
 
 # A staying wait ends in its own comment too, and doesn't say there that it's queued.
 in_queue; waiting_pr; expect 0 "a wait that stays" wait5 "$flaky" --stay-for 12
-body=$(sed -n '/pr comment/,$p' "$work/stub/log" | sed '1s/.*--body //')
+body=$(jq -r '.comments[-1].body' "$work/stub/pr")
 stub ""; waiting_pr "OWNER|$body"; entry OPEN false >"$work/stub/merge-status"
 expect 0 "it ends" gh_ouro merge 5 --hold 101 --done-waiting "it merged"
 check "in its own comment" logged "--method PATCH repos/ourostack/example/issues/comments/101"
