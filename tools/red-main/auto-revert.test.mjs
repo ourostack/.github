@@ -8337,6 +8337,35 @@ test("a culprit found later comments on its pull request and uses the issue of u
   assert.ok((await found("another")).some((p) => p[1] === "/repos/o/r/issues"));
 });
 
+// ourostack/anyhoo#1768: an unproven pull request got a second issue for a failure #1766, filed by hand 36 minutes before, had.
+test("a pull request that is only the likeliest cause isn't reported for a failure an issue filed by hand has", async () => {
+  const red = { id: 9, name: "App", head_sha: sha("n"), html_url: "https://github.com/o/r/actions/runs/9", created_at: at(90) };
+  const x = (job, over = {}) => ({ failure: { key: `job ${job} :: tests`, test: null, file: null, job, jobs: [job], step: "tests" }, first: red, failedIn: [9], prs: 5, runs: 1, unproven: "failed once", ...over });
+  const mine = (over = {}) => ({ number: 66, title: "Main is red: going Home and back moves the page", body: `It turned main red in [this run](${red.html_url}).`, labels: [{ name: "fixes-main" }], state: "open", ...over });
+  const told = async ({ open = [], closed = [], failures = [x("Duo shard")], later = [] }) => {
+    const posts = [];
+    const a = {
+      get: async (p) => (/\/pulls\/7$/.test(p) ? { user: { login: "agents" }, labels: [] } : p.includes("state=open") ? open : p.includes("state=closed") ? closed : []),
+      post: async (p, body) => (posts.push([p, body]), { number: 68, html_url: "https://github.com/o/r/issues/68" }),
+    };
+    await report("o/r", { pr: 7, sha: sha("7"), failures }, { run: red, minutes: 62, apply: true, a, log() {}, src: { message: async () => "", later: async () => later } });
+    return posts;
+  };
+  assert.equal((await told({})).length, 2, "nobody has it: an issue and a comment");
+  assert.deepEqual(await told({ open: [mine()] }), []);
+  assert.equal((await told({ open: [mine({ labels: [] })] })).length, 2, "not labelled as a red main's");
+  assert.equal((await told({ open: [mine({ body: "https://github.com/o/r/actions/runs/8" })] })).length, 2, "another run's");
+  assert.equal((await told({ open: [mine()], failures: [x("Duo shard", { unproven: undefined, confirmed: true })] })).length, 2, "a proven cause is news to that issue");
+  // Closed by the fix, while the red run is still main's newest finished one; or by the merge that run judged.
+  assert.deepEqual(await told({ closed: [mine({ state: "closed", closed_at: at(10) })] }), []);
+  assert.equal((await told({ closed: [mine({ state: "closed", closed_at: at(89) })] })).length, 2, "the red run judged the fix");
+  // One that names a job has that job's failure only.
+  const two = await told({ open: [mine({ body: `The job "Duo shard" failed in ${red.html_url}.` })], failures: [x("Duo shard"), x("iPad shard")] });
+  assert.equal(two.length, 2);
+  assert.match(two[0][1].body, /iPad shard/);
+  assert.doesNotMatch(two[0][1].body, /Duo shard/);
+});
+
 // Jobs' logs by id over a case's own.
 const withLogs = (c, by) => {
   const { lines } = c.gh;
