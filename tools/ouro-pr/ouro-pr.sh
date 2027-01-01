@@ -694,10 +694,22 @@ fold_claims() {
       else map(if .sha == $on.sha then .body = ($on.text // "") | .updated_at = $c.at else . end) end)'
 }
 
+# What filter $2 makes of the list at $1, 100 to a page. One page a call, because GitHub answers a page that hasn't changed for free, and a gh that
+# refuses a session's repeated reads counts only the others: a claim reads the same comments four times or more, and every one matters. Each page
+# starts with a word, because that gh can't keep an empty answer to compare the next with.
+every_page() {
+  local page got
+  for ((page = 1; ; page++)); do
+    got=$(gh api "$1&per_page=100&page=$page" --jq "(if length == 100 then \"more\" else \"last\" end), ($2)") || return 1
+    printf '%s\n' "$got" | sed -e '1{/^more$/d' -e '/^last$/d' -e '}' -e '/^$/d'
+    [ "${got%%$'\n'*}" = more ] || return 0
+  done
+}
+
 # Both kinds' lines. A failed read of either fails, because what it missed may be a claim.
 comment_events() {
   local kept
-  gh api --paginate "repos/$1/issues/$2/comments" --jq "$comment_jq" && kept=$(commit_claims "$1" "$2") || return 1
+  every_page "repos/$1/issues/$2/comments?sort=created" "$comment_jq" && kept=$(commit_claims "$1" "$2") || return 1
   [ -z "$kept" ] || jq -r "$comment_jq" <<<"$kept"
 }
 
@@ -718,7 +730,7 @@ open_pr_pushes() {
   local name=$1 n=$2 refs url head_repo ref how dated issue
   issue="(:[ \\t]*|[ \\t]+)((${name//./[.]})?#|https://github[.]com/${name//./[.]}/issues/)$n([^0-9]|\$)"
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  refs=$(gh api --paginate "repos/$name/pulls?state=open&per_page=100" --jq '
+  refs=$(every_page "repos/$name/pulls?state=open" '
     .[] | (.html_url | endswith("/pull/'"$n"'")) as $own | select($own or ((.body // "") | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?|refs|relates[ \\t]+to|part[ \\t]+of)'"$issue"'"))) | [.html_url, (.head.repo.full_name // empty), .head.ref,
       (if $own then "own" elif (.body | test("(?i)\\b(close[sd]?|fix(e[sd])?|resolve[sd]?)'"$issue"'")) then "fixes" else "" end)] | select(length == 4) | @tsv') || return 1
   while IFS=$'\t' read -r url head_repo ref how; do
