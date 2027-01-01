@@ -147,6 +147,10 @@ test("one the queue can't replay, though it merges, becomes one commit, and is o
   assert.match(offer()[1], /can't replay one of its commits on `main`/);
   assert.deepEqual(offer({ labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ label: { name: "dev-box" }, actor: { login: "ouro-merge-keeper" }, createdAt: ago(0.05) }] } }), [], "the offer stays");
   assert.deepEqual(offer(was("another commit")), [], "somebody pushed since");
+  assert.deepEqual(offer({ lastMove: { nodes: [{ __typename: "RemovedFromMergeQueueEvent", createdAt: ago(0.1), reason: "failed_checks", actor: { login: "github-merge-queue" } }] } }), [], "it fitted after all, and failed its own checks");
+
+  const landed = setUp({ start: { "engine/a.rs": "1\n" }, main: { "engine/a.rs": "3\n" }, pr: [{ "engine/a.rs": "2\n" }, { "engine/a.rs": "3\n" }] });
+  assert.match(look(landed, pull(landed.head, was(landed.head))).said, /main has all of it already/);
 });
 
 test("one that fails its tests is left as it was, released, and not tried again until somebody pushes", () => {
