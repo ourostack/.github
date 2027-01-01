@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { failedJobs, issueFor, laterBuilds, lookAt, main, queueRuns, recorded, testsIn, verdict } from "./queue-flakes.mjs";
+import { failedJobs, issueFor, laterBuilds, lookAt, main, recorded, runsFor, testsIn, verdict } from "./queue-flakes.mjs";
+import { saysChance } from "../rearm-merges/own-tests.mjs";
 
 const recordedData = JSON.parse(readFileSync(new URL("fixtures/recorded.json", import.meta.url), "utf8"));
 const { repo, mac, rerun, repaired } = recordedData;
@@ -22,7 +23,10 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
   return {
     posts, read, issues,
     get(path) {
-      if (path.includes("/actions/runs?")) return { total_count: runs.length, workflow_runs: path.endsWith("page=1") ? runs : [] };
+      if (path.includes("/actions/runs?")) {
+        const found = runs.filter((r) => (r.event ?? "merge_group") === /event=(\w+)/.exec(path)[1]);
+        return { total_count: found.length, workflow_runs: path.endsWith("page=1") ? found : [] };
+      }
       const run = /actions\/runs\/(\d+)\/jobs/.exec(path)?.[1];
       if (run) return { total_count: (jobs[run] ?? []).length, jobs: jobs[run] ?? [] };
       if (path.includes("/rules/branches/")) return [{ type: "required_status_checks", parameters: { required_status_checks: required.map((context) => ({ context })) } }];
@@ -36,7 +40,7 @@ function github({ runs, jobs, logs = {}, compares = {}, issues = [], required = 
           nodes: (jobs[run.id] ?? []).map((j) => ({ databaseId: j.id, name: j.name, conclusion: j.conclusion.toUpperCase(),
             completedAt: j.completed_at, detailsUrl: j.html_url })) } } };
       }) };
-      if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, mergeQueue: { id: "q" } }] } } };
+      if (query.includes("organization")) return { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes: [{ nameWithOwner: repo, isPrivate: false, hasIssuesEnabled: true, mergeQueue: { id: "q" } }] } } };
       return { repository: { issues: { pageInfo: { hasNextPage: false }, nodes: clone(issues.filter((i) => states === i.state)) } } };
     },
     post(path, body) {
@@ -216,6 +220,49 @@ test("a rerun of the same commit that passes is chance", () => {
   assert.ok(done[0].body.includes("actions/runs/52585578684/job/162838479803"));
 });
 
+test("a pull request's job that passes when it is run again is recorded, but not as chance", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo } };
+  const data = (run) => ({ runs: [run], jobs: rerun.jobs, logs: { 162726667365: rerun.log.join("\n") }, required: ["something else"] });
+  const since = Date.parse("2026-12-29T07:10:00Z");
+  const api = github(data(ours));
+  look(api, { since, queue: false });
+  const [{ title, body }] = api.posts;
+  assert.ok(title.startsWith("Failed on a pull request and passed when run again: "), title);
+  assert.ok(body.includes("actions/runs/52585578684/job/162838479803") && body.includes(ours.head_sha), body);
+  assert.equal(saysChance(api.issues[0], testsIn(rerun.log.join("\n"))[0]), false);
+  look(api, { since, queue: false });
+  assert.equal(api.posts.length, 1);
+  for (const other of [{ ...ours, head_repository: { full_name: "stranger/ouroboros" } }, { ...ours, head_repository: null }, { ...ours, run_attempt: 1 }]) {
+    assert.deepEqual(look(github(data(other)), { since }), []);
+  }
+});
+
+test("a pull request's failure is recorded once, and when it passes a day later", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo }, run_attempt: 3 };
+  const at = (job, run_attempt, id, day) => ({ ...clone(job), id, run_attempt, html_url: `https://github.com/${repo}/actions/runs/${ours.id}/job/${id}`,
+    started_at: `2026-12-${day}T08:00:00Z`, completed_at: `2026-12-${day}T09:00:00Z` });
+  const all = rerun.jobs[ours.id];
+  const failed = all.find((j) => j.id === 162726667365), passed = all.find((j) => j.name === failed.name && j.conclusion === "success");
+  const log = rerun.log.join("\n");
+  // The second attempt ran something else again, so it has a copy of this failure.
+  const api = github({ runs: [ours], jobs: { [ours.id]: [at(failed, 2, 2, 29), at(passed, 3, 3, 30), at(failed, 1, 1, 29)] }, logs: { 1: log, 2: log } });
+  const since = Date.parse("2026-12-30T07:10:00Z");
+  assert.deepEqual(look(api, { since, queue: false }).map((d) => d.job), [1]);
+  assert.deepEqual(look(api, { since: Date.parse("2026-12-30T10:00:00Z"), queue: false }), []);
+});
+
+test("a record on somebody's issue doesn't make their older words about another test say this one fails by chance", () => {
+  const ours = { ...clone(rerun.failed), event: "pull_request", head_branch: "fix-it", head_repository: { full_name: repo } };
+  const log = rerun.log.join("\n"), [name] = testsIn(log);
+  const flaky = { body: "That one is flaky: https://github.com/o/r/actions/runs/77", author: person };
+  const api = github({ runs: [ours], jobs: rerun.jobs, logs: { 162726667365: log },
+    issues: [issue({ number: 7, title: "Slow tests" }, [{ body: `\`${name}\` is slow`, author: person }, flaky])] });
+  assert.deepEqual(look(api, { since: Date.parse("2026-12-29T07:10:00Z"), queue: false }).map((d) => d.issue), [7]);
+  assert.equal(saysChance(api.issues[0], name), false);
+  api.issues[0].comments.nodes.push(flaky);
+  assert.equal(saysChance(api.issues[0], name), true);
+});
+
 test("another build of an identical tree that passes is chance", () => {
   const data = macData();
   for (const run of [data.runs[0], data.runs.at(-1)]) run.head_commit = { tree_id: "t" };
@@ -306,5 +353,5 @@ test("a list past GitHub's limit is read in halves", () => {
     const whole = Date.parse(to) - Date.parse(from) > 3600000;
     return { total_count: whole ? 1001 : 1, workflow_runs: path.endsWith("page=1") ? [{ id: Date.parse(from), created_at: from }] : [] };
   } };
-  assert.equal(queueRuns(api, repo, 0, 4 * 3600000).length, 4);
+  assert.equal(runsFor(api, repo, "merge_group", 0, 4 * 3600000).length, 4);
 });

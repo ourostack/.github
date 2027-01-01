@@ -2,7 +2,8 @@ name: Queue flakes
 
 # A required check that fails in a merge queue build and later passes with nothing repaired leaves its failed test and a
 # run link on that test's open issue, or on a new one (#1140, ourostack/ouroboros#5386). Every three hours this looks at the
-# last 12 hours of queue builds in each public ourostack repository that has a merge queue. It runs after the fact, so it holds up no
+# last 12 hours of queue builds in each public ourostack repository that has a merge queue, and of pull request runs that were run again
+# in each public one. It runs after the fact, so it holds up no
 # merge, and what's already recorded isn't written again. What it did is in the run's log and summary.
 #
 # To read back further, or to see what it would write:
@@ -36,7 +37,7 @@ concurrency:
 jobs:
   record:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
