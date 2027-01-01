@@ -181,8 +181,8 @@ export function late(prs, now) {
 // merged 01:47Z next day), so the commit date alone reported a merging queue as stalled for 8h 20m.
 const landedAt = (commit) => (commit.associatedPullRequests?.nodes ?? []).map((p) => p.mergedAt).filter(Boolean).sort()[0] ?? commit.committedDate;
 
-// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on one since. `red`
-// is what redNow gives for the branch.
+// Default branches red now, by tools/red-main's rule: a workflow failed on a push to it and hasn't passed on it since,
+// whatever started the pass. `red` is what redNow gives for the branch.
 export function redMains(mains, now) {
   return mains
     .filter((main) => main.red?.length)

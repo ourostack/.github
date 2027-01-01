@@ -526,7 +526,7 @@ test("main is red now for each workflow that failed on a push and hasn't passed 
   };
   assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.name, f.sha, f.at]), [["w5", "a", at(5)], ["w1", "b", at(25)]]);
   assert.ok(!asked.some((p) => p.includes("workflows/2/runs")), "a pass among main's newest runs isn't asked for again");
-  assert.ok(asked.filter((p) => p.includes("/runs?")).every((p) => p.includes("branch=main&event=push")));
+  assert.ok(asked.filter((p) => p.includes("/actions/runs?")).every((p) => p.includes("branch=main&event=push")));
 });
 
 test("an old run list cannot restore a failure when the workflow's newest pass is missing (#1193)", async () => {
@@ -576,4 +576,34 @@ test("a new failure is red on the first update, even after checking its latest p
     throw new Error(path);
   };
   assert.deepEqual((await redNow("o/r", "main", get)).map((f) => [f.runId, f.sha, f.at]), [[2, "2", at(15)]]);
+});
+
+// homebrew-tap, 2026-12-31: Verify casks failed on a push, and the fix changed no cask, so only its schedule ran it again.
+test("a later pass on main clears a failed push whatever started it, but not from an older commit or a pull request (#1328)", async () => {
+  const of = (id, sha, conclusion, min, event) => run(sha, "casks", conclusion, min, min + 5, { id, workflow_id: 1, path: ".github/workflows/casks.yml", event });
+  const order = ["old", "bad", "worse", "fix"];
+  const failed = [of(2, "bad", "failure", 10, "push"), of(3, "worse", "failure", 20, "push")];
+  const red = async (...others) => {
+    const get = async (path) => {
+      if (path.includes("/workflows/1/runs?")) return { workflow_runs: path.includes("event=push") ? [] : others };
+      if (path.includes("/actions/runs?")) return { workflow_runs: failed };
+      const [, a, b] = /compare\/(\w+)\.\.\.(\w+)/.exec(path) ?? [];
+      if (b === "lost") throw new Error("404 Not Found");
+      if (a) return { status: order.indexOf(b) > order.indexOf(a) ? "ahead" : "behind" };
+      if (path.includes("/jobs?")) return failedJob();
+      if (path.includes("/annotations")) return [];
+      if (path.endsWith("/logs")) return "1 test failed";
+      if (path.includes("/contents/")) return [{ path: failed[0].path }];
+      if (path.includes("/actions/workflows/")) return { state: "active" };
+      throw new Error(path);
+    };
+    return (await redNow("o/r", "main", get)).map((f) => f.sha);
+  };
+  assert.deepEqual(await red(of(4, "fix", "success", 30, "schedule")), []);
+  assert.deepEqual(await red(of(4, "worse", "success", 30, "workflow_dispatch")), [], "the failed commit itself");
+  assert.deepEqual(await red(of(4, "bad", "success", 15, "workflow_dispatch")), ["worse"], "a failure after the pass is still red");
+  assert.deepEqual(await red(of(4, "old", "success", 30, "workflow_dispatch")), ["bad"], "an older commit");
+  assert.deepEqual(await red(of(4, "lost", "success", 30, "workflow_dispatch")), ["bad"], "a commit GitHub no longer has");
+  assert.deepEqual(await red(of(4, "fix", "success", 30, "pull_request")), ["bad"], "a fork's branch called main");
+  assert.deepEqual(await red(of(5, "old", "success", 40, "workflow_dispatch"), of(4, "fix", "success", 30, "schedule")), [], "an older commit's later pass hides nothing");
 });

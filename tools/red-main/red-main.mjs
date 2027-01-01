@@ -416,12 +416,13 @@ async function cannotRun(repo, workflows, get) {
   return new Set(own.filter((_, i) => off[i]));
 }
 
-// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failing run since it
-// last passed on a push. Only main's own push runs count: a pull request's or a merge queue's run on the same commit says
-// nothing about them. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
+// The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failed push since it
+// last passed on main. Only a push opens a red, and a later pass clears it whatever started it, such as a schedule or a person
+// (#1328), when its commit is the failed one or comes after it. A pull request's or a merge queue's run clears nothing. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
 // a busy main's last 100 runs cover a few hours.
 export async function redNow(repo, branch, get = ghGet) {
-  const pushes = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&${query}`)).workflow_runs;
+  const list = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&${query}`)).workflow_runs;
+  const pushes = (from, query) => list(from, `event=push&${query}`);
   // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
   const settled = async (r) => {
     while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`);
@@ -436,11 +437,37 @@ export async function redNow(repo, branch, get = ghGet) {
   // An old general list can include a pass older than the failure but omit the pass that cleared it.
   passes.push(...(await Promise.all([...new Set(unpassed.map((r) => r.workflow_id))].map(async (id) =>
     (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean));
-  const since = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  const failedSince = failures.filter((r) => !passes.some((p) => clears(p, r)));
+  const since = (await Promise.all([...new Set(failedSince.map((r) => r.workflow_id))].map((id) => afterOtherPass(id, failedSince.filter((r) => r.workflow_id === id))))).flat();
   const unfixed = new Map();
   for (const c of commitVerdicts(await markInfra(repo, since, get))) follow(unfixed, c);
   const gone = await cannotRun(repo, [...unfixed.keys()], get);
   return [...unfixed.values()].filter((f) => !gone.has(f.workflow));
+
+  // One workflow's failed pushes that no pass started another way has cleared. A pass is compared with the newest failure before
+  // it, because whatever contains that commit contains the earlier ones.
+  async function afterOtherPass(id, failed) {
+    // A fork's pull request can come from a branch that is also called main.
+    const others = (await list(`workflows/${id}/runs`, "status=success&per_page=100")).filter((p) => p.event !== "push" && !p.event.startsWith("pull_request"));
+    const compared = new Set();
+    for (const p of others.sort((a, b) => ms(b.created_at) - ms(a.created_at))) {
+      const before = failed.filter((r) => ms(r.created_at) < ms(p.created_at)).sort((a, b) => ms(b.created_at) - ms(a.created_at));
+      if (!before.length) break;
+      const pair = `${before[0].head_sha}...${p.head_sha}`;
+      if (compared.has(pair)) continue;
+      compared.add(pair);
+      if (before[0].head_sha === p.head_sha || (await contains(pair))) return failed.filter((r) => !before.includes(r));
+    }
+    return failed;
+  }
+
+  async function contains(pair) {
+    const { status } = await get(`/repos/${repo}/compare/${pair}?per_page=1`).catch((err) => {
+      if (/\b404\b/.test(err.message)) return {}; // a commit GitHub no longer has
+      throw err;
+    });
+    return status === "ahead" || status === "identical";
+  }
 }
 
 export const defaultCache = () => process.env.RED_MAIN_CACHE ?? join(homedir(), ".cache", "red-main.json");
