@@ -7,7 +7,7 @@
 //
 // Measure: per repo, over a window, the minutes main spent red and the median time from a failure to the
 // head that ends it, from the Actions run history of push runs on main. A commit is red when any of its
-// runs failed (cancelled and skipped runs are not failures), green when all of its runs finished and none failed,
+// runs failed (a skipped run is not a failure, nor a cancelled one unless a job in it had failed first), green when all of its runs finished and none failed,
 // and pending while any run is still going. An episode runs from the first red commit's failure to the push of
 // the next green commit by which every workflow that failed has passed again; it is open until then and counts up to now. The time from that
 // push to its last run finishing is reported apart as waiting for runners (unverified), never as red.
@@ -42,12 +42,15 @@ const mins = (a, b) => Math.max(0, (b - a) / 60000);
 // The workflow a run belongs to. By file, because a run's name can be its commit's (Desk's release runs).
 const workflowOf = (r) => (r.path ?? r.name).replace(/@.*$/, "");
 
-// A cancelled run with a newer push of the same workflow was cancelled by concurrency: not a failure at all.
-// Any other cancel is the system's (a user's cancel leaves no trace in the API) and counts as infra.
+// A cancelled run one of whose jobs had really failed first (`failedAt`, set by markInfra) is a failure from then on (#1142).
+// Any other with a newer push of the same workflow was cancelled by concurrency: not a failure at all.
+// The rest are the system's (a user's cancel leaves no trace in the API) and count as infra.
 const superseded = (r, runs) => runs.some((o) => workflowOf(o) === workflowOf(r) && o.event === "push" && o.head_sha !== r.head_sha && ms(o.created_at) > ms(r.created_at));
-const infraOf = (r) => r.infra ?? (r.conclusion === "cancelled" ? "run cancelled by the system" : undefined);
+const infraOf = (r) => r.infra ?? (r.conclusion === "cancelled" && !r.failedAt ? "run cancelled by the system" : undefined);
 
-// Push runs grouped by commit, oldest first: { sha, start, live }, where live leaves out runs a newer push cancelled.
+const failedAt = (r) => ms(r.failedAt ?? r.updated_at);
+
+// Push runs grouped by commit, oldest first: { sha, start, runs, live }, where live leaves out runs a newer push cancelled.
 // start is when it was pushed: created_at, since a re-run moves run_started_at and would put an older commit last.
 function byCommit(runs) {
   const bySha = new Map();
@@ -60,7 +63,11 @@ function byCommit(runs) {
     .map(([sha, rs]) => ({
       sha,
       start: Math.min(...rs.map((r) => ms(r.created_at))),
-      live: rs.filter((r) => (r.conclusion !== "cancelled" || !superseded(r, runs)) && r.conclusion !== "stale"),
+      runs: rs,
+      // Read when asked for: markInfra finds out only as it goes which cancelled runs had failed.
+      get live() {
+        return rs.filter((r) => (r.conclusion !== "cancelled" || r.failedAt || !superseded(r, runs)) && r.conclusion !== "stale");
+      },
     }))
     .sort((a, b) => a.start - b.start);
 }
@@ -69,8 +76,8 @@ function verdict({ sha, start, live }) {
   const failedAll = live.filter((r) => FAILED.has(r.conclusion) || r.conclusion === "cancelled");
   const failed = failedAll
     .filter((r) => !infraOf(r))
-    .sort((a, b) => ms(a.updated_at) - ms(b.updated_at))
-    .map((r) => ({ workflow: workflowOf(r), sha, at: ms(r.updated_at), url: r.html_url, name: r.name, runId: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion }));
+    .sort((a, b) => failedAt(a) - failedAt(b))
+    .map((r) => ({ workflow: workflowOf(r), sha, at: failedAt(r), url: r.html_url, name: r.name, runId: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion }));
   const passed = live.filter((r) => r.conclusion === "success").map(workflowOf);
   const base = { sha, start, failed, passed };
   if (failed.length) return { ...failed[0], ...base, state: "red" };
@@ -343,17 +350,82 @@ const infraText = (t) => [INFRA_LOG, RUNNER_LOST, ARTIFACT_SERVICE].map((re) => 
 // A job that never got a runner or ran no step.
 export const neverStarted = (j) => (Array.isArray(j.steps) && j.steps.length === 0) || j.runner_id === 0 || j.runner_id === null;
 
-// Marks each failed run `infra` (the reason) when every failed job is an annotated or GitHub 5xx/ETIMEDOUT failure.
+// Why a failed job is infrastructure's, or null when it is the code's.
+async function infraReason(repo, j, get) {
+  if (neverStarted(j)) return "job never started (no runner assigned)";
+  const notes = await get(`/repos/${repo}/check-runs/${j.id}/annotations?per_page=100`);
+  const list = Array.isArray(notes) ? notes : [];
+  const tagged = list.find((n) => String(n.title ?? "").trim().toLowerCase() === "infra");
+  if (tagged) return tagged.message || "infra";
+  const lost = list.map((n) => infraText(n.message ?? "")).find(Boolean);
+  if (lost) return lost[0];
+  const hit = infraText(await get(`/repos/${repo}/actions/jobs/${j.id}/logs`).catch(() => ""));
+  return hit ? hit[0] : null;
+}
+
+// When a cancelled run's first real failure ended, or null: a job that failed on the code, whatever stopped the rest later.
+// Not counted, as in auto-revert.mjs: a job that stopped because the run had already failed (annotated infra), a report-only
+// job, and a gate over other jobs, which fails when they are cancelled. A job run again counts as it last ended: running a
+// failed job again leaves its run cancelled even when it passes. What can't be read throws, so nobody is told main is fine.
+async function realFailure(repo, run, get) {
+  const jobs = [];
+  for (let page = 1; page <= 10; page++) {
+    const body = await get(`/repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=${page}`);
+    jobs.push(...body.jobs);
+    if (body.jobs.length < 100) break;
+  }
+  const ended = jobs.filter((j) => ["failure", "timed_out", "success"].includes(j.conclusion));
+  const attempt = (j) => j.run_attempt ?? 1;
+  const failed = ended
+    .filter((j) => j.conclusion !== "success" && !ended.some((o) => o.name === j.name && attempt(o) > attempt(j)))
+    .sort((a, b) => ms(a.completed_at) - ms(b.completed_at));
+  if (!failed.length) return null;
+  // Imported here because auto-revert.mjs imports this file.
+  const { gateStep, isGate, jobSource, softJob, softJobs, stepBlock } = await import("./auto-revert.mjs");
+  const files = new Map();
+  const read = (path) => {
+    if (!files.has(path)) files.set(path, get(`/repos/${repo}/contents/${path}?ref=${run.head_sha}`).then((f) => Buffer.from(f.content, "base64").toString("utf8"), (err) => {
+      if (/\b404\b/.test(err.message)) return null;
+      throw err;
+    }));
+    return files.get(path);
+  };
+  const path = workflowOf(run);
+  const yml = path.startsWith(".github/workflows/") ? await read(path) : null;
+  const soft = softJobs(yml);
+  const gate = async (j) => {
+    const step = j.steps?.find((s) => s.conclusion === "failure")?.name;
+    if (!yml || !step) return false;
+    return j.name.includes(" / ") ? gateStep(stepBlock(await jobSource(read, path, j.name), step)) : isGate(yml, j.name, step);
+  };
+  for (const j of failed) {
+    if (softJob(j.name, soft) || (await gate(j))) continue;
+    // Annotations that can't be read leave the job counted as failed, as they do in a failed run.
+    if ((await infraReason(repo, j, get).catch(() => null)) === null) return j.completed_at ?? run.updated_at;
+  }
+  return null;
+}
+
+// Marks each failed run `infra` (the reason) when every failed job is an annotated or GitHub 5xx/ETIMEDOUT failure, and each
+// cancelled run in which a job had really failed `failedAt` (when).
 // A failure of a workflow that is already red cannot change the measure, so it is left unread: a long red costs the reads
 // of each workflow's first failure, not of every commit in it.
 export async function markInfra(repo, runs, get = ghGet, memo = null) {
   const unfixed = new Map();
   for (const c of byCommit(runs)) {
-    await classify(c.live.filter((r) => FAILED.has(r.conclusion) && !unfixed.has(workflowOf(r))));
+    const unread = c.runs.filter((r) => !unfixed.has(workflowOf(r)));
+    await Promise.all([classify(unread.filter((r) => FAILED.has(r.conclusion))), ...unread.filter((r) => r.conclusion === "cancelled").map(judgeCancelled)]);
     const v = verdict(c);
     if (v) follow(unfixed, v);
   }
   return runs;
+
+  async function judgeCancelled(r) {
+    const key = `cancelled:${r.id}/${r.run_attempt ?? 1}`;
+    const at = memo?.[key] ?? (await realFailure(repo, r, get)) ?? "";
+    if (memo) memo[key] = at;
+    if (at) r.failedAt = at;
+  }
 
   async function classify(list) {
     await Promise.all(
@@ -378,17 +450,7 @@ export async function markInfra(repo, runs, get = ghGet, memo = null) {
           if (!failed.length) return;
           // Each failed job is read at once; the run is infra only when every one is.
           const reasons = await Promise.all(
-            failed.map(async (j) => {
-              if (neverStarted(j)) return "job never started (no runner assigned)";
-              const notes = await get(`/repos/${repo}/check-runs/${j.id}/annotations?per_page=100`);
-              const list = Array.isArray(notes) ? notes : [];
-              const tagged = list.find((n) => String(n.title ?? "").trim().toLowerCase() === "infra");
-              if (tagged) return tagged.message || "infra";
-              const lost = list.map((n) => infraText(n.message ?? "")).find(Boolean);
-              if (lost) return lost[0];
-              const hit = infraText(await get(`/repos/${repo}/actions/jobs/${j.id}/logs`).catch(() => ""));
-              return hit ? hit[0] : null;
-            }),
+            failed.map((j) => infraReason(repo, j, get)),
           );
           if (reasons.some((x) => x === null)) return;
           r.infra = reasons[0];
@@ -419,7 +481,8 @@ async function cannotRun(repo, workflows, get) {
 // The workflows a main is red for now, longest first: { workflow, name, sha, at, url } of each one's first failing run since it
 // last passed on a push. Only main's own push runs count: a pull request's or a merge queue's run on the same commit says
 // nothing about them. It reads the failures and the last pass of each workflow that failed instead of a whole window, because
-// a busy main's last 100 runs cover a few hours.
+// a busy main's last 100 runs cover a few hours. A failure can also be in a run that was then cancelled (markInfra), so main's
+// newest 100 of those are read too.
 export async function redNow(repo, branch, get = ghGet) {
   const pushes = async (from, query) => (await get(`/repos/${repo}/actions/${from}?branch=${encodeURIComponent(branch)}&event=push&${query}`)).workflow_runs;
   // GitHub lists only a run's newest attempt, so a failed run that somebody runs again keeps its last result until it has a new one.
@@ -427,8 +490,11 @@ export async function redNow(repo, branch, get = ghGet) {
     while (r.run_attempt > 1 && (r.status !== "completed" || r.conclusion === "cancelled")) r = await get(`/repos/${repo}/actions/runs/${r.id}/attempts/${r.run_attempt - 1}`);
     return r;
   };
-  const [failed, recent] = await Promise.all([pushes("runs", "status=failure&per_page=100"), pushes("runs", "per_page=100").then((l) => Promise.all(l.map(settled)))]);
-  const failures = [...new Map([...failed, ...recent.filter((r) => r.conclusion === "failure")].map((r) => [r.id, r])).values()];
+  const byId = (runs) => [...new Map(runs.map((r) => [r.id, r])).values()];
+  const [failed, newest, cancelled] = await Promise.all(["status=failure&", "", "status=cancelled&"].map((q) => pushes("runs", `${q}per_page=100`)));
+  const recent = await Promise.all(newest.map(settled));
+  const older = await Promise.all(cancelled.filter((r) => !newest.some((n) => n.id === r.id)).map(settled));
+  const failures = byId([...failed, ...[...recent, ...older].filter((r) => ["failure", "cancelled"].includes(r.conclusion))]);
   const passes = (await Promise.all([...new Set(failures.map((r) => r.workflow_id))].map(async (id) =>
     recent.find((r) => r.workflow_id === id && r.conclusion === "success") ?? (await pushes(`workflows/${id}/runs`, "status=success&per_page=1"))[0]))).filter(Boolean);
   const since = failures.filter((r) => !passes.some((p) => p.workflow_id === r.workflow_id && ms(p.created_at) > ms(r.created_at)));
