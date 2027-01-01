@@ -245,17 +245,16 @@ export const OVERDUE_ISSUE = {
 // Stop reading at the read cap or the time budget, so a long scan ends in order and its cache is kept for the next one.
 // `spare` is what it leaves of this hour's allowance, which every job of this repository shares: when it's gone, required checks fail (#1364).
 // It leaves `spare` reads, or what the repository's other jobs spend at `othersPerMinute` until the allowance refills, if that's more.
+// GitHub can keep two counts for one token, and which it enforces isn't known, so each count it told us of must have that left.
 export function limited(read, { maxReads, until, spare = 0, othersPerMinute = 0 }, clock = Date.now, wait = sleep) {
-  const keep = () => {
-    const { reset } = read.calls;
-    const minutes = reset ? Math.max(0, (reset * 1000 - clock()) / 60000) : 60;
-    return Math.max(spare, Math.ceil(othersPerMinute * minutes));
-  };
+  const keep = (reset) => Math.max(spare, Math.ceil(othersPerMinute * (reset ? Math.max(0, (reset * 1000 - clock()) / 60000) : 60)));
+  const short = () => (read.calls.counts?.length ? read.calls.counts : read.calls.remaining != null ? [read.calls] : []).find((c) => c.remaining < keep(c.reset));
   const get = async (path) => {
     for (let tries = 1; ; tries++) {
       if (read.calls.total >= maxReads) throw new Error(`Stopped at read cap (${maxReads})`);
       if (clock() >= until) throw new Error("Stopped at the time budget");
-      if (read.calls.remaining != null && read.calls.remaining < keep()) throw new Error(`Stopped at ${read.calls.remaining} reads left this hour, kept for this repository's other jobs`);
+      const low = short();
+      if (low) throw new Error(`Stopped at ${low.remaining} reads left this hour, kept for this repository's other jobs`);
       try {
         return await read(path);
       } catch (error) {

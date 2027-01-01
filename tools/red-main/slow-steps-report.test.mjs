@@ -242,6 +242,9 @@ test("a scan leaves the other jobs what they spend until the allowance refills",
     const got = await get("/x").then(() => true, (error) => (assert.match(error.message, /kept for this repository's other jobs/), false));
     assert.equal(got, reads, `${remaining} left, resetting in ${reset && (reset * 1000 - clock) / 60000} minutes`);
   }
+  // Of two counts, the one with more left can be the one short of what the others need before it refills.
+  read.calls = { total: 0, remaining: 5000, reset: minutes(5), counts: [{ remaining: 6000, reset: minutes(50) }, { remaining: 5000, reset: minutes(5) }] };
+  await assert.rejects(limited(read, { maxReads: 6000, until: Infinity, spare: 3000, othersPerMinute: 170 }, () => clock)("/x"), /Stopped at 6000 reads left/);
 });
 
 test("a scan starts with the repository where the last one stopped", async () => {
