@@ -149,6 +149,12 @@ test("a wait keeps a claim only while it names one thing that can happen, and mo
     assert.match(await who([[1, waits(line, 10)], [9, waits(line, 24, "\nChecked: it still isn't there.")]]), /has it, waiting until/, `${real}, moved with what was checked`);
     assert.match(await who([[1, waits(line, 5, "\nChecked: no.")], [4, waits(line, 24, "\nChecked: no.")]]), /stopped/, `${real}, the same words again`);
   }
+  const date = "Waiting for a date: x";
+  assert.match(await who([[1, waits("Waiting on a date: x", 24)]]), /has it, waiting until/, "on, not for");
+  assert.match(await who([[1, waits("Waiting on #12", 24)]], { "issues/12": { state: "open" } }), /has it, waiting until/);
+  assert.match(await who([[1, waits("Waiting on the author.", 24)]]), /stopped/);
+  assert.match(await who([[1, waits(date, 24)], [2, waits(date, 5)], [3, waits(date, 24)]]), /stopped/, "made earlier, then later with nothing new");
+  assert.match(await who([[1, waits("Waiting for #26", 5)], [2, waits(date, 24)]]), /has it, waiting until/, "a wait that never counted");
   for (const [line, key, open, over] of [
     ["Waiting for #12", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],
     ["Waiting for https://github.com/ourostack/x/pull/12 to merge", "issues/12", { state: "open" }, { state: "closed", closed_at: at(10) }],

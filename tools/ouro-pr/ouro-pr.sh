@@ -694,9 +694,9 @@ comment_jq='
         | (($v.body // "") | unfenced) as $l | ([$l[] | select(test("^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)"; "i"))] | first // "") as $why
         | ([$l[] | capture("^ {0,3}Look again by:[ \\t]*(?<m>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2})Z\\s*$")
           | (.m + ":00Z") as $m | (try ($m | fromdateiso8601) catch empty) | select(todateiso8601 == $m)] | max // 0) as $until
-        | ([$why | capture("^waiting for (\\[#[0-9]+\\]\\()?(https://github\\.com/(?<r>[a-z0-9_.-]+/[a-z0-9_.-]+)/(?<k>issues|pull|actions/runs)/|(?<o>[a-z0-9_.-]+/[a-z0-9_.-]+)?#)(?<n>[0-9]+)($|[\\s).,;:])"; "i")
+        | ([$why | capture("^waiting (for|on) (\\[#[0-9]+\\]\\()?(https://github\\.com/(?<r>[a-z0-9_.-]+/[a-z0-9_.-]+)/(?<k>issues|pull|actions/runs)/|(?<o>[a-z0-9_.-]+/[a-z0-9_.-]+)?#)(?<n>[0-9]+)($|[\\s).,;:])"; "i")
           | "\(if (.k // "" | ascii_downcase) == "actions/runs" then "run" else "issue" end) \(.r // .o // "") \(.n)"] | first) as $thing
-        | (if $thing then $thing elif $why | test("^waiting for (a (release|person|date)|something outside github): *\\S"; "i") then "time" else "" end) as $kind
+        | (if $thing then $thing elif $why | test("^waiting (for|on) (a (release|person|date)|something outside github): *\\S"; "i") then "time" else "" end) as $kind
         | [$l[] | select(test("^ {0,3}Checked: *\\S"))] as $checks | (if $why == "" then 0 else $until end) as $until
         | select($until > 0 or $checks != []) # a text that neither waits nor says what was checked changes nothing
         | ["said", $ms[0].s, $kind, ($v.at | fromdateiso8601), $until, $c.html_url, (if $i == $n - 1 then "now" else "" end), ($checks | tojson | @base64)] | join("|")
@@ -796,12 +796,14 @@ claim_waits() {
   printf '%s\n' "$events" | grep -v '^said|' | sed '/^$/d' || true
   links=$(claim_status "$now" "$claim_lapse_seconds" "" links <<<"$events")
   # shellcheck disable=SC2016 # jq variables, not shell ones
-  printf '%s\n' "$events" | jq -Rrn --arg links " $links" --argjson from "$waits_strict_from" '
-    reduce (inputs | select(startswith("said|")) | split("|") | select(. as $e | $links | contains(" " + $e[5] + " "))) as $e ({most: 0, checks: [], now: []};
+  printf '%s\n' "$events" | jq -Rrn --arg links " $links" --argjson from "$waits_strict_from" --arg repo "$1" --arg n "$2" '
+    ($repo | ascii_downcase) as $repo | reduce (inputs | select(startswith("said|")) | split("|") | select(. as $e | $links | contains(" " + $e[5] + " "))) as $e ({most: 0, checks: [], now: []};
       ($e[3] | tonumber) as $at | ($e[4] | tonumber) as $until | ($e[7] | @base64d | fromjson) as $checks
-      | ($at < $from or ($e[2] != "" and (.most == 0 or ($checks - .checks | length) > 0))) as $counts
-      | .checks += $checks | if $counts and $until > .most then .most = $until else . end
-      | if $e[6] == "now" and $until > 0 then .now += [{who: $e[1], $at, $until, url: $e[5], ok: ($at < $from or $e[2] != ""), kind: (if $at < $from then "" else $e[2] end)}] else . end)
+      | ($e[2] | ascii_downcase | if . == "issue  \($n)" or . == "issue \($repo) \($n)" then "" else . end) as $kind # its own issue is nothing to wait for
+      | (if $until == 0 then .most elif $at < $from then [.most, $until] | max
+          elif $kind != "" and (.most == 0 or $until <= .most or ($checks - .checks | length) > 0) then $until else .most end) as $most
+      | .checks += $checks | .most = $most
+      | if $e[6] == "now" and $until > 0 then .now += [{who: $e[1], $at, $until, url: $e[5], ok: ($at < $from or $kind != ""), kind: (if $at < $from then "" else $kind end)}] else . end)
     | .most as $most | .now[] | "\(.who)|\(.at)|\(.until)|\(if .ok then [.until, $most] | min else 0 end)|\(.url)|\(.kind)"' |
   while IFS='|' read -r who edited until allowed url kind; do
     printf 'timed|%s|%s|%s|%s|%s\n' "$who" "$edited" "$until" "$allowed" "$url"
@@ -810,7 +812,6 @@ claim_waits() {
     read -r kind repo num <<<"$kind"
     case $kind in issue|run)
       [ -n "$num" ] || { num=$repo repo=$1; }
-      [ "$kind $(tr '[:upper:]' '[:lower:]' <<<"$repo")#$num" != "issue $(tr '[:upper:]' '[:lower:]' <<<"$1")#$2" ] || continue # its own issue
       if [ $((now - until)) -le "$claim_lapse_seconds" ]; then
         if [ "$kind" = run ]; then ended=$(gh api "repos/$repo/actions/runs/$num" --jq 'if .status == "completed" then .updated_at | fromdateiso8601 else "open" end' 2>/dev/null </dev/null)
         else ended=$(gh api "repos/$repo/issues/$num" --jq 'if .state == "closed" then .closed_at | fromdateiso8601 else "open" end' 2>/dev/null </dev/null); fi || ended=""
@@ -1605,15 +1606,21 @@ say_wait_kept() {
   IFS='|' read -r until allowed kept unread <<<"$(claim_waits "$name" "$n" <<<"$events" | awk -F'|' -v sha="$sha" '$1 == "unread" { unread = 1 } substr($6, length($6) - 39) != sha { next }
     $1 == "timed" { until = $4; allowed = $5 } $1 == "waits" { kept = $4 } END { print until + 0 "|" allowed + 0 "|" kept + 0 "|" unread }')"
   if [ "$until" = 0 ]; then
+    # A time that was read, on a claim these don't show as the one that stands, is no fault of its words.
+    [ -z "$(awk -F'|' -v sha="$sha" '$1 == "said" && $7 == "now" && $5 > 0 && substr($6, length($6) - 39) == sha' <<<"$events")" ] || return 0
     text=$(jq -r --arg sha "$sha" '.[] | select(.sha == $sha) | .body' <<<"$was")
-    ! grep -qiE '^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)' <<<"$text" ||
+    if grep -qiE '^(blocked( by)?|blocker|waiting (on|for))([:. ]|$)' <<<"$text"; then
       say "that wait doesn't keep your claim, because it gives no time that can be read. Add a line of its own, like this, and run this again: Look again by: 2027-01-03T10:00Z"
+      return 0
+    fi
+    grep -qE '^ {0,3}Look again by:' <<<"$text" || return 0
+  elif [ "$kept" = "$until" ]; then
+    [ "$until" -gt "$(now_epoch)" ] || say "the time that wait gives has passed already, so it keeps your claim no longer than two hours after it. Check the date."
     return 0
   fi
-  [ "$kept" != "$until" ] || return 0
   if [ -z "$kind" ]; then
-    say "that wait doesn't keep your claim, because its first line doesn't name one thing that can happen. Start it with one of these, and run this again: Waiting for #12 (or an issue's, pull request's or run's link) / Waiting for a release: <which, and what must be in it> / Waiting for a person: <who, and the link of the question> / Waiting for a date: <why that date> / Waiting for something outside GitHub: <what>. What your own worker or author owes you never counts."
-  elif [ "$allowed" != "$until" ]; then say "the later time doesn't count yet, so your claim is kept only as long as before. Add a new line that says what you looked at, and run this again: Checked: <what you looked at, and why it still isn't there>"
+    say "that wait doesn't keep your claim, because its first line doesn't name one thing that can happen. Start it with one of these, and run this again: Waiting for #12 (or an issue's, pull request's or run's link) / Waiting for a release: <which, and what must be in it> / Waiting for a person: <who, by role on a public issue, and the link of the question> / Waiting for a date: <why that date> / Waiting for something outside GitHub: <what>. What your own worker or author owes you never counts."
+  elif [ "$allowed" != 0 ] && [ "$allowed" != "$until" ]; then say "the later time doesn't count yet, so your claim is kept only as long as before. Add a new line that says what you looked at, and run this again: Checked: <what you looked at, and why it still isn't there>"
   elif [ -n "$unread" ]; then say "what that wait names can't be read, so nobody can tell whether it keeps your claim. Check its number or link."
   else say "that wait doesn't keep your claim: what it names has ended, or is #$n itself. Look whether the work can go on."; fi
 }

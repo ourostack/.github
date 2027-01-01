@@ -992,6 +992,12 @@ expect 0 "its time is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting fo
 has "and hears what a later time needs" "Checked: <what you looked at, and why it still isn't there>"
 expect 0 "with what was checked" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: #12 still runs its tests.")"
 same "it hears nothing" 0 "$(grep -c "doesn't keep\|doesn't count" "$work/out")"
+expect 0 "a date in the past is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for a date: x" 2026-01-15T12:00Z)"
+has "and says so" "has passed already"
+expect 0 "a time with no wait is written" ouro a claim "$ISSUE" --says "Look again by: 2027-01-15T12:00Z"
+has "and says what's missing" "its first line doesn't name one thing that can happen"
+expect 0 "a wait for the issue itself is written" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #7" 2027-01-15T12:00Z)"
+has "and says it's the issue itself" "or is #7 itself"
 things issue 12 5
 expect 0 "a wait for something that has ended" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z "Checked: again.")"
 has "is told so" "what it names has ended"
@@ -1001,6 +1007,16 @@ has "is told that too" "what that wait names can't be read"
 began; things issue 12 open; says 590 "$(waiting "Waiting for #12" 2027-01-15T06:30Z)"
 expect 0 "a time that has passed is moved" ouro a claim "$ISSUE" --says "$(waiting "Waiting for #12" 2027-01-15T18:00Z)"
 has "and hears that it takes a new line, not that #12 has ended" "the later time doesn't count yet"
+began; says 590 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"; says 580 "$(waiting "Waiting for a date: x" 2027-01-15T00:00Z)"; says 570 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"
+same "a time made earlier isn't made later again with nothing new" "lapsed a" "$(standing)"
+began; things issue 12 open; says 590 "$(waiting "Waiting for #7" 2027-01-15T00:00Z)"; says 580 "$(waiting "Waiting for #12" 2027-01-15T12:00Z)"
+same "a wait that never counted holds nothing against a real one" "claimed a" "$(standing)"
+for line in "Waiting on a release: the next one" "Waiting on #12"; do
+  began; things issue 12 open; says 590 "$(waiting "$line" 2027-01-15T12:00Z)"
+  same "\"$line\" counts too" "claimed a" "$(standing)"
+done
+began; says 590 "$(waiting "Waiting on the author." 2027-01-15T12:00Z)"
+same "but not for one's own worker" "lapsed a" "$(standing)"
 # Only what the holder said since it took the issue counts, as in the PR clock.
 began; says 590 "$(waiting "Waiting for a date: x" 2027-01-14T23:00Z)"; in_ref "$(claimed b)" 300; in_ref "Released by b."$'\n\n'"<!-- ouro-claim-release: b -->" 290
 in_ref "$(claimed a)" 280; first=$(tip); says 270 "$(waiting "Waiting for a date: x" 2027-01-15T12:00Z)"

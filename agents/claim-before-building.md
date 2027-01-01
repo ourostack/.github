@@ -75,9 +75,11 @@ The first line, with no space before it, names the one thing the work waits for,
 
 - `Waiting for #12`, or the link of an issue, pull request or workflow run. It counts while that is open, and no later than your time. A link to a comment doesn't count as its issue, and neither does the issue you hold.
 - `Waiting for a release: <which one, and what must be in it>`. Use this when a merge isn't enough.
-- `Waiting for a person: <who, and the link of the question>`
+- `Waiting for a person: <who, and the link of the question>`. On a public issue, give their role, not their name.
 - `Waiting for a date: <why that date>`
 - `Waiting for something outside GitHub: <what>`
+
+`Waiting on` counts the same as `Waiting for`.
 
 The second line gives your own UTC time. The claim then stands until that time and two hours past it, unless it's released or taken over first, so others see it's taken. Any other first line keeps nothing, and the claim lapses after two hours like any other: what your own worker or author owes you is no wait, because they may have gone. `gh ouro-pr claim --says` tells you when a wait doesn't count. A wait written before 12:00 UTC on 2 January 2027 keeps the time it had. If the reason is private, say only what a public reader needs. Do this only when nothing that's left can start; otherwise release what can. Someone who knows better can still take the issue over.
 
