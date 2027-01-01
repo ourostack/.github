@@ -124,6 +124,31 @@ test("a dropped pull request nobody has is claimed, tried, pushed on its own bra
   assert.ok(wrote[0].includes(`<!-- ouro-settled: ${settled} -->`), "and what the script made");
 });
 
+test("one the queue can't replay, though it merges, becomes one commit, and is offered to a box if that fails", () => {
+  // Its first commit conflicts with main, and its second takes that back.
+  const at = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/a.rs": "2\n" }, pr: [{ "engine/a.rs": "3\n", "engine/b.rs": "2\n" }, { "engine/a.rs": "1\n" }] });
+  const told = { mergeable: "MERGEABLE", comments: { totalCount: 1, nodes: [{ author: { login: "ouro-merge-keeper" }, createdAt: ago(0.1), body: `It can't.\n\n<!-- ourostack:rearm-merges:replay:${at.head} -->` }] } };
+  const { picked } = look(at, pull(at.head, told));
+  assert.equal(picked.length, 1);
+  const settled = make(at.repo, picked[0], { settle });
+  assert.equal(at.repo.must(["show", `${settled}:engine/a.rs`, `${settled}:engine/b.rs`]), "2\n2");
+  assert.equal(at.repo.must(["rev-list", "--count", `${at.base}..${settled}`]), "1");
+
+  const fits = setUp({ start: { "engine/a.rs": "1\n", "engine/b.rs": "1\n" }, main: { "engine/c.rs": "2\n" }, pr: [{ "engine/a.rs": "3\n" }, { "engine/b.rs": "2\n" }] });
+  const was = (head) => ({ ...told, comments: { totalCount: 1, nodes: [{ ...told.comments.nodes[0], body: `<!-- ourostack:rearm-merges:replay:${head} -->` }] } });
+  assert.match(look(fits, pull(fits.head, was(fits.head))).said, /the queue can replay it now/);
+
+  const offer = (more) => {
+    const wrote = [];
+    setTransport((query, vars) => query.startsWith("GET") ? [] : query.startsWith("mutation") ? (wrote.push(vars.b ?? query), {}) : query.includes("label(name") ? { repository: { label: { id: "L" } } } : { node: { timelineItems: { nodes: [] } } });
+    offerDropped([pull(at.head, { id: "P", ...told, ...more })], { now, log() {}, repos: [REPO] });
+    return wrote;
+  };
+  assert.match(offer()[1], /can't replay one of its commits on `main`/);
+  assert.deepEqual(offer({ labels: { nodes: [{ name: "dev-box" }] }, labelled: { nodes: [{ label: { name: "dev-box" }, actor: { login: "ouro-merge-keeper" }, createdAt: ago(0.05) }] } }), [], "the offer stays");
+  assert.deepEqual(offer(was("another commit")), [], "somebody pushed since");
+});
+
 test("one that fails its tests is left as it was, released, and not tried again until somebody pushes", () => {
   const at = setUp(apart);
   const { picked } = look(at, pull(at.head));

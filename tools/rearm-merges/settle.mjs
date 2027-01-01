@@ -13,7 +13,7 @@ import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { claimOn, inOrder, keptClaims } from "../pr-clock/red-owner.mjs";
-import { gitEnv } from "./base-conflicts.mjs";
+import { gitEnv, replayConflict } from "./base-conflicts.mjs";
 import { settleTree } from "./merge-words.mjs";
 import { RULESET, comments, errorText, gql, mayTryToSettle, openPrs, takenElsewhere, takenHere } from "./rearm-merges.mjs";
 
@@ -130,6 +130,8 @@ export function pick(repo, prs, { now = Date.now(), log = console.log, settle = 
       if (!changed.some((path) => path.startsWith("engine/"))) { skip("it changes nothing that's tested here"); continue; }
       const made = settle(repo.dir, base, head);
       if (made.why) { skip(made.why); continue; }
+      // The keeper found a commit the queue can't replay, and making the branch one commit settles that. Unless main has moved and it fits.
+      if (pr.mergeable === "MERGEABLE" && replayConflict(repo.dir, base, head) === null) { skip("the queue can replay it now"); continue; }
       const { tip, kept } = readClaims(repo, number);
       const why = takenHere(pr, now, kept) || triedBefore(kept, head) || elsewhere(pr, now);
       if (why) { skip(why); continue; }
