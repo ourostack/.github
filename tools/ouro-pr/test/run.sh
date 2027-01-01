@@ -2500,6 +2500,7 @@ check "takes it out of the queue" logged "id=PR_5 -f query=mutation"
 check "and says so" outputs "It is out of the merge queue."
 order=$(grep -nE 'disable-auto|isInMergeQueue|dequeuePullRequest|pr comment' "$work/stub/log" | sed -E 's/.*(disable-auto|isInMergeQueue|dequeuePullRequest|pr comment).*/\1/' | uniq | tr '\n' ,)
 check "auto-merge goes off before the look, and the comment comes last" test "$order" = "disable-auto,isInMergeQueue,dequeuePullRequest,isInMergeQueue,pr comment,"
+rm -f "$work/stub/after-dequeue"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"; refuse 'dequeuePullRequest'
 expect 1 "a wait that GitHub won't take out of the queue is an error" wait_wrong
 check "and says it can still merge" outputs "STILL IN THE MERGE QUEUE"
@@ -2520,7 +2521,8 @@ expect 1 "a wait that can't see the queue is an error" wait_wrong
 check "and says it may still merge" outputs "COULD NOT SEE"
 stub ""; waiting_pr; entry OPEN true >"$work/stub/merge-status"
 expect 0 "a dry run of a wait" wait_wrong --dry-run
-check "doesn't say it left the queue" lacks_out "out of the merge queue"
+check "says what it would do" outputs "This would take it out of the merge queue, which restarts every build behind it"
+check "doesn't say it left the queue" lacks_out "It is out of the merge queue"
 check "or that it waits" lacks_out "now waits on"
 check "and takes nothing out" lacks "dequeuePullRequest"
 rm -f "$work/stub/merge-status"

@@ -283,6 +283,11 @@ case "$*" in
     fi
     printf 'HTTP/2.0 200 OK\r\n\r\ntotal 0\n' ;;
   "api -i repos/ourostack/example/commits/head1/status"*) printf 'HTTP/2.0 200 OK\r\n\r\n' ;;
+  # Where it is in its queue, and what is behind: only the pull requests asked about, and nothing when a number isn't one.
+  "api graphql "*"entries(first:100)"*)
+    [[ ! "$*" =~ pullRequest\(number:(0|[^\)]*[^0-9\)]) ]] || exit 1
+    asked=$(grep -oE 'p[0-9]+:pullRequest' <<<"$*" | cut -d: -f1 || true)
+    jq --arg asked "$asked" '($asked | split("\n")) as $asked | .data.repository |= with_entries(select(.key == "nameWithOwner" or (.key | IN($asked[]))))' "$STUB_DIR/queue-place" 2>/dev/null || exit 1 ;;
   # Taking a pull request out of the merge queue leaves it as $STUB_DIR/after-dequeue says.
   "api graphql "*dequeuePullRequest*) [ ! -f "$STUB_DIR/after-dequeue" ] || mv "$STUB_DIR/after-dequeue" "$STUB_DIR/merge-status" ;;
   "api graphql --paginate "*'object(oid:'*) gh_jq "${@: -1}" "$STUB_DIR/queue-checks" ;;

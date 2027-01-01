@@ -77,7 +77,12 @@ Somebody asks for one more test, or you see something CI doesn't cover. Say so o
 gh ouro-pr wait <pr> "<what>, because <why>"
 ```
 
-It comments "Waiting on ...", turns auto-merge off and takes the pull request out of the merge queue if it's in one. Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--hold <the comment's link>`, which rewrites the wait instead of adding one. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
+It comments "Waiting on ...", turns auto-merge off and takes the pull request out of the merge queue if it's in one, after saying how many builds behind it that restarts. When its own queue build failed and your reason names a pull request queued behind it, it changes nothing until you say which is true:
+
+- **The change is right as it is and may merge with any green build behind it,** such as when a test it doesn't touch failed: `gh ouro-pr wait <pr> "#12 to merge, because #12 fixes the test that failed here" --stay-for 12` leaves it in, so the fix's build carries on. If its own failure turns out to be real, take it out.
+- **It's wrong, needs something merged first, or waits for anything else too:** `--take-out` takes it out.
+
+Say who starts what it needs, with the command, and when somebody should look, as `Look again by: 2026-12-26T22:00Z`; without a time it's an hour from now. To change any of that, run it again with `--hold <the comment's link>`, which rewrites the wait instead of adding one. Rewriting a wait that was left in the queue never takes it out unless you add `--take-out`. The wait stands through later pushes, `gh ouro-pr merge` refuses while it does, and the PR clock shows it as ⏳. Whoever asks for the extra proof makes sure it's there; an agreement between two sessions isn't on the pull request. When it's settled, whoever has the answer ends it, which also merges:
 
 ```bash
 gh ouro-pr merge <pr> --done-waiting "<what came of it>"
@@ -97,7 +102,7 @@ To see where a pull request stands, run `gh ouro-pr status <number-or-url>`. It 
 
 GitHub refuses a push to a queued branch. Which way to go depends on the change that's queued:
 
-- **It's wrong, or would hurt someone:** take it out with `gh ouro-pr wait <pr> "<the fix>, because <why>"`, push the fix, then end the wait.
+- **It's wrong, or would hurt someone:** take it out with `gh ouro-pr wait <pr> "<the fix>, because <why>" --take-out`, push the fix, then end the wait.
 - **It's right, and this is extra** (docs, a test, a next step): leave it queued and open a second pull request. Taken out, a finished change goes to the back and people wait hours longer for it. `gh ouro-pr status <pr>` says how long it has waited and how many are behind it.
 
 Start the second one from the target as usual, and publish it straight away. If it needs the first one's change or touches the same lines, a merge queue throws it out with `merge_conflict` or lands the first change along with it. So push the branch now and open its pull request after the first has merged. Only the pull request waits; finished work is never left on one machine:

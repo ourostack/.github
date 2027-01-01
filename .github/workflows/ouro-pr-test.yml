@@ -24,6 +24,7 @@ jobs:
         include:
           - { script: run, os: ubuntu-latest }
           - { script: claims, os: ubuntu-latest }
+          - { script: queue, os: ubuntu-latest }
           - { script: watch, os: ubuntu-latest }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
@@ -58,6 +59,7 @@ jobs:
       matrix:
         include:
           - { script: claims, os: macos-15 }
+          - { script: queue, os: macos-15 }
           - { script: watch, os: macos-15 }
     concurrency:
       group: ouro-pr-tests-mac-${{ matrix.script }}-${{ github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
