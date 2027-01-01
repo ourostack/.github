@@ -2,13 +2,14 @@ name: Notice stalled and recovered CI steps
 
 on:
   schedule:
-    - cron: "11 6,18 * * *"
+    - cron: "11 */2 * * *"
   workflow_dispatch:
 
 permissions:
   actions: read
   checks: read
   contents: read
+  issues: write
 
 concurrency:
   group: slow-steps-monitor
@@ -17,7 +18,7 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: checkout
@@ -50,11 +51,26 @@ jobs:
           private-key: ${{ secrets.MERGE_KEEPER_PRIVATE_KEY }}
           owner: spoonjoy
           permission-issues: write
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/slow-steps
-          key: slow-step-jobs-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: slow-step-jobs-
+      # An artifact, because GitHub deletes the least recently used caches of a busy repository within hours, and then no scan
+      # gets past the first repository (#1339). Only one a run on main made counts: a pull request's run can upload any name.
+      - name: Get what the last scan kept
+        id: kept
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEPT: ${{ runner.temp }}/slow-steps
+        run: |
+          for try in 1 2 3; do
+            [ "$try" = 1 ] || sleep 10
+            rm -rf "$KEPT"; mkdir -p "$KEPT"
+            id=$(gh api "repos/$REPO/actions/artifacts?name=slow-step-jobs&per_page=100" -q '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at) | .id // empty') || continue
+            if [ -z "$id" ]; then echo "No scan kept anything in the last week, so this one starts from nothing."; exit 0; fi
+            gh api "repos/$REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/kept.zip" || continue
+            unzip -q "$RUNNER_TEMP/kept.zip" -d "$KEPT" || continue
+            rm "$RUNNER_TEMP/kept.zip"; du -sh "$KEPT"; exit 0
+          done
+          echo "::error::Couldn't get what the last scan kept. It's still there for the next scan."
+          exit 1
       - name: Scan watched public repositories and reconcile reports
         env:
           GH_TOKEN: ${{ github.token }}
@@ -63,11 +79,14 @@ jobs:
           SLOW_STEPS_CACHE: ${{ runner.temp }}/slow-steps
           SLOW_STEPS_READ_LIMIT: "6000"
           SLOW_STEPS_MINUTES: "18"
+          NODE_OPTIONS: --max-old-space-size=10240 # a busy repository's eleven days, all in memory
         run: node tools/red-main/slow-steps-report.mjs
       # Also after a failure: one unreadable repository must not make the next scan start from nothing.
       - name: Keep what was read for the next scan
-        if: always()
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && steps.kept.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          name: slow-step-jobs
           path: ${{ runner.temp }}/slow-steps
-          key: slow-step-jobs-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 7
+          overwrite: true

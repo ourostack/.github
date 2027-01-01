@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: read
+  actions: write # to delete its own old caches
 
 concurrency:
   group: auto-revert
@@ -66,6 +67,19 @@ jobs:
           path: ${{ runner.temp }}/auto-revert
           key: auto-revert-${{ github.run_id }}
           restore-keys: auto-revert-
+      # Each run saves a whole new cache, and only the newest is ever read. Left alone, the rest fill this repository's 10 GB and
+      # push out everybody else's (#1339).
+      - name: Delete this job's older caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          old=$(gh api "repos/$REPO/actions/caches?key=auto-revert-&ref=refs/heads/main&sort=created_at&direction=desc&per_page=100" -q '.actions_caches[2:][].id') \
+            || echo "::warning::Couldn't list this job's older caches, so the next run tries again."
+          for id in $old; do
+            gh api -X DELETE "repos/$REPO/actions/caches/$id" --silent || echo "::warning::Couldn't delete cache $id."
+          done
       - name: Report what keeps main red
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
