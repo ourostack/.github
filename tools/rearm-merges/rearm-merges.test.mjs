@@ -2858,6 +2858,60 @@ test("builds on top that fail the same job on something else don't blame the PR 
   assert.deepEqual([found.pullRequest.number, found.what, found.again], [2, "port", [4, 5]]);
 });
 
+// Three queues of ouroboros from 1 January 2027, with what each job's log named.
+const shows = (said) => (job) => new Set([said[`${/h(\d+)$/.exec(job.detailsUrl)?.[1]} ${job.name}`] ?? []].flat());
+const ubuntu = "rust (ubuntu-latest, slice 1)", windows1 = "rust (windows-latest, slice 1)", windows2 = "rust (windows-latest, slice 2)", windows5 = "rust (windows-latest, slice 5)";
+
+test("two that don't compile, one behind the other, go one after the other, whatever job shows it (#1395)", () => {
+  const recall = "error[E0599] in crates/ouro-arc/tests/fts.rs", bytes = "error[E0063] in crates/ouro-hands/tests/discovery.rs";
+  const both = { [ubuntu]: "SUCCESS", [windows1]: "SUCCESS", [windows2]: "SUCCESS" };
+  const failed = (job) => ({ [ubuntu]: "CANCELLED", [windows1]: "CANCELLED", [windows2]: "CANCELLED", [job]: "FAILURE" });
+  const said = { [`6158 ${windows2}`]: recall, [`6181 ${ubuntu}`]: recall, [`6124 ${ubuntu}`]: bytes, [`6180 ${windows1}`]: bytes, [`6134 ${ubuntu}`]: bytes };
+  const judge = (...groups) => judgeQueue(queueOf(both, ...groups), /^rust/, shows(said))?.pullRequest.number ?? null;
+  const behind = [[6124, failed(ubuntu)], [6180, failed(windows1)], [6134, failed(ubuntu)]];
+  const first = [[6158, failed(windows2)], [6181, failed(ubuntu)], ...behind];
+  assert.equal(judge([6065, {}], ...first), null, "#6065 may still be what breaks it");
+  assert.equal(judge([6065, { [windows1]: "SUCCESS" }], ...first), null, "a job that never showed the error clears nobody");
+  assert.equal(judge([6065, both], ...first), 6158);
+  assert.equal(judge([6065, both], [6181, both], ...behind), 6124, "the builds without #6158");
+});
+
+test("a test counts by its name, whatever job ran it (#1395)", () => {
+  const guest = "guest_reads::a_turn_is_told_its_limits", other = "other::a_test";
+  const on = { [ubuntu]: "FAILURE" }, win = { [windows5]: "FAILURE" }, green = { [ubuntu]: "SUCCESS", [windows5]: "SUCCESS" };
+  const said = { [`6228 ${ubuntu}`]: guest, [`6232 ${windows5}`]: guest, [`6240 ${windows5}`]: guest };
+  const judge = (groups, more = {}) => judgeQueue(queueOf(green, ...groups), /^rust/, shows({ ...said, ...more }))?.pullRequest.number ?? null;
+  const queue = [[6228, on], [6232, win], [6240, win]];
+  assert.equal(judge(queue), 6228);
+  assert.equal(judge(queue.slice(0, 2)), null, "a test can fail twice by chance");
+  assert.equal(judge(queue, { [`6240 ${windows5}`]: other }), null);
+  assert.equal(judge([...queue, [6241, { [windows5]: "SUCCESS" }]]), null, "it passed with the change in it, in the other job");
+  assert.equal(judge([[6200, { ...green, ...win }], [6228, on], [6232, on], [6240, on]], { [`6200 ${windows5}`]: guest, [`6232 ${ubuntu}`]: guest, [`6240 ${ubuntu}`]: guest }), null, "the first one's own build passed the job that fails behind it");
+  // #5814 lost its place to a test that had failed further ahead too, and passed in between.
+  assert.equal(judge([[6200, win], [6201, green], ...queue], { [`6200 ${windows5}`]: guest }), null, "it failed ahead too");
+});
+
+test("a job whose log names nothing known still counts as itself (ouroboros#6197)", () => {
+  const lint = "2027-01-01T06:28:34.86Z src/installation.rs:82: find_in: how does whoever reads this learn that something is missing?\n";
+  const red = (job) => ({ "static-checks": "SUCCESS", prepass: "SUCCESS", [job]: "FAILURE" });
+  const judge = (logs, jobs = ["static-checks", "static-checks", "static-checks"]) => {
+    const said = [];
+    removeOwnFailures((query) => {
+      if (query.includes("timelineItems")) return { repository: { pullRequests: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      if (query.includes("states:OPEN")) return { repository: { issues: { nodes: [], pageInfo: { hasNextPage: false } } } };
+      return { repository: queueOf({ "static-checks": "SUCCESS", prepass: "SUCCESS" }, ...[2, 3, 4].map((n, i) => [n, red(jobs[i])])) };
+    }, { dryRun: true, log: (m) => said.push(m), readLog: (url) => logs[url.at(-1) - 2], queues: { "o/r": /^(static-checks|prepass)$/ } });
+    return said.join("\n");
+  };
+  const failed = `${lint}2027-01-01T06:28:34.88Z ##[error]Process completed with exit code 1.\r\n`;
+  const lost = `${lint}2027-01-01T06:28:34.88Z ##[error]The runner has received a shutdown signal.\n`;
+  assert.match(judge([failed, failed, failed]), /would dequeue o\/r#2: static-checks fails with its change on something its log doesn't name, and again in the builds of #3, #4/);
+  assert.match(judge([failed, failed, lost]), /no queued PR/, "a lost machine says nothing about the change");
+  assert.match(judge([failed, failed, `2027-01-01T06:28:34.88Z test a::b ... FAILED\n${failed}`]), /no queued PR/, "that one failed on something else");
+  assert.match(judge([failed, failed, failed], ["static-checks", "prepass", "prepass"]), /no queued PR/, "two jobs that name nothing may have failed on two things");
+  assert.match(whyItLeft({ pullRequest: {}, job: "static-checks", again: [3, 4], what: "the whole job static-checks" }), /fails with this change\. Its log says why/);
+});
+
 test("a log says which tests failed and which files didn't compile (#954)", () => {
   const log = (...lines) => lines.map((l) => `2026-12-29T01:14:55.1234567Z ${l}`).join("\r\n");
   assert.deepEqual([...whatFailed(log(
@@ -2884,7 +2938,7 @@ test("a log says which tests failed and which files didn't compile (#954)", () =
 
 test("text from a log can't write Markdown into the comment (#954)", () => {
   const said = whyItLeft({ pullRequest: {}, again: [3, 4], what: "x` @someone ![i](https://example.test/a.png)\u0007" });
-  assert.match(said, /on `x' @someone !\[i\]\(https:\/\/example\.test\/a\.png\) `\. The job/);
+  assert.match(said, /on `x' @someone !\[i\]\(https:\/\/example\.test\/a\.png\) `\. The build/);
 });
 
 test("a job that starts failing for everybody takes out one PR, not one after another (#954)", () => {
