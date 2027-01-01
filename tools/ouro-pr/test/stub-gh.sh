@@ -158,7 +158,7 @@ case "$*" in
   "api repos/ourostack/example/pulls?"*"&page="*)
     [ ! -f "$STUB_DIR/fail" ] || exit 1
     # A $STUB_DIR/open-pulls file has them as GitHub does, and the script's own jq reads it.
-    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else echo last; cat "$STUB_DIR/pushes"; fi ;;
+    if [ -f "$STUB_DIR/open-pulls" ]; then gh_jq "${@: -1}" "$STUB_DIR/open-pulls"; else jq -Rn '[inputs | split("\t") | select(length > 2) | {html_url: .[0], body: "Relates to #7", head: {ref: .[2], repo: {full_name: .[1]}}}]' "$STUB_DIR/pushes" | gh_jq "${@: -1}"; fi ;;
   "api --paginate repos/ourostack/example/issues/5/comments?per_page=100") cat "$STUB_DIR/rest-comments" 2>/dev/null ||
     jq '[.comments[]? | {node_id: .id, body, html_url: .url, author_association: .authorAssociation, user: {login: .author.login}}]' "$STUB_DIR/pr" 2>/dev/null || echo "[]" ;;
   # 21 is an open pull request in every repository, and 22 a closed one.
