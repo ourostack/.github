@@ -67,13 +67,15 @@ const AFTER = /\b(after|once|until|when|as soon as|needs|requires)\b.{1,120}\b(l
 export const waitsIn = (body) => sentences(body).filter((sentence) => WAITS.test(bare(sentence)));
 
 // A person's stop or date. Agents post from the same account as the person, so only the words can tell.
-const PERSON = /\bhold:|\bdo not publish\b|\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(set|said|says|asks?|asked|decides?|decided|decision|wants?|answers?|approv\w+|yes|stop|date)\b|\b(needs?|wait\w*|await\w*|until|pending|without|before|for)\b.{0,40}\b(decision|approval|go-ahead|permission|a yes)\b|\bsign-?off\b|\b(has|have) to (choose|decide|say)\b|\b(question|ask) for [A-Z]|\b(?!(?:Nobody|Somebody|Whoever|Anyone|Drain|It|This|That|He|She|They|What|GitHub|Desk)\b)[A-Z][a-z]+ (said|asked|decides?|decided|wants?|wanted|told|looks|has to)\b|\b[A-Z][a-z]+'s (call|yes|say|choice|decision|answer)\b|\bI('ll| will) say\b|\blet me (look|see|check)\b|\bI want to\b/;
+const PERSON = /\bhold:|\bdo not publish\b|\b(person|people|owner|maintainer|human|operator)('s)?\b.*\b(set|said|says|asks?|asked|decides?|decided|decision|wants?|answers?|approv\w+|yes|stop|date)\b|\b(needs?|wait\w*|await\w*|until|pending|without|before|for)\b.{0,40}\b(decision|approval|go-ahead|permission|a yes)\b|\bsign-?off\b|\b(has|have) to (choose|decide|say)\b|\bI('ll| will) say\b|\blet me (look|see|check)\b|\bI want to\b/i;
+// Where a capital tells a name.
+const NAMED = /\b([Qq]uestion|[Aa]sk) for [A-Z]|\b(?!(?:Nobody|Somebody|Whoever|Anyone|Drain|It|This|That|He|She|They|What|GitHub|Desk)\b)[A-Z][a-z]+ (said|asked|decides?|decided|wants?|wanted|told|looks|has to)\b|\b[A-Z][a-z]+'s (call|yes|say|choice|decision|answer)\b/;
 // Other ways to say "not now". In a comment they count anywhere. An issue's own text describes a fault in the same words ("hold the
 // save for a day"), so there they count only where they're said of the work: at the start of a sentence.
 const STOP = String.raw`hold off|(please )?leave (this|it|that)|park|pause|not (now|before|yet|until)|let's not|stop (work|here|this)|nobody (should|may|must)|no (building|work|more)|(please )?(don't|do not|never) (touch|work|build|start|pick|take|publish|merge|begin)|won't (start|be)|(still )?(needs?|requires?)|awaiting|pending|status:|(we|i|everything|nothing|the (fix|work|rest|build))('re|'m| are| am| is| has to| have to)? (here )?(waits?|waiting)|this (issue )?has to wait|blocked|on hold|waits? (for|on)|waiting (for|on)`;
 const STOP_FIRST = new RegExp(`^(\\w+: )?(${STOP})\\b`, "i"), STOP_ANYWHERE = new RegExp(`\\b(${STOP})\\b`, "i");
-const stopped = ({ body, issue }) => prose(body).some((line) => PERSON.test(line)) || sentences(body).some((sentence) => (issue ? STOP_FIRST : STOP_ANYWHERE).test(bare(sentence)));
-const personal = ({ body }) => prose(body).some((line) => PERSON.test(line));
+const stopped = ({ body, issue }) => prose(body).some((line) => (PERSON.test(line) || NAMED.test(line))) || sentences(body).some((sentence) => (issue ? STOP_FIRST : STOP_ANYWHERE).test(bare(sentence)));
+const personal = ({ body }) => prose(body).some((line) => (PERSON.test(line) || NAMED.test(line)));
 // A release that offers the issue, and holds nothing back.
 const OFFERS = /\b(anyone|anybody|whoever|somebody else|the next (session|agent|worker)|machines|it) can (take|start|pick|carry|wait in line)\b|\bfree to (take|start|pick)\b/i;
 const HOLDS_BACK = new RegExp(String.raw`\b(${STOP}|needs?|block\w*|until|unless|once|parked|paused|can't|cannot|depends?|only)\b|\bwait(s|ing)?\b(?! in line)|\blabel|#\d`, "i");
@@ -203,9 +205,9 @@ async function outcomeOf(name, read) {
 
 const run = promisify(execFile);
 /** Who has the issue, as `gh ouro-pr status` tells it: it reads the claims kept in git and those in comments. */
-async function claimFrom(repo, number) {
+export async function claimFrom(repo, number, ask = run) {
   const script = fileURLToPath(new URL("../ouro-pr/ouro-pr.sh", import.meta.url));
-  const { stdout, stderr } = await run("bash", [script, "status", `https://github.com/${repo}/issues/${number}`], { timeout: 120_000, maxBuffer: 1 << 24 }).catch((error) => error);
+  const { stdout, stderr } = await ask("bash", [script, "status", `https://github.com/${repo}/issues/${number}`], { timeout: 120_000, maxBuffer: 1 << 24 }).catch((error) => error);
   const [, state, at, url] = (stdout ?? "").match(/^(free|lapsed|claimed|closed)\b(?: released-by \S+ at (\S+) comment (\S+))?/) ?? [];
   const says = (stderr ?? "").match(/\bsays:\n([\s\S]*)/)?.[1];
   // A release whose words are missing may be one that says what the issue waits for.

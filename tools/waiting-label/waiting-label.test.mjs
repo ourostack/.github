@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { judge, look, LOOK, OFF, refsToRead, sweep, times, waitsIn } from "./waiting-label.mjs";
+import { claimFrom, judge, look, LOOK, OFF, refsToRead, sweep, times, waitsIn } from "./waiting-label.mjs";
 
 const NOW = "2027-01-01T01:00:00Z";
 const REPO = "ourostack/app";
@@ -136,10 +136,11 @@ test("a wait with more beside it than who looks isn't over", () => {
     assert.notEqual(judged("A bug.", [said(line + time)], over).act, OFF, line);
   for (const line of ["The wait ends when #12 merges.\nWhoever finds this due builds it.", "The wait ends when #12 merges. `mac-7-app-12` checks."]) assert.equal(judged("A bug.", [said(line + time)], over).act, OFF, line);
   const wait = said(`Waits for #12.${time}`);
-  for (const other of ["It also waits for the 2.0 release.", "Sam asked us to stop here.", "Look again by: 2026-12-31T20:00Z", "Look again by: 2027-01-05"]) {
+  for (const other of ["It also waits for the 2.0 release.", "Sam asked us to stop here.", "Hold: release:publish", "Look again by: 2026-12-31T20:00Z", "Look again by: 2027-01-05"]) {
     assert.notEqual(judged("A bug.", [wait, said(other, "2026-12-31T10:00:00Z")], over).act, OFF, `after it: ${other}`);
     assert.notEqual(judged("A bug.", [said(other, "2026-12-31T07:00:00Z"), wait], over).act, OFF, `before it: ${other}`);
   }
+  assert.notEqual(judged("A bug.", [wait, said("The sheet is still wrong.", "2026-12-31T10:00:00Z")], over).act, OFF, "whatever was said after it");
   assert.notEqual(judged("Don't start before the owner has said yes.", [wait], over).act, OFF);
 });
 
@@ -183,7 +184,7 @@ test("the words a wait is read from leave out quotes and code", () => {
   assert.deepEqual(waitsIn("> Waiting for #1\n\n```\nWaiting for #2\n```\nIt waits for #3."), ["It waits for #3."]);
 });
 
-const world = ({ item = issue("A bug."), comments = [released(free.says)], claim = free, now = NOW, later = item } = {}) => {
+const world = ({ item = issue("A bug."), twelve, labels = ["2026-12-31T08:12:00Z"], comments = [released(free.says)], claim = free, now = NOW, later = item } = {}) => {
   const writes = [];
   const state = { ...item };
   const read = async (path, { method = "GET", body } = {}) => {
@@ -195,7 +196,8 @@ const world = ({ item = issue("A bug."), comments = [released(free.says)], claim
     if (path.startsWith("/orgs/")) return [{ full_name: REPO }];
     if (/\/issues\?/.test(path)) return [{ ...state }];
     if (/\/comments\?/.test(path)) return comments;
-    if (/\/events\?/.test(path)) return [{ event: "labeled", label: { name: "waiting" }, created_at: "2026-12-31T08:12:00Z" }];
+    if (/\/events\?/.test(path)) return labels.map((at) => ({ event: "labeled", label: { name: "waiting" }, created_at: at }));
+    if (twelve && /\/issues\/12$/.test(path)) return twelve;
     if (/\/issues\/7$/.test(path)) return later;
     throw new Error(`404 ${path}`);
   };
@@ -250,4 +252,30 @@ test("a pull request with the label is none of its business, and one run writes 
   const run = async (items) => { const [writes, reads] = read(items); await sweep({ now: NOW, read: reads, claimOf: async () => free, log: () => {} }); return writes.length; };
   assert.equal(await run([issue("A bug.", { created_at: "2026-12-30T08:00:00Z", pull_request: {} })]), 0);
   assert.equal(await run(Array.from({ length: 30 }, (_, n) => issue("A bug.", { created_at: "2026-12-30T08:00:00Z", number: n + 1 }))), 40, "20 issues, two writes each");
+});
+
+test("only a merge ends a wait for a pull request, and only finished work a wait for an issue", async () => {
+  const acts = async (twelve) => (await world({ item: issue("Ends when #12 merges."), comments: [], claim: { state: "free" }, twelve }).go())[0].act;
+  const closed = { state: "closed", closed_at: "2026-12-31T20:00:00Z" };
+  assert.equal(await acts({ ...closed, pull_request: { merged_at: closed.closed_at } }), OFF);
+  assert.notEqual(await acts({ ...closed, pull_request: { merged_at: null } }), OFF);
+  assert.equal(await acts({ ...closed, state_reason: "completed" }), OFF);
+  for (const state_reason of ["not_planned", "duplicate"]) assert.notEqual(await acts({ ...closed, state_reason }), OFF, state_reason);
+  assert.notEqual(await acts({ state: "open" }), OFF);
+  assert.notEqual(await acts(undefined), OFF);
+});
+
+test("it goes by when the label last went on", async () => {
+  const it = world({ labels: ["2026-12-31T08:12:00Z", "2026-12-31T20:00:00Z"] });
+  assert.equal((await it.go())[0].act, LOOK, "put back after the release");
+});
+
+test("who has an issue is read from gh ouro-pr, and words it couldn't read count as unknown", async () => {
+  const says = (stdout, stderr = "") => claimFrom(REPO, 7, async () => ({ stdout, stderr }));
+  const line = "free released-by mac-7 at 2026-12-31T11:33:22Z comment https://example.com/1\n";
+  assert.deepEqual(await says(line, "ouro-pr: the last release says:\nReleased by mac-7: anyone can take it\n"), { state: "free", at: "2026-12-31T11:33:22Z", url: "https://example.com/1", says: "Released by mac-7: anyone can take it\n", error: undefined });
+  assert.equal((await says(line)).state, "unknown");
+  assert.equal((await says("free\n")).state, "free");
+  assert.equal((await says("claimed mac-7 since x\n")).state, "claimed");
+  assert.equal((await claimFrom(REPO, 7, async () => { throw Object.assign(new Error("x"), { stderr: "HTTP 403" }); })).state, "unknown");
 });
